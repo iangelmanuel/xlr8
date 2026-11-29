@@ -1,0 +1,19 @@
+[package]
+name = "xlr8"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A blazing fast, GPU-accelerated terminal emulator with tabs and multiple shell profiles."
+license = "MIT"
+readme = "README.md"
+keywords = ["terminal", "emulator", "gpu", "wgpu"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+winit = "0.30"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
