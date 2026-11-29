@@ -1,6 +1,6 @@
 # SPEC 01 — MVP: terminal de una pestaña con el shell por defecto
 
-> **Estado:** Borrador
+> **Estado:** Aprobado
 > **Depende de:** —
 > **Fecha:** 2026-11-29
 > **Objetivo:** Abrir una ventana xlr8 que ejecute el shell por defecto en un PTY y lo dibuje en GPU, con teclado y redimensionado funcionales.
@@ -124,12 +124,12 @@ Convenciones:
 
 ## Riesgos
 
-| Riesgo | Mitigación |
-| ------ | ---------- |
-| ConPTY reordena o reescribe secuencias en Windows antiguos | Requisito mínimo Windows 10 1809. Documentarlo en README. |
+| Riesgo                                                        | Mitigación                                                                                   |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| ConPTY reordena o reescribe secuencias en Windows antiguos    | Requisito mínimo Windows 10 1809. Documentarlo en README.                                    |
 | Ráfagas de salida (`cat` de archivo grande) saturan el redraw | El hilo lector coalesce: solo envía `PtyOutput` si no hay uno pendiente (flag `AtomicBool`). |
-| Rehacer todos los `Buffer` de glyphon por frame es caro | Aceptable en MVP. Optimizar con daño por línea en una spec de rendimiento. |
-| Fuente `monospace` no disponible en el sistema | glyphon cae a la fuente por defecto. Fuente configurable llega en SPEC 04. |
+| Rehacer todos los `Buffer` de glyphon por frame es caro       | Aceptable en MVP. Optimizar con daño por línea en una spec de rendimiento.                   |
+| Fuente `monospace` no disponible en el sistema                | glyphon cae a la fuente por defecto. Fuente configurable llega en SPEC 04.                   |
 
 ## Qué **no** está en esta spec
 
