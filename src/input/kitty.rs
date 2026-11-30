@@ -220,21 +220,133 @@ fn keypad_code(input: &KeyInput) -> Option<u32> {
     keypad(input.physical?)
 }
 
-fn write(key: KittyKey, param: u8) -> Vec<u8> {
-    match key {
-        KittyKey::Unicode(code) if param > 1 => format!("\x1b[{code};{param}u"),
-        KittyKey::Unicode(code) => format!("\x1b[{code}u"),
-        KittyKey::Legacy(number, fin) if param > 1 => {
-            format!("\x1b[{number};{param}{}", fin as char)
+/// Event type field: press is the default and is omitted.
+const EVENT_PRESS: u8 = 1;
+const EVENT_REPEAT: u8 = 2;
+const EVENT_RELEASE: u8 = 3;
+
+/// One encoded key event.
+struct Report<'a> {
+    key: KittyKey,
+    /// Flag 4: the shifted key, if Shift is held and it differs.
+    shifted: Option<u32>,
+    /// Flag 4: the key in the PC-101 US layout, if it differs.
+    base_layout: Option<u32>,
+    bits: u8,
+    event: u8,
+    /// Flag 16: text the key produces.
+    text: Option<&'a str>,
+}
+
+impl Report<'_> {
+    fn write(&self) -> Vec<u8> {
+        let param = 1 + u32::from(self.bits);
+        let mut out = String::from("\x1b[");
+        match self.key {
+            KittyKey::Unicode(code) => {
+                out.push_str(&code.to_string());
+                match (self.shifted, self.base_layout) {
+                    (Some(shifted), Some(base)) => out.push_str(&format!(":{shifted}:{base}")),
+                    (Some(shifted), None) => out.push_str(&format!(":{shifted}")),
+                    (None, Some(base)) => out.push_str(&format!("::{base}")),
+                    (None, None) => {}
+                }
+                if param > 1 || self.event != EVENT_PRESS || self.text.is_some() {
+                    out.push_str(&format!(";{param}"));
+                    if self.event != EVENT_PRESS {
+                        out.push_str(&format!(":{}", self.event));
+                    }
+                }
+                if let Some(text) = self.text {
+                    let codepoints: Vec<String> =
+                        text.chars().map(|c| u32::from(c).to_string()).collect();
+                    out.push(';');
+                    out.push_str(&codepoints.join(":"));
+                }
+                out.push('u');
+            }
+            KittyKey::Legacy(number, fin) => {
+                if param > 1 || self.event != EVENT_PRESS {
+                    out.push_str(&format!("{number};{param}"));
+                    if self.event != EVENT_PRESS {
+                        out.push_str(&format!(":{}", self.event));
+                    }
+                } else if number != 1 {
+                    out.push_str(&number.to_string());
+                }
+                out.push(fin as char);
+            }
         }
-        KittyKey::Legacy(1, fin) => format!("\x1b[{}", fin as char),
-        KittyKey::Legacy(number, fin) => format!("\x1b[{number}{}", fin as char),
+        out.into_bytes()
     }
-    .into_bytes()
+}
+
+/// The key at `physical` in the PC-101 US layout (flag 4's base layout key).
+fn us_layout(physical: KeyCode) -> Option<char> {
+    Some(match physical {
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyB => 'b',
+        KeyCode::KeyC => 'c',
+        KeyCode::KeyD => 'd',
+        KeyCode::KeyE => 'e',
+        KeyCode::KeyF => 'f',
+        KeyCode::KeyG => 'g',
+        KeyCode::KeyH => 'h',
+        KeyCode::KeyI => 'i',
+        KeyCode::KeyJ => 'j',
+        KeyCode::KeyK => 'k',
+        KeyCode::KeyL => 'l',
+        KeyCode::KeyM => 'm',
+        KeyCode::KeyN => 'n',
+        KeyCode::KeyO => 'o',
+        KeyCode::KeyP => 'p',
+        KeyCode::KeyQ => 'q',
+        KeyCode::KeyR => 'r',
+        KeyCode::KeyS => 's',
+        KeyCode::KeyT => 't',
+        KeyCode::KeyU => 'u',
+        KeyCode::KeyV => 'v',
+        KeyCode::KeyW => 'w',
+        KeyCode::KeyX => 'x',
+        KeyCode::KeyY => 'y',
+        KeyCode::KeyZ => 'z',
+        KeyCode::Digit0 => '0',
+        KeyCode::Digit1 => '1',
+        KeyCode::Digit2 => '2',
+        KeyCode::Digit3 => '3',
+        KeyCode::Digit4 => '4',
+        KeyCode::Digit5 => '5',
+        KeyCode::Digit6 => '6',
+        KeyCode::Digit7 => '7',
+        KeyCode::Digit8 => '8',
+        KeyCode::Digit9 => '9',
+        KeyCode::Minus => '-',
+        KeyCode::Equal => '=',
+        KeyCode::BracketLeft => '[',
+        KeyCode::BracketRight => ']',
+        KeyCode::Backslash => '\\',
+        KeyCode::Semicolon => ';',
+        KeyCode::Quote => '\'',
+        KeyCode::Backquote => '`',
+        KeyCode::Comma => ',',
+        KeyCode::Period => '.',
+        KeyCode::Slash => '/',
+        KeyCode::Space => ' ',
+        _ => return None,
+    })
+}
+
+/// Lowercase form of `c` if it is a single character.
+fn lower(c: char) -> char {
+    let mut it = c.to_lowercase();
+    match (it.next(), it.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
 }
 
 /// Bytes for a key under the kitty protocol, or `None` when the key keeps
-/// its legacy (xterm) encoding under `flags`.
+/// its legacy (xterm) encoding under `flags`, or is not reported at all.
 pub fn encode_kitty(input: &KeyInput, flags: KittyFlags) -> Option<Vec<u8>> {
     encode_with(input, flags, ALT_IS_META)
 }
@@ -242,23 +354,43 @@ pub fn encode_kitty(input: &KeyInput, flags: KittyFlags) -> Option<Vec<u8>> {
 /// [`encode_kitty`] with the platform Meta rule as a parameter, so both
 /// rules are tested on every OS.
 fn encode_with(input: &KeyInput, flags: KittyFlags, alt_is_meta: bool) -> Option<Vec<u8>> {
-    if input.state == KeyState::Release {
-        // Releases are only reported with flag 2 (step 7).
-        return None;
-    }
     let all_keys = flags.contains(KittyFlags::ALL_KEYS_AS_ESC);
-    let mut bits = mod_bits(input.mods);
+    let event_types = flags.contains(KittyFlags::EVENT_TYPES);
+    let event = match input.state {
+        KeyState::Press => EVENT_PRESS,
+        KeyState::Repeat if event_types => EVENT_REPEAT,
+        KeyState::Repeat => EVENT_PRESS,
+        // Releases are only reported with flag 2.
+        KeyState::Release if event_types => EVENT_RELEASE,
+        KeyState::Release => return None,
+    };
+    let release = event == EVENT_RELEASE;
+    let mut report = Report {
+        key: KittyKey::Unicode(0),
+        shifted: None,
+        base_layout: None,
+        bits: mod_bits(input.mods),
+        event,
+        text: None,
+    };
 
     if all_keys {
         if let Some(code) = keypad_code(input) {
-            return Some(write(KittyKey::Unicode(code), 1 + bits));
+            report.key = KittyKey::Unicode(code);
+            return Some(report.write());
         }
     }
 
     if let Key::Named(named) = input.key {
         if let Some((key, own_bit)) = functional(*named, input.location) {
-            // A modifier key sets its own bit while pressed.
-            bits |= own_bit;
+            // A modifier key sets its own bit while pressed and clears it
+            // on release.
+            if release {
+                report.bits &= !own_bit;
+            } else {
+                report.bits |= own_bit;
+            }
+            let bits = report.bits;
             let modifier_like = own_bit != 0
                 || matches!(
                     named,
@@ -274,19 +406,27 @@ fn encode_with(input: &KeyInput, flags: KittyFlags, alt_is_meta: bool) -> Option
                 match key {
                     // Enter, Tab and Backspace keep their legacy bytes
                     // without modifiers, so a shell stays usable if an app
-                    // crashes without popping its flags.
-                    KittyKey::Unicode(9 | 13 | 127) => !all_keys && bits == 0,
+                    // crashes without popping its flags. Their releases are
+                    // only reported with flag 8.
+                    KittyKey::Unicode(9 | 13 | 127) => !all_keys && (bits == 0 || release),
                     // Esc and keys with no legacy encoding (F13+, media
                     // keys) are always reported.
                     KittyKey::Unicode(_) => false,
                     // Legacy functional keys keep xterm's encoding (which
                     // honors DECCKM) when unmodified.
-                    KittyKey::Legacy(..) => !all_keys && bits == 0,
+                    KittyKey::Legacy(..) => !all_keys && bits == 0 && !release,
                 }
             };
-            return (!legacy).then(|| write(key, 1 + bits));
+            if legacy {
+                return None;
+            }
+            report.key = key;
+            return Some(report.write());
         }
     }
+
+    let associated_text = flags.contains(KittyFlags::ASSOCIATED_TEXT) && !release;
+    let alternates = flags.contains(KittyFlags::ALTERNATE_KEYS);
 
     // Text keys. AltGr (Ctrl+Alt on Windows) and macOS Option produce
     // composed text: that text is the key, without those modifiers.
@@ -296,36 +436,51 @@ fn encode_with(input: &KeyInput, flags: KittyFlags, alt_is_meta: bool) -> Option
         altgr || option
     });
     if let Some(text) = composed {
-        if !all_keys {
+        if !all_keys && !release {
             return None;
         }
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return None;
         };
-        return Some(write(
-            KittyKey::Unicode(u32::from(c)),
-            1 + (bits & !(CTRL | ALT)),
-        ));
+        report.key = KittyKey::Unicode(u32::from(c));
+        report.bits &= !(CTRL | ALT);
+        report.text = associated_text.then_some(text);
+        return Some(report.write());
     }
 
-    let base = match input.key {
+    // The key's code is its unshifted character in the current layout.
+    let logical = match input.key {
         Key::Named(NamedKey::Space) => ' ',
-        key => {
-            let c = single_char(key)?;
-            let mut lower = c.to_lowercase();
-            match (lower.next(), lower.next()) {
-                (Some(l), None) => l,
-                _ => c,
-            }
-        }
+        key => single_char(key)?,
     };
+    let code = input
+        .key_without_mods
+        .and_then(single_char)
+        .map_or_else(|| lower(logical), lower);
     // Shift alone does not make a text key ambiguous: its text is enough.
-    let ambiguous = bits & !(SHIFT | CAPS_LOCK | NUM_LOCK) != 0;
-    if !all_keys && !ambiguous {
+    let ambiguous = report.bits & !(SHIFT | CAPS_LOCK | NUM_LOCK) != 0;
+    if !all_keys && !ambiguous && !release {
         return None;
     }
-    Some(write(KittyKey::Unicode(u32::from(base)), 1 + bits))
+
+    report.key = KittyKey::Unicode(u32::from(code));
+    if alternates {
+        if input.mods.shift() && logical != code {
+            report.shifted = Some(u32::from(logical));
+        }
+        report.base_layout = input
+            .physical
+            .and_then(us_layout)
+            .filter(|base| *base != code)
+            .map(u32::from);
+    }
+    // Text typed with Ctrl or Alt (as Meta) is not text the user meant.
+    let meta = input.mods.alt() && alt_is_meta;
+    if associated_text && !input.mods.ctrl() && !meta {
+        report.text = printable(input.text);
+    }
+    Some(report.write())
 }
 
 #[cfg(test)]
@@ -349,6 +504,7 @@ mod tests {
             key: &key,
             text,
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods: m,
             state: KeyState::Press,
@@ -454,6 +610,7 @@ mod tests {
             key: &ch("2"),
             text: Some("@"),
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods: mods(false, true, false),
             state: KeyState::Press,
@@ -523,6 +680,7 @@ mod tests {
             key: &Key::Named(NamedKey::Control),
             text: None,
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Right,
             mods: Mods::default(),
             state: KeyState::Press,
@@ -545,6 +703,7 @@ mod tests {
                 key: &key,
                 text: None,
                 physical: Some(code),
+                key_without_mods: None,
                 location: KeyLocation::Numpad,
                 mods: Mods::default(),
                 state: KeyState::Press,
@@ -553,5 +712,229 @@ mod tests {
             // Flag 1 alone: keypad text stays text.
             assert_eq!(encode_with(&ki, D, true), None, "{code:?}");
         }
+    }
+
+    const D_EVENTS: KittyFlags = KittyFlags(1 | 2);
+
+    fn with_state(key: &Key, m: Mods, state: KeyState, flags: KittyFlags) -> Option<Vec<u8>> {
+        let input = KeyInput {
+            key,
+            text: None,
+            physical: None,
+            key_without_mods: None,
+            location: KeyLocation::Standard,
+            mods: m,
+            state,
+        };
+        encode_with(&input, flags, true)
+    }
+
+    #[test]
+    fn event_types_repeat_and_release() {
+        let a = ch("a");
+        let ctrl = mods(false, false, true);
+        assert_eq!(
+            with_state(&a, ctrl, KeyState::Repeat, D_EVENTS),
+            bytes("\x1b[97;5:2u")
+        );
+        assert_eq!(
+            with_state(&a, ctrl, KeyState::Release, D_EVENTS),
+            bytes("\x1b[97;5:3u")
+        );
+        // A plain text key's release is reported even though its press was
+        // text.
+        assert_eq!(
+            with_state(&a, Mods::default(), KeyState::Release, D_EVENTS),
+            bytes("\x1b[97;1:3u")
+        );
+        let up = Key::Named(NamedKey::ArrowUp);
+        assert_eq!(
+            with_state(&up, Mods::default(), KeyState::Release, D_EVENTS),
+            bytes("\x1b[1;1:3A")
+        );
+        assert_eq!(
+            with_state(&up, ctrl, KeyState::Repeat, D_EVENTS),
+            bytes("\x1b[1;5:2A")
+        );
+        let esc = Key::Named(NamedKey::Escape);
+        assert_eq!(
+            with_state(&esc, Mods::default(), KeyState::Release, D_EVENTS),
+            bytes("\x1b[27;1:3u")
+        );
+    }
+
+    #[test]
+    fn without_event_types_releases_are_dropped_and_repeats_are_presses() {
+        let a = ch("a");
+        let ctrl = mods(false, false, true);
+        assert_eq!(with_state(&a, ctrl, KeyState::Release, D), None);
+        assert_eq!(
+            with_state(&a, ctrl, KeyState::Repeat, D),
+            bytes("\x1b[97;5u")
+        );
+    }
+
+    #[test]
+    fn enter_tab_backspace_releases_need_flag_8() {
+        let enter = Key::Named(NamedKey::Enter);
+        let shift = mods(true, false, false);
+        assert_eq!(with_state(&enter, shift, KeyState::Release, D_EVENTS), None);
+        assert_eq!(
+            with_state(
+                &enter,
+                Mods::default(),
+                KeyState::Release,
+                KittyFlags(1 | 2 | 8)
+            ),
+            bytes("\x1b[13;1:3u")
+        );
+    }
+
+    #[test]
+    fn modifier_release_clears_its_own_bit() {
+        let shift = Key::Named(NamedKey::Shift);
+        assert_eq!(
+            with_state(
+                &shift,
+                mods(true, false, false),
+                KeyState::Release,
+                KittyFlags(1 | 2 | 8)
+            ),
+            bytes("\x1b[57441;1:3u")
+        );
+    }
+
+    fn alt_input<'a>(
+        key: &'a Key,
+        unmodified: &'a Key,
+        text: Option<&'a str>,
+        physical: KeyCode,
+        m: Mods,
+    ) -> KeyInput<'a> {
+        KeyInput {
+            key,
+            text,
+            physical: Some(physical),
+            key_without_mods: Some(unmodified),
+            location: KeyLocation::Standard,
+            mods: m,
+            state: KeyState::Press,
+        }
+    }
+
+    #[test]
+    fn alternate_keys_shifted() {
+        let flags = KittyFlags(1 | 4 | 8);
+        // Shift+a → code 97, shifted 65.
+        let (key, raw) = (ch("A"), ch("a"));
+        let input = alt_input(
+            &key,
+            &raw,
+            Some("A"),
+            KeyCode::KeyA,
+            mods(true, false, false),
+        );
+        assert_eq!(encode_with(&input, flags, true), bytes("\x1b[97:65;2u"));
+        // Ctrl+Shift+2 on a US layout: code '2', shifted '@'.
+        let (key, raw) = (ch("@"), ch("2"));
+        let input = alt_input(&key, &raw, None, KeyCode::Digit2, mods(true, false, true));
+        assert_eq!(
+            encode_with(&input, KittyFlags(1 | 4), true),
+            bytes("\x1b[50:64;6u")
+        );
+    }
+
+    #[test]
+    fn alternate_keys_base_layout() {
+        // Russian layout: 'ф' sits on the US 'a' key.
+        let (key, raw) = (ch("ф"), ch("ф"));
+        let input = alt_input(
+            &key,
+            &raw,
+            Some("ф"),
+            KeyCode::KeyA,
+            mods(false, false, true),
+        );
+        assert_eq!(
+            encode_with(&input, KittyFlags(1 | 4), true),
+            bytes("\x1b[1092::97;5u")
+        );
+        // Same key as the US layout: no base layout field.
+        let (key, raw) = (ch("a"), ch("a"));
+        let input = alt_input(&key, &raw, None, KeyCode::KeyA, mods(false, false, true));
+        assert_eq!(
+            encode_with(&input, KittyFlags(1 | 4), true),
+            bytes("\x1b[97;5u")
+        );
+    }
+
+    #[test]
+    fn alternate_keys_need_flag_4() {
+        let (key, raw) = (ch("A"), ch("a"));
+        let input = alt_input(
+            &key,
+            &raw,
+            Some("A"),
+            KeyCode::KeyA,
+            mods(true, false, false),
+        );
+        assert_eq!(encode_with(&input, ALL, true), bytes("\x1b[97;2u"));
+    }
+
+    #[test]
+    fn associated_text() {
+        let flags = KittyFlags(1 | 8 | 16);
+        assert_eq!(
+            enc(ch("a"), Some("a"), Mods::default(), flags),
+            bytes("\x1b[97;1;97u")
+        );
+        assert_eq!(
+            enc(ch("A"), Some("A"), mods(true, false, false), flags),
+            bytes("\x1b[97;2;65u")
+        );
+        // Ctrl produces no text.
+        assert_eq!(
+            enc(ch("a"), Some("\x01"), mods(false, false, true), flags),
+            bytes("\x1b[97;5u")
+        );
+        // Releases carry no text.
+        let input = KeyInput {
+            key: &ch("a"),
+            text: Some("a"),
+            physical: None,
+            key_without_mods: None,
+            location: KeyLocation::Standard,
+            mods: Mods::default(),
+            state: KeyState::Release,
+        };
+        assert_eq!(
+            encode_with(&input, KittyFlags(1 | 2 | 8 | 16), true),
+            bytes("\x1b[97;1:3u")
+        );
+        // AltGr text is carried as the composed character.
+        let altgr = Mods {
+            lctrl: true,
+            ralt: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            enc(ch("2"), Some("@"), altgr, flags),
+            bytes("\x1b[64;1;64u")
+        );
+    }
+
+    #[test]
+    fn crossterm_flags_ctrl_c() {
+        // crossterm (Codex CLI) pushes 1|2|4|8.
+        let flags = KittyFlags(1 | 2 | 4 | 8);
+        let (key, raw) = (ch("c"), ch("c"));
+        let input = alt_input(
+            &key,
+            &raw,
+            Some("\x03"),
+            KeyCode::KeyC,
+            mods(false, false, true),
+        );
+        assert_eq!(encode_with(&input, flags, true), bytes("\x1b[99;5u"));
     }
 }

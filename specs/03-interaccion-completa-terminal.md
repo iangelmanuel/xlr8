@@ -407,7 +407,11 @@ Release:
 
 ## Desviaciones aprobadas
 
-Ninguna todavía.
+- **`KittyFlags` sin el crate `bitflags`** (paso 6): newtype `u8` con las mismas constantes, `contains`, `is_empty` y `|`. Cinco constantes no justifican una dependencia directa nueva.
+- **Keypad con solo el flag kitty 1** (paso 6): las teclas del keypad que escriben texto siguen enviando texto; los códigos `KP_*` solo se usan con el flag 8. Así una app que pide solo el flag 1 y no entiende `KP_*` no pierde los números del keypad.
+- **Shift+Enter con el flag 1** (paso 6): `CSI 13;2u`, como dice esta spec, aunque la especificación de kitty indica que con solo el flag 1 Shift no cuenta como modificador para Enter/Tab/Backspace.
+- **`KeyInput.key_without_mods`** (paso 7): campo nuevo con la tecla lógica sin modificadores (`KeyEventExtModifierSupplement::key_without_modifiers` de winit, disponible en Windows, macOS, X11 y Wayland). Da el código kitty correcto para teclas que no son letras (Ctrl+Shift+2 → código `2`, alternativa `@`).
+- **Caps Lock y Num Lock** (paso 2): winit 0.30 no informa de su estado, así que `Mods.caps_lock`/`num_lock` quedan en `false`.
 
 ### Resultado del spike de ConPTY (paso 1, 2026-11-30)
 

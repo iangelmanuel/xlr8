@@ -9,6 +9,7 @@ mod kitty;
 
 use winit::event::{ElementState, KeyEvent, Modifiers};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersKeyState, PhysicalKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use keyboard::encode_xterm;
 pub use kitty::KittyFlags;
@@ -23,6 +24,9 @@ pub struct KeyInput<'a> {
     pub text: Option<&'a str>,
     /// Physical key, for kitty's base layout key and win32-input-mode.
     pub physical: Option<KeyCode>,
+    /// Logical key without any modifier (kitty's unshifted key code).
+    /// `None` where the platform cannot tell.
+    pub key_without_mods: Option<&'a Key>,
     /// Standard, left/right or numpad.
     pub location: KeyLocation,
     pub mods: Mods,
@@ -156,10 +160,7 @@ pub fn key_to_bytes(
         (ElementState::Pressed, true) => KeyState::Repeat,
         (ElementState::Pressed, false) => KeyState::Press,
     };
-    // Only presses for now: the kitty encoder (step 7) handles the rest.
-    if state == KeyState::Release {
-        return None;
-    }
+    let unmodified = event.key_without_modifiers();
     let physical = match event.physical_key {
         PhysicalKey::Code(code) => Some(code),
         PhysicalKey::Unidentified(_) => None,
@@ -168,6 +169,7 @@ pub fn key_to_bytes(
         key: &event.logical_key,
         text: event.text.as_deref(),
         physical,
+        key_without_mods: Some(&unmodified),
         location: event.location,
         mods: Mods::from_winit(modifiers),
         state,
@@ -185,6 +187,7 @@ mod tests {
             key,
             text,
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods,
             state: KeyState::Press,

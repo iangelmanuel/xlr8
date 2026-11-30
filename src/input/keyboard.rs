@@ -2,7 +2,7 @@
 
 use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey};
 
-use super::{KeyInput, KeyboardMode, Mods};
+use super::{KeyInput, KeyState, KeyboardMode, Mods};
 
 /// How xterm encodes a functional key.
 enum Functional {
@@ -66,6 +66,10 @@ fn encode_functional(key: Functional, mods: Mods, app_cursor: bool) -> Vec<u8> {
 /// xterm bytes for a key, or `None` if the key produces no input (bare
 /// modifiers, unsupported keys).
 pub fn encode_xterm(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
+    // xterm has no release events; repeats are plain presses.
+    if input.state == KeyState::Release {
+        return None;
+    }
     encode_with(input, mode, ALT_IS_META)
 }
 
@@ -218,7 +222,7 @@ fn ctrl_code(c: char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{KeyState, Mods};
+    use crate::input::Mods;
     use winit::keyboard::KeyLocation;
 
     const CTRL: Mods = Mods {
@@ -239,6 +243,7 @@ mod tests {
             key,
             text,
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods,
             state: KeyState::Press,
@@ -458,6 +463,7 @@ mod tests {
             key,
             text,
             physical: None,
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods,
             state: KeyState::Press,
@@ -566,6 +572,7 @@ mod tests {
             key: &key,
             text,
             physical: Some(code),
+            key_without_mods: None,
             location: KeyLocation::Numpad,
             mods: Mods::default(),
             state: KeyState::Press,
@@ -662,6 +669,7 @@ mod tests {
             key: &ch("5"),
             text: Some("5"),
             physical: Some(KeyCode::Digit5),
+            key_without_mods: None,
             location: KeyLocation::Standard,
             mods: Mods::default(),
             state: KeyState::Press,
