@@ -269,7 +269,6 @@ impl App {
 
     /// Mouse buttons: the left button starts a selection.
     fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
-        // Right click with a selection copies it and clears it.
         // Right click: with a selection, copies it and clears it; without
         // one, pastes.
         if button == WinitMouseButton::Right && state == ElementState::Pressed {
@@ -279,11 +278,24 @@ impl App {
             }
             return;
         }
+        // Linux: middle click pastes the PRIMARY selection. Elsewhere it
+        // does nothing (unless reported to the app).
+        #[cfg(target_os = "linux")]
+        if button == WinitMouseButton::Middle && state == ElementState::Pressed {
+            self.clipboard
+                .load(ClipboardKind::Primary, PasteTarget::Pty);
+            return;
+        }
         if button != WinitMouseButton::Left {
             return;
         }
         if state == ElementState::Released {
             self.pointer.pressed = None;
+            // Linux: finishing a selection copies it to PRIMARY.
+            #[cfg(target_os = "linux")]
+            if let Some(text) = self.selection_text() {
+                self.clipboard.store(ClipboardKind::Primary, text);
+            }
             return;
         }
         self.pointer.pressed = Some(MouseButton::Left);
@@ -333,6 +345,14 @@ impl App {
             return;
         }
         self.scroll_viewport(Scroll::Delta(lines));
+    }
+
+    /// The selected text, if anything is selected.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn selection_text(&self) -> Option<String> {
+        let session = self.session.as_ref()?;
+        let term = session.term().lock();
+        term.selection_to_string().filter(|text| !text.is_empty())
     }
 
     /// Copies the selected text to the clipboard; `clear` also removes the
