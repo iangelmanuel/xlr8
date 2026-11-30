@@ -159,13 +159,11 @@ impl TermSession {
     }
 
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.
-    #[expect(dead_code, reason = "called on PtyOutput (SPEC 01, step 7)")]
     pub fn ack_output(&self) {
         self.output_pending.store(false, Ordering::Release);
     }
 
     /// Terminates the child process.
-    #[expect(dead_code, reason = "called on window close (SPEC 01, step 7)")]
     pub fn kill(&mut self) {
         if let Err(err) = self.killer.kill() {
             log::warn!("failed to kill shell: {err}");
