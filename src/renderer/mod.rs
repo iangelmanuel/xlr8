@@ -1,5 +1,7 @@
 //! GPU renderer: wgpu surface, device and queue, plus glyphon text.
 
+mod palette;
+
 use std::error::Error;
 use std::ops::Range;
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::CursorShape;
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
@@ -25,10 +27,18 @@ const BACKGROUND_SRGB: [f64; 3] = [
 ];
 
 /// Background color as a glyphon color, used for the glyph under the cursor.
-const BACKGROUND: Color = Color::rgb(0x0d, 0x11, 0x17);
+const BACKGROUND: Color = Color::rgb(
+    palette::BACKGROUND[0],
+    palette::BACKGROUND[1],
+    palette::BACKGROUND[2],
+);
 
-/// Default foreground color `#c9d1d9`.
-const FOREGROUND: Color = Color::rgb(0xc9, 0xd1, 0xd9);
+/// Default foreground color as a glyphon color.
+const FOREGROUND: Color = Color::rgb(
+    palette::FOREGROUND[0],
+    palette::FOREGROUND[1],
+    palette::FOREGROUND[2],
+);
 
 /// Cursor color (same as the default foreground) as sRGB components.
 const CURSOR_SRGB: [f64; 3] = [
@@ -57,26 +67,6 @@ fn fs_main() -> @location(0) vec4<f32> {
     return rect.color;
 }
 ";
-
-/// ANSI 16-color palette (GitHub Dark), indexed by `NamedColor` 0..=15.
-const ANSI_PALETTE: [Color; 16] = [
-    Color::rgb(0x48, 0x4f, 0x58), // black
-    Color::rgb(0xff, 0x7b, 0x72), // red
-    Color::rgb(0x3f, 0xb9, 0x50), // green
-    Color::rgb(0xd2, 0x99, 0x22), // yellow
-    Color::rgb(0x58, 0xa6, 0xff), // blue
-    Color::rgb(0xbc, 0x8c, 0xff), // magenta
-    Color::rgb(0x39, 0xc5, 0xcf), // cyan
-    Color::rgb(0xb1, 0xba, 0xc4), // white
-    Color::rgb(0x6e, 0x76, 0x81), // bright black
-    Color::rgb(0xff, 0xa1, 0x98), // bright red
-    Color::rgb(0x56, 0xd3, 0x64), // bright green
-    Color::rgb(0xe3, 0xb3, 0x41), // bright yellow
-    Color::rgb(0x79, 0xc0, 0xff), // bright blue
-    Color::rgb(0xd2, 0xa8, 0xff), // bright magenta
-    Color::rgb(0x56, 0xd4, 0xdd), // bright cyan
-    Color::rgb(0xff, 0xff, 0xff), // bright white
-];
 
 /// Font size in logical pixels; scaled by the window scale factor.
 const FONT_SIZE: f32 = 15.0;
@@ -231,6 +221,7 @@ impl Renderer {
         self.text.ensure_rows(grid.screen_lines());
         self.cursor = cursor_cell(term);
         let cursor = self.cursor;
+        let colors = term.colors();
 
         let TextState {
             rows, font_system, ..
@@ -263,7 +254,8 @@ impl Renderer {
                 let color = if under_cursor {
                     BACKGROUND
                 } else {
-                    ansi_color(cell.fg)
+                    let [r, g, b, a] = palette::resolve_fg(cell, colors);
+                    Color::rgba(r, g, b, a)
                 };
                 match runs.last_mut() {
                     Some((range, run_color)) if *run_color == color => range.end = line_text.len(),
@@ -435,29 +427,6 @@ impl TextState {
     }
 }
 
-/// Maps a terminal color to the ANSI 16 palette. Default, dim and
-/// out-of-range colors (256-color, truecolor) use the default foreground.
-fn ansi_color(color: AnsiColor) -> Color {
-    let index = match color {
-        AnsiColor::Named(named) => match named {
-            NamedColor::DimBlack => Some(0),
-            NamedColor::DimRed => Some(1),
-            NamedColor::DimGreen => Some(2),
-            NamedColor::DimYellow => Some(3),
-            NamedColor::DimBlue => Some(4),
-            NamedColor::DimMagenta => Some(5),
-            NamedColor::DimCyan => Some(6),
-            NamedColor::DimWhite => Some(7),
-            other => Some(other as usize),
-        },
-        AnsiColor::Indexed(index) => Some(usize::from(index)),
-        AnsiColor::Spec(_) => None,
-    };
-    index
-        .and_then(|index| ANSI_PALETTE.get(index).copied())
-        .unwrap_or(FOREGROUND)
-}
-
 fn attrs() -> Attrs<'static> {
     Attrs::new().family(Family::Monospace)
 }
@@ -627,22 +596,6 @@ fn srgb_to_linear(c: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn named_colors_map_to_palette() {
-        assert_eq!(
-            ansi_color(AnsiColor::Named(NamedColor::Red)),
-            ANSI_PALETTE[1]
-        );
-        assert_eq!(
-            ansi_color(AnsiColor::Named(NamedColor::BrightRed)),
-            ANSI_PALETTE[9]
-        );
-        assert_eq!(
-            ansi_color(AnsiColor::Named(NamedColor::DimRed)),
-            ANSI_PALETTE[1]
-        );
-    }
-
     fn assert_close(actual: [f32; 4], expected: [f32; 4]) {
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
@@ -673,15 +626,5 @@ mod tests {
             cursor_bounds(wide, cell, 100.0, 100.0),
             [0.0, -0.6, 0.4, -1.0],
         );
-    }
-
-    #[test]
-    fn default_and_extended_colors_use_foreground() {
-        assert_eq!(
-            ansi_color(AnsiColor::Named(NamedColor::Foreground)),
-            FOREGROUND
-        );
-        assert_eq!(ansi_color(AnsiColor::Indexed(200)), FOREGROUND);
-        assert_eq!(ansi_color(AnsiColor::Indexed(4)), ANSI_PALETTE[4]);
     }
 }
