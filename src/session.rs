@@ -20,6 +20,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::ClipboardType;
 use alacritty_terminal::term::{Config, TermMode};
 
 use crate::renderer::CURSOR_BLINK;
@@ -27,6 +28,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use winit::event_loop::EventLoopProxy;
 
+use crate::clipboard::ClipboardKind;
 use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
@@ -96,8 +98,9 @@ impl Dimensions for TermSize {
 pub const BENCH_DONE_TITLE: &str = "xlr8-bench-done";
 
 /// Receives events from `Term`: replies to terminal queries (`PtyWrite`) go
-/// back to the PTY, and the bench sentinel title becomes
-/// [`UserEvent::BenchDone`]. The rest is ignored.
+/// back to the PTY; title, bell and OSC 52 copy requests go to the event
+/// loop, with the bench sentinel title as [`UserEvent::BenchDone`]. The rest
+/// is ignored.
 #[derive(Clone)]
 pub struct EventProxy {
     writer: SharedWriter,
@@ -106,15 +109,26 @@ pub struct EventProxy {
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
-        match event {
-            Event::PtyWrite(text) => write_all(&self.writer, text.as_bytes()),
-            Event::Title(title)
-                if is_bench_done(&title)
-                    && self.proxy.send_event(UserEvent::BenchDone).is_err() =>
-            {
-                log::debug!("event loop closed; bench end not delivered");
+        let user_event = match event {
+            Event::PtyWrite(text) => {
+                write_all(&self.writer, text.as_bytes());
+                return;
             }
-            _ => {}
+            Event::Title(title) if is_bench_done(&title) => UserEvent::BenchDone,
+            Event::Title(title) => UserEvent::Title(title),
+            Event::ResetTitle => UserEvent::ResetTitle,
+            Event::Bell => UserEvent::Bell,
+            Event::ClipboardStore(kind, text) => {
+                let kind = match kind {
+                    ClipboardType::Clipboard => ClipboardKind::Clipboard,
+                    ClipboardType::Selection => ClipboardKind::Primary,
+                };
+                UserEvent::ClipboardStore(kind, text)
+            }
+            _ => return,
+        };
+        if self.proxy.send_event(user_event).is_err() {
+            log::debug!("event loop closed; terminal event dropped");
         }
     }
 }

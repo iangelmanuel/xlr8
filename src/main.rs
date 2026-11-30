@@ -7,6 +7,7 @@
 mod app;
 mod bench;
 mod bindings;
+mod clipboard;
 mod event;
 mod input;
 mod renderer;

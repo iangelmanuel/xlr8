@@ -36,6 +36,8 @@ pub struct App {
     modifiers: Modifiers,
     wheel: WheelAccel,
     scrollbar: ScrollbarState,
+    /// Current window title.
+    title: String,
     /// Minimum time between two frames: one monitor refresh interval.
     frame_interval: Duration,
     /// Start of the last frame, for pacing.
@@ -73,6 +75,7 @@ impl App {
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             scrollbar: ScrollbarState::default(),
+            title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
@@ -179,6 +182,18 @@ impl App {
         }
     }
 
+    /// Sets the window title, skipping the call when it is unchanged
+    /// (prompts may set it on every command).
+    fn set_title(&mut self, title: &str) {
+        if self.title == title {
+            return;
+        }
+        self.title = title.to_owned();
+        if let Some(window) = &self.window {
+            window.set_title(title);
+        }
+    }
+
     /// Scrolls the viewport; if it moved, shows the scrollbar and redraws.
     fn scroll_viewport(&mut self, scroll: Scroll) {
         let Some(session) = &self.session else {
@@ -246,6 +261,12 @@ impl App {
             }
         }
     }
+}
+
+/// Window title for a title set by the child: an empty one falls back to
+/// the app name.
+fn window_title(title: &str) -> &str {
+    if title.is_empty() { APP_NAME } else { title }
 }
 
 /// Frame interval for a monitor refresh rate in millihertz (60 Hz if
@@ -348,6 +369,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PtyExited => event_loop.exit(),
             UserEvent::BenchDone if self.bench.is_some() => self.finish_bench(event_loop),
             UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
+            UserEvent::Title(title) => self.set_title(window_title(&title)),
+            UserEvent::ResetTitle => self.set_title(APP_NAME),
+            UserEvent::Bell => log::debug!("bell (visual bell comes in SPEC 03 step 15)"),
+            UserEvent::ClipboardStore(kind, _) => {
+                log::debug!("OSC 52 store to {kind:?} (wired in SPEC 03 step 23)");
+            }
         }
     }
 
@@ -442,6 +469,13 @@ impl ApplicationHandler<UserEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_title_falls_back_to_app_name() {
+        assert_eq!(window_title(""), "xlr8");
+        assert_eq!(window_title("hola"), "hola");
+        assert_eq!(window_title(" "), " ");
+    }
 
     #[test]
     fn refresh_interval_defaults_to_60_hz() {
