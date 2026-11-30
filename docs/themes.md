@@ -1,0 +1,112 @@
+# Themes
+
+A theme is a JSON file in the `themes/` folder of the
+[configuration directory](configuration.md#where-the-files-are). Select it with
+`"theme"` in `config.json`; saving either file applies the change at once.
+
+## Bundled themes
+
+| Name | Variant | Notes |
+| --- | --- | --- |
+| xlr8 Dark | dark | Default. |
+| xlr8 Light | light | |
+| xlr8 Mono | dark | Black, gray and white; color only in the 16 ANSI colors (slightly desaturated) and in success/error/warning/git. |
+| xlr8 Mono Light | light | Light version of xlr8 Mono. |
+| Catppuccin Mocha | dark | MIT, © Catppuccin. |
+| Catppuccin Latte | light | MIT, © Catppuccin. |
+| Dracula | dark | MIT, © Dracula Theme. |
+| Nord | dark | MIT, © Sven Greb. |
+| Gruvbox Dark | dark | MIT/X11, gruvbox by morhetz. |
+| Tokyo Night | dark | Apache-2.0, tokyonight.nvim by folke. |
+
+License notices: [`assets/themes/LICENSES.md`](../assets/themes/LICENSES.md).
+
+## Format
+
+```json
+{
+  "$schema": "../theme.schema.json",
+  "version": 1,
+  "name": "My Theme",
+  "author": "me",
+  "variant": "dark",
+  "ansi": {
+    "black": "#484f58", "red": "#ff7b72", "green": "#3fb950", "yellow": "#d29922",
+    "blue": "#58a6ff", "magenta": "#bc8cff", "cyan": "#39c5cf", "white": "#b1bac4",
+    "bright_black": "#6e7681", "bright_red": "#ffa198", "bright_green": "#56d364",
+    "bright_yellow": "#e3b341", "bright_blue": "#79c0ff", "bright_magenta": "#d2a8ff",
+    "bright_cyan": "#56d4dd", "bright_white": "#ffffff"
+  },
+  "foreground": "#c9d1d9",
+  "background": "#0d1117",
+  "cursor": "#c9d1d9",
+  "cursor_text": "#0d1117",
+  "selection_background": "#264f78",
+  "selection_foreground": null,
+  "search_match": "#9e6a03",
+  "search_match_text": "#ffffff",
+  "search_current": "#f0883e",
+  "search_current_text": "#0d1117",
+  "ui": {
+    "surface": "#0d1117", "surface_elevated": "#161b22", "border": "#30363d",
+    "accent": "#58a6ff", "text_muted": "#8b949e", "success": "#3fb950",
+    "error": "#f85149", "warning": "#d29922", "git_added": "#3fb950",
+    "git_deleted": "#f85149"
+  }
+}
+```
+
+Only `name` is required. Every missing field comes from the base theme of the
+`variant` (`"dark"` → xlr8 Dark, `"light"` → xlr8 Light; `"dark"` when missing), so
+this is a complete theme:
+
+```json
+{ "name": "Darker", "variant": "dark", "background": "#000000" }
+```
+
+Colors are `"#rrggbb"`. A malformed color or a field of the wrong type uses the base
+color and shows a warning; JSON syntax errors make xlr8 skip the file.
+
+## Tokens
+
+| Token | Used for |
+| --- | --- |
+| `ansi.*` | The 16 ANSI colors (`black` … `bright_white`). Colors 16–255 (cube and grays) are computed. |
+| `foreground`, `background` | Default text and background; the background also fills the window padding. |
+| `cursor` | Cursor color. |
+| `cursor_text` | Text under a block cursor. |
+| `selection_background` | Selected cells. |
+| `selection_foreground` | Selected text; `null` keeps each cell's own color. |
+| `search_match`, `search_match_text` | Search matches in view. |
+| `search_current`, `search_current_text` | The selected search match. |
+| `ui.surface`, `ui.surface_elevated`, `ui.border`, `ui.accent` | Interface surfaces. The bottom overlay row (search bar, notices) uses `surface_elevated`. |
+| `ui.text_muted` | Secondary text; the scrollbar uses it at 50 % opacity. |
+| `ui.success`, `ui.error`, `ui.warning` | States; error text in the overlay row uses `ui.error`. |
+| `ui.git_added`, `ui.git_deleted` | Git changes (used from xlr8 0.7). |
+
+Derived colors (no token of their own): the overlay row is `ui.surface_elevated` with
+`foreground` text, the scrollbar is `ui.text_muted` at 50 %, and the visual bell
+flashes `foreground` at 10 %.
+
+Colors set by applications (OSC 4, 10, 11) still win over the theme.
+
+## Create a theme
+
+1. Create `themes/my-theme.json` (any file name; the theme is found by its `name`).
+2. Add `"$schema": "../theme.schema.json"` for autocompletion, a `name`, a `variant`
+   and the colors you want to change.
+3. Set `"theme": "My Theme"` in `config.json`. Every save of either file applies at
+   once.
+
+## Override a bundled theme
+
+A theme in `themes/` with the same `name` as a bundled one (case-insensitive)
+replaces it. To tweak Dracula, for example, save `themes/dracula.json` with
+`"name": "Dracula"` and only the colors you change.
+
+## Share a theme
+
+Send the JSON file; the other person copies it into their `themes/` folder.
+`xlr8 --export-settings` also bundles every theme with your `config.json`, and
+`--import-settings` installs them (see
+[export and import](configuration.md#export-and-import)).

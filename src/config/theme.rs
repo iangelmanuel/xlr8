@@ -637,7 +637,7 @@ fn join_file(file: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -840,6 +840,43 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].path, "themes/b.json");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// JSON blocks of a doc (fenced with ```json).
+    pub(crate) fn doc_json_blocks(doc: &str) -> Vec<String> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("docs")
+            .join(doc);
+        let text = std::fs::read_to_string(&path).expect("read doc");
+        let mut blocks = Vec::new();
+        let mut current: Option<String> = None;
+        for line in text.lines() {
+            match (&mut current, line.trim()) {
+                (None, "```json") => current = Some(String::new()),
+                (Some(block), "```") => {
+                    blocks.push(std::mem::take(block));
+                    current = None;
+                }
+                (Some(block), _) => {
+                    block.push_str(line);
+                    block.push('\n');
+                }
+                (None, _) => {}
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn theme_doc_examples_parse_without_warnings() {
+        let blocks = doc_json_blocks("themes.md");
+        assert!(blocks.len() >= 2);
+        for block in blocks {
+            let mut warnings = Vec::new();
+            let theme = parse_theme(&block, &mut warnings).expect("valid JSON");
+            assert!(warnings.is_empty(), "{block}\n{warnings:?}");
+            assert!(!theme.name.is_empty());
+        }
     }
 
     #[test]

@@ -1017,6 +1017,23 @@ mod tests {
     }
 
     #[test]
+    fn config_doc_examples_parse_without_warnings() {
+        // Complete config.json examples (objects); fragments and the export
+        // bundle sketch are skipped.
+        let mut checked = 0;
+        for block in theme::tests::doc_json_blocks("configuration.md") {
+            if block.contains("\"format\"") || !block.trim_start().starts_with('{') {
+                continue;
+            }
+            let mut warnings = Vec::new();
+            parse_config(&block, &mut warnings).expect("valid JSON");
+            assert!(warnings.is_empty(), "{block}\n{warnings:?}");
+            checked += 1;
+        }
+        assert!(checked >= 2);
+    }
+
+    #[test]
     fn spec_example_parses_without_warnings() {
         let (cfg, warnings) = parse(
             r#"{
