@@ -17,10 +17,6 @@ use crate::event::UserEvent;
 /// thread, so a full PTY cannot block the event loop.
 pub const PASTE_THREAD_BYTES: usize = 64 * 1024;
 
-/// Ask before pasting several lines into an app without bracketed paste
-/// (configurable in SPEC 04).
-pub const PASTE_WARN_MULTILINE: bool = true;
-
 /// Which clipboard a request targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardKind {

@@ -22,8 +22,7 @@ use alacritty_terminal::term::TermMode;
 
 use crate::bindings::Action;
 use crate::clipboard::{
-    ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PASTE_WARN_MULTILINE, PasteTarget,
-    line_count, paste_bytes,
+    ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
 use crate::config::Settings;
 use crate::event::UserEvent;
@@ -418,14 +417,20 @@ impl App {
                     .load(ClipboardKind::Primary, PasteTarget::Pty);
             }
             (MouseButton::Left, true) => self.start_selection(),
-            // Linux: finishing a selection copies it to PRIMARY.
-            #[cfg(target_os = "linux")]
-            (MouseButton::Left, false) => {
-                if let Some(text) = self.selection_text() {
-                    self.clipboard.store(ClipboardKind::Primary, text);
-                }
-            }
+            (MouseButton::Left, false) => self.finish_selection(),
             _ => {}
+        }
+    }
+
+    /// Left release: on Linux the selection goes to PRIMARY; with
+    /// `copy_on_select` a non-empty selection is also copied to the clipboard.
+    fn finish_selection(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(text) = self.selection_text() {
+            self.clipboard.store(ClipboardKind::Primary, text);
+        }
+        if self.settings.config.behavior.copy_on_select {
+            self.copy_selection(false);
         }
     }
 
@@ -551,7 +556,7 @@ impl App {
         };
         let bracketed = session.mode().contains(TermMode::BRACKETED_PASTE);
         let lines = line_count(&text);
-        if PASTE_WARN_MULTILINE && !bracketed && lines > 1 {
+        if self.settings.config.behavior.paste_warn_multiline && !bracketed && lines > 1 {
             self.prompt = Prompt::PasteConfirm(text);
             self.show_bar(Some(OverlayBar {
                 text: format!("Paste {lines} lines? Enter: paste · Esc: cancel"),
@@ -758,6 +763,19 @@ fn link_modifier(mods: Mods) -> bool {
 
 /// Opens `uri` with the system handler, if its scheme is allowed. Does not
 /// block: the handler runs detached.
+/// winit's Option-as-Alt mode for `option_as_meta` (macOS only).
+#[cfg(target_os = "macos")]
+pub fn option_as_alt(meta: crate::config::OptionAsMeta) -> winit::platform::macos::OptionAsAlt {
+    use crate::config::OptionAsMeta;
+    use winit::platform::macos::OptionAsAlt;
+    match meta {
+        OptionAsMeta::None => OptionAsAlt::None,
+        OptionAsMeta::Both => OptionAsAlt::Both,
+        OptionAsMeta::Left => OptionAsAlt::OnlyLeft,
+        OptionAsMeta::Right => OptionAsAlt::OnlyRight,
+    }
+}
+
 fn open_link(uri: &str) {
     if !allowed_scheme(uri) {
         log::debug!("link not opened, scheme not allowed: {uri}");
@@ -851,6 +869,11 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title(APP_NAME)
             .with_inner_size(DEFAULT_SIZE);
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_option_as_alt(option_as_alt(self.settings.config.behavior.option_as_meta))
+        };
         let window = match event_loop.create_window(attrs) {
             Ok(window) => {
                 window.set_cursor(CursorIcon::Text);
