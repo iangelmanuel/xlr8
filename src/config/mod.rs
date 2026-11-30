@@ -15,6 +15,7 @@ pub mod init;
 pub mod paths;
 pub mod schema;
 pub mod theme;
+pub mod transfer;
 pub mod watcher;
 
 use std::collections::BTreeMap;
