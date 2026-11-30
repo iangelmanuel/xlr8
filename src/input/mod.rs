@@ -46,7 +46,6 @@ pub struct Mods {
 }
 
 impl Mods {
-    #[allow(dead_code)] // used by xterm modifiers (SPEC 03 step 3)
     pub fn shift(self) -> bool {
         self.lshift || self.rshift
     }
@@ -55,7 +54,6 @@ impl Mods {
         self.lctrl || self.rctrl
     }
 
-    #[allow(dead_code)] // used by xterm modifiers (SPEC 03 step 3)
     pub fn alt(self) -> bool {
         self.lalt || self.ralt
     }
