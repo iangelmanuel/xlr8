@@ -28,6 +28,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use winit::event_loop::EventLoopProxy;
 
 use crate::event::UserEvent;
+use crate::input::KeyboardMode;
 use crate::renderer::CellMetrics;
 
 /// Size of the PTY read buffer.
@@ -224,15 +225,14 @@ impl TermSession {
         write_all(&self.writer, bytes);
     }
 
-    /// Whether the terminal is in application cursor mode (DECCKM).
-    pub fn app_cursor(&self) -> bool {
-        self.term.lock().mode().contains(TermMode::APP_CURSOR)
-    }
-
-    /// Whether ConPTY currently wants keys in win32-input-mode.
-    #[allow(dead_code)] // read by the key encoder (SPEC 03 step 8)
-    pub fn win32_input(&self) -> bool {
-        self.win32_input.load(Ordering::Acquire)
+    /// Terminal modes that affect key encoding.
+    pub fn keyboard_mode(&self) -> KeyboardMode {
+        let mode = *self.term.lock().mode();
+        KeyboardMode {
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            app_keypad: mode.contains(TermMode::APP_KEYPAD),
+            win32_input: self.win32_input.load(Ordering::Acquire),
+        }
     }
 
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.

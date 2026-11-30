@@ -1,31 +1,15 @@
-//! Keyboard input: translates winit key events into bytes for the PTY.
+//! xterm/legacy key encoding: the default when no other protocol is active.
 
-use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, NamedKey};
 
-/// Bytes to send to the PTY for a key event, or `None` if the event produces
-/// no input (key release, bare modifiers, unsupported keys).
-///
-/// `app_cursor` is the terminal's DECCKM mode, which switches arrows and
-/// Home/End to their `ESC O` forms.
-pub fn key_to_bytes(event: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<Vec<u8>> {
-    if event.state != ElementState::Pressed {
-        return None;
-    }
-    encode(&event.logical_key, event.text.as_deref(), mods, app_cursor)
-}
+use super::{KeyInput, KeyboardMode};
 
-/// Pure translation used by [`key_to_bytes`]; separated so it can be tested
-/// without constructing a platform `KeyEvent`.
-fn encode(
-    key: &Key,
-    text: Option<&str>,
-    mods: ModifiersState,
-    app_cursor: bool,
-) -> Option<Vec<u8>> {
-    if let Key::Named(named) = key {
+/// xterm bytes for a key, or `None` if the key produces no input (bare
+/// modifiers, unsupported keys).
+pub fn encode_xterm(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
+    if let Key::Named(named) = input.key {
         let cursor =
-            |normal: &[u8], app: &[u8]| Some(if app_cursor { app } else { normal }.to_vec());
+            |normal: &[u8], app: &[u8]| Some(if mode.app_cursor { app } else { normal }.to_vec());
         match named {
             NamedKey::Enter => return Some(b"\r".to_vec()),
             NamedKey::Backspace => return Some(b"\x7f".to_vec()),
@@ -44,8 +28,8 @@ fn encode(
     // Ctrl+<letter> → C0 control code (Ctrl+C = 0x03). AltGr on Windows also
     // reports Ctrl, but its keys are not plain ASCII letters, so they fall
     // through to `text` below.
-    if mods.control_key() {
-        if let Key::Character(chars) = key {
+    if input.mods.ctrl() {
+        if let Key::Character(chars) = input.key {
             let mut it = chars.chars();
             if let (Some(c), None) = (it.next(), it.next()) {
                 if c.is_ascii_alphabetic() {
@@ -55,20 +39,49 @@ fn encode(
         }
     }
 
-    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+    input
+        .text
+        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
         .map(|t| t.as_bytes().to_vec())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{KeyState, Mods};
+    use winit::keyboard::KeyLocation;
 
-    fn none() -> ModifiersState {
-        ModifiersState::empty()
+    const CTRL: Mods = Mods {
+        lshift: false,
+        rshift: false,
+        lctrl: true,
+        rctrl: false,
+        lalt: false,
+        ralt: false,
+        lsuper: false,
+        rsuper: false,
+        caps_lock: false,
+        num_lock: false,
+    };
+
+    fn encode(key: &Key, text: Option<&str>, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
+        let input = KeyInput {
+            key,
+            text,
+            physical: None,
+            location: KeyLocation::Standard,
+            mods,
+            state: KeyState::Press,
+        };
+        let mode = KeyboardMode {
+            app_cursor,
+            ..KeyboardMode::default()
+        };
+        encode_xterm(&input, &mode)
     }
 
     fn named(key: NamedKey) -> Option<Vec<u8>> {
-        encode(&Key::Named(key), None, none(), false)
+        encode(&Key::Named(key), None, Mods::default(), false)
     }
 
     #[test]
@@ -91,24 +104,21 @@ mod tests {
 
     #[test]
     fn arrows_in_app_cursor_mode_send_ss3() {
-        let up = encode(&Key::Named(NamedKey::ArrowUp), None, none(), true);
+        let up = encode(&Key::Named(NamedKey::ArrowUp), None, Mods::default(), true);
         assert_eq!(up, Some(b"\x1bOA".to_vec()));
     }
 
     #[test]
     fn ctrl_c_sends_etx() {
         let key = Key::Character("c".into());
-        assert_eq!(
-            encode(&key, Some("\x03"), ModifiersState::CONTROL, false),
-            Some(vec![0x03])
-        );
+        assert_eq!(encode(&key, Some("\x03"), CTRL, false), Some(vec![0x03]));
     }
 
     #[test]
     fn printable_text_is_sent_as_utf8() {
         let key = Key::Character("ñ".into());
         assert_eq!(
-            encode(&key, Some("ñ"), none(), false),
+            encode(&key, Some("ñ"), Mods::default(), false),
             Some("ñ".as_bytes().to_vec())
         );
     }
@@ -117,7 +127,7 @@ mod tests {
     fn altgr_text_is_not_treated_as_ctrl() {
         // Spanish layout: AltGr+2 = '@', reported with Ctrl+Alt on Windows.
         let key = Key::Character("@".into());
-        let mods = ModifiersState::CONTROL | ModifiersState::ALT;
+        let mods = Mods { lalt: true, ..CTRL };
         assert_eq!(encode(&key, Some("@"), mods, false), Some(b"@".to_vec()));
     }
 }

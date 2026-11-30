@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{Modifiers, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
@@ -29,7 +28,7 @@ pub struct App {
     renderer: Option<Renderer>,
     session: Option<TermSession>,
     proxy: EventLoopProxy<UserEvent>,
-    modifiers: ModifiersState,
+    modifiers: Modifiers,
     /// Minimum time between two frames: one monitor refresh interval.
     frame_interval: Duration,
     /// Start of the last frame, for pacing.
@@ -64,7 +63,7 @@ impl App {
             renderer: None,
             session: None,
             proxy,
-            modifiers: ModifiersState::empty(),
+            modifiers: Modifiers::default(),
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
@@ -273,7 +272,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 event_loop.exit();
             }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
@@ -287,7 +286,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some(session) = &self.session else {
                     return;
                 };
-                if let Some(bytes) = key_to_bytes(&event, self.modifiers, session.app_cursor()) {
+                if let Some(bytes) = key_to_bytes(&event, &self.modifiers, &session.keyboard_mode())
+                {
                     session.write(&bytes);
                 }
             }
