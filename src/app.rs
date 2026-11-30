@@ -1,11 +1,12 @@
 //! Application state and winit event handling.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
@@ -17,12 +18,21 @@ use crate::session::{TermSession, TermSize};
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
 
+/// Refresh rate assumed when the monitor does not report one.
+const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
+
 pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     session: Option<TermSession>,
     proxy: EventLoopProxy<UserEvent>,
     modifiers: ModifiersState,
+    /// Minimum time between two frames: one monitor refresh interval.
+    frame_interval: Duration,
+    /// Start of the last frame, for pacing.
+    last_frame: Option<Instant>,
+    /// Deferred redraw: fires in `about_to_wait` once this instant passes.
+    redraw_at: Option<Instant>,
 }
 
 impl App {
@@ -33,8 +43,44 @@ impl App {
             session: None,
             proxy,
             modifiers: ModifiersState::empty(),
+            frame_interval: refresh_interval(None),
+            last_frame: None,
+            redraw_at: None,
         }
     }
+
+    /// Requests a redraw, at most one per refresh interval: immediately if
+    /// the last frame is old enough, otherwise deferred to the next slot.
+    fn schedule_redraw(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        match frame_deadline(Instant::now(), self.last_frame, self.frame_interval) {
+            None => window.request_redraw(),
+            Some(at) => self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at))),
+        }
+    }
+}
+
+/// Frame interval for a monitor refresh rate in millihertz (60 Hz if
+/// unknown or zero).
+fn refresh_interval(millihertz: Option<u32>) -> Duration {
+    let mhz = millihertz
+        .filter(|mhz| *mhz > 0)
+        .unwrap_or(DEFAULT_REFRESH_MILLIHERTZ);
+    Duration::from_secs_f64(1000.0 / f64::from(mhz))
+}
+
+/// When the next frame may start: `None` if now, otherwise the instant one
+/// `interval` after the last frame.
+fn frame_deadline(
+    now: Instant,
+    last_frame: Option<Instant>,
+    interval: Duration,
+) -> Option<Instant> {
+    last_frame
+        .map(|last| last + interval)
+        .filter(|deadline| *deadline > now)
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -72,6 +118,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.renderer = Some(renderer);
+        let millihertz = window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz());
+        self.frame_interval = refresh_interval(millihertz);
+        log::info!(
+            "frame interval: {:.2} ms",
+            self.frame_interval.as_secs_f64() * 1000.0
+        );
         window.request_redraw();
         self.window = Some(window);
     }
@@ -82,11 +136,23 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(session) = &self.session {
                     session.ack_output();
                 }
+                self.schedule_redraw();
+            }
+            UserEvent::PtyExited => event_loop.exit(),
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match self.redraw_at {
+            Some(at) if Instant::now() >= at => {
+                self.redraw_at = None;
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
+                event_loop.set_control_flow(ControlFlow::Wait);
             }
-            UserEvent::PtyExited => event_loop.exit(),
+            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 
@@ -117,11 +183,11 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.schedule_redraw();
             }
             WindowEvent::RedrawRequested => {
+                self.last_frame = Some(Instant::now());
+                self.redraw_at = None;
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
@@ -136,5 +202,40 @@ impl ApplicationHandler<UserEvent> for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_defaults_to_60_hz() {
+        let expected = Duration::from_secs_f64(1.0 / 60.0);
+        assert_eq!(refresh_interval(None), expected);
+        assert_eq!(refresh_interval(Some(0)), expected);
+        assert_eq!(
+            refresh_interval(Some(144_000)),
+            Duration::from_secs_f64(1.0 / 144.0)
+        );
+    }
+
+    #[test]
+    fn frame_deadline_defers_only_within_interval() {
+        let interval = Duration::from_millis(16);
+        let start = Instant::now();
+        assert_eq!(frame_deadline(start, None, interval), None);
+        assert_eq!(
+            frame_deadline(start + Duration::from_millis(5), Some(start), interval),
+            Some(start + interval)
+        );
+        assert_eq!(
+            frame_deadline(start + interval, Some(start), interval),
+            None
+        );
+        assert_eq!(
+            frame_deadline(start + Duration::from_millis(40), Some(start), interval),
+            None
+        );
     }
 }
