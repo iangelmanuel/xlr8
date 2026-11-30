@@ -110,6 +110,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
+                    if let Some(session) = &mut self.session {
+                        if size.width > 0 && size.height > 0 {
+                            let cell = renderer.cell();
+                            session.resize(TermSize::from_pixels(size.width, size.height, cell));
+                        }
+                    }
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

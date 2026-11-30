@@ -98,13 +98,10 @@ impl EventListener for EventProxy {
 pub struct TermSession {
     term: Arc<FairMutex<Term<EventProxy>>>,
     writer: SharedWriter,
-    #[expect(
-        dead_code,
-        reason = "kept alive for the PTY; resized in SPEC 01, step 11"
-    )]
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output_pending: Arc<AtomicBool>,
+    size: TermSize,
 }
 
 impl TermSession {
@@ -153,12 +150,26 @@ impl TermSession {
             master: pair.master,
             killer,
             output_pending,
+            size,
         })
     }
 
     /// The emulator state shared with the reader thread.
     pub fn term(&self) -> &FairMutex<Term<EventProxy>> {
         &self.term
+    }
+
+    /// Resizes the emulator grid and the PTY. No-op if `size` is unchanged.
+    pub fn resize(&mut self, size: TermSize) {
+        if size == self.size {
+            return;
+        }
+        log::debug!("resize to {}x{}", size.cols, size.rows);
+        self.size = size;
+        self.term.lock().resize(size);
+        if let Err(err) = self.master.resize(size.pty_size()) {
+            log::warn!("PTY resize to {}x{} failed: {err}", size.cols, size.rows);
+        }
     }
 
     /// Sends input bytes (keyboard) to the shell.
