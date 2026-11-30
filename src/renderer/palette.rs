@@ -20,6 +20,12 @@ pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
 /// Selection background (`#264f78`); the foreground is unchanged.
 pub const SELECTION_BG: [u8; 4] = [0x26, 0x4f, 0x78, 0xff];
 
+/// Search matches in the viewport and the selected match.
+pub const MATCH_BG: [u8; 4] = [0x9e, 0x6a, 0x03, 0xff];
+pub const MATCH_FG: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
+pub const CURRENT_MATCH_BG: [u8; 4] = [0xf0, 0x88, 0x3e, 0xff];
+pub const CURRENT_MATCH_FG: [u8; 4] = [0x0d, 0x11, 0x17, 0xff];
+
 /// Overlay row (search bar, paste warning).
 pub const BAR_BG: [u8; 4] = [0x16, 0x1b, 0x22, 0xff];
 pub const BAR_FG: [u8; 4] = [0xc9, 0xd1, 0xd9, 0xff];

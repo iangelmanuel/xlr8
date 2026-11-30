@@ -33,8 +33,7 @@ pub enum ClipboardKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteTarget {
     Pty,
-    /// The search bar query (SPEC 03 step 29).
-    #[allow(dead_code)]
+    /// The search bar query.
     SearchQuery,
 }
 

@@ -12,10 +12,11 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
@@ -33,6 +34,7 @@ use crate::renderer::{BarStyle, Highlights, OverlayBar, RenderError, Renderer, h
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
 };
+use crate::search::{SearchState, scroll_delta};
 use crate::session::{TermSession, TermSize};
 use crate::shell::default_shell;
 
@@ -562,6 +564,10 @@ impl App {
         if event.state != ElementState::Pressed {
             return;
         }
+        if matches!(self.prompt, Prompt::Search(_)) {
+            self.search_key(event);
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Enter) => {
                 if let Prompt::PasteConfirm(text) =
@@ -577,6 +583,91 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Keys in the search bar: text edits the query (searched again from
+    /// the bottom), Enter/Shift+Enter go to the older/newer match, Alt+C and
+    /// Alt+R toggle case and regex, paste appends the clipboard's first
+    /// line, Esc closes the bar and leaves the viewport where it is.
+    fn search_key(&mut self, event: &KeyEvent) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let Prompt::Search(state) = &mut self.prompt else {
+            return;
+        };
+        // Alt+C / Alt+R by the unmodified key: on macOS Option composes
+        // another character.
+        let base = event.key_without_modifiers();
+        let alt_toggle = |c: &str| {
+            mods.alt()
+                && !mods.ctrl()
+                && matches!(&base, Key::Character(k) if k.eq_ignore_ascii_case(c))
+        };
+        let step = match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                self.show_bar(None);
+                return;
+            }
+            Key::Named(NamedKey::Enter) if mods.shift() => SearchStep::Newer,
+            Key::Named(NamedKey::Enter) => SearchStep::Older,
+            Key::Named(NamedKey::Backspace) => {
+                state.query.pop();
+                SearchStep::Query
+            }
+            key if default_binding(key, mods) == Some(Action::Paste) => {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
+                return;
+            }
+            _ if alt_toggle("c") => {
+                state.case_sensitive = !state.case_sensitive;
+                SearchStep::Query
+            }
+            _ if alt_toggle("r") => {
+                state.regex = !state.regex;
+                SearchStep::Query
+            }
+            _ => {
+                // Text, but not Ctrl+key (AltGr text is fine).
+                let text = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+                match text {
+                    Some(text) if !mods.ctrl() || mods.alt() => {
+                        state.query.push_str(text);
+                        SearchStep::Query
+                    }
+                    _ => return,
+                }
+            }
+        };
+        self.run_search(step);
+    }
+
+    /// Searches after a query change or moves to the next match, scrolls
+    /// the match into view and refreshes the bar.
+    fn run_search(&mut self, step: SearchStep) {
+        let (Some(session), Prompt::Search(state)) = (&self.session, &mut self.prompt) else {
+            return;
+        };
+        let term = session.term().lock();
+        match step {
+            SearchStep::Query => state.update(&term),
+            SearchStep::Older => state.next_older(&term),
+            SearchStep::Newer => state.next_newer(&term),
+        }
+        // The last row is under the bar.
+        let visible_rows = term.screen_lines().saturating_sub(1);
+        let delta = state.current.as_ref().map_or(0, |m| {
+            scroll_delta(m, term.grid().display_offset(), visible_rows)
+        });
+        let bar = search_bar(state);
+        drop(term);
+        if delta != 0 {
+            self.scroll_viewport(Scroll::Delta(delta));
+        }
+        self.show_bar(Some(bar));
     }
 
     /// Writes pasted text to the PTY (bracketed if the app asked for it),
@@ -635,7 +726,10 @@ impl App {
                 true
             }
             Action::OpenSearch => {
-                log::debug!("shortcut {action:?} is not wired yet");
+                let state = SearchState::default();
+                let bar = search_bar(&state);
+                self.prompt = Prompt::Search(Box::new(state));
+                self.show_bar(Some(bar));
                 true
             }
         }
@@ -668,6 +762,47 @@ enum Prompt {
     None,
     /// Waiting for Enter (paste) or Esc (cancel) on a multi-line paste.
     PasteConfirm(String),
+    /// The search bar (boxed: it holds the compiled regex DFAs).
+    Search(Box<SearchState>),
+}
+
+/// What a key in the search bar asks for.
+#[derive(Debug, Clone, Copy)]
+enum SearchStep {
+    /// The query or its options changed: search again from the bottom.
+    Query,
+    Older,
+    Newer,
+}
+
+/// The search bar: `Find: <query>  [Aa] [.*]`. An option in brackets is
+/// on; off, it shows without them. A bad regex turns the bar red; a query
+/// without matches says so.
+fn search_bar(state: &SearchState) -> OverlayBar {
+    let option = |on: bool, label: &str| {
+        if on {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        }
+    };
+    let mut text = format!(
+        "Find: {}  {} {}",
+        state.query,
+        option(state.case_sensitive, "Aa"),
+        option(state.regex, ".*")
+    );
+    if !state.error && !state.query.is_empty() && state.current.is_none() {
+        text.push_str("  No matches");
+    }
+    OverlayBar {
+        text,
+        style: if state.error {
+            BarStyle::Error
+        } else {
+            BarStyle::Normal
+        },
+    }
 }
 
 /// Window title for a title set by the child: an empty one falls back to
@@ -787,8 +922,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.schedule_redraw();
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
-            UserEvent::Paste(PasteTarget::SearchQuery, _) => {
-                log::debug!("paste into the search bar (SPEC 03 step 29)");
+            UserEvent::Paste(PasteTarget::SearchQuery, text) => {
+                if let Prompt::Search(state) = &mut self.prompt {
+                    state
+                        .query
+                        .push_str(text.lines().next().unwrap_or_default());
+                    self.run_search(SearchStep::Query);
+                }
             }
             // OSC 52 copy from the app (write-only: reads are ignored).
             UserEvent::ClipboardStore(kind, text) => self.clipboard.store(kind, text),
@@ -886,8 +1026,19 @@ impl ApplicationHandler<UserEvent> for App {
                 renderer.set_bell(self.bell.visible(now));
                 if let Some(session) = &self.session {
                     let mut term = session.term().lock();
+                    // Matches are recomputed per frame only while the search
+                    // bar is open (the viewport or the output may move).
+                    let (matches, current_match) = match &mut self.prompt {
+                        Prompt::Search(state) => {
+                            state.update_visible(&term);
+                            (state.visible.clone(), state.current.clone())
+                        }
+                        _ => (Vec::new(), None),
+                    };
                     let highlights = Highlights {
                         selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
+                        matches,
+                        current_match,
                         hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
                     };
                     renderer.update_grid(&mut term, &highlights);
@@ -905,6 +1056,21 @@ impl ApplicationHandler<UserEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_bar_text() {
+        let mut state = SearchState::default();
+        assert_eq!(search_bar(&state).text, "Find:    Aa   .* ");
+        state.query = "foo".into();
+        state.case_sensitive = true;
+        let bar = search_bar(&state);
+        assert_eq!(bar.text, "Find: foo  [Aa]  .*   No matches");
+        assert_eq!(bar.style, BarStyle::Normal);
+        state.error = true;
+        let bar = search_bar(&state);
+        assert!(!bar.text.contains("No matches"));
+        assert_eq!(bar.style, BarStyle::Error);
+    }
 
     #[test]
     fn empty_title_falls_back_to_app_name() {

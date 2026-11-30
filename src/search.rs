@@ -5,9 +5,6 @@
 //! towards older output. There is no total match count: it would walk the
 //! whole history on every key.
 
-// Wired to the search bar in SPEC 03 step 29.
-#![allow(dead_code)]
-
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
@@ -109,6 +106,21 @@ impl SearchState {
         let end = Point::new(top + (term.screen_lines() as i32 - 1), term.last_column());
         self.visible
             .extend(RegexIter::new(start, end, Direction::Right, term, regex));
+    }
+}
+
+/// Lines to scroll (positive: up, into the history) so that `m` is inside
+/// the top `visible_rows` rows of the viewport, moving as little as
+/// possible.
+pub fn scroll_delta(m: &Match, display_offset: usize, visible_rows: usize) -> i32 {
+    let top = -(display_offset as i32);
+    let bottom = top + visible_rows.max(1) as i32 - 1;
+    if m.start().line.0 < top {
+        top - m.start().line.0
+    } else if m.end().line.0 > bottom {
+        -(m.end().line.0 - bottom).min(display_offset as i32)
+    } else {
+        0
     }
 }
 
@@ -279,5 +291,22 @@ mod tests {
             elapsed < std::time::Duration::from_millis(50),
             "search took {elapsed:?}"
         );
+    }
+
+    fn line_match(start: i32, end: i32) -> Match {
+        Point::new(Line(start), Column(0))..=Point::new(Line(end), Column(0))
+    }
+
+    #[test]
+    fn scrolls_as_little_as_needed() {
+        // Viewport at the bottom, 10 visible rows: lines 0..=9.
+        assert_eq!(scroll_delta(&line_match(3, 3), 0, 10), 0);
+        // A match 25 lines up in the history: scroll so it is the top row.
+        assert_eq!(scroll_delta(&line_match(-25, -25), 0, 10), 25);
+        // Scrolled up 30 (lines -30..=-21); a match below: scroll down until
+        // it is the last visible row.
+        assert_eq!(scroll_delta(&line_match(-15, -15), 30, 10), -6);
+        // Never below the bottom of the output.
+        assert_eq!(scroll_delta(&line_match(12, 12), 0, 10), 0);
     }
 }

@@ -15,7 +15,6 @@ use super::palette;
 pub enum BarStyle {
     Normal,
     /// Invalid input (a bad regex): red text.
-    #[allow(dead_code)] // search bar (SPEC 03 step 29)
     Error,
 }
 

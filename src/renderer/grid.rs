@@ -11,6 +11,7 @@ use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::search::Match;
 use bytemuck::{Pod, Zeroable};
 
 use super::CellMetrics;
@@ -158,15 +159,23 @@ pub struct GridInstances {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Highlights {
     pub selection: Option<SelectionRange>,
+    /// Search matches in the viewport.
+    pub matches: Vec<Match>,
+    /// The selected search match.
+    pub current_match: Option<Match>,
     /// Link under the pointer with Ctrl/Cmd held: underlined.
     pub hover_link: Option<(Point, Point)>,
 }
 
 /// Highlighted columns of one line, per kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RowSpans {
     selection: Option<(usize, usize)>,
     hover: Option<(usize, usize)>,
+    /// One span per match on the line; empty (no allocation) without a
+    /// search.
+    matches: Vec<(usize, usize)>,
+    current: Option<(usize, usize)>,
 }
 
 impl Highlights {
@@ -179,8 +188,25 @@ impl Highlights {
             hover: self.hover_link.and_then(|(start, end)| {
                 row_span(&SelectionRange::new(start, end, false), line, cols)
             }),
+            matches: self
+                .matches
+                .iter()
+                .filter_map(|m| match_span(m, line, cols))
+                .collect(),
+            current: self
+                .current_match
+                .as_ref()
+                .and_then(|m| match_span(m, line, cols)),
         }
     }
+}
+
+fn match_span(m: &Match, line: Line, cols: usize) -> Option<(usize, usize)> {
+    row_span(
+        &SelectionRange::new(*m.start(), *m.end(), false),
+        line,
+        cols,
+    )
 }
 
 fn in_span(span: Option<(usize, usize)>, col: usize) -> bool {
@@ -336,11 +362,15 @@ impl GridInstances {
                 1
             };
 
-            let in_selection = in_span(spans.selection, col);
-            let bg = if in_selection {
-                palette::SELECTION_BG
+            // Precedence: selected match > other matches > selection.
+            let (bg, fg) = if in_span(spans.current, col) {
+                (palette::CURRENT_MATCH_BG, Some(palette::CURRENT_MATCH_FG))
+            } else if spans.matches.iter().any(|&span| in_span(Some(span), col)) {
+                (palette::MATCH_BG, Some(palette::MATCH_FG))
+            } else if in_span(spans.selection, col) {
+                (palette::SELECTION_BG, None)
             } else {
-                palette::resolve_bg(cell, colors)
+                (palette::resolve_bg(cell, colors), None)
             };
             self.bg[slot] = if bg == default_bg {
                 BgInstance::zeroed()
@@ -390,7 +420,7 @@ impl GridInstances {
             if entry.size[0] == 0 || entry.size[1] == 0 {
                 continue;
             }
-            let color = palette::resolve_fg(cell, colors);
+            let color = fg.unwrap_or_else(|| palette::resolve_fg(cell, colors));
             *glyph_slot = glyph_instance(entry, col, row, layout, color);
         }
     }
@@ -892,6 +922,8 @@ mod tests {
                 false,
             )),
             hover_link: None,
+            matches: Vec::new(),
+            current_match: None,
         }
     }
 
@@ -967,6 +999,8 @@ mod tests {
         );
         let hover = Highlights {
             selection: None,
+            matches: Vec::new(),
+            current_match: None,
             hover_link: Some((
                 Point::new(Line(1), Column(0)),
                 Point::new(Line(1), Column(3)),
@@ -979,5 +1013,27 @@ mod tests {
         assert_eq!(underline(0).kind, DecoKind::Solid as u32);
         assert!(underline(3).rect[2] > 0.0);
         assert_eq!(underline(4).rect, [0.0; 4]);
+    }
+
+    #[test]
+    fn search_matches_recolor_cells() {
+        use alacritty_terminal::index::Point;
+        let mut term = term_with(10, 3, b"ab ab ab");
+        let mut grid = GridInstances::new();
+        let m =
+            |a: usize, b: usize| Point::new(Line(0), Column(a))..=Point::new(Line(0), Column(b));
+        let highlights = Highlights {
+            selection: None,
+            matches: vec![m(0, 1), m(3, 4), m(6, 7)],
+            current_match: Some(m(3, 4)),
+            hover_link: None,
+        };
+        grid.rebuild(&mut term, &highlights, &mut FakeGlyphs, LAYOUT, false);
+        assert_eq!(grid.bg[0].color, palette::MATCH_BG);
+        assert_eq!(grid.glyphs[0].color, palette::MATCH_FG);
+        assert_eq!(grid.bg[2].color, [0; 4]);
+        assert_eq!(grid.bg[3].color, palette::CURRENT_MATCH_BG);
+        assert_eq!(grid.glyphs[4].color, palette::CURRENT_MATCH_FG);
+        assert_eq!(grid.bg[7].color, palette::MATCH_BG);
     }
 }
