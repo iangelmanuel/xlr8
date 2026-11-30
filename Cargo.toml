@@ -30,8 +30,9 @@ wgpu = "25"
 winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
-# Same version winit already pulls in; MapVirtualKeyW for win32-input-mode.
-windows-sys = { version = "0.52", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+# Same version winit already pulls in; MapVirtualKeyW for win32-input-mode,
+# AttachConsole for the --export-settings/--import-settings output.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [profile.release]
 lto = true

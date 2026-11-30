@@ -1,6 +1,9 @@
 //! xlr8 — a blazing fast terminal emulator.
 //!
-//! Implementation in progress per `specs/01-mvp-terminal-una-pestana.md`.
+//!
+//! `xlr8` opens the terminal window; `xlr8 --export-settings <path>` and
+//! `xlr8 --import-settings <path>` transfer the settings without a window;
+//! `xlr8 --bench` runs the throughput bench.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,6 +22,7 @@ mod search;
 mod session;
 mod shell;
 
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -31,7 +35,21 @@ use crate::event::UserEvent;
 fn main() -> Result<(), winit::error::EventLoopError> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,xlr8=info"))
         .init();
-    let bench = if bench_requested(std::env::args().skip(1)) {
+    let bench = match parse_args(std::env::args().skip(1)) {
+        Ok(Command::Run { bench }) => bench,
+        Ok(Command::Export(out)) => {
+            std::process::exit(run_cli(|paths| export_settings(paths, &out)))
+        }
+        Ok(Command::Import(src)) => {
+            std::process::exit(run_cli(|paths| import_settings(paths, &src)))
+        }
+        Err(err) => {
+            attach_parent_console();
+            eprintln!("xlr8: {err}");
+            std::process::exit(1);
+        }
+    };
+    let bench = if bench {
         match bench::prepare_file() {
             Ok(file) => Some(BenchRun::new(file)),
             Err(err) => {
@@ -73,18 +91,117 @@ fn load_settings() -> (Option<Paths>, Settings) {
     (paths, settings)
 }
 
-/// Whether the command line asks for `--bench`. Other arguments are logged
-/// and ignored.
-fn bench_requested(args: impl Iterator<Item = String>) -> bool {
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// Open the window (`--bench`: run the throughput bench).
+    Run { bench: bool },
+    /// `--export-settings <path>`: write the settings bundle, no window.
+    Export(PathBuf),
+    /// `--import-settings <path>`: import a settings bundle, no window.
+    Import(PathBuf),
+}
+
+/// Parses the arguments (without the program name). `--export-settings`,
+/// `--import-settings` and `--bench` exclude each other; other unknown
+/// arguments are logged and ignored.
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut bench = false;
-    for arg in args {
-        if arg == "--bench" {
-            bench = true;
+    let mut transfer: Option<Command> = None;
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let flag = match arg.as_str() {
+            "--bench" => {
+                bench = true;
+                continue;
+            }
+            "--export-settings" | "--import-settings" => arg,
+            _ => {
+                log::warn!("ignoring unknown argument {arg:?}");
+                continue;
+            }
+        };
+        let Some(path) = args.next().filter(|p| !p.starts_with("--")) else {
+            return Err(format!("{flag} needs a file path"));
+        };
+        if transfer.is_some() {
+            return Err(
+                "--export-settings and --import-settings cannot be used together".to_owned(),
+            );
+        }
+        let path = PathBuf::from(path);
+        transfer = Some(if flag == "--export-settings" {
+            Command::Export(path)
         } else {
-            log::warn!("ignoring unknown argument {arg:?}");
+            Command::Import(path)
+        });
+    }
+    match transfer {
+        Some(_) if bench => {
+            Err("--bench cannot be combined with --export-settings or --import-settings".to_owned())
+        }
+        Some(command) => Ok(command),
+        None => Ok(Command::Run { bench }),
+    }
+}
+
+/// Runs a settings transfer without a window: the result goes to stdout,
+/// errors to stderr. Returns the exit code (0 or 1).
+fn run_cli(op: impl FnOnce(&Paths) -> Result<(), String>) -> i32 {
+    attach_parent_console();
+    let Some(paths) = Paths::detect() else {
+        eprintln!("xlr8: cannot determine the configuration directory");
+        return 1;
+    };
+    match op(&paths) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("xlr8: {err}");
+            1
         }
     }
-    bench
+}
+
+fn export_settings(paths: &Paths, out: &Path) -> Result<(), String> {
+    let report = config::transfer::export(paths, out).map_err(|err| err.to_string())?;
+    for skipped in &report.skipped {
+        eprintln!("warning: skipped {skipped}");
+    }
+    println!(
+        "Exported settings and {} theme(s) to {}",
+        report.themes,
+        report.path.display()
+    );
+    Ok(())
+}
+
+fn import_settings(paths: &Paths, src: &Path) -> Result<(), String> {
+    let report = config::transfer::import(paths, src).map_err(|err| err.to_string())?;
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    println!("Imported settings from {}", src.display());
+    for path in &report.written {
+        println!("  wrote {}", path.display());
+    }
+    for path in &report.backups {
+        println!("  backup {}", path.display());
+    }
+    Ok(())
+}
+
+/// The release binary is a GUI app without a console: attach to the console
+/// of the shell that launched it so the CLI output shows there. Without a
+/// parent console (launched from Explorer) this does nothing.
+fn attach_parent_console() {
+    #[cfg(windows)]
+    // SAFETY: AttachConsole takes a process id and only changes this
+    // process's console; failure (no parent console, or one already
+    // attached in debug builds) is harmless.
+    unsafe {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
 }
 
 #[cfg(test)]
@@ -100,9 +217,31 @@ mod tests {
 
     #[test]
     fn bench_flag_is_detected() {
-        assert!(bench_requested(args(&["--bench"])));
-        assert!(bench_requested(args(&["--foo", "--bench"])));
-        assert!(!bench_requested(args(&[])));
-        assert!(!bench_requested(args(&["bench"])));
+        let run = |bench| Ok(Command::Run { bench });
+        assert_eq!(parse_args(args(&["--bench"])), run(true));
+        assert_eq!(parse_args(args(&["--foo", "--bench"])), run(true));
+        assert_eq!(parse_args(args(&[])), run(false));
+        assert_eq!(parse_args(args(&["bench"])), run(false));
+    }
+
+    #[test]
+    fn transfer_flags_take_a_path() {
+        assert_eq!(
+            parse_args(args(&["--export-settings", r"C:\tmp\s.json"])),
+            Ok(Command::Export(PathBuf::from(r"C:\tmp\s.json")))
+        );
+        assert_eq!(
+            parse_args(args(&["--import-settings", "s.json"])),
+            Ok(Command::Import(PathBuf::from("s.json")))
+        );
+        assert!(parse_args(args(&["--export-settings"])).is_err());
+        assert!(parse_args(args(&["--import-settings", "--bench"])).is_err());
+    }
+
+    #[test]
+    fn transfer_flags_exclude_each_other_and_bench() {
+        assert!(parse_args(args(&["--export-settings", "a", "--import-settings", "b"])).is_err());
+        assert!(parse_args(args(&["--bench", "--export-settings", "a"])).is_err());
+        assert!(parse_args(args(&["--import-settings", "a", "--bench"])).is_err());
     }
 }
