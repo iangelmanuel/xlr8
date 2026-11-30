@@ -407,7 +407,15 @@ Release:
 
 ## Desviaciones aprobadas
 
-Ninguna todavía. El resultado del spike del paso 1 se registra aquí.
+Ninguna todavía.
+
+### Resultado del spike de ConPTY (paso 1, 2026-11-30)
+
+Prueba en Windows 11 (build 26300), PowerShell 7, `portable-pty` 0.9 y Claude Code dentro de xlr8, con `RUST_LOG=warn,xlr8=debug`:
+
+- ConPTY pide `CSI ?9001h` al arrancar la sesión (`ConPTY win32-input-mode enabled (?9001h)`) y envía `CSI ?9001l` al cerrarse.
+- Al abrir y cerrar Claude Code no hubo ningún cambio de flags kitty en `TermMode`: el push kitty de la app no atraviesa ConPTY (o la app no lo pide en Windows).
+- Conclusión: en Windows el camino de teclado es win32-input-mode, como prevé el diseño (precedencia win32 > kitty > xterm). El encoder kitty sigue siendo necesario en Linux/macOS. No hace falta ninguna desviación; Shift+Enter en Claude Code se verifica tras el paso 8.
 
 ## Riesgos
 

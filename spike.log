@@ -1,0 +1,61 @@
+   Compiling xlr8 v0.3.0 (C:\Users\IAnge\Desktop\dev\xlr8)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 43.26s
+     Running `target\debug\xlr8.exe`
+[2026-11-30T17:14:43Z WARN  wgpu_hal::vulkan::instance] InstanceFlags::VALIDATION requested, but unable to find layer: VK_LAYER_KHRONOS_validation
+[2026-11-30T17:14:43Z WARN  wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+    	windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files.
+[2026-11-30T17:14:43Z WARN  wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x182a7449fd0, name: ?)
+[2026-11-30T17:14:43Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:44Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:44Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:44Z INFO  xlr8::renderer] renderer ready: NVIDIA GeForce RTX 4050 Laptop GPU (Vulkan), format Bgra8Unorm, present mode Mailbox
+[2026-11-30T17:14:45Z INFO  xlr8::renderer::fonts] font: Cascadia Mono
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] cell size: 9x18 px, baseline 14
+[2026-11-30T17:14:45Z INFO  xlr8::shell] default shell: C:\Users\IAnge\AppData\Local\Microsoft\WindowsApps\pwsh.exe
+[2026-11-30T17:14:45Z INFO  xlr8::session] session started: 112x35
+[2026-11-30T17:14:45Z INFO  xlr8::app] frame interval: 6.06 ms
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::session] ConPTY win32-input-mode enabled (?9001h)
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1.25: cell size 11x23 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1: cell size 9x18 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1.25: cell size 11x23 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1: cell size 9x18 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1.25: cell size 11x23 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1: cell size 9x18 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:45Z INFO  xlr8::renderer] scale factor 1.25: cell size 11x23 px
+[2026-11-30T17:14:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:14:46Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:17Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:18Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:25Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:26Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:33Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:34Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:49Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:19:57Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:05Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:13Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:21Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:29Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:37Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:37Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:45Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:20:53Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:01Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:09Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:17Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:25Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:33Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:41Z WARN  wgpu_hal::vulkan::conv] Unrecognized present mode 1000361000
+[2026-11-30T17:21:53Z WARN  xlr8::session] failed to kill shell: La operación se completó correctamente. (os error 0)
+[2026-11-30T17:21:53Z INFO  xlr8::session] shell exited: ExitStatus { code: 1, signal: None }
+[2026-11-30T17:21:53Z INFO  xlr8::session] ConPTY win32-input-mode disabled (?9001l)
