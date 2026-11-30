@@ -7,6 +7,7 @@
 mod app;
 mod event;
 mod renderer;
+mod shell;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 
