@@ -1,6 +1,6 @@
 # SPEC 01 — MVP: terminal de una pestaña con el shell por defecto
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** —
 > **Fecha:** 2026-11-29
 > **Objetivo:** Abrir una ventana xlr8 que ejecute el shell por defecto en un PTY y lo dibuje en GPU, con teclado y redimensionado funcionales.
@@ -99,16 +99,25 @@ Convenciones:
 
 ## Criterios de aceptación
 
-- [ ] `cargo clippy --all-targets -- -D warnings` pasa sin avisos.
-- [ ] `cargo test` pasa, incluidos los tests de `shell.rs` e `input.rs`.
-- [ ] En Windows con PowerShell 7 instalado, al arrancar se ve el prompt de `pwsh`.
-- [ ] Escribir `echo hola` y pulsar `Enter` muestra `hola` en la línea siguiente.
-- [ ] `Ctrl+C` durante `ping -t 127.0.0.1` detiene el comando.
-- [ ] Las flechas arriba/abajo recorren el historial del shell.
-- [ ] Redimensionar la ventana y ejecutar `$Host.UI.RawUI.WindowSize` (o `tput cols` en Unix) refleja el nuevo número de columnas.
-- [ ] Ejecutar `exit` cierra la ventana en menos de 1 segundo.
-- [ ] Cerrar la ventana con la X no deja procesos `pwsh`/`cmd` huérfanos (verificado en el Administrador de tareas).
-- [ ] Texto con colores (`Write-Host rojo -ForegroundColor Red`) se muestra en rojo.
+- [x] `cargo clippy --all-targets -- -D warnings` pasa sin avisos.
+- [x] `cargo test` pasa, incluidos los tests de `shell.rs` e `input.rs`.
+- [x] En Windows con PowerShell 7 instalado, al arrancar se ve el prompt de `pwsh`.
+- [x] Escribir `echo hola` y pulsar `Enter` muestra `hola` en la línea siguiente.
+- [x] `Ctrl+C` durante `ping -t 127.0.0.1` detiene el comando.
+- [x] Las flechas arriba/abajo recorren el historial del shell.
+- [x] Redimensionar la ventana y ejecutar `$Host.UI.RawUI.WindowSize` (o `tput cols` en Unix) refleja el nuevo número de columnas.
+- [x] Ejecutar `exit` cierra la ventana en menos de 1 segundo.
+- [x] Cerrar la ventana con la X no deja procesos `pwsh`/`cmd` huérfanos (verificado en el Administrador de tareas).
+- [x] Texto con colores (`Write-Host rojo -ForegroundColor Red`) se muestra en rojo.
+
+## Desviaciones durante la implementación
+
+Aprobadas durante `/spec-impl 01`:
+
+- **`glyphon 0.9` + `wgpu 25`** en vez de las últimas versiones: `glyphon 0.12` arrastra `wgpu 30`, que exige Rust 1.87. Se mantiene MSRV 1.85.
+- **`writer: Arc<Mutex<Box<dyn Write + Send>>>`** en vez de `Box<dyn Write + Send>`: `Term` debe responder consultas del terminal (`Event::PtyWrite`). ConPTY envía `ESC[6n` al arrancar y no muestra salida hasta recibir respuesta.
+- **`killer: Box<dyn ChildKiller + Send + Sync>`** en vez de `child`, más un hilo `pty-waiter` que hace `child.wait()` y envía `PtyExited`: en Windows ConPTY no cierra el pipe de salida cuando el shell termina, así que el EOF del lector no basta.
+- **Extra:** flechas y `Home`/`End` respetan el modo cursor de aplicación (DECCKM).
 
 ## Decisiones
 
