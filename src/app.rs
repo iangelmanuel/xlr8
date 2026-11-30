@@ -615,9 +615,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Paste(PasteTarget::SearchQuery, _) => {
                 log::debug!("paste into the search bar (SPEC 03 step 29)");
             }
-            UserEvent::ClipboardStore(kind, _) => {
-                log::debug!("OSC 52 store to {kind:?} (wired in SPEC 03 step 23)");
-            }
+            // OSC 52 copy from the app (write-only: reads are ignored).
+            UserEvent::ClipboardStore(kind, text) => self.clipboard.store(kind, text),
         }
     }
 

@@ -21,7 +21,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::ClipboardType;
-use alacritty_terminal::term::{Config, TermMode};
+use alacritty_terminal::term::{Config, Osc52, TermMode};
 
 use crate::renderer::CURSOR_BLINK;
 use alacritty_terminal::vte::ansi::Processor;
@@ -128,6 +128,10 @@ impl EventListener for EventProxy {
                 };
                 UserEvent::ClipboardStore(kind, text)
             }
+            Event::ClipboardLoad(kind, _) => {
+                log::debug!("OSC 52 clipboard read ({kind:?}) ignored");
+                return;
+            }
             _ => return,
         };
         if self.proxy.send_event(user_event).is_err() {
@@ -172,6 +176,9 @@ impl TermSession {
         let mut config = Config::default();
         config.default_cursor_style.blinking = CURSOR_BLINK;
         config.scrolling_history = SCROLLBACK_LINES;
+        // OSC 52 write-only: a remote app may set the clipboard but never
+        // read it (it could steal its contents).
+        config.osc52 = Osc52::OnlyCopy;
         // `alacritty_terminal` handles the kitty push/pop/query sequences.
         config.kitty_keyboard = true;
         let term = Arc::new(FairMutex::new(Term::new(
@@ -496,6 +503,36 @@ mod tests {
     fn scrollback_keeps_scrollback_lines() {
         let term = term_with_lines(SCROLLBACK_LINES + 500);
         assert_eq!(term.grid().history_size(), SCROLLBACK_LINES);
+    }
+
+    /// Records the events a `Term` sends.
+    #[derive(Clone, Default)]
+    struct Recorder(std::sync::Arc<Mutex<Vec<String>>>);
+
+    impl EventListener for Recorder {
+        fn send_event(&self, event: Event) {
+            let text = match event {
+                Event::ClipboardStore(_, text) => format!("store {text}"),
+                Event::ClipboardLoad(..) => "load".to_owned(),
+                _ => return,
+            };
+            self.0.lock().unwrap().push(text);
+        }
+    }
+
+    #[test]
+    fn osc52_is_write_only() {
+        let config = Config {
+            osc52: Osc52::OnlyCopy,
+            ..Config::default()
+        };
+        let recorder = Recorder::default();
+        let mut term = Term::new(config, &TermSize { cols: 10, rows: 3 }, recorder.clone());
+        let mut processor: Processor = Processor::new();
+        // "aG9sYQ==" is base64 for "hola".
+        processor.advance(&mut term, b"\x1b]52;c;aG9sYQ==\x07");
+        processor.advance(&mut term, b"\x1b]52;c;?\x07");
+        assert_eq!(*recorder.0.lock().unwrap(), ["store hola"]);
     }
 
     #[test]
