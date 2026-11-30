@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{Modifiers, WindowEvent};
+use winit::event::{ElementState, KeyEvent, Modifiers, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
+use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
-use crate::input::key_to_bytes;
+use crate::input::{Mods, key_to_bytes};
 use crate::renderer::{RenderError, Renderer, has_damage};
 use crate::session::{TermSession, TermSize};
 use crate::shell::default_shell;
@@ -139,6 +140,51 @@ impl App {
         match frame_deadline(Instant::now(), self.last_frame, self.frame_interval) {
             None => window.request_redraw(),
             Some(at) => self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at))),
+        }
+    }
+
+    /// Keyboard input: shortcuts first, then the key goes to the PTY.
+    fn handle_key(&mut self, event: &KeyEvent) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.note_activity(Instant::now());
+        }
+        let mods = Mods::from_winit(&self.modifiers);
+        if let Some(action) = default_binding(&event.logical_key, mods) {
+            let consumed = if event.state == ElementState::Released {
+                // A shortcut's release is swallowed with it, unless the
+                // press went to the PTY.
+                action != Action::CopyOrInterrupt
+            } else {
+                self.perform(action)
+            };
+            if consumed {
+                return;
+            }
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        if let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) {
+            session.write(&bytes);
+        }
+    }
+
+    /// Runs a shortcut. Returns `false` when the key should go to the PTY
+    /// after all.
+    fn perform(&mut self, action: Action) -> bool {
+        match action {
+            // No selection exists yet (SPEC 03 step 17): Ctrl+C is ^C.
+            Action::CopyOrInterrupt => false,
+            Action::Copy
+            | Action::Paste
+            | Action::OpenSearch
+            | Action::ScrollPageUp
+            | Action::ScrollPageDown
+            | Action::ScrollTop
+            | Action::ScrollBottom => {
+                log::debug!("shortcut {action:?} is not wired yet");
+                true
+            }
         }
     }
 }
@@ -279,18 +325,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.schedule_redraw();
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.note_activity(Instant::now());
-                }
-                let Some(session) = &self.session else {
-                    return;
-                };
-                if let Some(bytes) = key_to_bytes(&event, &self.modifiers, &session.keyboard_mode())
-                {
-                    session.write(&bytes);
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);

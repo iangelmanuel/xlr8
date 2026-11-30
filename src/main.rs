@@ -6,6 +6,7 @@
 
 mod app;
 mod bench;
+mod bindings;
 mod event;
 mod input;
 mod renderer;
