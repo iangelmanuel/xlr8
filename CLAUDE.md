@@ -10,7 +10,7 @@ GPU-accelerated terminal emulator in Rust. Priorities: **latency and throughput 
 ## Workflow (spec-driven)
 
 - No feature code without an approved spec in `specs/`.
-- `/spec` writes specs (status `Borrador`). Human sets `Aprobado`. `/spec-impl NN` implements on branch `spec-NN-slug`.
+- `/spec` writes specs (status `Borrador`). Human sets `Aprobado`. `/spec-impl NN` implements directly on `main` (no feature branches, no PRs: two-person project).
 - Implement exactly what the spec says. Out-of-scope ideas go to `docs/ROADMAP.md`, not into code.
 - After the last step: verify acceptance criteria, set status `Implementado`, update `CHANGELOG.md`.
 
