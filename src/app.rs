@@ -12,7 +12,7 @@ use winit::window::{Window, WindowId};
 
 use crate::event::UserEvent;
 use crate::input::key_to_bytes;
-use crate::renderer::{RenderError, Renderer};
+use crate::renderer::{RenderError, Renderer, has_damage};
 use crate::session::{TermSession, TermSize};
 
 const APP_NAME: &str = "xlr8";
@@ -133,10 +133,14 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::PtyOutput => {
-                if let Some(session) = &self.session {
-                    session.ack_output();
+                let Some(session) = &self.session else {
+                    return;
+                };
+                session.ack_output();
+                // Output that changed nothing visible costs no frame.
+                if has_damage(&mut session.term().lock()) {
+                    self.schedule_redraw();
                 }
-                self.schedule_redraw();
             }
             UserEvent::PtyExited => event_loop.exit(),
         }
@@ -197,8 +201,8 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 if let Some(session) = &self.session {
-                    let term = session.term().lock();
-                    renderer.update_grid(&term);
+                    let mut term = session.term().lock();
+                    renderer.update_grid(&mut term);
                 }
                 if let Err(RenderError::OutOfMemory) = renderer.render() {
                     log::error!("GPU out of memory, exiting");

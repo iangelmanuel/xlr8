@@ -1,10 +1,13 @@
 //! Per-cell GPU instances of the visible grid, in fixed slots: the instance
 //! of cell (`row`, `col`) is always at index `row * cols + col`.
 
+use std::ops::Range;
+
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use bytemuck::{Pod, Zeroable};
@@ -135,6 +138,14 @@ pub struct GridInstances {
     bg_buf: Option<wgpu::Buffer>,
     glyph_buf: Option<wgpu::Buffer>,
     deco_buf: Option<wgpu::Buffer>,
+    /// Rows rebuilt since the last upload.
+    dirty: Vec<bool>,
+    /// Scratch: rows to rebuild this frame.
+    damaged: Vec<usize>,
+    /// Lines rebuilt by the last [`GridInstances::rebuild`].
+    last_rebuilt_lines: usize,
+    /// Bytes written by the last [`GridInstances::upload`].
+    last_uploaded_bytes: usize,
     /// Scratch for the text of one cell (base + zero-width characters).
     cluster: String,
 }
@@ -150,6 +161,10 @@ impl GridInstances {
             bg_buf: None,
             glyph_buf: None,
             deco_buf: None,
+            dirty: Vec::new(),
+            damaged: Vec::new(),
+            last_rebuilt_lines: 0,
+            last_uploaded_bytes: 0,
             cluster: String::new(),
         }
     }
@@ -161,6 +176,14 @@ impl GridInstances {
 
     pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    pub fn last_rebuilt_lines(&self) -> usize {
+        self.last_rebuilt_lines
+    }
+
+    pub fn last_uploaded_bytes(&self) -> usize {
+        self.last_uploaded_bytes
     }
 
     pub fn bg_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -176,120 +199,217 @@ impl GridInstances {
         self.deco_buf.as_ref()
     }
 
-    /// Rebuilds every slot from the visible grid of `term`.
+    /// Rebuilds the slots of the lines `term` reports as damaged (every line
+    /// if `full`, on the first call or after a grid resize), then resets the
+    /// damage of `term`.
     pub fn rebuild<T: EventListener>(
         &mut self,
+        term: &mut Term<T>,
+        glyphs: &mut impl GlyphSource,
+        layout: GridLayout,
+        full: bool,
+    ) {
+        let resized = self.set_size(term.columns(), term.screen_lines());
+        let rows = self.rows;
+        self.damaged.clear();
+        match term.damage() {
+            TermDamage::Partial(lines) if !(full || resized) => self
+                .damaged
+                .extend(lines.map(|damage| damage.line).filter(|&line| line < rows)),
+            _ => self.damaged.extend(0..rows),
+        }
+        let damaged = std::mem::take(&mut self.damaged);
+        for &row in &damaged {
+            self.build_row(term, row, glyphs, layout);
+            self.dirty[row] = true;
+        }
+        self.last_rebuilt_lines = damaged.len();
+        self.damaged = damaged;
+        term.reset_damage();
+    }
+
+    /// Rebuilds the slots of viewport row `row`.
+    fn build_row<T: EventListener>(
+        &mut self,
         term: &Term<T>,
+        row: usize,
         glyphs: &mut impl GlyphSource,
         layout: GridLayout,
     ) {
         let grid = term.grid();
-        self.set_size(grid.columns(), grid.screen_lines());
         let colors = term.colors();
-        let offset = grid.display_offset() as i32;
         let cols = self.cols;
         let default_bg = opaque(palette::BACKGROUND);
-        for row in 0..self.rows {
-            let line = &grid[Line(row as i32 - offset)];
-            for col in 0..cols {
-                let slot = row * cols + col;
-                let cell = &line[Column(col)];
+        let line = &grid[Line(row as i32 - grid.display_offset() as i32)];
+        for col in 0..cols {
+            let slot = row * cols + col;
+            let cell = &line[Column(col)];
 
-                // The second half of a wide character is drawn by its first
-                // cell, which spans both.
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    self.bg[slot] = BgInstance::zeroed();
-                    self.deco[2 * slot..2 * slot + 2].fill(DecoInstance::zeroed());
-                    self.glyphs[slot] = GlyphInstance::zeroed();
-                    continue;
-                }
-                let span = if cell.flags.contains(Flags::WIDE_CHAR) {
-                    2
-                } else {
-                    1
-                };
-
-                let bg = palette::resolve_bg(cell, colors);
-                self.bg[slot] = if bg == default_bg {
-                    BgInstance::zeroed()
-                } else {
-                    BgInstance {
-                        cell: [cell_u16(col), cell_u16(row)],
-                        span,
-                        _pad: 0,
-                        color: bg,
-                    }
-                };
-
-                self.deco[2 * slot..2 * slot + 2]
-                    .copy_from_slice(&decorations(cell, col, row, span, layout, colors));
-
-                let glyph_slot = &mut self.glyphs[slot];
-                *glyph_slot = GlyphInstance::zeroed();
-                if cell.flags.intersects(
-                    Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
-                ) {
-                    continue;
-                }
-                let zerowidth = cell.zerowidth();
-                if zerowidth.is_none() && (cell.c == ' ' || cell.c == '\0') {
-                    continue;
-                }
-                self.cluster.clear();
-                self.cluster.push(cell.c);
-                if let Some(zerowidth) = zerowidth {
-                    self.cluster.extend(zerowidth);
-                }
-                let style = FontStyle::new(
-                    cell.flags.contains(Flags::BOLD),
-                    cell.flags.contains(Flags::ITALIC),
-                );
-                let Some(entry) = glyphs.glyph(&self.cluster, style) else {
-                    continue;
-                };
-                if entry.size[0] == 0 || entry.size[1] == 0 {
-                    continue;
-                }
-                let color = palette::resolve_fg(cell, colors);
-                *glyph_slot = glyph_instance(entry, col, row, layout, color);
+            // The second half of a wide character is drawn by its first
+            // cell, which spans both.
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                self.bg[slot] = BgInstance::zeroed();
+                self.deco[2 * slot..2 * slot + 2].fill(DecoInstance::zeroed());
+                self.glyphs[slot] = GlyphInstance::zeroed();
+                continue;
             }
+            let span = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
+
+            let bg = palette::resolve_bg(cell, colors);
+            self.bg[slot] = if bg == default_bg {
+                BgInstance::zeroed()
+            } else {
+                BgInstance {
+                    cell: [cell_u16(col), cell_u16(row)],
+                    span,
+                    _pad: 0,
+                    color: bg,
+                }
+            };
+
+            self.deco[2 * slot..2 * slot + 2]
+                .copy_from_slice(&decorations(cell, col, row, span, layout, colors));
+
+            let glyph_slot = &mut self.glyphs[slot];
+            *glyph_slot = GlyphInstance::zeroed();
+            if cell
+                .flags
+                .intersects(Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN)
+            {
+                continue;
+            }
+            let zerowidth = cell.zerowidth();
+            if zerowidth.is_none() && (cell.c == ' ' || cell.c == '\0') {
+                continue;
+            }
+            self.cluster.clear();
+            self.cluster.push(cell.c);
+            if let Some(zerowidth) = zerowidth {
+                self.cluster.extend(zerowidth);
+            }
+            let style = FontStyle::new(
+                cell.flags.contains(Flags::BOLD),
+                cell.flags.contains(Flags::ITALIC),
+            );
+            let Some(entry) = glyphs.glyph(&self.cluster, style) else {
+                continue;
+            };
+            if entry.size[0] == 0 || entry.size[1] == 0 {
+                continue;
+            }
+            let color = palette::resolve_fg(cell, colors);
+            *glyph_slot = glyph_instance(entry, col, row, layout, color);
         }
     }
 
-    /// Uploads all slots, (re)creating the buffers if the grid size changed.
+    /// Uploads the rows rebuilt since the last upload, one `write_buffer`
+    /// per run of consecutive rows and pass. Recreated buffers (grid resize)
+    /// get every row.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        upload_slots(
-            device,
-            queue,
-            &mut self.bg_buf,
-            bytemuck::cast_slice(&self.bg),
-            "xlr8 bg instances",
-        );
-        upload_slots(
-            device,
-            queue,
-            &mut self.glyph_buf,
-            bytemuck::cast_slice(&self.glyphs),
-            "xlr8 glyph instances",
-        );
-        upload_slots(
-            device,
-            queue,
-            &mut self.deco_buf,
-            bytemuck::cast_slice(&self.deco),
-            "xlr8 deco instances",
-        );
+        let slots = self.glyphs.len();
+        let mut recreated = false;
+        recreated |= ensure_buffer::<BgInstance>(device, &mut self.bg_buf, slots, "xlr8 bg");
+        recreated |=
+            ensure_buffer::<GlyphInstance>(device, &mut self.glyph_buf, slots, "xlr8 glyphs");
+        recreated |=
+            ensure_buffer::<DecoInstance>(device, &mut self.deco_buf, slots * 2, "xlr8 deco");
+        if recreated {
+            self.dirty.fill(true);
+        }
+        let (Some(bg_buf), Some(glyph_buf), Some(deco_buf)) =
+            (&self.bg_buf, &self.glyph_buf, &self.deco_buf)
+        else {
+            self.last_uploaded_bytes = 0;
+            return;
+        };
+        let cols = self.cols;
+        let mut bytes = 0;
+        for rows in dirty_runs(&self.dirty) {
+            let cells = rows.start * cols..rows.end * cols;
+            bytes += write_range(queue, bg_buf, &self.bg, cells.clone());
+            bytes += write_range(queue, glyph_buf, &self.glyphs, cells.clone());
+            bytes += write_range(queue, deco_buf, &self.deco, cells.start * 2..cells.end * 2);
+        }
+        self.dirty.fill(false);
+        self.last_uploaded_bytes = bytes;
     }
 
-    fn set_size(&mut self, cols: usize, rows: usize) {
-        if (cols, rows) != (self.cols, self.rows) {
-            self.cols = cols;
-            self.rows = rows;
-            self.bg = vec![BgInstance::zeroed(); cols * rows];
-            self.glyphs = vec![GlyphInstance::zeroed(); cols * rows];
-            self.deco = vec![DecoInstance::zeroed(); cols * rows * 2];
+    /// Resizes the slot arrays; returns whether the size changed.
+    fn set_size(&mut self, cols: usize, rows: usize) -> bool {
+        if (cols, rows) == (self.cols, self.rows) && !self.dirty.is_empty() {
+            return false;
         }
+        self.cols = cols;
+        self.rows = rows;
+        self.bg = vec![BgInstance::zeroed(); cols * rows];
+        self.glyphs = vec![GlyphInstance::zeroed(); cols * rows];
+        self.deco = vec![DecoInstance::zeroed(); cols * rows * 2];
+        self.dirty = vec![false; rows];
+        true
     }
+}
+
+/// Whether `term` has damage to draw. Called on PTY output so that output
+/// that changes nothing visible does not cost a frame.
+pub fn has_damage<T: EventListener>(term: &mut Term<T>) -> bool {
+    match term.damage() {
+        TermDamage::Full => true,
+        TermDamage::Partial(mut lines) => lines.next().is_some(),
+    }
+}
+
+/// Runs of consecutive `true` entries, as index ranges.
+fn dirty_runs(dirty: &[bool]) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut row = 0;
+    std::iter::from_fn(move || {
+        while row < dirty.len() && !dirty[row] {
+            row += 1;
+        }
+        let start = row;
+        while row < dirty.len() && dirty[row] {
+            row += 1;
+        }
+        (start < row).then_some(start..row)
+    })
+}
+
+/// (Re)creates `buf` for `slots` instances of `I` if its size differs;
+/// returns whether it was recreated.
+fn ensure_buffer<I>(
+    device: &wgpu::Device,
+    buf: &mut Option<wgpu::Buffer>,
+    slots: usize,
+    label: &str,
+) -> bool {
+    let size = (slots * std::mem::size_of::<I>()) as wgpu::BufferAddress;
+    if size == 0 || buf.as_ref().is_some_and(|buf| buf.size() == size) {
+        return false;
+    }
+    *buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }));
+    true
+}
+
+/// Writes `items[range]` to the same range of `buf`; returns the bytes
+/// written.
+fn write_range<I: Pod>(
+    queue: &wgpu::Queue,
+    buf: &wgpu::Buffer,
+    items: &[I],
+    range: Range<usize>,
+) -> usize {
+    let offset = (range.start * std::mem::size_of::<I>()) as wgpu::BufferAddress;
+    let bytes: &[u8] = bytemuck::cast_slice(&items[range]);
+    queue.write_buffer(buf, offset, bytes);
+    bytes.len()
 }
 
 /// Underline and strikethrough instances of a cell `span` cells wide (empty
@@ -343,31 +463,6 @@ fn decorations(
         };
     }
     out
-}
-
-/// Writes `bytes` to `buf`, (re)creating it when its size differs.
-fn upload_slots(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    buf: &mut Option<wgpu::Buffer>,
-    bytes: &[u8],
-    label: &str,
-) {
-    if bytes.is_empty() {
-        return;
-    }
-    let size = bytes.len() as wgpu::BufferAddress;
-    if buf.as_ref().is_none_or(|buf| buf.size() != size) {
-        *buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
-    }
-    if let Some(buf) = buf {
-        queue.write_buffer(buf, 0, bytes);
-    }
 }
 
 fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
@@ -446,15 +541,20 @@ mod tests {
         term
     }
 
-    fn rebuilt(term: &Term<VoidListener>) -> GridInstances {
+    fn rebuilt(mut term: Term<VoidListener>) -> GridInstances {
         let mut grid = GridInstances::new();
-        grid.rebuild(term, &mut FakeGlyphs, LAYOUT);
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
         grid
+    }
+
+    fn type_bytes(term: &mut Term<VoidListener>, input: &[u8]) {
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        parser.advance(term, input);
     }
 
     #[test]
     fn slots_follow_row_major_cells() {
-        let grid = rebuilt(&term_with(4, 2, b"ab\r\nc"));
+        let grid = rebuilt(term_with(4, 2, b"ab\r\nc"));
         assert_eq!(grid.len(), 8);
         assert_eq!(grid.glyphs[0].uv, ['a' as u16, 0]);
         assert_eq!(grid.glyphs[1].uv, ['b' as u16, 0]);
@@ -465,7 +565,7 @@ mod tests {
 
     #[test]
     fn glyph_column_comes_from_the_grid() {
-        let grid = rebuilt(&term_with(4, 2, b"\r\n ab"));
+        let grid = rebuilt(term_with(4, 2, b"\r\n ab"));
         // Row 1, col 2 ('b'): x = 4 + 2 * 9 + 1, y = 4 + 18 + 14 - 7.
         assert_eq!(grid.glyphs[4 + 2].pos, [23.0, 29.0]);
         assert_eq!(grid.glyphs[4 + 1].pos, [14.0, 29.0]);
@@ -473,14 +573,14 @@ mod tests {
 
     #[test]
     fn default_background_leaves_slot_empty() {
-        let grid = rebuilt(&term_with(4, 1, b"ab"));
+        let grid = rebuilt(term_with(4, 1, b"ab"));
         assert!(grid.bg.iter().all(|bg| bg.span == 0));
     }
 
     #[test]
     fn colored_background_fills_its_cell() {
         // SGR 44 (blue background) on "x", then reset.
-        let grid = rebuilt(&term_with(4, 2, b"\r\n \x1b[44mx\x1b[0my"));
+        let grid = rebuilt(term_with(4, 2, b"\r\n \x1b[44mx\x1b[0my"));
         let blue = palette::indexed(4);
         assert_eq!(
             grid.bg[4 + 1],
@@ -497,7 +597,7 @@ mod tests {
     #[test]
     fn sgr_bold_and_italic_pick_font_style() {
         // Regular, bold, bold+italic, italic only.
-        let grid = rebuilt(&term_with(4, 1, b"r\x1b[1mb\x1b[3mx\x1b[22mi"));
+        let grid = rebuilt(term_with(4, 1, b"r\x1b[1mb\x1b[3mx\x1b[22mi"));
         let styles: Vec<u16> = grid.glyphs.iter().map(|g| g.uv[1]).collect();
         assert_eq!(
             styles,
@@ -512,7 +612,7 @@ mod tests {
 
     #[test]
     fn dim_and_hidden() {
-        let grid = rebuilt(&term_with(4, 1, b"a\x1b[2mb\x1b[22;8mc"));
+        let grid = rebuilt(term_with(4, 1, b"a\x1b[2mb\x1b[22;8mc"));
         let [r, g, b] = palette::FOREGROUND;
         let dim = [r, g, b].map(|c| (f32::from(c) * 0.66).round() as u8);
         assert_eq!(grid.glyphs[0].color, opaque(palette::FOREGROUND));
@@ -524,7 +624,7 @@ mod tests {
     fn underline_styles_and_strikethrough() {
         // 4:1 single, 4:2 double, 4:3 curly, 4:4 dotted, 4:5 dashed, 9 strike.
         let input = b"\x1b[4:1ma\x1b[4:2mb\x1b[4:3mc\x1b[4:4md\x1b[4:5me\x1b[0;9mf";
-        let grid = rebuilt(&term_with(6, 1, input));
+        let grid = rebuilt(term_with(6, 1, input));
         let kinds: Vec<u32> = (0..5).map(|slot| grid.deco[2 * slot].kind).collect();
         assert_eq!(
             kinds,
@@ -549,7 +649,7 @@ mod tests {
 
     #[test]
     fn curly_red_underline_uses_sgr_58() {
-        let grid = rebuilt(&term_with(2, 1, b"\x1b[4:3m\x1b[58;2;255;0;0mx"));
+        let grid = rebuilt(term_with(2, 1, b"\x1b[4:3m\x1b[58;2;255;0;0mx"));
         assert_eq!(grid.deco[0].kind, DecoKind::Curly as u32);
         assert_eq!(grid.deco[0].color, [255, 0, 0, 255]);
         let rect = grid.deco[0].rect;
@@ -559,7 +659,7 @@ mod tests {
     #[test]
     fn wide_char_spans_two_cells_and_spacer_is_empty() {
         // Blue background, underlined; then a narrow 'x'.
-        let grid = rebuilt(&term_with(4, 1, "\x1b[44;4m日\x1b[0mx".as_bytes()));
+        let grid = rebuilt(term_with(4, 1, "\x1b[44;4m日\x1b[0mx".as_bytes()));
         // Cell 0: glyph at its pen, background and underline 2 cells wide.
         assert_eq!(grid.glyphs[0].uv, ['日' as u16, 0]);
         assert_eq!(grid.bg[0].span, 2);
@@ -575,7 +675,7 @@ mod tests {
 
     #[test]
     fn three_cjk_chars_take_six_cells() {
-        let grid = rebuilt(&term_with(8, 1, "日本語".as_bytes()));
+        let grid = rebuilt(term_with(8, 1, "日本語".as_bytes()));
         let drawn: Vec<usize> = (0..8).filter(|&i| grid.glyphs[i].size[0] > 0).collect();
         assert_eq!(drawn, [0, 2, 4]);
     }
@@ -589,15 +689,58 @@ mod tests {
                 None
             }
         }
-        let term = term_with(4, 1, "e\u{301}a".as_bytes());
+        let mut term = term_with(4, 1, "e\u{301}a".as_bytes());
         let mut source = Recording(Vec::new());
-        GridInstances::new().rebuild(&term, &mut source, LAYOUT);
+        GridInstances::new().rebuild(&mut term, &mut source, LAYOUT, false);
         assert_eq!(source.0, ["e\u{301}", "a"]);
     }
 
     #[test]
+    fn typing_one_char_rebuilds_one_line() {
+        let mut term = term_with(10, 5, b"$ ");
+        let mut grid = GridInstances::new();
+        // First rebuild draws everything (new grid, full damage).
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        assert_eq!(grid.last_rebuilt_lines(), 5);
+        type_bytes(&mut term, b"a");
+        assert!(has_damage(&mut term));
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        assert_eq!(grid.last_rebuilt_lines(), 1);
+        assert_eq!(grid.glyphs[2].uv, ['a' as u16, 0]);
+        assert_eq!(grid.dirty, [true, true, true, true, true]);
+    }
+
+    #[test]
+    fn output_on_another_line_rebuilds_old_and_new_cursor_lines() {
+        let mut term = term_with(10, 5, b"");
+        let mut grid = GridInstances::new();
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        type_bytes(&mut term, b"\x1b[4;1Hz");
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        // Line 0 (old cursor) and line 3 (new text and cursor).
+        assert_eq!(grid.damaged, [0, 3]);
+    }
+
+    #[test]
+    fn forced_full_rebuild_covers_every_line() {
+        let mut term = term_with(10, 5, b"");
+        let mut grid = GridInstances::new();
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, true);
+        assert_eq!(grid.last_rebuilt_lines(), 5);
+    }
+
+    #[test]
+    fn dirty_rows_group_into_runs() {
+        let dirty = [true, true, false, true, false, false, true];
+        let runs: Vec<_> = dirty_runs(&dirty).collect();
+        assert_eq!(runs, [0..2, 3..4, 6..7]);
+        assert_eq!(dirty_runs(&[false, false]).count(), 0);
+    }
+
+    #[test]
     fn inverse_uses_foreground_as_background() {
-        let grid = rebuilt(&term_with(4, 1, b"\x1b[7mx"));
+        let grid = rebuilt(term_with(4, 1, b"\x1b[7mx"));
         assert_eq!(grid.bg[0].color, opaque(palette::FOREGROUND));
         assert_eq!(grid.glyphs[0].color, opaque(palette::BACKGROUND));
     }

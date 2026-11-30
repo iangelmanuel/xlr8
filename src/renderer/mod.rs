@@ -6,6 +6,8 @@ mod fonts;
 mod grid;
 mod palette;
 
+pub use self::grid::has_damage;
+
 use std::error::Error;
 use std::sync::Arc;
 
@@ -133,6 +135,8 @@ pub struct Renderer {
     cell: CellMetrics,
     /// Window scale factor.
     scale: f32,
+    /// Rebuild every line on the next update (DPI change, atlas reset).
+    full_damage: bool,
     /// One background instance for the block cursor, drawn over the grid
     /// backgrounds; the cursor never touches `grid`.
     cursor_bg: wgpu::Buffer,
@@ -219,6 +223,7 @@ impl Renderer {
             cell,
             cursor: None,
             scale,
+            full_damage: true,
         })
     }
 
@@ -244,9 +249,11 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Rebuilds the cell instances from the visible grid of `term`. Call with
-    /// the terminal locked, then release the lock before [`Renderer::render`].
-    pub fn update_grid<T: EventListener>(&mut self, term: &Term<T>) {
+    /// Rebuilds the cell instances of the lines `term` reports as damaged
+    /// (all of them after a full-damage event) and resets its damage. Call
+    /// with the terminal locked, then release the lock before
+    /// [`Renderer::render`].
+    pub fn update_grid<T: EventListener>(&mut self, term: &mut Term<T>) {
         self.cursor = cursor_cell(term);
         let layout = GridLayout {
             cell: self.cell,
@@ -257,7 +264,9 @@ impl Renderer {
             atlas: &mut self.atlas,
             queue: &self.queue,
         };
-        self.grid.rebuild(term, &mut glyphs, layout);
+        self.grid
+            .rebuild(term, &mut glyphs, layout, self.full_damage);
+        self.full_damage = false;
     }
 
     /// Draws one frame.
@@ -276,6 +285,11 @@ impl Renderer {
         };
 
         self.grid.upload(&self.device, &self.queue);
+        log::debug!(
+            "rebuilt {} lines, uploaded {} bytes",
+            self.grid.last_rebuilt_lines(),
+            self.grid.last_uploaded_bytes()
+        );
         let cursor = self.cursor.map(|cursor| {
             let [r, g, b] = CURSOR_COLOR;
             BgInstance {
