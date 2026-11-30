@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 pub mod paths;
+pub mod theme;
 
 use std::collections::BTreeMap;
 use std::fmt;

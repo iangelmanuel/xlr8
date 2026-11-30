@@ -1,0 +1,756 @@
+//! Themes: `themes/<file>.json` and the bundled themes (SPEC 04).
+//!
+//! A theme is identified by its `name` (case-insensitive), not by its file
+//! name. User themes win over bundled ones with the same name. Fields missing
+//! from a theme come from the base theme of its `variant` (xlr8 Dark or xlr8
+//! Light), so a theme written for an older version keeps working when tokens
+//! are added.
+
+use std::fmt;
+use std::path::Path;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+use super::{ConfigError, ConfigWarning, DEFAULT_THEME, Reader, join, kind, migrate};
+
+/// Current theme format version.
+pub const THEME_VERSION: u32 = 1;
+
+/// Migrations of theme files (see `config::migrate`). Empty in v1.
+const THEME_MIGRATIONS: &[fn(Value) -> Value] = &[];
+
+/// Bundled themes: (name, JSON). Parsed on demand only.
+pub const BUNDLED: &[(&str, &str)] = &[
+    (
+        "xlr8 Dark",
+        include_str!("../../assets/themes/xlr8-dark.json"),
+    ),
+    (
+        "xlr8 Light",
+        include_str!("../../assets/themes/xlr8-light.json"),
+    ),
+];
+
+const THEME_KEYS: &[&str] = &[
+    "$schema",
+    "version",
+    "name",
+    "author",
+    "variant",
+    "ansi",
+    "foreground",
+    "background",
+    "cursor",
+    "cursor_text",
+    "selection_background",
+    "selection_foreground",
+    "search_match",
+    "search_match_text",
+    "search_current",
+    "search_current_text",
+    "ui",
+];
+
+/// sRGB color, `"#rrggbb"` in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    /// Parses `"#rrggbb"` (hex digits in either case).
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex = s.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        Some(Self(channel(0)?, channel(2)?, channel(4)?))
+    }
+
+    pub fn to_array(self) -> [u8; 3] {
+        [self.0, self.1, self.2]
+    }
+}
+
+impl fmt::Display for Rgb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+impl Serialize for Rgb {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Rgb::parse(&s).ok_or_else(|| D::Error::custom(format!("expected \"#rrggbb\", found {s:?}")))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variant {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Theme {
+    pub version: u32,
+    pub name: String,
+    pub author: String,
+    pub variant: Variant,
+    pub ansi: AnsiColors,
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    pub cursor_text: Rgb,
+    pub selection_background: Rgb,
+    /// `None`: the selection keeps the text color.
+    pub selection_foreground: Option<Rgb>,
+    pub search_match: Rgb,
+    pub search_match_text: Rgb,
+    pub search_current: Rgb,
+    pub search_current_text: Rgb,
+    pub ui: UiTokens,
+}
+
+/// The 16 ANSI colors, by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsiColors {
+    pub black: Rgb,
+    pub red: Rgb,
+    pub green: Rgb,
+    pub yellow: Rgb,
+    pub blue: Rgb,
+    pub magenta: Rgb,
+    pub cyan: Rgb,
+    pub white: Rgb,
+    pub bright_black: Rgb,
+    pub bright_red: Rgb,
+    pub bright_green: Rgb,
+    pub bright_yellow: Rgb,
+    pub bright_blue: Rgb,
+    pub bright_magenta: Rgb,
+    pub bright_cyan: Rgb,
+    pub bright_white: Rgb,
+}
+
+/// JSON names of the ANSI colors, in palette order (0..=15).
+pub const ANSI_NAMES: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "bright_black",
+    "bright_red",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+    "bright_magenta",
+    "bright_cyan",
+    "bright_white",
+];
+
+impl AnsiColors {
+    /// Palette order: index 0..=15.
+    pub fn to_array(self) -> [Rgb; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+
+    fn from_array(c: [Rgb; 16]) -> Self {
+        Self {
+            black: c[0],
+            red: c[1],
+            green: c[2],
+            yellow: c[3],
+            blue: c[4],
+            magenta: c[5],
+            cyan: c[6],
+            white: c[7],
+            bright_black: c[8],
+            bright_red: c[9],
+            bright_green: c[10],
+            bright_yellow: c[11],
+            bright_blue: c[12],
+            bright_magenta: c[13],
+            bright_cyan: c[14],
+            bright_white: c[15],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiTokens {
+    pub surface: Rgb,
+    pub surface_elevated: Rgb,
+    pub border: Rgb,
+    pub accent: Rgb,
+    pub text_muted: Rgb,
+    pub success: Rgb,
+    pub error: Rgb,
+    pub warning: Rgb,
+    pub git_added: Rgb,
+    pub git_deleted: Rgb,
+}
+
+const UI_KEYS: [&str; 10] = [
+    "surface",
+    "surface_elevated",
+    "border",
+    "accent",
+    "text_muted",
+    "success",
+    "error",
+    "warning",
+    "git_added",
+    "git_deleted",
+];
+
+impl Theme {
+    /// The base theme of `variant`: every field a theme leaves out comes from
+    /// here.
+    pub fn base(variant: Variant) -> Theme {
+        let (name, fallback) = match variant {
+            Variant::Dark => ("xlr8 Dark", Rgb(0xc9, 0xd1, 0xd9)),
+            Variant::Light => ("xlr8 Light", Rgb(0x1f, 0x23, 0x28)),
+        };
+        let json = bundled_json(name).unwrap_or("{}");
+        // Bases are complete documents, read strictly (a test guarantees it).
+        let strict = serde_json::from_str::<Value>(json).and_then(|mut v| {
+            if let Some(obj) = v.as_object_mut() {
+                obj.remove("$schema");
+            }
+            serde_json::from_value::<Theme>(v)
+        });
+        strict.unwrap_or_else(|err| {
+            log::error!("theme: bundled base theme {name:?} is invalid: {err}");
+            Theme::emergency(name, variant, fallback)
+        })
+    }
+
+    /// Two-color theme used only if a bundled base fails to parse.
+    fn emergency(name: &str, variant: Variant, fg: Rgb) -> Theme {
+        let bg = match variant {
+            Variant::Dark => Rgb(0, 0, 0),
+            Variant::Light => Rgb(0xff, 0xff, 0xff),
+        };
+        Theme {
+            version: THEME_VERSION,
+            name: name.to_owned(),
+            author: String::new(),
+            variant,
+            ansi: AnsiColors::from_array([fg; 16]),
+            foreground: fg,
+            background: bg,
+            cursor: fg,
+            cursor_text: bg,
+            selection_background: fg,
+            selection_foreground: Some(bg),
+            search_match: fg,
+            search_match_text: bg,
+            search_current: fg,
+            search_current_text: bg,
+            ui: UiTokens {
+                surface: bg,
+                surface_elevated: bg,
+                border: fg,
+                accent: fg,
+                text_muted: fg,
+                success: fg,
+                error: fg,
+                warning: fg,
+                git_added: fg,
+                git_deleted: fg,
+            },
+        }
+    }
+}
+
+fn bundled_json(name: &str) -> Option<&'static str> {
+    BUNDLED
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, json)| *json)
+}
+
+/// Tolerant parse of a theme; missing fields come from the base theme of its
+/// `variant`. A missing `name` leaves it empty (with a warning): such a theme
+/// can never be selected.
+pub fn parse_theme(
+    text: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Result<Theme, serde_json::Error> {
+    let value: Value = serde_json::from_str(text)?;
+    Ok(theme_from_value(value, warnings))
+}
+
+fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
+    let value = migrate(value, THEME_VERSION, THEME_MIGRATIONS, warnings);
+    let Some(root) = value.as_object() else {
+        warnings.push(ConfigWarning::new(
+            "",
+            format!(
+                "expected an object, found {}; using {DEFAULT_THEME}",
+                kind(&value)
+            ),
+        ));
+        return Theme::base(Variant::Dark);
+    };
+    let mut r = Reader { warnings };
+    r.unknown_keys(root, "", THEME_KEYS);
+    let variant = r.choice(
+        root,
+        "variant",
+        "",
+        Variant::Dark,
+        &[("dark", Variant::Dark), ("light", Variant::Light)],
+    );
+    let base = Theme::base(variant);
+
+    let name = match root.get("name") {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        other => {
+            let found = other.map_or("nothing", kind);
+            r.warn(
+                "name".to_owned(),
+                format!("expected a non-empty string, found {found}; the theme cannot be selected"),
+            );
+            String::new()
+        }
+    };
+
+    let ansi = match r.section(root, "ansi", "") {
+        Some(obj) => {
+            r.unknown_keys(obj, "ansi", &ANSI_NAMES);
+            let base = base.ansi.to_array();
+            let mut colors = base;
+            for (i, key) in ANSI_NAMES.iter().enumerate() {
+                colors[i] = color(&mut r, obj, key, "ansi", base[i]);
+            }
+            AnsiColors::from_array(colors)
+        }
+        None => base.ansi,
+    };
+
+    let ui = match r.section(root, "ui", "") {
+        Some(obj) => {
+            r.unknown_keys(obj, "ui", &UI_KEYS);
+            let b = base.ui;
+            let mut c = |key, default| color(&mut r, obj, key, "ui", default);
+            UiTokens {
+                surface: c("surface", b.surface),
+                surface_elevated: c("surface_elevated", b.surface_elevated),
+                border: c("border", b.border),
+                accent: c("accent", b.accent),
+                text_muted: c("text_muted", b.text_muted),
+                success: c("success", b.success),
+                error: c("error", b.error),
+                warning: c("warning", b.warning),
+                git_added: c("git_added", b.git_added),
+                git_deleted: c("git_deleted", b.git_deleted),
+            }
+        }
+        None => base.ui,
+    };
+
+    let selection_foreground = match root.get("selection_foreground") {
+        None => base.selection_foreground,
+        Some(Value::Null) => None,
+        Some(_) => Some(color(
+            &mut r,
+            root,
+            "selection_foreground",
+            "",
+            base.selection_foreground.unwrap_or(base.foreground),
+        )),
+    };
+
+    Theme {
+        version: THEME_VERSION,
+        name,
+        author: r.string(root, "author", "", String::new()),
+        variant,
+        ansi,
+        foreground: color(&mut r, root, "foreground", "", base.foreground),
+        background: color(&mut r, root, "background", "", base.background),
+        cursor: color(&mut r, root, "cursor", "", base.cursor),
+        cursor_text: color(&mut r, root, "cursor_text", "", base.cursor_text),
+        selection_background: color(
+            &mut r,
+            root,
+            "selection_background",
+            "",
+            base.selection_background,
+        ),
+        selection_foreground,
+        search_match: color(&mut r, root, "search_match", "", base.search_match),
+        search_match_text: color(
+            &mut r,
+            root,
+            "search_match_text",
+            "",
+            base.search_match_text,
+        ),
+        search_current: color(&mut r, root, "search_current", "", base.search_current),
+        search_current_text: color(
+            &mut r,
+            root,
+            "search_current_text",
+            "",
+            base.search_current_text,
+        ),
+        ui,
+    }
+}
+
+/// A `"#rrggbb"` field; the base color when missing or malformed (warned).
+fn color(
+    r: &mut Reader<'_>,
+    obj: &Map<String, Value>,
+    key: &str,
+    prefix: &str,
+    default: Rgb,
+) -> Rgb {
+    let Some(v) = obj.get(key) else {
+        return default;
+    };
+    if let Some(c) = v.as_str().and_then(Rgb::parse) {
+        return c;
+    }
+    r.warn(
+        join(prefix, key),
+        format!("expected a color \"#rrggbb\", found {v}; using {default}"),
+    );
+    default
+}
+
+/// The theme called `name` (case-insensitive): first in `themes_dir` (user
+/// themes win over bundled ones), then in [`BUNDLED`]. Unknown names fall back
+/// to xlr8 Dark with a warning.
+pub fn resolve(name: &str, themes_dir: Option<&Path>, warnings: &mut Vec<ConfigWarning>) -> Theme {
+    if let Some(theme) = themes_dir.and_then(|dir| find_user_theme(dir, name, warnings)) {
+        if bundled_json(name).is_some() {
+            log::info!(
+                "theme: user theme {:?} overrides the bundled one",
+                theme.name
+            );
+        }
+        return theme;
+    }
+    if let Some(json) = bundled_json(name) {
+        let mut local = Vec::new();
+        match parse_theme(json, &mut local) {
+            Ok(theme) => {
+                for w in &local {
+                    log::error!("theme: bundled theme {name:?}: {w}");
+                }
+                return theme;
+            }
+            Err(err) => log::error!("theme: bundled theme {name:?} is invalid: {err}"),
+        }
+    }
+    warnings.push(ConfigWarning::new(
+        "theme",
+        format!("theme {name:?} not found; using {DEFAULT_THEME}"),
+    ));
+    Theme::base(Variant::Dark)
+}
+
+/// Scans `dir/*.json` for a theme whose `name` matches. Files are visited in
+/// name order; only the match is parsed field by field. A missing directory is
+/// not an error.
+fn find_user_theme(dir: &Path, name: &str, warnings: &mut Vec<ConfigWarning>) -> Option<Theme> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            log::warn!("theme: cannot read {}: {err}", dir.display());
+            return None;
+        }
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+
+    let mut found: Option<(String, Theme)> = None;
+    for path in files {
+        let file = format!(
+            "themes/{}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                log::warn!("{}", ConfigError::Io(path.clone(), err));
+                continue;
+            }
+        };
+        let value: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(err) => {
+                let err = ConfigError::syntax(path.clone(), &err);
+                warnings.push(ConfigWarning::new(file, format!("{err}; ignored")));
+                continue;
+            }
+        };
+        let matches = value
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case(name));
+        if !matches {
+            continue;
+        }
+        if let Some((first, _)) = &found {
+            warnings.push(ConfigWarning::new(
+                file,
+                format!("another theme named {name:?} is already in {first}; ignored"),
+            ));
+            continue;
+        }
+        let mut local = Vec::new();
+        let theme = theme_from_value(value, &mut local);
+        warnings.extend(
+            local
+                .into_iter()
+                .map(|w| ConfigWarning::new(join_file(&file, &w.path), w.message)),
+        );
+        found = Some((file, theme));
+    }
+    found.map(|(_, theme)| theme)
+}
+
+/// `themes/x.json: ansi.red`, or just the file for root-level warnings.
+fn join_file(file: &str, path: &str) -> String {
+    if path.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{file}: {path}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Fresh empty directory under the system temp dir.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xlr8-test-{tag}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn rgb_parses_and_prints() {
+        assert_eq!(Rgb::parse("#0d1117"), Some(Rgb(0x0d, 0x11, 0x17)));
+        assert_eq!(Rgb::parse("#FFaa00"), Some(Rgb(0xff, 0xaa, 0x00)));
+        assert_eq!(Rgb::parse("0d1117"), None);
+        assert_eq!(Rgb::parse("#fff"), None);
+        assert_eq!(Rgb::parse("#gg0000"), None);
+        assert_eq!(Rgb(0x0d, 0x11, 0x17).to_string(), "#0d1117");
+    }
+
+    #[test]
+    fn bundled_bases_parse_strictly_and_without_warnings() {
+        for (name, json) in BUNDLED {
+            let mut warnings = Vec::new();
+            let theme = parse_theme(json, &mut warnings).expect("valid JSON");
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            assert_eq!(theme.name, *name);
+        }
+        assert_eq!(Theme::base(Variant::Dark).name, "xlr8 Dark");
+        assert_eq!(Theme::base(Variant::Light).name, "xlr8 Light");
+        assert_eq!(Theme::base(Variant::Light).variant, Variant::Light);
+    }
+
+    #[test]
+    fn xlr8_dark_matches_v0_4_0_palette() {
+        let t = Theme::base(Variant::Dark);
+        let hex = |c: Rgb| c.to_string();
+        let ansi: Vec<String> = t.ansi.to_array().into_iter().map(hex).collect();
+        assert_eq!(
+            ansi,
+            [
+                "#484f58", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf",
+                "#b1bac4", "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff",
+                "#56d4dd", "#ffffff",
+            ]
+        );
+        assert_eq!(hex(t.foreground), "#c9d1d9");
+        assert_eq!(hex(t.background), "#0d1117");
+        assert_eq!(hex(t.cursor), "#c9d1d9");
+        assert_eq!(hex(t.selection_background), "#264f78");
+        assert_eq!(t.selection_foreground, None);
+        assert_eq!(hex(t.search_match), "#9e6a03");
+        assert_eq!(hex(t.search_match_text), "#ffffff");
+        assert_eq!(hex(t.search_current), "#f0883e");
+        assert_eq!(hex(t.search_current_text), "#0d1117");
+        // Derived v0.4.0 colors: overlay row, its error text, scrollbar.
+        assert_eq!(hex(t.ui.surface_elevated), "#161b22");
+        assert_eq!(hex(t.ui.error), "#f85149");
+        assert_eq!(hex(t.ui.text_muted), "#8b949e");
+    }
+
+    #[test]
+    fn partial_light_theme_fills_from_xlr8_light() {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(r#"{ "name": "Mine", "variant": "light" }"#, &mut warnings)
+            .expect("valid JSON");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let light = Theme::base(Variant::Light);
+        assert_eq!(
+            theme,
+            Theme {
+                name: "Mine".to_owned(),
+                author: String::new(),
+                ..light
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_color_warns_and_uses_base() {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(
+            r##"{ "name": "X", "background": "#12345", "ansi": { "red": 3 } }"##,
+            &mut warnings,
+        )
+        .expect("valid JSON");
+        let dark = Theme::base(Variant::Dark);
+        assert_eq!(theme.background, dark.background);
+        assert_eq!(theme.ansi.red, dark.ansi.red);
+        let paths: Vec<_> = warnings.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(paths, ["ansi.red", "background"]);
+    }
+
+    #[test]
+    fn missing_name_warns() {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(r#"{ "variant": "dark" }"#, &mut warnings).expect("valid JSON");
+        assert!(theme.name.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "name");
+    }
+
+    #[test]
+    fn selection_foreground_accepts_null_and_color() {
+        let mut w = Vec::new();
+        let t = parse_theme(
+            r##"{ "name": "a", "selection_foreground": "#010203" }"##,
+            &mut w,
+        )
+        .expect("valid JSON");
+        assert_eq!(t.selection_foreground, Some(Rgb(1, 2, 3)));
+        let t = parse_theme(r#"{ "name": "a", "selection_foreground": null }"#, &mut w)
+            .expect("valid JSON");
+        assert_eq!(t.selection_foreground, None);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn resolve_bundled_is_case_insensitive() {
+        let mut warnings = Vec::new();
+        let theme = resolve("XLR8 light", None, &mut warnings);
+        assert_eq!(theme.name, "xlr8 Light");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn resolve_unknown_falls_back_to_xlr8_dark() {
+        let mut warnings = Vec::new();
+        let theme = resolve("No existe", None, &mut warnings);
+        assert_eq!(theme, Theme::base(Variant::Dark));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "theme");
+    }
+
+    #[test]
+    fn user_theme_overrides_bundled_by_name() {
+        let dir = temp_dir("theme-override");
+        std::fs::write(
+            dir.join("custom.json"),
+            r##"{ "name": "xlr8 dark", "variant": "dark", "background": "#000000" }"##,
+        )
+        .expect("write theme");
+        std::fs::write(dir.join("broken.json"), "{ nope").expect("write theme");
+        std::fs::write(dir.join("notes.txt"), "ignored").expect("write file");
+
+        let mut warnings = Vec::new();
+        let theme = resolve("xlr8 Dark", Some(&dir), &mut warnings);
+        assert_eq!(theme.name, "xlr8 dark");
+        assert_eq!(theme.background, Rgb(0, 0, 0));
+        assert_eq!(theme.foreground, Theme::base(Variant::Dark).foreground);
+        // The broken file is reported, the rest still resolves.
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].path, "themes/broken.json");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_user_theme_names_keep_the_first_file() {
+        let dir = temp_dir("theme-dup");
+        std::fs::write(
+            dir.join("a.json"),
+            r##"{ "name": "Dup", "background": "#010101" }"##,
+        )
+        .expect("write theme");
+        std::fs::write(
+            dir.join("b.json"),
+            r##"{ "name": "dup", "background": "#020202" }"##,
+        )
+        .expect("write theme");
+        let mut warnings = Vec::new();
+        let theme = resolve("DUP", Some(&dir), &mut warnings);
+        assert_eq!(theme.background, Rgb(1, 1, 1));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "themes/b.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_themes_dir_is_not_an_error() {
+        let dir = std::env::temp_dir().join("xlr8-test-does-not-exist-themes");
+        let mut warnings = Vec::new();
+        let theme = resolve("xlr8 Dark", Some(&dir), &mut warnings);
+        assert_eq!(theme.name, "xlr8 Dark");
+        assert!(warnings.is_empty());
+    }
+}
