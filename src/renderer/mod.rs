@@ -1,5 +1,12 @@
 //! GPU renderer: wgpu surface, device and queue, plus glyphon text.
 
+// TODO(SPEC 02 step 9): remove both `allow`s once the glyph pass uses them.
+#[allow(dead_code, reason = "wired into the frame in SPEC 02 step 9")]
+mod atlas;
+#[allow(
+    dead_code,
+    reason = "glyph lookup is wired into the frame in SPEC 02 step 9"
+)]
 mod fonts;
 mod palette;
 

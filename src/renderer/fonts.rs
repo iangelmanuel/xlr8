@@ -1,10 +1,17 @@
 //! Font discovery and cell metrics, on top of `cosmic-text` (fontdb + fallback)
 //! and `swash`.
 
-use cosmic_text::fontdb::{Family, Query, Stretch, Style, Weight};
-use cosmic_text::{FontSystem, SwashCache};
+use std::borrow::{Borrow, Cow};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use cosmic_text::fontdb::{self, Family, Query, Stretch, Style, Weight};
+use cosmic_text::{
+    Attrs, Buffer, CacheKey, CacheKeyFlags, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
+};
 
 use super::CellMetrics;
+use super::atlas::{AtlasEntry, GlyphAtlas, GlyphBitmap};
 
 /// Font size in logical pixels; scaled by the window scale factor.
 pub const FONT_SIZE: f32 = 15.0;
@@ -30,7 +37,101 @@ pub struct FontSet {
     family: String,
     /// `FONT_SIZE * scale`, in physical pixels.
     size_px: f32,
+    /// Fallback cache: which font and glyph draw each cluster (`None` when no
+    /// installed font has it).
+    lookup: HashMap<ClusterKey, Option<GlyphKey>>,
 }
+
+/// Weights at or above this count as bold when checking a matched face.
+const BOLD_WEIGHT: u16 = 600;
+
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
+pub enum FontStyle {
+    Regular,
+    Bold,
+    Italic,
+    BoldItalic,
+}
+
+impl FontStyle {
+    fn is_bold(self) -> bool {
+        matches!(self, Self::Bold | Self::BoldItalic)
+    }
+
+    fn is_italic(self) -> bool {
+        matches!(self, Self::Italic | Self::BoldItalic)
+    }
+}
+
+/// Text of one grid cell (base character + zero-width characters) in one
+/// style.
+#[derive(Debug, Hash, Eq, PartialEq, Clone)]
+pub struct ClusterKey {
+    text: Box<str>,
+    style: FontStyle,
+}
+
+/// One rasterized glyph: font face, glyph, style and size.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
+pub struct GlyphKey {
+    font_id: fontdb::ID,
+    glyph_id: u16,
+    style: FontStyle,
+    /// Synthetic bold or italic is applied (the face lacks the real one).
+    synthetic: bool,
+    /// `size_px.to_bits()`.
+    size_bits: u32,
+}
+
+/// Borrowed form of [`ClusterKey`], so the fallback cache can be queried
+/// with a `&str` without allocating.
+trait ClusterRef {
+    fn text(&self) -> &str;
+    fn style(&self) -> FontStyle;
+}
+
+impl ClusterRef for ClusterKey {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn style(&self) -> FontStyle {
+        self.style
+    }
+}
+
+impl ClusterRef for (&str, FontStyle) {
+    fn text(&self) -> &str {
+        self.0
+    }
+
+    fn style(&self) -> FontStyle {
+        self.1
+    }
+}
+
+impl<'a> Borrow<dyn ClusterRef + 'a> for ClusterKey {
+    fn borrow(&self) -> &(dyn ClusterRef + 'a) {
+        self
+    }
+}
+
+// Hashes the same fields in the same order as the derived `Hash` of
+// `ClusterKey` (`text`, then `style`), as `Borrow` requires.
+impl Hash for dyn ClusterRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.text().hash(state);
+        self.style().hash(state);
+    }
+}
+
+impl PartialEq for dyn ClusterRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text() && self.style() == other.style()
+    }
+}
+
+impl Eq for dyn ClusterRef + '_ {}
 
 /// Face metrics in font units, as read from the primary face.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,7 +172,117 @@ impl FontSet {
             swash: SwashCache::new(),
             family,
             size_px: FONT_SIZE * scale,
+            lookup: HashMap::new(),
         }
+    }
+
+    /// Atlas entry for `cluster` in `style`, rasterizing and uploading it on
+    /// first use. `None` if no font has the glyph or the atlas is full.
+    pub fn glyph(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        cluster: &str,
+        style: FontStyle,
+    ) -> Option<AtlasEntry> {
+        let query: &dyn ClusterRef = &(cluster, style);
+        let key = match self.lookup.get(query) {
+            Some(key) => (*key)?,
+            None => {
+                let key = self.resolve(cluster, style);
+                if key.is_none() {
+                    log::debug!("no font has a glyph for {cluster:?}");
+                }
+                self.lookup.insert(
+                    ClusterKey {
+                        text: cluster.into(),
+                        style,
+                    },
+                    key,
+                );
+                key?
+            }
+        };
+        if let Some(entry) = atlas.get(&key) {
+            return Some(entry);
+        }
+        let entry = self.rasterize(atlas, queue, key);
+        if entry.is_none() {
+            log::warn!("glyph atlas full, {cluster:?} not drawn");
+        }
+        entry
+    }
+
+    /// Picks the font and glyph for `cluster` with cosmic-text's fallback.
+    fn resolve(&mut self, cluster: &str, style: FontStyle) -> Option<GlyphKey> {
+        let attrs = Attrs::new()
+            .family(Family::Name(&self.family))
+            .weight(if style.is_bold() {
+                Weight::BOLD
+            } else {
+                Weight::NORMAL
+            })
+            .style(if style.is_italic() {
+                Style::Italic
+            } else {
+                Style::Normal
+            });
+        let mut buffer = Buffer::new_empty(Metrics::new(self.size_px, self.size_px));
+        buffer.set_text(&mut self.system, cluster, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(&mut self.system, false);
+        let glyph = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .next()
+            .filter(|glyph| glyph.glyph_id != 0)?;
+        let (fake_bold, fake_italic) = self.synthetic(glyph.font_id, style);
+        Some(GlyphKey {
+            font_id: glyph.font_id,
+            glyph_id: glyph.glyph_id,
+            style,
+            synthetic: fake_bold || fake_italic,
+            size_bits: self.size_px.to_bits(),
+        })
+    }
+
+    /// Whether `style` needs synthetic bold / italic on face `font_id`.
+    fn synthetic(&self, font_id: fontdb::ID, style: FontStyle) -> (bool, bool) {
+        let Some(face) = self.system.db().face(font_id) else {
+            return (false, false);
+        };
+        (
+            style.is_bold() && face.weight.0 < BOLD_WEIGHT,
+            style.is_italic() && face.style == Style::Normal,
+        )
+    }
+
+    fn rasterize(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        key: GlyphKey,
+    ) -> Option<AtlasEntry> {
+        let (_, fake_italic) = self.synthetic(key.font_id, key.style);
+        let flags = if fake_italic {
+            CacheKeyFlags::FAKE_ITALIC
+        } else {
+            CacheKeyFlags::empty()
+        };
+        let (cache_key, _, _) =
+            CacheKey::new(key.font_id, key.glyph_id, self.size_px, (0.0, 0.0), flags);
+        let image = self.swash.get_image_uncached(&mut self.system, cache_key)?;
+        let alpha = alpha_mask(image.content, &image.data);
+        atlas.insert(
+            queue,
+            key,
+            &GlyphBitmap {
+                width: image.placement.width,
+                height: image.placement.height,
+                left: image.placement.left,
+                top: image.placement.top,
+                alpha: &alpha,
+            },
+        )
     }
 
     /// Resolved primary family name.
@@ -132,6 +343,21 @@ const DEFAULT_FACE_METRICS: FaceMetrics = FaceMetrics {
     strikeout_offset: 250.0,
     stroke_size: 50.0,
 };
+
+/// Coverage bytes of a swash image. Color bitmaps (emoji) keep only their
+/// alpha channel, so they draw as a mask tinted with the foreground color.
+fn alpha_mask(content: SwashContent, data: &[u8]) -> Cow<'_, [u8]> {
+    match content {
+        SwashContent::Mask => Cow::Borrowed(data),
+        SwashContent::Color => Cow::Owned(data.chunks_exact(4).map(|px| px[3]).collect()),
+        // RGB coverage: keep the strongest channel.
+        SwashContent::SubpixelMask => Cow::Owned(
+            data.chunks_exact(4)
+                .map(|px| px[0].max(px[1]).max(px[2]))
+                .collect(),
+        ),
+    }
+}
 
 /// First preferred family that `installed` reports, else `fallback`.
 fn pick_family(installed: impl Fn(&str) -> bool, preferred: &[&str], fallback: String) -> String {
@@ -218,6 +444,62 @@ mod tests {
         };
         let cell = cell_metrics(face, 15.0);
         assert_eq!(cell.underline_pos, cell.height - cell.underline_thickness);
+    }
+
+    #[test]
+    fn cluster_lookup_by_str_matches_owned_key() {
+        let mut lookup: HashMap<ClusterKey, u32> = HashMap::new();
+        lookup.insert(
+            ClusterKey {
+                text: "e\u{301}".into(),
+                style: FontStyle::Bold,
+            },
+            7,
+        );
+        let hit: &dyn ClusterRef = &("e\u{301}", FontStyle::Bold);
+        let other_style: &dyn ClusterRef = &("e\u{301}", FontStyle::Regular);
+        let other_text: &dyn ClusterRef = &("e", FontStyle::Bold);
+        assert_eq!(lookup.get(hit), Some(&7));
+        assert_eq!(lookup.get(other_style), None);
+        assert_eq!(lookup.get(other_text), None);
+    }
+
+    #[test]
+    fn glyph_key_distinguishes_style_and_size() {
+        let key = GlyphKey {
+            font_id: fontdb::ID::dummy(),
+            glyph_id: 42,
+            style: FontStyle::Regular,
+            synthetic: false,
+            size_bits: 15.0f32.to_bits(),
+        };
+        let mut set = std::collections::HashSet::new();
+        set.insert(key);
+        assert!(set.contains(&key));
+        assert!(!set.contains(&GlyphKey {
+            style: FontStyle::Italic,
+            synthetic: true,
+            ..key
+        }));
+        assert!(!set.contains(&GlyphKey {
+            size_bits: 22.5f32.to_bits(),
+            ..key
+        }));
+        assert!(!set.contains(&GlyphKey {
+            glyph_id: 43,
+            ..key
+        }));
+    }
+
+    #[test]
+    fn color_bitmaps_keep_alpha_only() {
+        let rgba = [10, 20, 30, 40, 50, 60, 70, 80];
+        assert_eq!(&*alpha_mask(SwashContent::Color, &rgba), &[40, 80]);
+        assert_eq!(&*alpha_mask(SwashContent::Mask, &[1, 2, 3]), &[1, 2, 3]);
+        assert_eq!(
+            &*alpha_mask(SwashContent::SubpixelMask, &[1, 9, 3, 0]),
+            &[9]
+        );
     }
 
     #[test]
