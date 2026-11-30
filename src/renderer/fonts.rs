@@ -67,6 +67,8 @@ pub struct FontSet {
     params: FontParams,
     /// Resolved primary family.
     family: String,
+    /// Window scale factor.
+    scale: f32,
     /// `params.size * scale`, in physical pixels.
     size_px: f32,
     /// Fallback cache: which font and glyph(s) draw each cluster.
@@ -226,6 +228,7 @@ impl FontSet {
             system,
             swash: SwashCache::new(),
             family,
+            scale,
             size_px: params.size * scale,
             params: params.clone(),
             lookup: HashMap::new(),
@@ -236,8 +239,33 @@ impl FontSet {
     /// Switches to the font size of window scale `scale`. Cached glyph
     /// choices are dropped; the caller empties the atlas.
     pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
         self.size_px = self.params.size * scale;
         self.lookup.clear();
+    }
+
+    /// Font settings in use.
+    pub fn params(&self) -> &FontParams {
+        &self.params
+    }
+
+    /// Switches to new font settings without scanning the installed fonts
+    /// again (fonts installed after startup need a restart). Cached glyph
+    /// choices are dropped; the caller empties the atlas. Returns whether the
+    /// cell metrics changed.
+    pub fn set_params(&mut self, params: &FontParams) -> bool {
+        if *params == self.params {
+            return false;
+        }
+        let before = self.cell_metrics();
+        if params.family != self.params.family {
+            self.family = resolve_family(self.system.db(), params.family.as_deref());
+            log::info!("font: {}", self.family);
+        }
+        self.params = params.clone();
+        self.size_px = params.size * self.scale;
+        self.lookup.clear();
+        self.cell_metrics() != before
     }
 
     /// Atlas entry for `cluster` in `style`, rasterizing and uploading it on

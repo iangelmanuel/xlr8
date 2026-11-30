@@ -180,6 +180,55 @@ impl App {
         }
     }
 
+    /// Applies settings read by the config watcher, part by part. Unchanged
+    /// settings cost nothing: no work and no frame.
+    fn apply_settings(&mut self, settings: Settings, changed_at: Instant) {
+        let diff = SettingsDiff::new(&self.settings, &settings);
+        if !diff.any() {
+            log::debug!("config: no effective change");
+            return;
+        }
+        self.settings = settings;
+        let config = &self.settings.config;
+        let mut resized = false;
+        if let Some(renderer) = &mut self.renderer {
+            if diff.font {
+                resized = renderer.set_font(&FontParams::from(&config.font), config.padding);
+            }
+            if diff.theme {
+                renderer.set_theme(&self.settings.theme);
+            }
+        }
+        if diff.term {
+            if let Some(session) = &self.session {
+                session.set_options(config);
+            }
+            if let Some(renderer) = &mut self.renderer {
+                renderer.damage_all();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if diff.option_as_meta {
+            if let Some(window) = &self.window {
+                use winit::platform::macos::WindowExtMacOS;
+                window.set_option_as_alt(option_as_alt(config.behavior.option_as_meta));
+            }
+        }
+        // Keymap and behavior flags are read from `self.settings` directly.
+        if resized {
+            if let Some(size) = self.window.as_ref().map(|window| window.inner_size()) {
+                self.resize_session(size);
+            }
+        }
+        log::debug!(
+            "config: applied {:?} after the file event",
+            changed_at.elapsed()
+        );
+        if diff.visible() {
+            self.schedule_redraw();
+        }
+    }
+
     /// Requests a redraw, at most one per refresh interval: immediately if
     /// the last frame is old enough, otherwise deferred to the next slot.
     fn schedule_redraw(&mut self) {
@@ -763,6 +812,48 @@ fn link_modifier(mods: Mods) -> bool {
 
 /// Opens `uri` with the system handler, if its scheme is allowed. Does not
 /// block: the handler runs detached.
+/// Which parts of the settings changed between two reloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SettingsDiff {
+    /// Font or padding: new metrics, atlas, resize.
+    font: bool,
+    theme: bool,
+    /// Cursor style, scrollback or word separators: `Term::set_options`.
+    term: bool,
+    option_as_meta: bool,
+    /// Anything else (keymap, behavior flags, ui_scale, default_profile…):
+    /// stored, no work and no frame.
+    other: bool,
+}
+
+impl SettingsDiff {
+    fn new(old: &Settings, new: &Settings) -> Self {
+        let (a, b) = (&old.config, &new.config);
+        let font = a.font != b.font || a.padding != b.padding;
+        let theme = old.theme != new.theme;
+        let term = a.cursor != b.cursor
+            || a.scrollback_lines != b.scrollback_lines
+            || a.behavior.word_separators != b.behavior.word_separators;
+        let option_as_meta = a.behavior.option_as_meta != b.behavior.option_as_meta;
+        Self {
+            font,
+            theme,
+            term,
+            option_as_meta,
+            other: old != new && !(font || theme || term || option_as_meta),
+        }
+    }
+
+    fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// Whether the window content changes: a frame is needed.
+    fn visible(self) -> bool {
+        self.font || self.theme || self.term
+    }
+}
+
 /// winit's Option-as-Alt mode for `option_as_meta` (macOS only).
 #[cfg(target_os = "macos")]
 pub fn option_as_alt(meta: crate::config::OptionAsMeta) -> winit::platform::macos::OptionAsAlt {
@@ -971,8 +1062,16 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // OSC 52 copy from the app (write-only: reads are ignored).
             UserEvent::ClipboardStore(kind, text) => self.clipboard.store(kind, text),
-            // Applied in step 11 of SPEC 04.
-            UserEvent::SettingsReloaded { .. } => log::debug!("config: settings reloaded"),
+            UserEvent::SettingsReloaded {
+                settings,
+                warnings,
+                changed_at,
+            } => {
+                for warning in &warnings {
+                    log::warn!("config: {warning}");
+                }
+                self.apply_settings(*settings, changed_at);
+            }
             UserEvent::SettingsError(err) => log::warn!("config: {err}"),
         }
     }
@@ -1098,6 +1197,42 @@ impl ApplicationHandler<UserEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_diff_detects_each_part() {
+        let base = Settings::default();
+        assert!(!SettingsDiff::new(&base, &base.clone()).any());
+
+        let mut s = base.clone();
+        s.config.font.size = 20.0;
+        let d = SettingsDiff::new(&base, &s);
+        assert!(d.font && !d.theme && !d.term && d.visible());
+
+        let mut s = base.clone();
+        s.config.padding = 8.0;
+        assert!(SettingsDiff::new(&base, &s).font);
+
+        let mut s = base.clone();
+        s.theme = crate::config::theme::Theme::base(crate::config::theme::Variant::Light);
+        let d = SettingsDiff::new(&base, &s);
+        assert!(d.theme && !d.font && d.visible());
+
+        let mut s = base.clone();
+        s.config.scrollback_lines = 100;
+        assert!(SettingsDiff::new(&base, &s).term);
+
+        let mut s = base.clone();
+        s.config.behavior.copy_on_select = true;
+        let d = SettingsDiff::new(&base, &s);
+        assert!(d.any() && d.other && !d.visible(), "{d:?}");
+
+        let mut s = base.clone();
+        s.keymap = crate::bindings::Keymap::defaults(crate::bindings::Platform::Macos);
+        if s.keymap != base.keymap {
+            let d = SettingsDiff::new(&base, &s);
+            assert!(d.other && !d.visible());
+        }
+    }
 
     #[test]
     fn search_bar_text() {

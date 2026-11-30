@@ -262,6 +262,13 @@ impl TermSession {
         }
     }
 
+    /// Applies the terminal options of `settings` (config reload): default
+    /// cursor style, scrollback and word separators. A smaller scrollback
+    /// drops the oldest lines.
+    pub fn set_options(&self, settings: &settings::Config) {
+        self.term.lock().set_options(term_config(settings));
+    }
+
     /// Sends input bytes (keyboard) to the shell.
     pub fn write(&self, bytes: &[u8]) {
         write_all(&self.writer, bytes);

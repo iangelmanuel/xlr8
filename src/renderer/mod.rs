@@ -321,6 +321,51 @@ impl Renderer {
         );
     }
 
+    /// Applies new font settings and padding (config reload). Glyphs are
+    /// rasterized again (atlas emptied, every line rebuilt). Returns whether
+    /// the cell size or padding changed: the caller then resizes the terminal
+    /// and PTY with the new [`Renderer::cell`] and [`Renderer::padding`].
+    pub fn set_font(&mut self, font: &FontParams, padding: f32) -> bool {
+        let mut resized = false;
+        if self.fonts.params() != font {
+            resized |= self.fonts.set_params(font);
+            self.cell = self.fonts.cell_metrics();
+            self.atlas.clear();
+            self.full_damage = true;
+            log::info!(
+                "font {} px: cell size {}x{} px",
+                font.size,
+                self.cell.width,
+                self.cell.height
+            );
+        }
+        if padding != self.padding {
+            self.padding = padding;
+            self.full_damage = true;
+            resized = true;
+        }
+        resized
+    }
+
+    /// Rebuilds every line on the next update (terminal options changed:
+    /// the visible history may have moved).
+    pub fn damage_all(&mut self) {
+        self.full_damage = true;
+    }
+
+    /// Applies a new theme (config reload): palette, clear color and every
+    /// line rebuilt.
+    pub fn set_theme(&mut self, theme: &Theme) {
+        let palette = Palette::from(theme);
+        if palette == self.palette {
+            return;
+        }
+        self.clear_color = clear_color(palette.background, self.config.format.is_srgb());
+        self.grid.set_palette(palette.clone());
+        self.palette = palette;
+        self.full_damage = true;
+    }
+
     /// Reconfigures the surface for the new window size. Zero sizes
     /// (minimized window) are ignored.
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
