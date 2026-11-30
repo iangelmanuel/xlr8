@@ -87,7 +87,6 @@ pub struct PointerState {
     /// Cell under the pointer (line includes the display offset).
     pub cell: Option<(Point, Side)>,
     /// Button held down, if any.
-    #[allow(dead_code)] // selection and mouse reporting (SPEC 03 steps 17, 25)
     pub pressed: Option<MouseButton>,
     #[allow(dead_code)] // selection (SPEC 03 step 17)
     pub clicks: ClickTracker,

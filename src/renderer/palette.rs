@@ -17,6 +17,9 @@ pub const BACKGROUND: [u8; 3] = [0x0d, 0x11, 0x17];
 /// Scrollbar thumb: `#8b949e` at 50 % alpha (sRGB, straight alpha).
 pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
 
+/// Selection background (`#264f78`); the foreground is unchanged.
+pub const SELECTION_BG: [u8; 4] = [0x26, 0x4f, 0x78, 0xff];
+
 /// Visual bell flash: white at 10 % alpha over the whole window.
 pub const BELL_FLASH: [u8; 4] = [0xff, 0xff, 0xff, 0x1a];
 

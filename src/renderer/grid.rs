@@ -7,6 +7,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
@@ -148,6 +149,37 @@ pub struct GridInstances {
     last_uploaded_bytes: usize,
     /// Scratch for the text of one cell (base + zero-width characters).
     cluster: String,
+    /// Highlights the slots were last built with.
+    highlights: Highlights,
+}
+
+/// What the grid highlights besides the cells themselves. Computed by the
+/// app before each rebuild.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Highlights {
+    pub selection: Option<SelectionRange>,
+}
+
+/// Columns (inclusive) of `line` covered by `range`, clamped to `cols`.
+fn row_span(range: &SelectionRange, line: Line, cols: usize) -> Option<(usize, usize)> {
+    if cols == 0 || line < range.start.line || line > range.end.line {
+        return None;
+    }
+    let last = cols - 1;
+    if range.is_block {
+        return Some((range.start.column.0.min(last), range.end.column.0.min(last)));
+    }
+    let start = if line == range.start.line {
+        range.start.column.0
+    } else {
+        0
+    };
+    let end = if line == range.end.line {
+        range.end.column.0
+    } else {
+        last
+    };
+    Some((start.min(last), end.min(last)))
 }
 
 impl GridInstances {
@@ -166,6 +198,7 @@ impl GridInstances {
             last_rebuilt_lines: 0,
             last_uploaded_bytes: 0,
             cluster: String::new(),
+            highlights: Highlights::default(),
         }
     }
 
@@ -200,11 +233,12 @@ impl GridInstances {
     }
 
     /// Rebuilds the slots of the lines `term` reports as damaged (every line
-    /// if `full`, on the first call or after a grid resize), then resets the
-    /// damage of `term`.
+    /// if `full`, on the first call or after a grid resize) plus the rows
+    /// whose highlights changed, then resets the damage of `term`.
     pub fn rebuild<T: EventListener>(
         &mut self,
         term: &mut Term<T>,
+        highlights: &Highlights,
         glyphs: &mut impl GlyphSource,
         layout: GridLayout,
         full: bool,
@@ -217,6 +251,25 @@ impl GridInstances {
                 .damaged
                 .extend(lines.map(|damage| damage.line).filter(|&line| line < rows)),
             _ => self.damaged.extend(0..rows),
+        }
+        if *highlights != self.highlights {
+            // Only rows whose highlighted columns changed.
+            let offset = term.grid().display_offset() as i32;
+            let cols = self.cols;
+            for row in 0..rows {
+                let line = Line(row as i32 - offset);
+                let span = |h: &Highlights| {
+                    h.selection
+                        .as_ref()
+                        .and_then(|range| row_span(range, line, cols))
+                };
+                if span(highlights) != span(&self.highlights) {
+                    self.damaged.push(row);
+                }
+            }
+            self.damaged.sort_unstable();
+            self.damaged.dedup();
+            self.highlights.clone_from(highlights);
         }
         let damaged = std::mem::take(&mut self.damaged);
         for &row in &damaged {
@@ -240,7 +293,13 @@ impl GridInstances {
         let colors = term.colors();
         let cols = self.cols;
         let default_bg = opaque(palette::BACKGROUND);
-        let line = &grid[Line(row as i32 - grid.display_offset() as i32)];
+        let line_index = Line(row as i32 - grid.display_offset() as i32);
+        let line = &grid[line_index];
+        let selected = self
+            .highlights
+            .selection
+            .as_ref()
+            .and_then(|range| row_span(range, line_index, cols));
         for col in 0..cols {
             let slot = row * cols + col;
             let cell = &line[Column(col)];
@@ -259,7 +318,12 @@ impl GridInstances {
                 1
             };
 
-            let bg = palette::resolve_bg(cell, colors);
+            let in_selection = selected.is_some_and(|(start, end)| (start..=end).contains(&col));
+            let bg = if in_selection {
+                palette::SELECTION_BG
+            } else {
+                palette::resolve_bg(cell, colors)
+            };
             self.bg[slot] = if bg == default_bg {
                 BgInstance::zeroed()
             } else {
@@ -543,7 +607,13 @@ mod tests {
 
     fn rebuilt(mut term: Term<VoidListener>) -> GridInstances {
         let mut grid = GridInstances::new();
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
         grid
     }
 
@@ -691,7 +761,13 @@ mod tests {
         }
         let mut term = term_with(4, 1, "e\u{301}a".as_bytes());
         let mut source = Recording(Vec::new());
-        GridInstances::new().rebuild(&mut term, &mut source, LAYOUT, false);
+        GridInstances::new().rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut source,
+            LAYOUT,
+            false,
+        );
         assert_eq!(source.0, ["e\u{301}", "a"]);
     }
 
@@ -700,11 +776,23 @@ mod tests {
         let mut term = term_with(10, 5, b"$ ");
         let mut grid = GridInstances::new();
         // First rebuild draws everything (new grid, full damage).
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
         assert_eq!(grid.last_rebuilt_lines(), 5);
         type_bytes(&mut term, b"a");
         assert!(has_damage(&mut term));
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
         assert_eq!(grid.last_rebuilt_lines(), 1);
         assert_eq!(grid.glyphs[2].uv, ['a' as u16, 0]);
         assert_eq!(grid.dirty, [true, true, true, true, true]);
@@ -714,9 +802,21 @@ mod tests {
     fn output_on_another_line_rebuilds_old_and_new_cursor_lines() {
         let mut term = term_with(10, 5, b"");
         let mut grid = GridInstances::new();
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
         type_bytes(&mut term, b"\x1b[4;1Hz");
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
         // Line 0 (old cursor) and line 3 (new text and cursor).
         assert_eq!(grid.damaged, [0, 3]);
     }
@@ -725,8 +825,20 @@ mod tests {
     fn forced_full_rebuild_covers_every_line() {
         let mut term = term_with(10, 5, b"");
         let mut grid = GridInstances::new();
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, false);
-        grid.rebuild(&mut term, &mut FakeGlyphs, LAYOUT, true);
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            true,
+        );
         assert_eq!(grid.last_rebuilt_lines(), 5);
     }
 
@@ -743,5 +855,74 @@ mod tests {
         let grid = rebuilt(term_with(4, 1, b"\x1b[7mx"));
         assert_eq!(grid.bg[0].color, opaque(palette::FOREGROUND));
         assert_eq!(grid.glyphs[0].color, opaque(palette::BACKGROUND));
+    }
+
+    fn selection(start: (i32, usize), end: (i32, usize)) -> Highlights {
+        use alacritty_terminal::index::{Column, Point};
+        Highlights {
+            selection: Some(SelectionRange::new(
+                Point::new(Line(start.0), Column(start.1)),
+                Point::new(Line(end.0), Column(end.1)),
+                false,
+            )),
+        }
+    }
+
+    #[test]
+    fn moving_the_selection_rebuilds_only_old_and_new_rows() {
+        let mut term = term_with(10, 8, b"");
+        let mut grid = GridInstances::new();
+        let row3 = selection((3, 0), (3, 4));
+        grid.rebuild(&mut term, &row3, &mut FakeGlyphs, LAYOUT, false);
+        // Unchanged highlights: only the cursor line (0), which alacritty
+        // always reports as damaged.
+        grid.rebuild(&mut term, &row3, &mut FakeGlyphs, LAYOUT, false);
+        assert_eq!(grid.damaged, [0]);
+        let row5 = selection((5, 0), (5, 4));
+        grid.rebuild(&mut term, &row5, &mut FakeGlyphs, LAYOUT, false);
+        assert_eq!(grid.damaged, [0, 3, 5]);
+        assert_eq!(grid.last_rebuilt_lines(), 3);
+    }
+
+    #[test]
+    fn selected_cells_get_the_selection_background() {
+        let mut term = term_with(10, 3, b"hello");
+        let mut grid = GridInstances::new();
+        grid.rebuild(
+            &mut term,
+            &selection((0, 1), (0, 2)),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
+        assert_eq!(grid.bg[0].color, [0; 4]);
+        assert_eq!(grid.bg[1].color, palette::SELECTION_BG);
+        assert_eq!(grid.bg[2].color, palette::SELECTION_BG);
+        assert_eq!(grid.bg[3].color, [0; 4]);
+        // The glyph is unchanged.
+        assert_eq!(grid.glyphs[1].uv, ['e' as u16, 0]);
+        // Clearing the selection restores the default background.
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
+        assert_eq!(grid.damaged, [0]);
+        assert_eq!(grid.bg[1].color, [0; 4]);
+    }
+
+    #[test]
+    fn row_spans_of_multiline_and_block_ranges() {
+        use alacritty_terminal::index::{Column, Point};
+        let p = |l, c| Point::new(Line(l), Column(c));
+        let range = SelectionRange::new(p(1, 4), p(3, 2), false);
+        assert_eq!(row_span(&range, Line(0), 10), None);
+        assert_eq!(row_span(&range, Line(1), 10), Some((4, 9)));
+        assert_eq!(row_span(&range, Line(2), 10), Some((0, 9)));
+        assert_eq!(row_span(&range, Line(3), 10), Some((0, 2)));
+        let block = SelectionRange::new(p(1, 2), p(3, 5), true);
+        assert_eq!(row_span(&block, Line(2), 10), Some((2, 5)));
     }
 }

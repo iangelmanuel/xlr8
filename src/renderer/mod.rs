@@ -9,7 +9,7 @@ mod overlay;
 mod palette;
 
 pub use self::cursor::CURSOR_BLINK;
-pub use self::grid::{GridLayout, has_damage};
+pub use self::grid::{GridLayout, Highlights, has_damage};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -356,7 +356,7 @@ impl Renderer {
     /// (all of them after a full-damage event) and resets its damage. Call
     /// with the terminal locked, then release the lock before
     /// [`Renderer::render`].
-    pub fn update_grid<T: EventListener>(&mut self, term: &mut Term<T>) {
+    pub fn update_grid<T: EventListener>(&mut self, term: &mut Term<T>, highlights: &Highlights) {
         if self.stats.is_some() {
             self.frame_start = Some(Instant::now());
         }
@@ -383,7 +383,7 @@ impl Renderer {
             queue: &self.queue,
         };
         self.grid
-            .rebuild(term, &mut glyphs, layout, self.full_damage);
+            .rebuild(term, highlights, &mut glyphs, layout, self.full_damage);
         self.full_damage = false;
 
         let events = self.atlas.take_events();
@@ -398,7 +398,8 @@ impl Renderer {
                 device: &self.device,
                 queue: &self.queue,
             };
-            self.grid.rebuild(term, &mut glyphs, layout, true);
+            self.grid
+                .rebuild(term, highlights, &mut glyphs, layout, true);
             if self.atlas.take_events().texture_changed {
                 self.pipelines.rebind_atlas(&self.device, &self.atlas);
             }

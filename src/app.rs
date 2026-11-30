@@ -6,19 +6,24 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, Modifiers, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    ElementState, KeyEvent, Modifiers, MouseButton as WinitMouseButton, MouseScrollDelta,
+    WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
 use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
+use crate::input::mouse::MouseButton;
 use crate::input::{Mods, focus_report, key_to_bytes};
 use crate::pointer::{PointerState, pixel_to_cell};
-use crate::renderer::{RenderError, Renderer, has_damage};
+use crate::renderer::{Highlights, RenderError, Renderer, has_damage};
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
 };
@@ -219,13 +224,45 @@ impl App {
         let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
             return;
         };
-        let display_offset = session.term().lock().grid().display_offset();
-        self.pointer.cell = Some(pixel_to_cell(
+        let mut term = session.term().lock();
+        let cell = pixel_to_cell(
             position,
             renderer.layout(),
             session.size(),
-            display_offset,
-        ));
+            term.grid().display_offset(),
+        );
+        if self.pointer.cell == Some(cell) {
+            return;
+        }
+        self.pointer.cell = Some(cell);
+        // Dragging with the left button extends the selection.
+        if self.pointer.pressed == Some(MouseButton::Left) {
+            if let Some(selection) = &mut term.selection {
+                selection.update(cell.0, cell.1);
+                drop(term);
+                self.schedule_redraw();
+            }
+        }
+    }
+
+    /// Mouse buttons: the left button starts a selection.
+    fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
+        if button != WinitMouseButton::Left {
+            return;
+        }
+        if state == ElementState::Released {
+            self.pointer.pressed = None;
+            return;
+        }
+        self.pointer.pressed = Some(MouseButton::Left);
+        let (Some(session), Some((point, side))) = (&self.session, self.pointer.cell) else {
+            return;
+        };
+        let mut term = session.term().lock();
+        // A click without drag leaves an empty selection: nothing selected.
+        term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+        drop(term);
+        self.schedule_redraw();
     }
 
     /// Mouse wheel: scrolls the scrollback, or sends arrow keys in the
@@ -465,6 +502,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
             WindowEvent::MouseWheel { delta, .. } => self.handle_wheel(delta),
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position),
+            WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
@@ -494,7 +532,10 @@ impl ApplicationHandler<UserEvent> for App {
                 renderer.set_bell(self.bell.visible(now));
                 if let Some(session) = &self.session {
                     let mut term = session.term().lock();
-                    renderer.update_grid(&mut term);
+                    let highlights = Highlights {
+                        selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
+                    };
+                    renderer.update_grid(&mut term, &highlights);
                 }
                 if let Err(RenderError::OutOfMemory) = renderer.render() {
                     log::error!("GPU out of memory, exiting");
