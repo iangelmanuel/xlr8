@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
@@ -46,6 +46,22 @@ impl App {
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
+        }
+    }
+
+    /// Resizes the terminal grid and PTY to fit `size` physical pixels with
+    /// the current cell metrics. Zero sizes (minimized window) are ignored.
+    fn resize_session(&mut self, size: PhysicalSize<u32>) {
+        let (Some(renderer), Some(session)) = (&self.renderer, &mut self.session) else {
+            return;
+        };
+        if size.width > 0 && size.height > 0 {
+            session.resize(TermSize::from_pixels(
+                size.width,
+                size.height,
+                renderer.cell(),
+                renderer.padding(),
+            ));
         }
     }
 
@@ -196,17 +212,18 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
-                    if let Some(session) = &mut self.session {
-                        if size.width > 0 && size.height > 0 {
-                            let (cell, padding) = (renderer.cell(), renderer.padding());
-                            session.resize(TermSize::from_pixels(
-                                size.width,
-                                size.height,
-                                cell,
-                                padding,
-                            ));
-                        }
-                    }
+                }
+                self.resize_session(size);
+                self.schedule_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_scale(scale_factor as f32);
+                }
+                // The cell size changed: refit the grid to the current window.
+                // winit sends `Resized` next if the window size changes too.
+                if let Some(size) = self.window.as_ref().map(|window| window.inner_size()) {
+                    self.resize_session(size);
                 }
                 self.schedule_redraw();
             }

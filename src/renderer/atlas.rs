@@ -73,6 +73,14 @@ impl GlyphAtlas {
         }
     }
 
+    /// Forgets every entry and frees all space. The texture keeps its size
+    /// and stale pixels, which nothing references any more.
+    pub fn clear(&mut self) {
+        self.packer.clear();
+        self.entries.clear();
+        self.clusters.clear();
+    }
+
     /// Texture view for the glyph pass bind group.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view

@@ -214,6 +214,13 @@ impl FontSet {
         }
     }
 
+    /// Switches to the font size of window scale `scale`. Cached glyph
+    /// choices are dropped; the caller empties the atlas.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.size_px = FONT_SIZE * scale;
+        self.lookup.clear();
+    }
+
     /// Atlas entry for `cluster` in `style`, rasterizing and uploading it on
     /// first use. `None` if no font has the glyph or the atlas is full.
     pub fn glyph(

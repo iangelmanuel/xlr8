@@ -237,6 +237,26 @@ impl Renderer {
         padding_px(self.scale)
     }
 
+    /// Applies a new window scale factor (DPI change): font size and cell
+    /// metrics follow it, the atlas is emptied and every line is rebuilt on
+    /// the next update. The caller resizes the terminal and PTY with the new
+    /// [`Renderer::cell`] and [`Renderer::padding`].
+    pub fn set_scale(&mut self, scale: f32) {
+        if scale == self.scale {
+            return;
+        }
+        self.scale = scale;
+        self.fonts.set_scale(scale);
+        self.cell = self.fonts.cell_metrics();
+        self.atlas.clear();
+        self.full_damage = true;
+        log::info!(
+            "scale factor {scale}: cell size {}x{} px",
+            self.cell.width,
+            self.cell.height
+        );
+    }
+
     /// Reconfigures the surface for the new window size. Zero sizes
     /// (minimized window) are ignored.
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
