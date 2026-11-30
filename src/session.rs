@@ -6,6 +6,9 @@
 //!   does not close the output pipe when the child exits.
 //!
 //! Neither thread touches wgpu.
+//!
+//! On Windows the reader also watches for ConPTY's win32-input-mode request
+//! (`CSI ?9001h` / `CSI ?9001l`), which `alacritty_terminal` does not track.
 
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
@@ -123,6 +126,9 @@ pub struct TermSession {
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output_pending: Arc<AtomicBool>,
+    /// Whether ConPTY asked for win32-input-mode (`CSI ?9001h`). Written by
+    /// the reader thread; always `false` outside Windows.
+    win32_input: Arc<AtomicBool>,
     size: TermSize,
 }
 
@@ -144,6 +150,8 @@ impl TermSession {
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
         let mut config = Config::default();
         config.default_cursor_style.blinking = CURSOR_BLINK;
+        // `alacritty_terminal` handles the kitty push/pop/query sequences.
+        config.kitty_keyboard = true;
         let term = Arc::new(FairMutex::new(Term::new(
             config,
             &size,
@@ -153,14 +161,18 @@ impl TermSession {
             },
         )));
         let output_pending = Arc::new(AtomicBool::new(false));
+        let win32_input = Arc::new(AtomicBool::new(false));
 
         {
             let term = Arc::clone(&term);
-            let pending = Arc::clone(&output_pending);
+            let flags = ReaderFlags {
+                pending: Arc::clone(&output_pending),
+                win32_input: Arc::clone(&win32_input),
+            };
             let proxy = proxy.clone();
             thread::Builder::new()
                 .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &term, &pending, &proxy))?;
+                .spawn(move || read_loop(reader, &term, &flags, &proxy))?;
         }
         thread::Builder::new()
             .name("pty-waiter".into())
@@ -179,6 +191,7 @@ impl TermSession {
             master: pair.master,
             killer,
             output_pending,
+            win32_input,
             size,
         })
     }
@@ -216,6 +229,12 @@ impl TermSession {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
+    /// Whether ConPTY currently wants keys in win32-input-mode.
+    #[allow(dead_code)] // read by the key encoder (SPEC 03 step 8)
+    pub fn win32_input(&self) -> bool {
+        self.win32_input.load(Ordering::Acquire)
+    }
+
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.
     pub fn ack_output(&self) {
         self.output_pending.store(false, Ordering::Release);
@@ -229,16 +248,28 @@ impl TermSession {
     }
 }
 
+/// Atomics the reader thread shares with [`TermSession`].
+struct ReaderFlags {
+    /// A `PtyOutput` wakeup is in flight.
+    pending: Arc<AtomicBool>,
+    /// ConPTY asked for win32-input-mode.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    win32_input: Arc<AtomicBool>,
+}
+
 /// Reader thread body. Feeds PTY bytes to the VT processor and wakes the
 /// event loop, coalescing wakeups until the previous one is acknowledged.
 fn read_loop(
     mut reader: Box<dyn Read + Send>,
     term: &FairMutex<Term<EventProxy>>,
-    pending: &AtomicBool,
+    flags: &ReaderFlags,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
     let mut processor: Processor = Processor::new();
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
+    #[cfg(windows)]
+    let mut win32_scanner = Win32ModeScanner::default();
+    let mut kitty_mode = TermMode::empty();
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
@@ -249,11 +280,30 @@ fn read_loop(
                 break;
             }
         };
+        #[cfg(windows)]
+        if let Some(on) = win32_scanner.scan(&buf[..n]) {
+            if flags.win32_input.swap(on, Ordering::AcqRel) != on {
+                log::info!(
+                    "ConPTY win32-input-mode {}",
+                    if on {
+                        "enabled (?9001h)"
+                    } else {
+                        "disabled (?9001l)"
+                    }
+                );
+            }
+        }
         {
             let mut term = term.lock();
             processor.advance(&mut *term, &buf[..n]);
+            let kitty = *term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL;
+            if kitty != kitty_mode {
+                log::debug!("kitty keyboard flags: {kitty_mode:?} -> {kitty:?}");
+                kitty_mode = kitty;
+            }
         }
-        if !pending.swap(true, Ordering::AcqRel) && proxy.send_event(UserEvent::PtyOutput).is_err()
+        if !flags.pending.swap(true, Ordering::AcqRel)
+            && proxy.send_event(UserEvent::PtyOutput).is_err()
         {
             // Event loop is gone; nobody is listening.
             return;
@@ -261,6 +311,77 @@ fn read_loop(
     }
     log::info!("PTY reader reached EOF");
     let _ = proxy.send_event(UserEvent::PtyExited);
+}
+
+/// `CSI ?9001h`: ConPTY asks for keys as win32 `INPUT_RECORD` sequences.
+#[cfg(any(windows, test))]
+const WIN32_INPUT_ON: &[u8] = b"\x1b[?9001h";
+/// `CSI ?9001l`: back to plain VT input.
+#[cfg(any(windows, test))]
+const WIN32_INPUT_OFF: &[u8] = b"\x1b[?9001l";
+/// Bytes kept between reads: one less than the sequence length, enough to
+/// catch a sequence split across two reads.
+#[cfg(any(windows, test))]
+const WIN32_TAIL: usize = WIN32_INPUT_ON.len() - 1;
+
+/// Finds win32-input-mode requests in PTY output, including sequences split
+/// across reads. No allocations: only the last [`WIN32_TAIL`] bytes are kept.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Win32ModeScanner {
+    tail: [u8; WIN32_TAIL],
+    tail_len: usize,
+}
+
+#[cfg(any(windows, test))]
+impl Win32ModeScanner {
+    /// The mode requested last in `block` (or across the boundary with the
+    /// previous block), if any.
+    fn scan(&mut self, block: &[u8]) -> Option<bool> {
+        // A match inside `joined` straddles the boundary: neither the tail
+        // nor the first WIN32_TAIL bytes of the block hold a whole sequence.
+        let mut buf = [0u8; 2 * WIN32_TAIL];
+        let head = block.len().min(WIN32_TAIL);
+        buf[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+        buf[self.tail_len..self.tail_len + head].copy_from_slice(&block[..head]);
+        let joined = &buf[..self.tail_len + head];
+
+        let mut result = if self.tail_len > 0 {
+            last_win32_request(joined)
+        } else {
+            None
+        };
+        if let Some(on) = last_win32_request(block) {
+            result = Some(on);
+        }
+
+        // Keep the last WIN32_TAIL bytes of everything seen so far.
+        let (src, keep) = if block.len() >= WIN32_TAIL {
+            (block, WIN32_TAIL)
+        } else {
+            (joined, joined.len().min(WIN32_TAIL))
+        };
+        let mut tail = [0u8; WIN32_TAIL];
+        tail[..keep].copy_from_slice(&src[src.len() - keep..]);
+        self.tail = tail;
+        self.tail_len = keep;
+        result
+    }
+}
+
+/// The last `?9001h`/`?9001l` in `bytes`: `Some(true)` for on.
+#[cfg(any(windows, test))]
+fn last_win32_request(bytes: &[u8]) -> Option<bool> {
+    let mut result = None;
+    for (i, _) in bytes.iter().enumerate().filter(|(_, b)| **b == 0x1b) {
+        let rest = &bytes[i..];
+        if rest.starts_with(WIN32_INPUT_ON) {
+            result = Some(true);
+        } else if rest.starts_with(WIN32_INPUT_OFF) {
+            result = Some(false);
+        }
+    }
+    result
 }
 
 fn write_all(writer: &SharedWriter, bytes: &[u8]) {
@@ -282,6 +403,49 @@ mod tests {
         underline_thickness: 1.0,
         strikeout_pos: 10.0,
     };
+
+    #[test]
+    fn win32_mode_found_in_one_block() {
+        let mut scanner = Win32ModeScanner::default();
+        assert_eq!(scanner.scan(b"abc\x1b[?9001h\x1b[?1004h"), Some(true));
+        assert_eq!(scanner.scan(b"plain output"), None);
+        assert_eq!(scanner.scan(b"\x1b[?9001l"), Some(false));
+    }
+
+    #[test]
+    fn win32_mode_last_request_wins() {
+        let mut scanner = Win32ModeScanner::default();
+        assert_eq!(scanner.scan(b"\x1b[?9001h..\x1b[?9001l"), Some(false));
+    }
+
+    #[test]
+    fn win32_mode_split_across_blocks() {
+        for split in 1..WIN32_INPUT_ON.len() {
+            let mut scanner = Win32ModeScanner::default();
+            let mut first = b"some output ".to_vec();
+            first.extend_from_slice(&WIN32_INPUT_ON[..split]);
+            let mut second = WIN32_INPUT_ON[split..].to_vec();
+            second.extend_from_slice(b" more");
+            assert_eq!(scanner.scan(&first), None, "split {split}");
+            assert_eq!(scanner.scan(&second), Some(true), "split {split}");
+        }
+    }
+
+    #[test]
+    fn win32_mode_split_over_one_byte_blocks() {
+        let mut scanner = Win32ModeScanner::default();
+        let found: Vec<bool> = WIN32_INPUT_OFF
+            .iter()
+            .filter_map(|byte| scanner.scan(std::slice::from_ref(byte)))
+            .collect();
+        assert_eq!(found, [false]);
+    }
+
+    #[test]
+    fn win32_mode_ignores_other_private_modes() {
+        let mut scanner = Win32ModeScanner::default();
+        assert_eq!(scanner.scan(b"\x1b[?900h\x1b[?90011h"), None);
+    }
 
     #[test]
     fn only_the_exact_sentinel_title_ends_the_bench() {
