@@ -86,8 +86,10 @@ pub struct PointerState {
     /// Button held down, if any.
     pub pressed: Option<MouseButton>,
     pub clicks: ClickTracker,
-    /// Last viewport cell (column, row) reported to the app on motion.
-    #[allow(dead_code)] // mouse reporting (SPEC 03 step 25)
+    /// Whether the held button's press went to the app, so its motion and
+    /// release do too.
+    pub press_reported: bool,
+    /// Last viewport cell (column, row) reported to the app.
     pub last_reported: Option<(usize, usize)>,
 }
 

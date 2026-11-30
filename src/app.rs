@@ -25,7 +25,7 @@ use crate::clipboard::{
     line_count, paste_bytes,
 };
 use crate::event::UserEvent;
-use crate::input::mouse::MouseButton;
+use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{BarStyle, Highlights, OverlayBar, RenderError, Renderer, has_damage};
@@ -240,25 +240,74 @@ impl App {
         }
     }
 
-    /// Pointer motion: tracks the cell under the pointer.
+    /// Whether mouse events go to the app: it enabled a mouse mode
+    /// (1000/1002/1003) and Shift is not held (Shift forces local selection
+    /// and scrolling).
+    fn app_has_mouse(&self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        session.mode().intersects(TermMode::MOUSE_MODE)
+            && !Mods::from_winit(&self.modifiers).shift()
+    }
+
+    /// Reports a mouse event at the pointer's cell to the app. Returns the
+    /// viewport cell reported.
+    fn report_mouse(
+        &self,
+        button: Option<MouseButton>,
+        action: MouseAction,
+    ) -> Option<(usize, usize)> {
+        let session = self.session.as_ref()?;
+        let (point, _) = self.pointer.cell?;
+        let offset = session.term().lock().grid().display_offset();
+        let line = usize::try_from(point.line.0 + offset as i32).unwrap_or(0);
+        let report = MouseReport {
+            button,
+            action,
+            col: point.column.0,
+            line,
+            mods: Mods::from_winit(&self.modifiers),
+        };
+        if let Some(bytes) = encode_mouse(&report, session.mode()) {
+            session.write(&bytes);
+        }
+        Some((point.column.0, line))
+    }
+
+    /// Pointer motion: tracks the cell under the pointer, then reports the
+    /// motion to the app or extends a local selection.
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.pointer.position = position;
         let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
             return;
         };
-        let mut term = session.term().lock();
-        let cell = pixel_to_cell(
-            position,
-            renderer.layout(),
-            session.size(),
-            term.grid().display_offset(),
-        );
+        let offset = session.term().lock().grid().display_offset();
+        let cell = pixel_to_cell(position, renderer.layout(), session.size(), offset);
+        // Motion is only handled when the cell changes.
         if self.pointer.cell == Some(cell) {
             return;
         }
         self.pointer.cell = Some(cell);
+
+        let pressed = self.pointer.pressed;
+        if self.pointer.press_reported || (pressed.is_none() && self.app_has_mouse()) {
+            let mode = session.mode();
+            let wanted = mode.contains(TermMode::MOUSE_MOTION)
+                || (mode.contains(TermMode::MOUSE_DRAG) && pressed.is_some());
+            let viewport = (
+                cell.0.column.0,
+                (cell.0.line.0 + offset as i32).max(0) as usize,
+            );
+            if wanted && self.pointer.last_reported != Some(viewport) {
+                self.pointer.last_reported = self.report_mouse(pressed, MouseAction::Motion);
+            }
+            return;
+        }
+
         // Dragging with the left button extends the selection.
-        if self.pointer.pressed == Some(MouseButton::Left) {
+        if pressed == Some(MouseButton::Left) {
+            let mut term = session.term().lock();
             if let Some(selection) = &mut term.selection {
                 selection.update(cell.0, cell.1);
                 drop(term);
@@ -267,38 +316,68 @@ impl App {
         }
     }
 
-    /// Mouse buttons: the left button starts a selection.
+    /// Mouse buttons: reported to the app when it has the mouse; otherwise
+    /// the left button selects, the right one copies or pastes and, on
+    /// Linux, the middle one pastes PRIMARY.
     fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
-        // Right click: with a selection, copies it and clears it; without
-        // one, pastes.
-        if button == WinitMouseButton::Right && state == ElementState::Pressed {
-            if !self.copy_selection(true) {
-                self.clipboard
-                    .load(ClipboardKind::Clipboard, PasteTarget::Pty);
-            }
-            return;
-        }
-        // Linux: middle click pastes the PRIMARY selection. Elsewhere it
-        // does nothing (unless reported to the app).
-        #[cfg(target_os = "linux")]
-        if button == WinitMouseButton::Middle && state == ElementState::Pressed {
-            self.clipboard
-                .load(ClipboardKind::Primary, PasteTarget::Pty);
-            return;
-        }
-        if button != WinitMouseButton::Left {
-            return;
-        }
-        if state == ElementState::Released {
+        let button = match button {
+            WinitMouseButton::Left => MouseButton::Left,
+            WinitMouseButton::Middle => MouseButton::Middle,
+            WinitMouseButton::Right => MouseButton::Right,
+            _ => return,
+        };
+        let pressed = state == ElementState::Pressed;
+        if pressed {
+            self.pointer.pressed = Some(button);
+            // A press goes to the app when it has the mouse; its release and
+            // drag follow it, even if Shift changes meanwhile.
+            self.pointer.press_reported = self.app_has_mouse();
+        } else if self.pointer.pressed == Some(button) {
             self.pointer.pressed = None;
+        }
+
+        if self.pointer.press_reported {
+            let action = if pressed {
+                MouseAction::Press
+            } else {
+                self.pointer.press_reported = false;
+                MouseAction::Release
+            };
+            self.pointer.last_reported = self.report_mouse(Some(button), action);
+            return;
+        }
+
+        match (button, pressed) {
+            // Right click: with a selection, copies it and clears it;
+            // without one, pastes.
+            (MouseButton::Right, true) => {
+                if !self.copy_selection(true) {
+                    self.clipboard
+                        .load(ClipboardKind::Clipboard, PasteTarget::Pty);
+                }
+            }
+            // Linux: middle click pastes the PRIMARY selection.
+            #[cfg(target_os = "linux")]
+            (MouseButton::Middle, true) => {
+                self.clipboard
+                    .load(ClipboardKind::Primary, PasteTarget::Pty);
+            }
+            (MouseButton::Left, true) => self.start_selection(),
             // Linux: finishing a selection copies it to PRIMARY.
             #[cfg(target_os = "linux")]
-            if let Some(text) = self.selection_text() {
-                self.clipboard.store(ClipboardKind::Primary, text);
+            (MouseButton::Left, false) => {
+                if let Some(text) = self.selection_text() {
+                    self.clipboard.store(ClipboardKind::Primary, text);
+                }
             }
-            return;
+            _ => {}
         }
-        self.pointer.pressed = Some(MouseButton::Left);
+    }
+
+    /// Left press without mouse reporting: starts, or with Shift extends, a
+    /// selection. Double click selects a word, triple click a line and
+    /// Alt+drag a block.
+    fn start_selection(&mut self) {
         let (Some(session), Some((point, side))) = (&self.session, self.pointer.cell) else {
             return;
         };
@@ -324,18 +403,51 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Mouse wheel: scrolls the scrollback, or sends arrow keys in the
-    /// alternate screen when the app asked for `ALTERNATE_SCROLL`.
+    /// Mouse wheel: reported to the app when it has the mouse (one report
+    /// per line); otherwise scrolls the scrollback, or sends arrow keys in
+    /// the alternate screen when the app asked for `ALTERNATE_SCROLL`.
     fn handle_wheel(&mut self, delta: MouseScrollDelta) {
-        let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
+        let Some(renderer) = &self.renderer else {
             return;
         };
-        let lines = self
-            .wheel
-            .lines(delta, Instant::now(), renderer.cell().height);
+        let cell_height = renderer.cell().height;
+        let lines = self.wheel.lines(delta, Instant::now(), cell_height);
+
+        if self.app_has_mouse() {
+            let vertical = if lines > 0 {
+                MouseButton::WheelUp
+            } else {
+                MouseButton::WheelDown
+            };
+            for _ in 0..lines.unsigned_abs() {
+                self.report_mouse(Some(vertical), MouseAction::Press);
+            }
+            // Horizontal wheel (tilt): one report per notch.
+            if let MouseScrollDelta::LineDelta(x, _) = delta {
+                // At least one report for a fractional notch.
+                let notches = if x == 0.0 {
+                    0
+                } else {
+                    (x.abs().round() as u32).max(1)
+                };
+                let horizontal = if x > 0.0 {
+                    MouseButton::WheelRight
+                } else {
+                    MouseButton::WheelLeft
+                };
+                for _ in 0..notches {
+                    self.report_mouse(Some(horizontal), MouseAction::Press);
+                }
+            }
+            return;
+        }
+
         if lines == 0 {
             return;
         }
+        let Some(session) = &self.session else {
+            return;
+        };
         let mode = session.mode();
         if mode.contains(TermMode::ALT_SCREEN) {
             if mode.contains(TermMode::ALTERNATE_SCROLL) {

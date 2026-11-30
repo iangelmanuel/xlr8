@@ -1,9 +1,6 @@
 //! Mouse buttons and mouse reporting to applications (modes 1000/1002/1003
 //! with the normal, UTF-8 (1005) and SGR (1006) encodings).
 
-// Wired to the app in SPEC 03 step 25.
-#![allow(dead_code)]
-
 use alacritty_terminal::term::TermMode;
 
 use super::Mods;
