@@ -36,6 +36,9 @@ use crate::renderer::CellMetrics;
 /// Lines of scrollback kept above the screen (configurable in SPEC 04).
 pub const SCROLLBACK_LINES: usize = 10_000;
 
+/// Bytes written per writer lock by [`TermSession::write_in_background`].
+const PASTE_CHUNK_BYTES: usize = 4 * 1024;
+
 /// Size of the PTY read buffer.
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 
@@ -241,6 +244,23 @@ impl TermSession {
     /// Sends input bytes (keyboard) to the shell.
     pub fn write(&self, bytes: &[u8]) {
         write_all(&self.writer, bytes);
+    }
+
+    /// Sends a large paste from a short-lived thread, so a full PTY cannot
+    /// block the event loop. The writer lock is taken per chunk: keys typed
+    /// meanwhile wait at most one chunk.
+    pub fn write_in_background(&self, bytes: Vec<u8>) {
+        let writer = Arc::clone(&self.writer);
+        let spawned = thread::Builder::new()
+            .name("pty-paste".into())
+            .spawn(move || {
+                for chunk in bytes.chunks(PASTE_CHUNK_BYTES) {
+                    write_all(&writer, chunk);
+                }
+            });
+        if let Err(err) = spawned {
+            log::warn!("paste thread failed to start: {err}");
+        }
     }
 
     /// Terminal modes that affect key encoding.

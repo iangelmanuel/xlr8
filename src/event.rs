@@ -1,6 +1,6 @@
 //! Events sent from background threads (PTY reader) to the event loop.
 
-use crate::clipboard::ClipboardKind;
+use crate::clipboard::{ClipboardKind, PasteTarget};
 
 /// Custom winit user event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,4 +19,6 @@ pub enum UserEvent {
     Bell,
     /// OSC 52 copy request from the child.
     ClipboardStore(ClipboardKind, String),
+    /// Clipboard text read by the clipboard thread for a paste.
+    Paste(PasteTarget, String),
 }

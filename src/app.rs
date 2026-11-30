@@ -19,7 +19,9 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
-use crate::clipboard::{ClipboardKind, ClipboardWorker};
+use crate::clipboard::{
+    ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, paste_bytes,
+};
 use crate::event::UserEvent;
 use crate::input::mouse::MouseButton;
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
@@ -84,11 +86,11 @@ impl App {
             window: None,
             renderer: None,
             session: None,
+            clipboard: ClipboardWorker::spawn(proxy.clone()),
             proxy,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
-            clipboard: ClipboardWorker::spawn(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
             title: APP_NAME.to_owned(),
@@ -259,8 +261,13 @@ impl App {
     /// Mouse buttons: the left button starts a selection.
     fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
         // Right click with a selection copies it and clears it.
+        // Right click: with a selection, copies it and clears it; without
+        // one, pastes.
         if button == WinitMouseButton::Right && state == ElementState::Pressed {
-            self.copy_selection(true);
+            if !self.copy_selection(true) {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::Pty);
+            }
             return;
         }
         if button != WinitMouseButton::Left {
@@ -340,6 +347,25 @@ impl App {
         true
     }
 
+    /// Writes pasted text to the PTY (bracketed if the app asked for it),
+    /// returns to the bottom and clears the selection.
+    fn paste(&mut self, text: &str) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let bracketed = session.mode().contains(TermMode::BRACKETED_PASTE);
+        let bytes = paste_bytes(text, bracketed);
+        if bytes.len() > PASTE_THREAD_BYTES {
+            session.write_in_background(bytes);
+        } else {
+            session.write(&bytes);
+        }
+        if session.term().lock().selection.take().is_some() {
+            self.schedule_redraw();
+        }
+        self.scroll_viewport(Scroll::Bottom);
+    }
+
     /// Runs a shortcut. Returns `false` when the key should go to the PTY
     /// after all.
     fn perform(&mut self, action: Action) -> bool {
@@ -371,7 +397,12 @@ impl App {
                 self.scroll_viewport(scroll);
                 true
             }
-            Action::Paste | Action::OpenSearch => {
+            Action::Paste => {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::Pty);
+                true
+            }
+            Action::OpenSearch => {
                 log::debug!("shortcut {action:?} is not wired yet");
                 true
             }
@@ -494,6 +525,10 @@ impl ApplicationHandler<UserEvent> for App {
                 // A bell during the flash restarts it.
                 self.bell.show(Instant::now());
                 self.schedule_redraw();
+            }
+            UserEvent::Paste(PasteTarget::Pty, text) => self.paste(&text),
+            UserEvent::Paste(PasteTarget::SearchQuery, _) => {
+                log::debug!("paste into the search bar (SPEC 03 step 29)");
             }
             UserEvent::ClipboardStore(kind, _) => {
                 log::debug!("OSC 52 store to {kind:?} (wired in SPEC 03 step 23)");
