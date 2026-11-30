@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use super::CellMetrics;
 use super::atlas::AtlasEntry;
 use super::fonts::FontStyle;
-use super::palette;
+use super::palette::{Palette, opaque};
 
 /// One cell background. An empty slot has `span == 0` (the cell shows the
 /// clear color) and is discarded by the vertex shader.
@@ -152,6 +152,8 @@ pub struct GridInstances {
     cluster: String,
     /// Highlights the slots were last built with.
     highlights: Highlights,
+    /// Colors of the active theme.
+    palette: Palette,
 }
 
 /// What the grid highlights besides the cells themselves. Computed by the
@@ -252,12 +254,19 @@ impl GridInstances {
             last_uploaded_bytes: 0,
             cluster: String::new(),
             highlights: Highlights::default(),
+            palette: Palette::default(),
         }
     }
 
     /// Number of slots (`rows * cols`); every pass draws this many instances.
     pub fn len(&self) -> usize {
         self.glyphs.len()
+    }
+
+    /// Colors used by the next rebuild. The caller requests a full rebuild
+    /// so every line picks them up.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
     }
 
     pub fn cols(&self) -> usize {
@@ -340,7 +349,8 @@ impl GridInstances {
         let grid = term.grid();
         let colors = term.colors();
         let cols = self.cols;
-        let default_bg = opaque(palette::BACKGROUND);
+        let palette = &self.palette;
+        let default_bg = opaque(palette.background);
         let line_index = Line(row as i32 - grid.display_offset() as i32);
         let line = &grid[line_index];
         let spans = self.highlights.row_spans(line_index, cols);
@@ -364,13 +374,13 @@ impl GridInstances {
 
             // Precedence: selected match > other matches > selection.
             let (bg, fg) = if in_span(spans.current, col) {
-                (palette::CURRENT_MATCH_BG, Some(palette::CURRENT_MATCH_FG))
+                (palette.current_match_bg, Some(palette.current_match_fg))
             } else if spans.matches.iter().any(|&span| in_span(Some(span), col)) {
-                (palette::MATCH_BG, Some(palette::MATCH_FG))
+                (palette.match_bg, Some(palette.match_fg))
             } else if in_span(spans.selection, col) {
-                (palette::SELECTION_BG, None)
+                (palette.selection_bg, palette.selection_fg)
             } else {
-                (palette::resolve_bg(cell, colors), None)
+                (palette.resolve_bg(cell, colors), None)
             };
             self.bg[slot] = if bg == default_bg {
                 BgInstance::zeroed()
@@ -390,6 +400,7 @@ impl GridInstances {
                 span,
                 layout,
                 colors,
+                palette,
                 in_span(spans.hover, col),
             ));
 
@@ -420,7 +431,7 @@ impl GridInstances {
             if entry.size[0] == 0 || entry.size[1] == 0 {
                 continue;
             }
-            let color = fg.unwrap_or_else(|| palette::resolve_fg(cell, colors));
+            let color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
             *glyph_slot = glyph_instance(entry, col, row, layout, color);
         }
     }
@@ -533,6 +544,7 @@ fn write_range<I: Pod>(
 
 /// Underline and strikethrough instances of a cell `span` cells wide (empty
 /// when unset or hidden).
+#[allow(clippy::too_many_arguments)] // hot path: plain arguments, no wrapper struct
 fn decorations(
     cell: &Cell,
     col: usize,
@@ -540,6 +552,7 @@ fn decorations(
     span: u16,
     layout: GridLayout,
     colors: &Colors,
+    palette: &Palette,
     hover_link: bool,
 ) -> [DecoInstance; 2] {
     let mut out = [DecoInstance::zeroed(); 2];
@@ -571,22 +584,18 @@ fn decorations(
         let y = y.min(metrics.height - height).max(0.0);
         out[0] = DecoInstance {
             rect: [x, top + y, width, height],
-            color: palette::resolve_underline(cell, colors),
+            color: palette.resolve_underline(cell, colors),
             kind: kind as u32,
         };
     }
     if flags.contains(Flags::STRIKEOUT) {
         out[1] = DecoInstance {
             rect: [x, top + metrics.strikeout_pos, width, t],
-            color: palette::resolve_fg(cell, colors),
+            color: palette.resolve_fg(cell, colors),
             kind: DecoKind::Solid as u32,
         };
     }
     out
-}
-
-fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
-    [r, g, b, 0xff]
 }
 
 /// Grid coordinate as `u16` (grids never get near 65 535 cells per side).
@@ -707,7 +716,7 @@ mod tests {
     fn colored_background_fills_its_cell() {
         // SGR 44 (blue background) on "x", then reset.
         let grid = rebuilt(term_with(4, 2, b"\r\n \x1b[44mx\x1b[0my"));
-        let blue = palette::indexed(4);
+        let blue = Palette::default().indexed(4);
         assert_eq!(
             grid.bg[4 + 1],
             BgInstance {
@@ -739,9 +748,9 @@ mod tests {
     #[test]
     fn dim_and_hidden() {
         let grid = rebuilt(term_with(4, 1, b"a\x1b[2mb\x1b[22;8mc"));
-        let [r, g, b] = palette::FOREGROUND;
+        let [r, g, b] = Palette::default().foreground;
         let dim = [r, g, b].map(|c| (f32::from(c) * 0.66).round() as u8);
-        assert_eq!(grid.glyphs[0].color, opaque(palette::FOREGROUND));
+        assert_eq!(grid.glyphs[0].color, opaque(Palette::default().foreground));
         assert_eq!(grid.glyphs[1].color, opaque(dim));
         assert_eq!(grid.glyphs[2].size, [0, 0], "hidden draws no glyph");
     }
@@ -909,8 +918,8 @@ mod tests {
     #[test]
     fn inverse_uses_foreground_as_background() {
         let grid = rebuilt(term_with(4, 1, b"\x1b[7mx"));
-        assert_eq!(grid.bg[0].color, opaque(palette::FOREGROUND));
-        assert_eq!(grid.glyphs[0].color, opaque(palette::BACKGROUND));
+        assert_eq!(grid.bg[0].color, opaque(Palette::default().foreground));
+        assert_eq!(grid.glyphs[0].color, opaque(Palette::default().background));
     }
 
     fn selection(start: (i32, usize), end: (i32, usize)) -> Highlights {
@@ -955,8 +964,8 @@ mod tests {
             false,
         );
         assert_eq!(grid.bg[0].color, [0; 4]);
-        assert_eq!(grid.bg[1].color, palette::SELECTION_BG);
-        assert_eq!(grid.bg[2].color, palette::SELECTION_BG);
+        assert_eq!(grid.bg[1].color, Palette::default().selection_bg);
+        assert_eq!(grid.bg[2].color, Palette::default().selection_bg);
         assert_eq!(grid.bg[3].color, [0; 4]);
         // The glyph is unchanged.
         assert_eq!(grid.glyphs[1].uv, ['e' as u16, 0]);
@@ -1029,11 +1038,11 @@ mod tests {
             hover_link: None,
         };
         grid.rebuild(&mut term, &highlights, &mut FakeGlyphs, LAYOUT, false);
-        assert_eq!(grid.bg[0].color, palette::MATCH_BG);
-        assert_eq!(grid.glyphs[0].color, palette::MATCH_FG);
+        assert_eq!(grid.bg[0].color, Palette::default().match_bg);
+        assert_eq!(grid.glyphs[0].color, Palette::default().match_fg);
         assert_eq!(grid.bg[2].color, [0; 4]);
-        assert_eq!(grid.bg[3].color, palette::CURRENT_MATCH_BG);
-        assert_eq!(grid.glyphs[4].color, palette::CURRENT_MATCH_FG);
-        assert_eq!(grid.bg[7].color, palette::MATCH_BG);
+        assert_eq!(grid.bg[3].color, Palette::default().current_match_bg);
+        assert_eq!(grid.glyphs[4].color, Palette::default().current_match_fg);
+        assert_eq!(grid.bg[7].color, Palette::default().match_bg);
     }
 }

@@ -28,14 +28,9 @@ use self::fonts::{FontSet, FontStyle};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
 use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
 pub use self::overlay::{BarStyle, OverlayBar};
+use self::palette::Palette;
 use crate::bench::FrameStats;
-
-/// Background color `#0d1117` as sRGB components.
-const BACKGROUND_SRGB: [f64; 3] = [
-    0x0d as f64 / 255.0,
-    0x11 as f64 / 255.0,
-    0x17 as f64 / 255.0,
-];
+use crate::config::theme::Theme;
 
 /// Background pass shader.
 const BG_SHADER: &str = include_str!("shaders/bg.wgsl");
@@ -123,6 +118,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     clear_color: wgpu::Color,
+    /// Colors of the active theme.
+    palette: Palette,
     fonts: FontSet,
     atlas: GlyphAtlas,
     grid: GridInstances,
@@ -164,7 +161,7 @@ pub struct Renderer {
 impl Renderer {
     /// Creates the surface for `window` and the GPU device. Blocks until the
     /// adapter and device are ready (startup only).
-    pub fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(window: Arc<Window>, theme: &Theme) -> Result<Self, Box<dyn Error>> {
         let size = window.inner_size();
         let scale = window.scale_factor() as f32;
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -210,6 +207,9 @@ impl Renderer {
             adapter.get_info().backend
         );
 
+        let palette = Palette::from(theme);
+        let mut grid = GridInstances::new();
+        grid.set_palette(palette.clone());
         let mut fonts = FontSet::new(scale);
         let cell = fonts.cell_metrics();
         log::info!(
@@ -251,7 +251,8 @@ impl Renderer {
             surface,
             device,
             queue,
-            clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
+            clear_color: clear_color(palette.background, format.is_srgb()),
+            palette,
             cursor_bg,
             cursor_deco,
             overlay: Overlay::default(),
@@ -263,7 +264,7 @@ impl Renderer {
             config,
             fonts,
             atlas,
-            grid: GridInstances::new(),
+            grid,
             pipelines,
             cell,
             cursor: CursorState::new(),
@@ -438,7 +439,7 @@ impl Renderer {
                 queue: &self.queue,
             };
             let row = term.screen_lines().saturating_sub(1);
-            bar_instances(bar, term.columns(), row, layout, &mut glyphs)
+            bar_instances(bar, term.columns(), row, layout, &mut glyphs, &self.palette)
         });
         let events = self.atlas.take_events();
         if events.texture_changed {
@@ -511,7 +512,7 @@ impl Renderer {
             padding: padding_px(self.scale),
         };
         self.next_blink = self.cursor.tick(Instant::now());
-        let cursor = self.cursor.instances(layout);
+        let cursor = self.cursor.instances(layout, self.palette.cursor);
         if let Some(bg) = &cursor.bg {
             self.queue
                 .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(bg));
@@ -520,6 +521,7 @@ impl Renderer {
             self.config.width as f32,
             self.config.height as f32,
             self.scale,
+            &self.palette,
         );
         if !overlay_deco.is_empty() {
             self.queue
@@ -543,6 +545,7 @@ impl Renderer {
             padding_px(self.scale),
             self.grid.cols(),
             block_cell,
+            self.palette.cursor_text,
         );
         self.queue
             .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
@@ -771,23 +774,23 @@ fn cell_pipeline(
 }
 
 /// Uniform values for one frame. The glyph under a block cursor is drawn in
-/// the default background color.
+/// `cursor_text`.
 fn globals(
     screen: [u32; 2],
     cell: CellMetrics,
     padding: f32,
     cols: usize,
     block_cursor: Option<(usize, usize)>,
+    cursor_text: [u8; 4],
 ) -> Globals {
     let to_i32 = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
-    let [r, g, b] = palette::BACKGROUND;
     Globals {
         screen: [screen[0] as f32, screen[1] as f32],
         cell: [cell.width, cell.height],
         padding,
         cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
         cursor: block_cursor.map_or([-1, -1], |(col, row)| [to_i32(col), to_i32(row)]),
-        cursor_text: [r, g, b, 0xff].map(|c| f32::from(c) / 255.0),
+        cursor_text: cursor_text.map(|c| f32::from(c) / 255.0),
     }
 }
 
@@ -869,6 +872,11 @@ fn choose_present_mode(
 /// [`PADDING`] in physical pixels for `scale`, rounded to whole pixels.
 fn padding_px(scale: f32) -> f32 {
     (PADDING * scale).round()
+}
+
+/// Clear color for the theme background `rgb`.
+fn clear_color(rgb: [u8; 3], srgb_surface: bool) -> wgpu::Color {
+    wgpu_color(rgb.map(|c| f64::from(c) / 255.0), srgb_surface)
 }
 
 /// Converts sRGB components to a clear/uniform color. sRGB surfaces expect
@@ -970,11 +978,14 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         };
-        let g = globals([800, 600], cell, 4.0, 80, Some((3, 2)));
+        let g = globals([800, 600], cell, 4.0, 80, Some((3, 2)), [0; 4]);
         assert_eq!(g.cursor, [3, 2]);
         assert_eq!(g.cols, 80);
         assert_eq!(g.cell, [9.0, 18.0]);
-        assert_eq!(globals([800, 600], cell, 4.0, 0, None).cursor, [-1, -1]);
+        assert_eq!(
+            globals([800, 600], cell, 4.0, 0, None, [0; 4]).cursor,
+            [-1, -1]
+        );
         assert_eq!(std::mem::size_of::<Globals>(), 48);
     }
 }

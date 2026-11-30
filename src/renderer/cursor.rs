@@ -41,12 +41,6 @@ const BEAM_FACTOR: f32 = 0.12;
 /// Underline cursor height as a fraction of the cell height (at least 1 px).
 const UNDERLINE_FACTOR: f32 = 0.1;
 
-/// Cursor color (the default foreground).
-const COLOR: [u8; 4] = {
-    let [r, g, b] = super::palette::FOREGROUND;
-    [r, g, b, 0xff]
-};
-
 pub struct CursorState {
     /// Column and row in the viewport; `None` when scrolled out of view.
     point: Option<(usize, usize)>,
@@ -133,10 +127,11 @@ impl CursorState {
             .flatten()
     }
 
-    pub fn instances(&self, layout: GridLayout) -> CursorInstances {
+    /// Instances of the cursor drawn in `color` (the theme cursor color).
+    pub fn instances(&self, layout: GridLayout, color: [u8; 4]) -> CursorInstances {
         match self.point {
             Some((col, row)) if self.visible_phase => {
-                instances(self.shape(), col, row, self.width, layout)
+                instances(self.shape(), col, row, self.width, layout, color)
             }
             _ => CursorInstances::default(),
         }
@@ -183,6 +178,7 @@ fn instances(
     row: usize,
     width: usize,
     layout: GridLayout,
+    color: [u8; 4],
 ) -> CursorInstances {
     let cell = layout.cell;
     let x = layout.padding + col as f32 * cell.width;
@@ -191,7 +187,7 @@ fn instances(
     let h = cell.height;
     let rect = |rect: [f32; 4]| DecoInstance {
         rect,
-        color: COLOR,
+        color,
         kind: DecoKind::Solid as u32,
     };
     match shape {
@@ -201,7 +197,7 @@ fn instances(
                 cell: [cell_u16(col), cell_u16(row)],
                 span: cell_u16(width),
                 _pad: 0,
-                color: COLOR,
+                color,
             }),
             deco: Vec::new(),
         },
@@ -251,6 +247,8 @@ mod tests {
     use super::*;
     use crate::renderer::CellMetrics;
 
+    const TEST_COLOR: [u8; 4] = [1, 2, 3, 255];
+
     const LAYOUT: GridLayout = GridLayout {
         cell: CellMetrics {
             width: 9.0,
@@ -280,27 +278,27 @@ mod tests {
 
     #[test]
     fn block_fills_cell_and_inverts_glyph() {
-        let out = instances(CursorShape::Block, 2, 1, 1, LAYOUT);
+        let out = instances(CursorShape::Block, 2, 1, 1, LAYOUT, TEST_COLOR);
         assert_eq!(out.bg.map(|bg| (bg.cell, bg.span)), Some(([2, 1], 1)));
         assert!(out.deco.is_empty());
     }
 
     #[test]
     fn beam_is_a_thin_left_bar() {
-        let out = instances(CursorShape::Beam, 2, 1, 1, LAYOUT);
+        let out = instances(CursorShape::Beam, 2, 1, 1, LAYOUT, TEST_COLOR);
         assert_eq!(out.bg, None);
         assert_eq!(out.deco[0].rect, [4.0 + 18.0, 4.0 + 18.0, 1.0, 18.0]);
     }
 
     #[test]
     fn underline_sits_at_cell_bottom() {
-        let out = instances(CursorShape::Underline, 0, 0, 2, LAYOUT);
+        let out = instances(CursorShape::Underline, 0, 0, 2, LAYOUT, TEST_COLOR);
         assert_eq!(out.deco[0].rect, [4.0, 4.0 + 16.0, 18.0, 2.0]);
     }
 
     #[test]
     fn hollow_block_draws_four_sides() {
-        let out = instances(CursorShape::HollowBlock, 0, 0, 1, LAYOUT);
+        let out = instances(CursorShape::HollowBlock, 0, 0, 1, LAYOUT, TEST_COLOR);
         assert_eq!(out.bg, None);
         assert_eq!(out.deco.len(), MAX_DECO);
         assert_eq!(out.deco[3].rect, [4.0 + 8.0, 5.0, 1.0, 16.0]);
@@ -356,7 +354,7 @@ mod tests {
     #[test]
     fn hidden_draws_nothing() {
         assert_eq!(
-            instances(CursorShape::Hidden, 0, 0, 1, LAYOUT),
+            instances(CursorShape::Hidden, 0, 0, 1, LAYOUT, TEST_COLOR),
             CursorInstances::default()
         );
     }

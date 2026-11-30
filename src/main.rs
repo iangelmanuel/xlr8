@@ -19,9 +19,13 @@ mod search;
 mod session;
 mod shell;
 
+use std::time::Instant;
+
 use winit::event_loop::{ControlFlow, EventLoop};
 
 use crate::app::{App, BenchRun};
+use crate::config::Settings;
+use crate::config::paths::Paths;
 use crate::event::UserEvent;
 
 fn main() -> Result<(), winit::error::EventLoopError> {
@@ -38,10 +42,28 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     } else {
         None
     };
+    let settings = load_settings();
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(event_loop.create_proxy(), bench);
+    let mut app = App::new(event_loop.create_proxy(), bench, settings);
     event_loop.run_app(&mut app)
+}
+
+/// Reads config.json and the active theme before the first frame; problems
+/// are logged and the defaults fill in.
+fn load_settings() -> Settings {
+    let started = Instant::now();
+    let paths = Paths::detect();
+    let (settings, warnings) = config::load_startup(paths.as_ref());
+    for warning in &warnings {
+        log::warn!("config: {warning}");
+    }
+    log::debug!(
+        "config: startup load took {:?} (theme {:?})",
+        started.elapsed(),
+        settings.theme.name
+    );
+    settings
 }
 
 /// Whether the command line asks for `--bench`. Other arguments are logged

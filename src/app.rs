@@ -25,6 +25,7 @@ use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PASTE_WARN_MULTILINE, PasteTarget,
     line_count, paste_bytes,
 };
+use crate::config::Settings;
 use crate::event::UserEvent;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
@@ -70,6 +71,8 @@ pub struct App {
     redraw_at: Option<Instant>,
     /// `Some` in `xlr8 --bench`.
     bench: Option<BenchRun>,
+    /// Applied settings: config.json and the active theme.
+    settings: Settings,
 }
 
 /// State of an `xlr8 --bench` run.
@@ -90,7 +93,11 @@ impl BenchRun {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>, bench: Option<BenchRun>) -> Self {
+    pub fn new(
+        proxy: EventLoopProxy<UserEvent>,
+        bench: Option<BenchRun>,
+        settings: Settings,
+    ) -> Self {
         Self {
             window: None,
             renderer: None,
@@ -109,6 +116,7 @@ impl App {
             last_frame: None,
             redraw_at: None,
             bench,
+            settings,
         }
     }
 
@@ -851,7 +859,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
-        let renderer = match Renderer::new(Arc::clone(&window)) {
+        let renderer = match Renderer::new(Arc::clone(&window), &self.settings.theme) {
             Ok(renderer) => renderer,
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");

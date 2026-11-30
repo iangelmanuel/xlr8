@@ -1,168 +1,209 @@
-//! Fixed color palette: ANSI 16 (GitHub Dark), the xterm 256-color table
-//! and truecolor, plus the dim, inverse and hidden attributes.
+//! Color palette built from the active theme (SPEC 04): ANSI 16 from the
+//! theme, the xterm 256-color table and truecolor, plus the dim, inverse and
+//! hidden attributes. OSC 4/10/11 colors set by applications win over the
+//! theme.
 //!
-//! Colors are sRGB `u8` values with alpha 255; the surface is non-sRGB, so
-//! they go to the GPU unchanged.
+//! Colors are sRGB `u8` values; the surface is non-sRGB, so they go to the
+//! GPU unchanged.
 
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
-/// Default foreground `#c9d1d9`.
-pub const FOREGROUND: [u8; 3] = [0xc9, 0xd1, 0xd9];
-
-/// Default background `#0d1117`.
-pub const BACKGROUND: [u8; 3] = [0x0d, 0x11, 0x17];
-
-/// Scrollbar thumb: `#8b949e` at 50 % alpha (sRGB, straight alpha).
-pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
-
-/// Selection background (`#264f78`); the foreground is unchanged.
-pub const SELECTION_BG: [u8; 4] = [0x26, 0x4f, 0x78, 0xff];
-
-/// Search matches in the viewport and the selected match.
-pub const MATCH_BG: [u8; 4] = [0x9e, 0x6a, 0x03, 0xff];
-pub const MATCH_FG: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
-pub const CURRENT_MATCH_BG: [u8; 4] = [0xf0, 0x88, 0x3e, 0xff];
-pub const CURRENT_MATCH_FG: [u8; 4] = [0x0d, 0x11, 0x17, 0xff];
-
-/// Overlay row (search bar, paste warning).
-pub const BAR_BG: [u8; 4] = [0x16, 0x1b, 0x22, 0xff];
-pub const BAR_FG: [u8; 4] = [0xc9, 0xd1, 0xd9, 0xff];
-pub const BAR_ERROR_FG: [u8; 4] = [0xf8, 0x51, 0x49, 0xff];
-
-/// Visual bell flash: white at 10 % alpha over the whole window.
-pub const BELL_FLASH: [u8; 4] = [0xff, 0xff, 0xff, 0x1a];
+use crate::config::theme::{Rgb, Theme, Variant};
 
 /// Brightness factor applied by the dim attribute (SGR 2).
 const DIM_FACTOR: f32 = 0.66;
 
-/// ANSI 16-color palette (GitHub Dark), indexed 0..=15.
-const ANSI_16: [[u8; 3]; 16] = [
-    [0x48, 0x4f, 0x58], // black
-    [0xff, 0x7b, 0x72], // red
-    [0x3f, 0xb9, 0x50], // green
-    [0xd2, 0x99, 0x22], // yellow
-    [0x58, 0xa6, 0xff], // blue
-    [0xbc, 0x8c, 0xff], // magenta
-    [0x39, 0xc5, 0xcf], // cyan
-    [0xb1, 0xba, 0xc4], // white
-    [0x6e, 0x76, 0x81], // bright black
-    [0xff, 0xa1, 0x98], // bright red
-    [0x56, 0xd3, 0x64], // bright green
-    [0xe3, 0xb3, 0x41], // bright yellow
-    [0x79, 0xc0, 0xff], // bright blue
-    [0xd2, 0xa8, 0xff], // bright magenta
-    [0x56, 0xd4, 0xdd], // bright cyan
-    [0xff, 0xff, 0xff], // bright white
-];
-
 /// Channel levels of the 6×6×6 color cube (indices 16..=231).
 const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
-/// Color of the 256-color table entry `i`: ANSI 16, then the 6×6×6 cube,
-/// then 24 grays from 8 to 238.
-pub fn indexed(i: u8) -> [u8; 3] {
-    match i {
-        0..=15 => ANSI_16[usize::from(i)],
-        16..=231 => {
-            let i = usize::from(i - 16);
-            [
-                CUBE_LEVELS[i / 36],
-                CUBE_LEVELS[(i / 6) % 6],
-                CUBE_LEVELS[i % 6],
-            ]
-        }
-        232..=255 => {
-            let gray = 8 + (i - 232) * 10;
-            [gray, gray, gray]
+/// Alpha of the scrollbar thumb (50 %).
+const SCROLLBAR_ALPHA: u8 = 0x80;
+/// Alpha of the visual bell flash (10 %).
+const BELL_ALPHA: u8 = 0x1a;
+
+/// Every color the renderer draws with, resolved from a [`Theme`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Palette {
+    /// ANSI 16 colors, indexed 0..=15.
+    pub ansi: [[u8; 3]; 16],
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub cursor: [u8; 4],
+    /// Glyph under a block cursor.
+    pub cursor_text: [u8; 4],
+    pub selection_bg: [u8; 4],
+    /// `None`: selected text keeps its color.
+    pub selection_fg: Option<[u8; 4]>,
+    /// Search matches in the viewport and the selected match.
+    pub match_bg: [u8; 4],
+    pub match_fg: [u8; 4],
+    pub current_match_bg: [u8; 4],
+    pub current_match_fg: [u8; 4],
+    /// Overlay row (search bar, paste warning, notices).
+    pub bar_bg: [u8; 4],
+    pub bar_fg: [u8; 4],
+    pub bar_error_fg: [u8; 4],
+    /// Scrollbar thumb (straight alpha).
+    pub scrollbar: [u8; 4],
+    /// Visual bell flash over the whole window (straight alpha).
+    pub bell_flash: [u8; 4],
+}
+
+impl From<&Theme> for Palette {
+    fn from(theme: &Theme) -> Self {
+        let rgb = |c: Rgb| c.to_array();
+        let rgba = |c: Rgb| opaque(c.to_array());
+        let alpha = |c: Rgb, a: u8| {
+            let [r, g, b] = c.to_array();
+            [r, g, b, a]
+        };
+        Self {
+            ansi: theme.ansi.to_array().map(rgb),
+            foreground: rgb(theme.foreground),
+            background: rgb(theme.background),
+            cursor: rgba(theme.cursor),
+            cursor_text: rgba(theme.cursor_text),
+            selection_bg: rgba(theme.selection_background),
+            selection_fg: theme.selection_foreground.map(rgba),
+            match_bg: rgba(theme.search_match),
+            match_fg: rgba(theme.search_match_text),
+            current_match_bg: rgba(theme.search_current),
+            current_match_fg: rgba(theme.search_current_text),
+            // Derived colors (no token of their own).
+            bar_bg: rgba(theme.ui.surface_elevated),
+            bar_fg: rgba(theme.foreground),
+            bar_error_fg: rgba(theme.ui.error),
+            scrollbar: alpha(theme.ui.text_muted, SCROLLBAR_ALPHA),
+            bell_flash: alpha(theme.foreground, BELL_ALPHA),
         }
     }
 }
 
-/// Foreground color of `cell`, after dim, inverse and hidden.
-///
-/// `_colors` holds the OSC 4/10/11 overrides of the terminal; they are not
-/// applied yet (SPEC 04), only the fixed palette is used.
-pub fn resolve_fg(cell: &Cell, _colors: &Colors) -> [u8; 4] {
-    let mut fg = color(cell.fg);
-    if cell.flags.contains(Flags::DIM) {
-        fg = dim(fg);
+impl Default for Palette {
+    /// The palette of xlr8 Dark, the default theme.
+    fn default() -> Self {
+        Self::from(&Theme::base(Variant::Dark))
     }
-    let bg = color(cell.bg);
-    let (fg, bg) = if cell.flags.contains(Flags::INVERSE) {
-        (bg, fg)
-    } else {
-        (fg, bg)
-    };
-    let rgb = if cell.flags.contains(Flags::HIDDEN) {
-        bg
-    } else {
-        fg
-    };
-    opaque(rgb)
 }
 
-/// Background color of `cell`, after inverse.
-///
-/// `_colors` is unused for now; see [`resolve_fg`].
-pub fn resolve_bg(cell: &Cell, _colors: &Colors) -> [u8; 4] {
-    let rgb = if cell.flags.contains(Flags::INVERSE) {
-        let fg = color(cell.fg);
+impl Palette {
+    /// Color of the 256-color table entry `i`: ANSI 16 from the theme, then
+    /// the 6×6×6 cube, then 24 grays from 8 to 238.
+    pub fn indexed(&self, i: u8) -> [u8; 3] {
+        match i {
+            0..=15 => self.ansi[usize::from(i)],
+            16..=231 => {
+                let i = usize::from(i - 16);
+                [
+                    CUBE_LEVELS[i / 36],
+                    CUBE_LEVELS[(i / 6) % 6],
+                    CUBE_LEVELS[i % 6],
+                ]
+            }
+            232..=255 => {
+                let gray = 8 + (i - 232) * 10;
+                [gray, gray, gray]
+            }
+        }
+    }
+
+    /// Foreground color of `cell`, after dim, inverse and hidden. `colors`
+    /// holds the OSC 4/10/11 overrides of the terminal.
+    pub fn resolve_fg(&self, cell: &Cell, colors: &Colors) -> [u8; 4] {
+        let mut fg = self.color(cell.fg, colors);
         if cell.flags.contains(Flags::DIM) {
-            dim(fg)
+            fg = dim(fg);
+        }
+        let bg = self.color(cell.bg, colors);
+        let (fg, bg) = if cell.flags.contains(Flags::INVERSE) {
+            (bg, fg)
+        } else {
+            (fg, bg)
+        };
+        let rgb = if cell.flags.contains(Flags::HIDDEN) {
+            bg
         } else {
             fg
-        }
-    } else {
-        color(cell.bg)
-    };
-    opaque(rgb)
-}
+        };
+        opaque(rgb)
+    }
 
-/// Underline color of `cell`: the SGR 58 color if set (dimmed with the
-/// text), else the resolved foreground. Strikethrough always uses the
-/// foreground.
-///
-/// `_colors` is unused for now; see [`resolve_fg`].
-pub fn resolve_underline(cell: &Cell, colors: &Colors) -> [u8; 4] {
-    match cell.underline_color() {
-        Some(underline) => {
-            let rgb = color(underline);
-            opaque(if cell.flags.contains(Flags::DIM) {
-                dim(rgb)
+    /// Background color of `cell`, after inverse.
+    pub fn resolve_bg(&self, cell: &Cell, colors: &Colors) -> [u8; 4] {
+        let rgb = if cell.flags.contains(Flags::INVERSE) {
+            let fg = self.color(cell.fg, colors);
+            if cell.flags.contains(Flags::DIM) {
+                dim(fg)
             } else {
-                rgb
-            })
+                fg
+            }
+        } else {
+            self.color(cell.bg, colors)
+        };
+        opaque(rgb)
+    }
+
+    /// Underline color of `cell`: the SGR 58 color if set (dimmed with the
+    /// text), else the resolved foreground. Strikethrough always uses the
+    /// foreground.
+    pub fn resolve_underline(&self, cell: &Cell, colors: &Colors) -> [u8; 4] {
+        match cell.underline_color() {
+            Some(underline) => {
+                let rgb = self.color(underline, colors);
+                opaque(if cell.flags.contains(Flags::DIM) {
+                    dim(rgb)
+                } else {
+                    rgb
+                })
+            }
+            None => self.resolve_fg(cell, colors),
         }
-        None => resolve_fg(cell, colors),
     }
-}
 
-/// Resolves a terminal color against the fixed palette.
-fn color(color: Color) -> [u8; 3] {
-    match color {
-        Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
-        Color::Indexed(i) => indexed(i),
-        Color::Named(named) => named_color(named),
+    /// Resolves a terminal color: application overrides first, then the
+    /// theme.
+    fn color(&self, color: Color, colors: &Colors) -> [u8; 3] {
+        match color {
+            Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
+            Color::Indexed(i) => match colors[usize::from(i)] {
+                Some(rgb) => [rgb.r, rgb.g, rgb.b],
+                None => self.indexed(i),
+            },
+            Color::Named(named) => match colors[named] {
+                Some(rgb) => [rgb.r, rgb.g, rgb.b],
+                None => self.named_color(named, colors),
+            },
+        }
     }
-}
 
-fn named_color(named: NamedColor) -> [u8; 3] {
-    match named {
-        NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => FOREGROUND,
-        NamedColor::Background => BACKGROUND,
-        NamedColor::DimForeground => dim(FOREGROUND),
-        NamedColor::DimBlack => dim(ANSI_16[0]),
-        NamedColor::DimRed => dim(ANSI_16[1]),
-        NamedColor::DimGreen => dim(ANSI_16[2]),
-        NamedColor::DimYellow => dim(ANSI_16[3]),
-        NamedColor::DimBlue => dim(ANSI_16[4]),
-        NamedColor::DimMagenta => dim(ANSI_16[5]),
-        NamedColor::DimCyan => dim(ANSI_16[6]),
-        NamedColor::DimWhite => dim(ANSI_16[7]),
-        // The remaining variants are the 16 ANSI colors (discriminants 0..=15).
-        other => ANSI_16[(other as usize) & 0x0f],
+    fn named_color(&self, named: NamedColor, colors: &Colors) -> [u8; 3] {
+        // An overridden foreground (OSC 10) also drives its dim and bright
+        // variants.
+        let foreground =
+            colors[NamedColor::Foreground].map_or(self.foreground, |rgb| [rgb.r, rgb.g, rgb.b]);
+        let ansi = |i: usize| match colors[i] {
+            Some(rgb) => [rgb.r, rgb.g, rgb.b],
+            None => self.ansi[i],
+        };
+        match named {
+            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => {
+                foreground
+            }
+            NamedColor::Background => self.background,
+            NamedColor::DimForeground => dim(foreground),
+            NamedColor::DimBlack => dim(ansi(0)),
+            NamedColor::DimRed => dim(ansi(1)),
+            NamedColor::DimGreen => dim(ansi(2)),
+            NamedColor::DimYellow => dim(ansi(3)),
+            NamedColor::DimBlue => dim(ansi(4)),
+            NamedColor::DimMagenta => dim(ansi(5)),
+            NamedColor::DimCyan => dim(ansi(6)),
+            NamedColor::DimWhite => dim(ansi(7)),
+            // The remaining variants are the 16 ANSI colors (discriminants 0..=15).
+            other => self.ansi[(other as usize) & 0x0f],
+        }
     }
 }
 
@@ -170,14 +211,14 @@ fn dim(rgb: [u8; 3]) -> [u8; 3] {
     rgb.map(|c| (f32::from(c) * DIM_FACTOR).round() as u8)
 }
 
-fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
+pub fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
     [r, g, b, 0xff]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::vte::ansi::Rgb;
+    use alacritty_terminal::vte::ansi::Rgb as TermRgb;
 
     fn cell(fg: Color, bg: Color, flags: Flags) -> Cell {
         Cell {
@@ -188,86 +229,146 @@ mod tests {
         }
     }
 
+    /// The default palette reproduces the v0.4.0 constants, except the bell
+    /// flash (now the foreground at 10 %, an approved deviation).
+    #[test]
+    fn default_palette_matches_v0_4_0() {
+        let p = Palette::default();
+        assert_eq!(p.foreground, [0xc9, 0xd1, 0xd9]);
+        assert_eq!(p.background, [0x0d, 0x11, 0x17]);
+        assert_eq!(p.ansi[0], [0x48, 0x4f, 0x58]);
+        assert_eq!(p.ansi[15], [0xff, 0xff, 0xff]);
+        assert_eq!(p.cursor, [0xc9, 0xd1, 0xd9, 0xff]);
+        assert_eq!(p.cursor_text, [0x0d, 0x11, 0x17, 0xff]);
+        assert_eq!(p.selection_bg, [0x26, 0x4f, 0x78, 0xff]);
+        assert_eq!(p.selection_fg, None);
+        assert_eq!(p.match_bg, [0x9e, 0x6a, 0x03, 0xff]);
+        assert_eq!(p.match_fg, [0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(p.current_match_bg, [0xf0, 0x88, 0x3e, 0xff]);
+        assert_eq!(p.current_match_fg, [0x0d, 0x11, 0x17, 0xff]);
+        assert_eq!(p.bar_bg, [0x16, 0x1b, 0x22, 0xff]);
+        assert_eq!(p.bar_fg, [0xc9, 0xd1, 0xd9, 0xff]);
+        assert_eq!(p.bar_error_fg, [0xf8, 0x51, 0x49, 0xff]);
+        assert_eq!(p.scrollbar, [0x8b, 0x94, 0x9e, 0x80]);
+        assert_eq!(p.bell_flash, [0xc9, 0xd1, 0xd9, 0x1a]);
+    }
+
     #[test]
     fn indexed_covers_cube_and_grays() {
-        assert_eq!(indexed(1), ANSI_16[1]);
-        assert_eq!(indexed(16), [0, 0, 0]);
-        assert_eq!(indexed(231), [255, 255, 255]);
-        assert_eq!(indexed(196), [255, 0, 0]);
-        assert_eq!(indexed(232), [8, 8, 8]);
-        assert_eq!(indexed(255), [238, 238, 238]);
+        let p = Palette::default();
+        assert_eq!(p.indexed(1), p.ansi[1]);
+        assert_eq!(p.indexed(16), [0, 0, 0]);
+        assert_eq!(p.indexed(231), [255, 255, 255]);
+        assert_eq!(p.indexed(196), [255, 0, 0]);
+        assert_eq!(p.indexed(232), [8, 8, 8]);
+        assert_eq!(p.indexed(255), [238, 238, 238]);
+    }
+
+    #[test]
+    fn ansi_colors_follow_the_theme() {
+        let mut theme = Theme::base(Variant::Dark);
+        theme.ansi.red = Rgb(1, 2, 3);
+        let p = Palette::from(&theme);
+        assert_eq!(p.indexed(1), [1, 2, 3]);
+        let red = cell(
+            Color::Named(NamedColor::Red),
+            Color::Named(NamedColor::Background),
+            Flags::empty(),
+        );
+        assert_eq!(p.resolve_fg(&red, &Colors::default()), [1, 2, 3, 255]);
     }
 
     #[test]
     fn named_colors_map_to_palette() {
+        let p = Palette::default();
         let colors = Colors::default();
         let red = cell(
             Color::Named(NamedColor::BrightRed),
             Color::Named(NamedColor::Background),
             Flags::empty(),
         );
-        assert_eq!(resolve_fg(&red, &colors), opaque(ANSI_16[9]));
-        assert_eq!(resolve_bg(&red, &colors), opaque(BACKGROUND));
+        assert_eq!(p.resolve_fg(&red, &colors), opaque(p.ansi[9]));
+        assert_eq!(p.resolve_bg(&red, &colors), opaque(p.background));
+    }
+
+    #[test]
+    fn osc_overrides_win_over_the_theme() {
+        let p = Palette::default();
+        let mut colors = Colors::default();
+        colors[NamedColor::Foreground] = Some(TermRgb { r: 1, g: 1, b: 1 });
+        colors[4] = Some(TermRgb { r: 2, g: 2, b: 2 });
+        let c = cell(
+            Color::Named(NamedColor::Foreground),
+            Color::Indexed(4),
+            Flags::empty(),
+        );
+        assert_eq!(p.resolve_fg(&c, &colors), [1, 1, 1, 255]);
+        assert_eq!(p.resolve_bg(&c, &colors), [2, 2, 2, 255]);
     }
 
     #[test]
     fn truecolor_is_passed_through() {
+        let p = Palette::default();
         let colors = Colors::default();
         let c = cell(
-            Color::Spec(Rgb { r: 1, g: 2, b: 3 }),
-            Color::Spec(Rgb { r: 4, g: 5, b: 6 }),
+            Color::Spec(TermRgb { r: 1, g: 2, b: 3 }),
+            Color::Spec(TermRgb { r: 4, g: 5, b: 6 }),
             Flags::empty(),
         );
-        assert_eq!(resolve_fg(&c, &colors), [1, 2, 3, 255]);
-        assert_eq!(resolve_bg(&c, &colors), [4, 5, 6, 255]);
+        assert_eq!(p.resolve_fg(&c, &colors), [1, 2, 3, 255]);
+        assert_eq!(p.resolve_bg(&c, &colors), [4, 5, 6, 255]);
     }
 
     #[test]
     fn dim_darkens_foreground_only() {
+        let p = Palette::default();
         let colors = Colors::default();
         let c = cell(
-            Color::Spec(Rgb {
+            Color::Spec(TermRgb {
                 r: 200,
                 g: 100,
                 b: 0,
             }),
-            Color::Spec(Rgb {
+            Color::Spec(TermRgb {
                 r: 10,
                 g: 10,
                 b: 10,
             }),
             Flags::DIM,
         );
-        assert_eq!(resolve_fg(&c, &colors), [132, 66, 0, 255]);
-        assert_eq!(resolve_bg(&c, &colors), [10, 10, 10, 255]);
+        assert_eq!(p.resolve_fg(&c, &colors), [132, 66, 0, 255]);
+        assert_eq!(p.resolve_bg(&c, &colors), [10, 10, 10, 255]);
     }
 
     #[test]
     fn inverse_swaps_foreground_and_background() {
+        let p = Palette::default();
         let colors = Colors::default();
         let c = cell(
             Color::Named(NamedColor::Foreground),
             Color::Named(NamedColor::Background),
             Flags::INVERSE,
         );
-        assert_eq!(resolve_fg(&c, &colors), opaque(BACKGROUND));
-        assert_eq!(resolve_bg(&c, &colors), opaque(FOREGROUND));
+        assert_eq!(p.resolve_fg(&c, &colors), opaque(p.background));
+        assert_eq!(p.resolve_bg(&c, &colors), opaque(p.foreground));
     }
 
     #[test]
     fn underline_color_defaults_to_foreground() {
+        let p = Palette::default();
         let colors = Colors::default();
         let mut c = cell(Color::Indexed(2), Color::Indexed(0), Flags::UNDERLINE);
-        assert_eq!(resolve_underline(&c, &colors), opaque(ANSI_16[2]));
-        c.set_underline_color(Some(Color::Spec(Rgb { r: 255, g: 0, b: 0 })));
-        assert_eq!(resolve_underline(&c, &colors), [255, 0, 0, 255]);
+        assert_eq!(p.resolve_underline(&c, &colors), opaque(p.ansi[2]));
+        c.set_underline_color(Some(Color::Spec(TermRgb { r: 255, g: 0, b: 0 })));
+        assert_eq!(p.resolve_underline(&c, &colors), [255, 0, 0, 255]);
     }
 
     #[test]
     fn hidden_uses_background_as_foreground() {
+        let p = Palette::default();
         let colors = Colors::default();
         let c = cell(Color::Indexed(2), Color::Indexed(4), Flags::HIDDEN);
-        assert_eq!(resolve_fg(&c, &colors), opaque(ANSI_16[4]));
-        assert_eq!(resolve_bg(&c, &colors), opaque(ANSI_16[4]));
+        assert_eq!(p.resolve_fg(&c, &colors), opaque(p.ansi[4]));
+        assert_eq!(p.resolve_bg(&c, &colors), opaque(p.ansi[4]));
     }
 }

@@ -7,7 +7,8 @@
 //! unknown key is ignored; each correction becomes a [`ConfigWarning`] and the
 //! rest of the file still applies.
 
-// Wired into startup in step 5 of SPEC 04.
+// Parts are wired in by later steps of SPEC 04 (watcher, export/import,
+// first run); removed once everything is in use.
 #![allow(dead_code)]
 
 pub mod paths;
@@ -16,11 +17,14 @@ pub mod theme;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use self::paths::Paths;
+use self::theme::{Theme, Variant};
 
 /// Current `config.json` format version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -244,6 +248,62 @@ impl fmt::Display for ConfigWarning {
             write!(f, "{}: {}", self.path, self.message)
         }
     }
+}
+
+/// Everything the app applies: the config and the resolved theme.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub config: Config,
+    pub theme: Theme,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            theme: Theme::base(Variant::Dark),
+        }
+    }
+}
+
+/// Synchronous startup read: `config.json` and the active theme, before the
+/// first frame. Never fails: a missing file means defaults, and a broken one
+/// means defaults plus a warning. Without `config.json` and `themes/` it
+/// costs two failed opens.
+pub fn load_startup(paths: Option<&Paths>) -> (Settings, Vec<ConfigWarning>) {
+    let mut warnings = Vec::new();
+    let config = match paths {
+        Some(paths) => {
+            let file = paths.config_file();
+            match read_config(&file, &mut warnings) {
+                Ok(Some(config)) => config,
+                Ok(None) => Config::default(),
+                Err(err) => {
+                    warnings.push(ConfigWarning::new("", format!("{err}; using the defaults")));
+                    Config::default()
+                }
+            }
+        }
+        None => Config::default(),
+    };
+    let themes_dir = paths.map(Paths::themes_dir);
+    let theme = theme::resolve(&config.theme, themes_dir.as_deref(), &mut warnings);
+    (Settings { config, theme }, warnings)
+}
+
+/// Reads and parses `file`: `Ok(None)` when it does not exist.
+fn read_config(
+    file: &Path,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Result<Option<Config>, ConfigError> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(ConfigError::Io(file.to_path_buf(), err)),
+    };
+    parse_config(&text, warnings)
+        .map(Some)
+        .map_err(|err| ConfigError::syntax(file.to_path_buf(), &err))
 }
 
 /// Fatal error reading a settings file: the previous settings stay.
@@ -953,5 +1013,67 @@ mod tests {
         assert_eq!(cfg.font.size, 14.0);
         assert_eq!(cfg.theme, "Catppuccin Mocha");
         assert!(cfg.behavior.copy_on_select);
+    }
+
+    fn temp_paths(tag: &str) -> Paths {
+        let dir = std::env::temp_dir().join(format!(
+            "xlr8-test-{tag}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        }
+    }
+
+    #[test]
+    fn load_startup_without_paths_is_defaults() {
+        let (settings, warnings) = load_startup(None);
+        assert_eq!(settings, Settings::default());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn load_startup_without_config_dir_is_defaults() {
+        let paths = temp_paths("no-config");
+        let (settings, warnings) = load_startup(Some(&paths));
+        assert_eq!(settings, Settings::default());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!paths.config_dir.exists(), "startup must not create files");
+    }
+
+    #[test]
+    fn load_startup_reads_config_and_user_theme() {
+        let paths = temp_paths("startup");
+        std::fs::create_dir_all(paths.themes_dir()).expect("create dirs");
+        std::fs::write(paths.config_file(), r#"{ "theme": "Mine", "padding": 8 }"#)
+            .expect("write config");
+        std::fs::write(
+            paths.themes_dir().join("mine.json"),
+            r##"{ "name": "Mine", "variant": "light", "background": "#fafafa" }"##,
+        )
+        .expect("write theme");
+        let (settings, warnings) = load_startup(Some(&paths));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.config.padding, 8.0);
+        assert_eq!(settings.theme.name, "Mine");
+        assert_eq!(settings.theme.variant, Variant::Light);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn load_startup_with_syntax_error_uses_defaults_and_warns() {
+        let paths = temp_paths("startup-syntax");
+        std::fs::create_dir_all(&paths.config_dir).expect("create dirs");
+        std::fs::write(paths.config_file(), "{ \"padding\": }").expect("write config");
+        let (settings, warnings) = load_startup(Some(&paths));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("line 1"), "{}", warnings[0]);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
     }
 }

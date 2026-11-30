@@ -8,7 +8,7 @@ use super::fonts::FontStyle;
 use super::grid::{
     BgInstance, DecoInstance, DecoKind, GlyphInstance, GlyphSource, GridLayout, glyph_instance,
 };
-use super::palette;
+use super::palette::Palette;
 
 /// Text color of the overlay row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +41,11 @@ pub fn bar_instances(
     row: usize,
     layout: GridLayout,
     glyphs: &mut impl GlyphSource,
+    palette: &Palette,
 ) -> BarInstances {
     let color = match bar.style {
-        BarStyle::Normal => palette::BAR_FG,
-        BarStyle::Error => palette::BAR_ERROR_FG,
+        BarStyle::Normal => palette.bar_fg,
+        BarStyle::Error => palette.bar_error_fg,
     };
     let mut instances = vec![GlyphInstance::zeroed(); cols];
     let mut cluster = String::new();
@@ -69,7 +70,7 @@ pub fn bar_instances(
             cell: [0, to_u16(row)],
             span: to_u16(cols),
             _pad: 0,
-            color: palette::BAR_BG,
+            color: palette.bar_bg,
         },
         glyphs: instances,
     }
@@ -144,22 +145,28 @@ impl Overlay {
     }
 
     /// Deco instances to draw this frame, for a `width_px`x`height_px`
-    /// surface at window scale `scale`.
-    pub fn deco(&self, width_px: f32, height_px: f32, scale: f32) -> Vec<DecoInstance> {
+    /// surface at window scale `scale`, in the colors of `palette`.
+    pub fn deco(
+        &self,
+        width_px: f32,
+        height_px: f32,
+        scale: f32,
+        palette: &Palette,
+    ) -> Vec<DecoInstance> {
         // `Vec::new` does not allocate: frames without overlay cost nothing.
         let mut out = Vec::new();
         if let Some(geom) = self.scrollbar {
             let width = (SCROLLBAR_WIDTH * scale).round().max(1.0);
             out.push(DecoInstance {
                 rect: [width_px - width, geom.y, width, geom.height],
-                color: palette::SCROLLBAR,
+                color: palette.scrollbar,
                 kind: DecoKind::Solid as u32,
             });
         }
         if self.bell {
             out.push(DecoInstance {
                 rect: [0.0, 0.0, width_px, height_px],
-                color: palette::BELL_FLASH,
+                color: palette.bell_flash,
                 kind: DecoKind::Solid as u32,
             });
         }
@@ -233,15 +240,19 @@ mod tests {
     #[test]
     fn deco_is_a_thin_quad_on_the_right_edge() {
         let mut overlay = Overlay::default();
-        assert!(overlay.deco(800.0, 600.0, 1.0).is_empty());
+        assert!(
+            overlay
+                .deco(800.0, 600.0, 1.0, &Palette::default())
+                .is_empty()
+        );
         overlay.set_scrollbar(Some(ScrollbarGeom {
             y: 10.0,
             height: 50.0,
         }));
-        let deco = overlay.deco(800.0, 600.0, 2.0);
+        let deco = overlay.deco(800.0, 600.0, 2.0, &Palette::default());
         assert_eq!(deco.len(), 1);
         assert_eq!(deco[0].rect, [794.0, 10.0, 6.0, 50.0]);
-        assert_eq!(deco[0].color, palette::SCROLLBAR);
+        assert_eq!(deco[0].color, Palette::default().scrollbar);
     }
 
     #[test]
@@ -252,10 +263,10 @@ mod tests {
             height: 10.0,
         }));
         overlay.set_bell(true);
-        let deco = overlay.deco(800.0, 600.0, 1.0);
+        let deco = overlay.deco(800.0, 600.0, 1.0, &Palette::default());
         assert_eq!(deco.len(), 2);
         assert_eq!(deco[1].rect, [0.0, 0.0, 800.0, 600.0]);
-        assert_eq!(deco[1].color, palette::BELL_FLASH);
+        assert_eq!(deco[1].color, Palette::default().bell_flash);
     }
 
     struct OneGlyph;
@@ -293,13 +304,13 @@ mod tests {
             text: "Find: ab".into(),
             style: BarStyle::Normal,
         };
-        let inst = bar_instances(&bar, 6, 9, LAYOUT, &mut OneGlyph);
+        let inst = bar_instances(&bar, 6, 9, LAYOUT, &mut OneGlyph, &Palette::default());
         assert_eq!(inst.bg.cell, [0, 9]);
         assert_eq!(inst.bg.span, 6);
-        assert_eq!(inst.bg.color, palette::BAR_BG);
+        assert_eq!(inst.bg.color, Palette::default().bar_bg);
         assert_eq!(inst.glyphs.len(), 6);
         assert_eq!(inst.glyphs[0].uv, ['F' as u16, 0]);
-        assert_eq!(inst.glyphs[0].color, palette::BAR_FG);
+        assert_eq!(inst.glyphs[0].color, Palette::default().bar_fg);
         // The space after ':' is empty; text past column 6 is cut.
         assert_eq!(inst.glyphs[5].size, [0, 0]);
         // Glyphs sit on row 9: baseline 9 * 20 + 15, 7 px above it.
@@ -312,7 +323,7 @@ mod tests {
             text: "x".into(),
             style: BarStyle::Error,
         };
-        let inst = bar_instances(&bar, 4, 0, LAYOUT, &mut OneGlyph);
-        assert_eq!(inst.glyphs[0].color, palette::BAR_ERROR_FG);
+        let inst = bar_instances(&bar, 4, 0, LAYOUT, &mut OneGlyph, &Palette::default());
+        assert_eq!(inst.glyphs[0].color, Palette::default().bar_error_fg);
     }
 }
