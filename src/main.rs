@@ -14,6 +14,7 @@ mod links;
 mod pointer;
 mod renderer;
 mod scroll;
+mod search;
 mod session;
 mod shell;
 
