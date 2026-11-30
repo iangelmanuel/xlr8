@@ -28,7 +28,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use winit::event_loop::EventLoopProxy;
 
 use crate::event::UserEvent;
-use crate::input::KeyboardMode;
+use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
 
 /// Size of the PTY read buffer.
@@ -231,6 +231,7 @@ impl TermSession {
         KeyboardMode {
             app_cursor: mode.contains(TermMode::APP_CURSOR),
             app_keypad: mode.contains(TermMode::APP_KEYPAD),
+            kitty: KittyFlags::from_mode(mode),
             win32_input: self.win32_input.load(Ordering::Acquire),
         }
     }

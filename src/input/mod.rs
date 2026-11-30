@@ -5,11 +5,14 @@
 //! platform `KeyEvent`s.
 
 mod keyboard;
+mod kitty;
 
 use winit::event::{ElementState, KeyEvent, Modifiers};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersKeyState, PhysicalKey};
 
 use keyboard::encode_xterm;
+pub use kitty::KittyFlags;
+use kitty::encode_kitty;
 
 /// A key event without platform types.
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +26,6 @@ pub struct KeyInput<'a> {
     /// Standard, left/right or numpad.
     pub location: KeyLocation,
     pub mods: Mods,
-    #[allow(dead_code)] // used by the kitty encoder (SPEC 03 step 7)
     pub state: KeyState,
 }
 
@@ -56,7 +58,6 @@ impl Mods {
         self.lalt || self.ralt
     }
 
-    #[allow(dead_code)] // used by bindings and kitty (SPEC 03 steps 6, 9)
     pub fn super_key(self) -> bool {
         self.lsuper || self.rsuper
     }
@@ -125,14 +126,22 @@ pub struct KeyboardMode {
     pub app_cursor: bool,
     /// DECKPAM: keypad keys use their SS3 forms.
     pub app_keypad: bool,
+    /// kitty keyboard protocol flags pushed by the application.
+    pub kitty: KittyFlags,
     /// ConPTY asked for win32-input-mode (`CSI ?9001h`).
     #[allow(dead_code)] // used by the win32 encoder (SPEC 03 step 8)
     pub win32_input: bool,
 }
 
 /// Bytes to send to the PTY for a key, or `None` if the key produces no
-/// input. Precedence: win32-input-mode > kitty > xterm (only xterm so far).
+/// input. Precedence: win32-input-mode > kitty > xterm (win32 comes in step
+/// 8). Under kitty, keys the protocol leaves unchanged use xterm's encoding.
 pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
+    if !mode.kitty.is_empty() {
+        if let Some(bytes) = encode_kitty(input, mode.kitty) {
+            return Some(bytes);
+        }
+    }
     encode_xterm(input, mode)
 }
 
@@ -164,4 +173,67 @@ pub fn key_to_bytes(
         state,
     };
     encode_key(&input, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::NamedKey;
+
+    fn press<'a>(key: &'a Key, text: Option<&'a str>, mods: Mods) -> KeyInput<'a> {
+        KeyInput {
+            key,
+            text,
+            physical: None,
+            location: KeyLocation::Standard,
+            mods,
+            state: KeyState::Press,
+        }
+    }
+
+    fn kitty(flags: KittyFlags) -> KeyboardMode {
+        KeyboardMode {
+            kitty: flags,
+            ..KeyboardMode::default()
+        }
+    }
+
+    #[test]
+    fn kitty_takes_precedence_over_xterm() {
+        let enter = Key::Named(NamedKey::Enter);
+        let shift = Mods {
+            lshift: true,
+            ..Mods::default()
+        };
+        let input = press(&enter, Some("\r"), shift);
+        assert_eq!(
+            encode_key(&input, &KeyboardMode::default()),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode_key(&input, &kitty(KittyFlags::DISAMBIGUATE)),
+            Some(b"\x1b[13;2u".to_vec())
+        );
+    }
+
+    #[test]
+    fn plain_text_without_flag_8_is_text() {
+        let a = Key::Character("a".into());
+        let input = press(&a, Some("a"), Mods::default());
+        assert_eq!(
+            encode_key(&input, &kitty(KittyFlags::DISAMBIGUATE)),
+            Some(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn unmodified_arrows_under_kitty_honor_app_cursor() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let input = press(&up, None, Mods::default());
+        let mode = KeyboardMode {
+            app_cursor: true,
+            ..kitty(KittyFlags::DISAMBIGUATE)
+        };
+        assert_eq!(encode_key(&input, &mode), Some(b"\x1bOA".to_vec()));
+    }
 }

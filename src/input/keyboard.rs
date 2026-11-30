@@ -71,7 +71,7 @@ pub fn encode_xterm(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
 
 /// Whether Alt acts as Meta (`ESC` prefix) for keys that produce text. On
 /// macOS Option composes characters (`@`, `#` on many layouts) instead.
-const ALT_IS_META: bool = !cfg!(target_os = "macos");
+pub(super) const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
 /// [`encode_xterm`] with the platform Meta rule as a parameter, so both
 /// rules are tested on every OS.
@@ -185,12 +185,12 @@ fn keypad_ss3(input: &KeyInput) -> Option<u8> {
 }
 
 /// `text` if it is non-empty and has no control characters.
-fn printable(text: Option<&str>) -> Option<&str> {
+pub(super) fn printable(text: Option<&str>) -> Option<&str> {
     text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
 }
 
 /// The logical key's character, if it is exactly one.
-fn single_char(key: &Key) -> Option<char> {
+pub(super) fn single_char(key: &Key) -> Option<char> {
     let Key::Character(chars) = key else {
         return None;
     };
