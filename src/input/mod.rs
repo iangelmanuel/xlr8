@@ -158,6 +158,27 @@ pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
     encode_xterm(input, mode)
 }
 
+/// Whether `key` is a modifier or lock key on its own (Shift, Ctrl, Caps
+/// Lock...), which win32-input-mode and kitty flag 8 still send to the PTY.
+pub fn is_modifier_key(key: &Key) -> bool {
+    use winit::keyboard::NamedKey;
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::CapsLock
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+        )
+    )
+}
+
 /// Focus report for apps that enabled `FOCUS_IN_OUT` (mode 1004):
 /// `ESC[I` on focus gained, `ESC[O` on focus lost.
 pub fn focus_report(focused: bool, focus_in_out: bool) -> Option<&'static [u8]> {
@@ -218,6 +239,16 @@ mod tests {
             kitty: flags,
             ..KeyboardMode::default()
         }
+    }
+
+    #[test]
+    fn modifier_keys_are_recognized() {
+        use winit::keyboard::NamedKey;
+        assert!(is_modifier_key(&Key::Named(NamedKey::Shift)));
+        assert!(is_modifier_key(&Key::Named(NamedKey::Control)));
+        assert!(is_modifier_key(&Key::Named(NamedKey::CapsLock)));
+        assert!(!is_modifier_key(&Key::Named(NamedKey::Enter)));
+        assert!(!is_modifier_key(&Key::Character("a".into())));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use alacritty_terminal::term::TermMode;
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::mouse::MouseButton;
-use crate::input::{Mods, focus_report, key_to_bytes};
+use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{Highlights, RenderError, Renderer, has_damage};
 use crate::scroll::{
@@ -188,9 +188,17 @@ impl App {
         let Some(session) = &self.session else {
             return;
         };
-        if let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) {
-            session.write(&bytes);
-            // Typing returns the viewport to the bottom.
+        let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) else {
+            return;
+        };
+        session.write(&bytes);
+        // A real key press (not a release, not a bare modifier sent in
+        // win32/kitty mode) returns to the bottom and clears the selection,
+        // so Ctrl+C on a forgotten selection interrupts instead of copying.
+        if event.state == ElementState::Pressed && !is_modifier_key(&event.logical_key) {
+            if session.term().lock().selection.take().is_some() {
+                self.schedule_redraw();
+            }
             self.scroll_viewport(Scroll::Bottom);
         }
     }
@@ -258,9 +266,24 @@ impl App {
         let (Some(session), Some((point, side))) = (&self.session, self.pointer.cell) else {
             return;
         };
+        let mods = Mods::from_winit(&self.modifiers);
+        let clicks = self.pointer.clicks.click(Instant::now(), point);
         let mut term = session.term().lock();
-        // A click without drag leaves an empty selection: nothing selected.
-        term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+        match &mut term.selection {
+            // Shift+click extends the current selection to the clicked cell.
+            Some(selection) if mods.shift() => selection.update(point, side),
+            current => {
+                let ty = match clicks {
+                    2 => SelectionType::Semantic,
+                    3 => SelectionType::Lines,
+                    _ if mods.alt() => SelectionType::Block,
+                    _ => SelectionType::Simple,
+                };
+                // A single click without drag leaves an empty selection:
+                // nothing selected.
+                *current = Some(Selection::new(ty, point, side));
+            }
+        }
         drop(term);
         self.schedule_redraw();
     }

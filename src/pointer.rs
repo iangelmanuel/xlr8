@@ -10,7 +10,6 @@ use crate::renderer::GridLayout;
 use crate::session::TermSize;
 
 /// Clicks on the same cell within this window count as double/triple.
-#[allow(dead_code)] // selection (SPEC 03 step 17)
 pub const MULTI_CLICK_MS: u64 = 400;
 
 /// Cell under a pixel position, and which half of it.
@@ -60,13 +59,11 @@ fn clamp_index(value: f64, max: usize) -> usize {
 /// Counts consecutive clicks on the same cell: 1, 2 (double), 3 (triple),
 /// then back to 1.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // selection (SPEC 03 step 17)
 pub struct ClickTracker {
     last: Option<(Instant, Point)>,
     count: u8,
 }
 
-#[allow(dead_code)] // selection (SPEC 03 step 17)
 impl ClickTracker {
     /// Registers a press at `at` and returns the click count (1..=3).
     pub fn click(&mut self, now: Instant, at: Point) -> u8 {
@@ -88,7 +85,6 @@ pub struct PointerState {
     pub cell: Option<(Point, Side)>,
     /// Button held down, if any.
     pub pressed: Option<MouseButton>,
-    #[allow(dead_code)] // selection (SPEC 03 step 17)
     pub clicks: ClickTracker,
     /// Last viewport cell (column, row) reported to the app on motion.
     #[allow(dead_code)] // mouse reporting (SPEC 03 step 25)
@@ -177,5 +173,35 @@ mod tests {
         assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS), point(0, 0)), 1);
         assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS + 100), point(0, 1)), 1);
         assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS + 200), point(0, 1)), 2);
+    }
+
+    /// Range of a selection of `ty` started at `col` on line 0 of
+    /// "hello world:x foo".
+    fn selected(ty: alacritty_terminal::selection::SelectionType, col: usize) -> (usize, usize) {
+        use alacritty_terminal::Term;
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::selection::Selection;
+        use alacritty_terminal::term::Config;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(
+            Config::default(),
+            &TermSize { cols: 20, rows: 3 },
+            VoidListener,
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"hello world:x foo");
+        let selection = Selection::new(ty, point(0, col), Side::Left);
+        let range = selection.to_range(&term).expect("range");
+        (range.start.column.0, range.end.column.0)
+    }
+
+    #[test]
+    fn double_click_selects_a_word_and_triple_a_line() {
+        use alacritty_terminal::selection::SelectionType;
+        // ':' is a default separator: "world" only.
+        assert_eq!(selected(SelectionType::Semantic, 7), (6, 10));
+        assert_eq!(selected(SelectionType::Semantic, 1), (0, 4));
+        assert_eq!(selected(SelectionType::Lines, 3), (0, 19));
     }
 }
