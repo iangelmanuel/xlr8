@@ -20,7 +20,9 @@ use winit::window::Window;
 
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::fonts::{FontSet, FontStyle};
-use self::grid::{BgInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout, cell_u16};
+use self::grid::{
+    BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout, cell_u16,
+};
 
 /// Background color `#0d1117` as sRGB components.
 const BACKGROUND_SRGB: [f64; 3] = [
@@ -34,6 +36,9 @@ const BG_SHADER: &str = include_str!("shaders/bg.wgsl");
 
 /// Glyph pass shader.
 const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
+
+/// Decoration pass shader (underlines, strikethrough).
+const DECO_SHADER: &str = include_str!("shaders/deco.wgsl");
 
 /// Block cursor color (the default foreground).
 const CURSOR_COLOR: [u8; 3] = palette::FOREGROUND;
@@ -88,6 +93,8 @@ struct Pipelines {
     bg: wgpu::RenderPipeline,
     bg_bind_group: wgpu::BindGroup,
     glyph: wgpu::RenderPipeline,
+    /// Uses `bg_bind_group` (globals only).
+    deco: wgpu::RenderPipeline,
     glyph_bind_group: wgpu::BindGroup,
 }
 
@@ -332,6 +339,12 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..4, 0..instances);
             }
+            if let Some(buf) = self.grid.deco_buffer() {
+                pass.set_pipeline(&self.pipelines.deco);
+                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..4, 0..instances.saturating_mul(2));
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
@@ -349,7 +362,7 @@ impl Pipelines {
         });
         let globals_entry = wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -406,12 +419,23 @@ impl Pipelines {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
         let glyph_bind_group = glyph_bind_group(device, &glyph_layout, &globals, atlas);
+        // Decorations only read the globals, like the background pass.
+        let deco = cell_pipeline(
+            device,
+            format,
+            "xlr8 deco",
+            DECO_SHADER,
+            &bg_layout,
+            DecoInstance::layout(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         Self {
             globals,
             bg,
             bg_bind_group,
             glyph,
             glyph_bind_group,
+            deco,
         }
     }
 }

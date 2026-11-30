@@ -100,6 +100,25 @@ pub fn resolve_bg(cell: &Cell, _colors: &Colors) -> [u8; 4] {
     opaque(rgb)
 }
 
+/// Underline color of `cell`: the SGR 58 color if set (dimmed with the
+/// text), else the resolved foreground. Strikethrough always uses the
+/// foreground.
+///
+/// `_colors` is unused for now; see [`resolve_fg`].
+pub fn resolve_underline(cell: &Cell, colors: &Colors) -> [u8; 4] {
+    match cell.underline_color() {
+        Some(underline) => {
+            let rgb = color(underline);
+            opaque(if cell.flags.contains(Flags::DIM) {
+                dim(rgb)
+            } else {
+                rgb
+            })
+        }
+        None => resolve_fg(cell, colors),
+    }
+}
+
 /// Resolves a terminal color against the fixed palette.
 fn color(color: Color) -> [u8; 3] {
     match color {
@@ -213,6 +232,15 @@ mod tests {
         );
         assert_eq!(resolve_fg(&c, &colors), opaque(BACKGROUND));
         assert_eq!(resolve_bg(&c, &colors), opaque(FOREGROUND));
+    }
+
+    #[test]
+    fn underline_color_defaults_to_foreground() {
+        let colors = Colors::default();
+        let mut c = cell(Color::Indexed(2), Color::Indexed(0), Flags::UNDERLINE);
+        assert_eq!(resolve_underline(&c, &colors), opaque(ANSI_16[2]));
+        c.set_underline_color(Some(Color::Spec(Rgb { r: 255, g: 0, b: 0 })));
+        assert_eq!(resolve_underline(&c, &colors), [255, 0, 0, 255]);
     }
 
     #[test]

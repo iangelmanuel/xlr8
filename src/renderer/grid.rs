@@ -5,7 +5,8 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::color::Colors;
 use bytemuck::{Pod, Zeroable};
 
 use super::CellMetrics;
@@ -67,6 +68,47 @@ impl GlyphInstance {
     }
 }
 
+/// One underline or strikethrough rectangle. An empty slot has a zero
+/// `rect` size and is discarded by the vertex shader.
+#[repr(C)]
+#[derive(Debug, Pod, Zeroable, Clone, Copy, PartialEq)]
+pub struct DecoInstance {
+    /// x, y, width, height in physical pixels.
+    pub rect: [f32; 4],
+    /// sRGB, straight alpha.
+    pub color: [u8; 4],
+    /// A [`DecoKind`].
+    pub kind: u32,
+}
+
+impl DecoInstance {
+    pub const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Uint32];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
+/// Decoration style; values match the constants in `deco.wgsl`.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecoKind {
+    Solid = 0,
+    Double = 1,
+    Curly = 2,
+    Dotted = 3,
+    Dashed = 4,
+}
+
+/// Height of a curly underline as a fraction of the cell height (at least
+/// three strokes).
+const CURLY_HEIGHT_FACTOR: f32 = 0.2;
+
 /// Supplies atlas entries for cell text: `FontSet` + `GlyphAtlas` in the
 /// app, a fake in tests.
 pub trait GlyphSource {
@@ -85,10 +127,14 @@ pub struct GridInstances {
     rows: usize,
     bg: Vec<BgInstance>,
     glyphs: Vec<GlyphInstance>,
-    /// GPU copies of `bg` and `glyphs`; created on first upload, recreated
-    /// when the grid size changes.
+    /// Two slots per cell: underline at `2 * slot`, strikethrough at
+    /// `2 * slot + 1`.
+    deco: Vec<DecoInstance>,
+    /// GPU copies of the slots; created on first upload, recreated when the
+    /// grid size changes.
     bg_buf: Option<wgpu::Buffer>,
     glyph_buf: Option<wgpu::Buffer>,
+    deco_buf: Option<wgpu::Buffer>,
     /// Scratch for the text of one cell (base + zero-width characters).
     cluster: String,
 }
@@ -100,8 +146,10 @@ impl GridInstances {
             rows: 0,
             bg: Vec::new(),
             glyphs: Vec::new(),
+            deco: Vec::new(),
             bg_buf: None,
             glyph_buf: None,
+            deco_buf: None,
             cluster: String::new(),
         }
     }
@@ -123,6 +171,11 @@ impl GridInstances {
         self.glyph_buf.as_ref()
     }
 
+    /// Decoration buffer; holds `2 * len()` instances.
+    pub fn deco_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.deco_buf.as_ref()
+    }
+
     /// Rebuilds every slot from the visible grid of `term`.
     pub fn rebuild<T: EventListener>(
         &mut self,
@@ -138,16 +191,12 @@ impl GridInstances {
         let default_bg = opaque(palette::BACKGROUND);
         for row in 0..self.rows {
             let line = &grid[Line(row as i32 - offset)];
-            let range = row * cols..(row + 1) * cols;
-            let bg_slots = &mut self.bg[range.clone()];
-            let glyph_slots = &mut self.glyphs[range];
-            for (col, (bg_slot, glyph_slot)) in
-                bg_slots.iter_mut().zip(glyph_slots.iter_mut()).enumerate()
-            {
+            for col in 0..cols {
+                let slot = row * cols + col;
                 let cell = &line[Column(col)];
 
                 let bg = palette::resolve_bg(cell, colors);
-                *bg_slot = if bg == default_bg {
+                self.bg[slot] = if bg == default_bg {
                     BgInstance::zeroed()
                 } else {
                     BgInstance {
@@ -158,6 +207,10 @@ impl GridInstances {
                     }
                 };
 
+                self.deco[2 * slot..2 * slot + 2]
+                    .copy_from_slice(&decorations(cell, col, row, layout, colors));
+
+                let glyph_slot = &mut self.glyphs[slot];
                 *glyph_slot = GlyphInstance::zeroed();
                 if cell.flags.intersects(
                     Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
@@ -205,6 +258,13 @@ impl GridInstances {
             bytemuck::cast_slice(&self.glyphs),
             "xlr8 glyph instances",
         );
+        upload_slots(
+            device,
+            queue,
+            &mut self.deco_buf,
+            bytemuck::cast_slice(&self.deco),
+            "xlr8 deco instances",
+        );
     }
 
     fn set_size(&mut self, cols: usize, rows: usize) {
@@ -213,8 +273,60 @@ impl GridInstances {
             self.rows = rows;
             self.bg = vec![BgInstance::zeroed(); cols * rows];
             self.glyphs = vec![GlyphInstance::zeroed(); cols * rows];
+            self.deco = vec![DecoInstance::zeroed(); cols * rows * 2];
         }
     }
+}
+
+/// Underline and strikethrough instances of one cell (empty when unset or
+/// hidden).
+fn decorations(
+    cell: &Cell,
+    col: usize,
+    row: usize,
+    layout: GridLayout,
+    colors: &Colors,
+) -> [DecoInstance; 2] {
+    let mut out = [DecoInstance::zeroed(); 2];
+    let flags = cell.flags;
+    if flags.contains(Flags::HIDDEN) {
+        return out;
+    }
+    let metrics = layout.cell;
+    let x = layout.padding + col as f32 * metrics.width;
+    let top = layout.padding + row as f32 * metrics.height;
+    let t = metrics.underline_thickness;
+    let underline = if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        Some((DecoKind::Double, metrics.underline_pos, 3.0 * t))
+    } else if flags.contains(Flags::UNDERCURL) {
+        let height = (metrics.height * CURLY_HEIGHT_FACTOR).round().max(3.0 * t);
+        Some((DecoKind::Curly, metrics.underline_pos - t, height))
+    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
+        Some((DecoKind::Dotted, metrics.underline_pos, t))
+    } else if flags.contains(Flags::DASHED_UNDERLINE) {
+        Some((DecoKind::Dashed, metrics.underline_pos, t))
+    } else if flags.contains(Flags::UNDERLINE) {
+        Some((DecoKind::Solid, metrics.underline_pos, t))
+    } else {
+        None
+    };
+    if let Some((kind, y, height)) = underline {
+        // Keep the whole decoration inside its cell.
+        let y = y.min(metrics.height - height).max(0.0);
+        out[0] = DecoInstance {
+            rect: [x, top + y, metrics.width, height],
+            color: palette::resolve_underline(cell, colors),
+            kind: kind as u32,
+        };
+    }
+    if flags.contains(Flags::STRIKEOUT) {
+        out[1] = DecoInstance {
+            rect: [x, top + metrics.strikeout_pos, metrics.width, t],
+            color: palette::resolve_fg(cell, colors),
+            kind: DecoKind::Solid as u32,
+        };
+    }
+    out
 }
 
 /// Writes `bytes` to `buf`, (re)creating it when its size differs.
@@ -390,6 +502,42 @@ mod tests {
         assert_eq!(grid.glyphs[0].color, opaque(palette::FOREGROUND));
         assert_eq!(grid.glyphs[1].color, opaque(dim));
         assert_eq!(grid.glyphs[2].size, [0, 0], "hidden draws no glyph");
+    }
+
+    #[test]
+    fn underline_styles_and_strikethrough() {
+        // 4:1 single, 4:2 double, 4:3 curly, 4:4 dotted, 4:5 dashed, 9 strike.
+        let input = b"\x1b[4:1ma\x1b[4:2mb\x1b[4:3mc\x1b[4:4md\x1b[4:5me\x1b[0;9mf";
+        let grid = rebuilt(&term_with(6, 1, input));
+        let kinds: Vec<u32> = (0..5).map(|slot| grid.deco[2 * slot].kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                DecoKind::Solid,
+                DecoKind::Double,
+                DecoKind::Curly,
+                DecoKind::Dotted,
+                DecoKind::Dashed,
+            ]
+            .map(|k| k as u32)
+        );
+        // Single underline: one stroke at underline_pos, full cell width.
+        assert_eq!(grid.deco[0].rect, [4.0, 4.0 + 16.0, 9.0, 1.0]);
+        // Double: three strokes high, pulled up to stay inside the cell.
+        assert_eq!(grid.deco[2].rect, [13.0, 4.0 + 15.0, 9.0, 3.0]);
+        // Strikethrough on 'f' only, at strikeout_pos.
+        assert_eq!(grid.deco[2 * 5].rect[2], 0.0);
+        assert_eq!(grid.deco[2 * 5 + 1].rect, [49.0, 4.0 + 10.0, 9.0, 1.0]);
+        assert_eq!(grid.deco[1].rect[2], 0.0);
+    }
+
+    #[test]
+    fn curly_red_underline_uses_sgr_58() {
+        let grid = rebuilt(&term_with(2, 1, b"\x1b[4:3m\x1b[58;2;255;0;0mx"));
+        assert_eq!(grid.deco[0].kind, DecoKind::Curly as u32);
+        assert_eq!(grid.deco[0].color, [255, 0, 0, 255]);
+        let rect = grid.deco[0].rect;
+        assert!(rect[1] + rect[3] <= 4.0 + 18.0, "curly stays in the cell");
     }
 
     #[test]
