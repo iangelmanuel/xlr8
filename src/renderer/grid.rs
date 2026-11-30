@@ -541,7 +541,7 @@ pub fn cell_u16(v: usize) -> u16 {
 /// Instance for `entry` drawn in cell (`col`, `row`). The pen sits at the
 /// left edge of the cell on its baseline: `x = col * cell.width`, so shaping
 /// never moves a glyph off its column.
-fn glyph_instance(
+pub fn glyph_instance(
     entry: AtlasEntry,
     col: usize,
     row: usize,

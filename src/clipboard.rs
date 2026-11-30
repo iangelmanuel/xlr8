@@ -17,6 +17,10 @@ use crate::event::UserEvent;
 /// thread, so a full PTY cannot block the event loop.
 pub const PASTE_THREAD_BYTES: usize = 64 * 1024;
 
+/// Ask before pasting several lines into an app without bracketed paste
+/// (configurable in SPEC 04).
+pub const PASTE_WARN_MULTILINE: bool = true;
+
 /// Which clipboard a request targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardKind {
@@ -160,6 +164,12 @@ fn store(
     }
 }
 
+/// Lines in pasted `text` (`\n` or `\r\n` separated; a trailing line
+/// break does not start a new line).
+pub fn line_count(text: &str) -> usize {
+    text.lines().count()
+}
+
 /// Bytes to write to the PTY for pasted `text`.
 ///
 /// Line breaks (`\r\n` and `\n`) become `\r`, as typing Enter would. With
@@ -185,6 +195,15 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_lines() {
+        assert_eq!(line_count(""), 0);
+        assert_eq!(line_count("one"), 1);
+        assert_eq!(line_count("one\n"), 1);
+        assert_eq!(line_count("a\nb\nc"), 3);
+        assert_eq!(line_count("a\r\nb\r\n"), 2);
+    }
 
     #[test]
     fn line_breaks_become_carriage_returns() {

@@ -11,6 +11,7 @@ use winit::event::{
     WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
@@ -20,13 +21,14 @@ use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
 use crate::clipboard::{
-    ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, paste_bytes,
+    ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PASTE_WARN_MULTILINE, PasteTarget,
+    line_count, paste_bytes,
 };
 use crate::event::UserEvent;
 use crate::input::mouse::MouseButton;
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::pointer::{PointerState, pixel_to_cell};
-use crate::renderer::{Highlights, RenderError, Renderer, has_damage};
+use crate::renderer::{BarStyle, Highlights, OverlayBar, RenderError, Renderer, has_damage};
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
 };
@@ -48,6 +50,8 @@ pub struct App {
     wheel: WheelAccel,
     pointer: PointerState,
     clipboard: ClipboardWorker,
+    /// What the keyboard talks to instead of the PTY, if anything.
+    prompt: Prompt,
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
@@ -88,6 +92,7 @@ impl App {
             session: None,
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             proxy,
+            prompt: Prompt::None,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
@@ -176,6 +181,10 @@ impl App {
     fn handle_key(&mut self, event: &KeyEvent) {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
+        }
+        if !matches!(self.prompt, Prompt::None) {
+            self.prompt_key(event);
+            return;
         }
         let mods = Mods::from_winit(&self.modifiers);
         if let Some(action) = default_binding(&event.logical_key, mods) {
@@ -347,6 +356,55 @@ impl App {
         true
     }
 
+    /// Pastes `text`, first asking in the overlay row when it has several
+    /// lines and the app has no bracketed paste (each line would run).
+    fn request_paste(&mut self, text: String) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let bracketed = session.mode().contains(TermMode::BRACKETED_PASTE);
+        let lines = line_count(&text);
+        if PASTE_WARN_MULTILINE && !bracketed && lines > 1 {
+            self.prompt = Prompt::PasteConfirm(text);
+            self.show_bar(Some(OverlayBar {
+                text: format!("Paste {lines} lines? Enter: paste · Esc: cancel"),
+                style: BarStyle::Normal,
+            }));
+            return;
+        }
+        self.paste(&text);
+    }
+
+    /// Shows or hides the overlay row.
+    fn show_bar(&mut self, bar: Option<OverlayBar>) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_bar(bar);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Keys while a prompt owns the keyboard: nothing reaches the PTY.
+    fn prompt_key(&mut self, event: &KeyEvent) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                if let Prompt::PasteConfirm(text) =
+                    std::mem::replace(&mut self.prompt, Prompt::None)
+                {
+                    self.show_bar(None);
+                    self.paste(&text);
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                self.show_bar(None);
+            }
+            _ => {}
+        }
+    }
+
     /// Writes pasted text to the PTY (bracketed if the app asked for it),
     /// returns to the bottom and clears the selection.
     fn paste(&mut self, text: &str) {
@@ -408,6 +466,13 @@ impl App {
             }
         }
     }
+}
+
+/// A prompt in the overlay row that takes the keyboard.
+enum Prompt {
+    None,
+    /// Waiting for Enter (paste) or Esc (cancel) on a multi-line paste.
+    PasteConfirm(String),
 }
 
 /// Window title for a title set by the child: an empty one falls back to
@@ -526,7 +591,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.bell.show(Instant::now());
                 self.schedule_redraw();
             }
-            UserEvent::Paste(PasteTarget::Pty, text) => self.paste(&text),
+            UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
             UserEvent::Paste(PasteTarget::SearchQuery, _) => {
                 log::debug!("paste into the search bar (SPEC 03 step 29)");
             }

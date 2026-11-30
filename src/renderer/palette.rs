@@ -20,6 +20,11 @@ pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
 /// Selection background (`#264f78`); the foreground is unchanged.
 pub const SELECTION_BG: [u8; 4] = [0x26, 0x4f, 0x78, 0xff];
 
+/// Overlay row (search bar, paste warning).
+pub const BAR_BG: [u8; 4] = [0x16, 0x1b, 0x22, 0xff];
+pub const BAR_FG: [u8; 4] = [0xc9, 0xd1, 0xd9, 0xff];
+pub const BAR_ERROR_FG: [u8; 4] = [0xf8, 0x51, 0x49, 0xff];
+
 /// Visual bell flash: white at 10 % alpha over the whole window.
 pub const BELL_FLASH: [u8; 4] = [0xff, 0xff, 0xff, 0x1a];
 

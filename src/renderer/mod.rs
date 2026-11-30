@@ -26,7 +26,8 @@ use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
 use self::fonts::{FontSet, FontStyle};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
-use self::overlay::{Overlay, scrollbar_geom};
+use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
+pub use self::overlay::{BarStyle, OverlayBar};
 use crate::bench::FrameStats;
 
 /// Background color `#0d1117` as sRGB components.
@@ -148,6 +149,14 @@ pub struct Renderer {
     /// Scrollbar (and later bell and overlay row), with its own buffer.
     overlay: Overlay,
     overlay_deco: wgpu::Buffer,
+    /// Overlay row background (one instance).
+    overlay_bg: wgpu::Buffer,
+    /// Overlay row glyphs, sized like the grid (`rows * cols` slots) so each
+    /// glyph sits in the slot of its cell: the glyph shader derives the cell
+    /// from the slot index.
+    overlay_glyphs: Option<wgpu::Buffer>,
+    /// Overlay row instances built by the last `update_grid`.
+    bar: Option<BarInstances>,
     /// Whether the scrollbar is shown (recent scrolling).
     scrollbar_visible: bool,
 }
@@ -231,6 +240,13 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        let overlay_bg = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 overlay row bg"),
+            size: std::mem::size_of::<BgInstance>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Ok(Self {
             surface,
             device,
@@ -240,6 +256,9 @@ impl Renderer {
             cursor_deco,
             overlay: Overlay::default(),
             overlay_deco,
+            overlay_bg,
+            overlay_glyphs: None,
+            bar: None,
             scrollbar_visible: false,
             config,
             fonts,
@@ -342,6 +361,12 @@ impl Renderer {
         self.cursor.set_focused(focused);
     }
 
+    /// Shows, changes or hides the overlay row from the next
+    /// [`Renderer::update_grid`].
+    pub fn set_bar(&mut self, bar: Option<OverlayBar>) {
+        self.overlay.set_bar(bar);
+    }
+
     /// Shows or hides the visual bell flash from the next frame.
     pub fn set_bell(&mut self, on: bool) {
         self.overlay.set_bell(on);
@@ -404,6 +429,60 @@ impl Renderer {
                 self.pipelines.rebind_atlas(&self.device, &self.atlas);
             }
         }
+
+        self.bar = self.overlay.bar().map(|bar| {
+            let mut glyphs = AtlasGlyphs {
+                fonts: &mut self.fonts,
+                atlas: &mut self.atlas,
+                device: &self.device,
+                queue: &self.queue,
+            };
+            let row = term.screen_lines().saturating_sub(1);
+            bar_instances(bar, term.columns(), row, layout, &mut glyphs)
+        });
+        let events = self.atlas.take_events();
+        if events.texture_changed {
+            self.pipelines.rebind_atlas(&self.device, &self.atlas);
+        }
+        if events.reset {
+            // Grid lines point at dropped atlas entries: rebuild next frame.
+            self.full_damage = true;
+        }
+    }
+
+    /// Writes the overlay row to its buffers. Returns the glyph slots to
+    /// draw (the row's slots in a grid-sized buffer), or `None` without a
+    /// row.
+    fn upload_bar(&mut self) -> Option<std::ops::Range<u32>> {
+        let bar = self.bar.as_ref()?;
+        let cols = bar.glyphs.len();
+        let slots = self.grid.len();
+        let first = bar.row * cols;
+        if cols == 0 || first + cols > slots {
+            return None;
+        }
+        let size = (slots * std::mem::size_of::<GlyphInstance>()) as wgpu::BufferAddress;
+        if self
+            .overlay_glyphs
+            .as_ref()
+            .is_none_or(|buf| buf.size() != size)
+        {
+            self.overlay_glyphs = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("xlr8 overlay row glyphs"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buf = self.overlay_glyphs.as_ref()?;
+        let offset = (first * std::mem::size_of::<GlyphInstance>()) as wgpu::BufferAddress;
+        self.queue
+            .write_buffer(buf, offset, bytemuck::cast_slice(&bar.glyphs));
+        self.queue
+            .write_buffer(&self.overlay_bg, 0, bytemuck::bytes_of(&bar.bg));
+        let first = u32::try_from(first).ok()?;
+        let end = u32::try_from(first as usize + cols).ok()?;
+        Some(first..end)
     }
 
     /// Draws one frame.
@@ -451,12 +530,19 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.cursor_deco, 0, bytemuck::cast_slice(&deco));
         }
+        // A block cursor under the overlay row is hidden by it; its glyph
+        // color must not leak onto the row's text.
+        let block_cell = self
+            .cursor
+            .block_cell()
+            .filter(|&(_, row)| self.bar.as_ref().is_none_or(|bar| bar.row != row));
+        let bar_slots = self.upload_bar();
         let globals = globals(
             [self.config.width, self.config.height],
             self.cell,
             padding_px(self.scale),
             self.grid.cols(),
-            self.cursor.block_cell(),
+            block_cell,
         );
         self.queue
             .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
@@ -513,6 +599,16 @@ impl Renderer {
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
                 pass.draw(0..4, 0..strokes);
+            }
+            if let (Some(slots), Some(buf)) = (&bar_slots, &self.overlay_glyphs) {
+                pass.set_pipeline(&self.pipelines.bg);
+                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.overlay_bg.slice(..));
+                pass.draw(0..4, 0..1);
+                pass.set_pipeline(&self.pipelines.glyph);
+                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..4, slots.clone());
             }
             if !overlay_deco.is_empty() {
                 let count = u32::try_from(overlay_deco.len()).unwrap_or(0);
