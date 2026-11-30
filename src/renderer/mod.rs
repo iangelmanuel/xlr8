@@ -93,6 +93,7 @@ struct Pipelines {
     glyph: wgpu::RenderPipeline,
     /// Uses `bg_bind_group` (globals only).
     deco: wgpu::RenderPipeline,
+    glyph_layout: wgpu::BindGroupLayout,
     glyph_bind_group: wgpu::BindGroup,
 }
 
@@ -100,12 +101,14 @@ struct Pipelines {
 struct AtlasGlyphs<'a> {
     fonts: &'a mut FontSet,
     atlas: &'a mut GlyphAtlas,
+    device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
 }
 
 impl GlyphSource for AtlasGlyphs<'_> {
     fn glyph(&mut self, cluster: &str, style: FontStyle) -> Option<AtlasEntry> {
-        self.fonts.glyph(self.atlas, self.queue, cluster, style)
+        self.fonts
+            .glyph(self.atlas, self.device, self.queue, cluster, style)
     }
 }
 
@@ -297,11 +300,30 @@ impl Renderer {
         let mut glyphs = AtlasGlyphs {
             fonts: &mut self.fonts,
             atlas: &mut self.atlas,
+            device: &self.device,
             queue: &self.queue,
         };
         self.grid
             .rebuild(term, &mut glyphs, layout, self.full_damage);
         self.full_damage = false;
+
+        let events = self.atlas.take_events();
+        if events.texture_changed {
+            self.pipelines.rebind_atlas(&self.device, &self.atlas);
+        }
+        if events.reset {
+            // Lines built before the reset point at dropped entries.
+            let mut glyphs = AtlasGlyphs {
+                fonts: &mut self.fonts,
+                atlas: &mut self.atlas,
+                device: &self.device,
+                queue: &self.queue,
+            };
+            self.grid.rebuild(term, &mut glyphs, layout, true);
+            if self.atlas.take_events().texture_changed {
+                self.pipelines.rebind_atlas(&self.device, &self.atlas);
+            }
+        }
     }
 
     /// Draws one frame.
@@ -492,9 +514,15 @@ impl Pipelines {
             bg,
             bg_bind_group,
             glyph,
+            glyph_layout,
             glyph_bind_group,
             deco,
         }
+    }
+
+    /// Points the glyph pass at the current atlas texture (after it grew).
+    fn rebind_atlas(&mut self, device: &wgpu::Device, atlas: &GlyphAtlas) {
+        self.glyph_bind_group = glyph_bind_group(device, &self.glyph_layout, &self.globals, atlas);
     }
 }
 

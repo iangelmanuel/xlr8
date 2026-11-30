@@ -1,11 +1,12 @@
 //! GPU glyph atlas: one `R8Unorm` texture packed with `etagere`.
 //!
-//! Entries are addressed in whole pixels, so the UVs stay valid when the
-//! texture grows (SPEC 02 step 19).
+//! Entries are addressed in whole pixels, so their UVs stay valid when the
+//! texture grows: growing copies the old texture into the top-left corner of
+//! one twice as large, without rasterizing anything again.
 
 use std::collections::HashMap;
 
-use etagere::{AtlasAllocator, size2};
+use etagere::{BucketedAtlasAllocator, size2};
 
 use super::fonts::{ClusterKey, ClusterRef, GlyphKey};
 
@@ -40,20 +41,26 @@ pub struct GlyphBitmap<'a> {
     pub alpha: &'a [u8],
 }
 
-#[expect(
-    dead_code,
-    reason = "size and max_size drive atlas growth in SPEC 02 step 19"
-)]
+/// What happened to the atlas since the renderer last asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AtlasEvents {
+    /// The texture was replaced (grown): bind groups must be rebuilt.
+    pub texture_changed: bool,
+    /// Every entry was dropped (limit reached): every line must be rebuilt.
+    pub reset: bool,
+}
+
 pub struct GlyphAtlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: u32,
     max_size: u32,
-    packer: AtlasAllocator,
+    packer: BucketedAtlasAllocator,
     entries: HashMap<GlyphKey, AtlasEntry>,
     /// Composed clusters (base + combining marks), which have no single
     /// [`GlyphKey`].
     clusters: HashMap<ClusterKey, AtlasEntry>,
+    events: AtlasEvents,
 }
 
 impl GlyphAtlas {
@@ -67,9 +74,10 @@ impl GlyphAtlas {
             view,
             size,
             max_size,
-            packer: AtlasAllocator::new(size2(side(size), side(size))),
+            packer: BucketedAtlasAllocator::new(size2(side(size), side(size))),
             entries: HashMap::new(),
             clusters: HashMap::new(),
+            events: AtlasEvents::default(),
         }
     }
 
@@ -86,16 +94,9 @@ impl GlyphAtlas {
         &self.view
     }
 
-    #[expect(dead_code, reason = "atlas growth, SPEC 02 step 19")]
-    /// Current side of the (square) atlas texture.
-    pub fn size(&self) -> u32 {
-        self.size
-    }
-
-    #[expect(dead_code, reason = "atlas growth, SPEC 02 step 19")]
-    /// Largest side this atlas may grow to.
-    pub fn max_size(&self) -> u32 {
-        self.max_size
+    /// Returns and clears the growth/reset events since the last call.
+    pub fn take_events(&mut self) -> AtlasEvents {
+        std::mem::take(&mut self.events)
     }
 
     pub fn get(&self, key: &GlyphKey) -> Option<AtlasEntry> {
@@ -107,15 +108,17 @@ impl GlyphAtlas {
         self.clusters.get(key).copied()
     }
 
-    /// Packs and uploads `bitmap` under `key`. Returns `None` if the atlas is
-    /// full; the caller decides whether to grow or reset it.
+    /// Packs and uploads `bitmap` under `key`, growing or resetting the atlas
+    /// when it is full. `None` only if the bitmap cannot fit even in an
+    /// empty atlas.
     pub fn insert(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: GlyphKey,
         bitmap: &GlyphBitmap<'_>,
     ) -> Option<AtlasEntry> {
-        let entry = self.pack(queue, bitmap)?;
+        let entry = self.pack(device, queue, bitmap)?;
         self.entries.insert(key, entry);
         Some(entry)
     }
@@ -123,18 +126,25 @@ impl GlyphAtlas {
     /// Like [`GlyphAtlas::insert`], for a composed cluster.
     pub fn insert_cluster(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: ClusterKey,
         bitmap: &GlyphBitmap<'_>,
     ) -> Option<AtlasEntry> {
-        let entry = self.pack(queue, bitmap)?;
+        let entry = self.pack(device, queue, bitmap)?;
         self.clusters.insert(key, entry);
         Some(entry)
     }
 
     /// Allocates space for `bitmap` and uploads it. Empty bitmaps take no
-    /// space.
-    fn pack(&mut self, queue: &wgpu::Queue, bitmap: &GlyphBitmap<'_>) -> Option<AtlasEntry> {
+    /// space. When full, the atlas doubles up to `max_size`; at the limit it
+    /// is emptied (reported through [`GlyphAtlas::take_events`]).
+    fn pack(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bitmap: &GlyphBitmap<'_>,
+    ) -> Option<AtlasEntry> {
         let offset = [clamp_i16(bitmap.left), clamp_i16(bitmap.top)];
         if bitmap.width == 0 || bitmap.height == 0 {
             return Some(AtlasEntry {
@@ -146,9 +156,24 @@ impl GlyphAtlas {
             u16::try_from(bitmap.width).ok()?,
             u16::try_from(bitmap.height).ok()?,
         );
-        let alloc = self
-            .packer
-            .allocate(size2(i32::from(w) + GUTTER, i32::from(h) + GUTTER))?;
+        let request = size2(i32::from(w) + GUTTER, i32::from(h) + GUTTER);
+        let alloc = loop {
+            if let Some(alloc) = self.packer.allocate(request) {
+                break alloc;
+            }
+            match next_size(self.size, self.max_size) {
+                Some(size) => self.grow(device, queue, size),
+                None if self.entries.is_empty() && self.clusters.is_empty() => {
+                    log::warn!("glyph of {}x{} px does not fit in the atlas", w, h);
+                    return None;
+                }
+                None => {
+                    log::warn!("glyph atlas full at {0}x{0}, clearing it", self.size);
+                    self.clear();
+                    self.events.reset = true;
+                }
+            }
+        };
         let origin = alloc.rectangle.min;
         let (x, y) = (u16::try_from(origin.x).ok()?, u16::try_from(origin.y).ok()?);
         queue.write_texture(
@@ -180,6 +205,40 @@ impl GlyphAtlas {
             offset,
         })
     }
+
+    /// Replaces the texture with one of side `size`, copying the old one into
+    /// its top-left corner, and extends the packer. Existing entries keep
+    /// their UVs.
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: u32) {
+        let texture = create_texture(device, size);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("xlr8 atlas grow"),
+        });
+        // Pending `write_texture` calls on the old texture run before this
+        // submission, so the copy includes them.
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        log::info!("glyph atlas grown to {size}x{size}");
+        self.view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.texture = texture;
+        self.size = size;
+        self.packer.grow(size2(side(size), side(size)));
+        self.events.texture_changed = true;
+    }
+}
+
+/// Side after growing a full atlas of side `size`: double, capped at `max`.
+/// `None` when it is already at `max` (the atlas must be reset instead).
+pub fn next_size(size: u32, max: u32) -> Option<u32> {
+    (size < max).then(|| size.saturating_mul(2).min(max))
 }
 
 fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
@@ -207,4 +266,40 @@ fn side(size: u32) -> i32 {
 
 fn clamp_i16(v: i32) -> i16 {
     i16::try_from(v).unwrap_or(if v < 0 { i16::MIN } else { i16::MAX })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_size_doubles_up_to_the_limit() {
+        assert_eq!(next_size(1024, 8192), Some(2048));
+        assert_eq!(next_size(4096, 8192), Some(8192));
+        assert_eq!(next_size(8192, 8192), None);
+        // Devices with a 4096 limit start at 1024 and stop at 4096.
+        assert_eq!(next_size(2048, 4096), Some(4096));
+        assert_eq!(next_size(4096, 4096), None);
+        // A limit that is not a power of two caps the last step.
+        assert_eq!(next_size(4096, 6000), Some(6000));
+    }
+
+    #[test]
+    fn packer_grows_without_moving_existing_glyphs() {
+        let mut packer = BucketedAtlasAllocator::new(size2(256, 256));
+        let mut old = Vec::new();
+        while let Some(alloc) = packer.allocate(size2(20, 20)) {
+            old.push(alloc.rectangle);
+        }
+        packer.grow(size2(512, 512));
+        // New glyphs go to the added space and never overlap the old ones,
+        // whose rectangles (and UVs) are untouched.
+        for _ in 0..50 {
+            let new = packer
+                .allocate(size2(20, 20))
+                .expect("room after growing")
+                .rectangle;
+            assert!(old.iter().all(|r| !r.intersects(&new)));
+        }
+    }
 }

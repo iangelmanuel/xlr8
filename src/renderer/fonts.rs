@@ -226,6 +226,7 @@ impl FontSet {
     pub fn glyph(
         &mut self,
         atlas: &mut GlyphAtlas,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         cluster: &str,
         style: FontStyle,
@@ -252,15 +253,15 @@ impl FontSet {
             ClusterGlyphs::Missing => return None,
             ClusterGlyphs::Single(key) => match atlas.get(&key) {
                 Some(entry) => return Some(entry),
-                None => self.rasterize(atlas, queue, key),
+                None => self.rasterize(atlas, device, queue, key),
             },
             ClusterGlyphs::Composed => match atlas.get_cluster(query) {
                 Some(entry) => return Some(entry),
-                None => self.compose(atlas, queue, cluster, style),
+                None => self.compose(atlas, device, queue, cluster, style),
             },
         };
         if entry.is_none() {
-            log::warn!("glyph atlas full, {cluster:?} not drawn");
+            log::warn!("{cluster:?} not drawn: no room in the glyph atlas");
         }
         entry
     }
@@ -372,12 +373,14 @@ impl FontSet {
     fn rasterize(
         &mut self,
         atlas: &mut GlyphAtlas,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: GlyphKey,
     ) -> Option<AtlasEntry> {
         let image = self.render(key)?;
         let alpha = alpha_mask(image.content, &image.data);
         atlas.insert(
+            device,
             queue,
             key,
             &GlyphBitmap {
@@ -395,6 +398,7 @@ impl FontSet {
     fn compose(
         &mut self,
         atlas: &mut GlyphAtlas,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         cluster: &str,
         style: FontStyle,
@@ -414,6 +418,7 @@ impl FontSet {
         }
         let composed = composite(&parts);
         atlas.insert_cluster(
+            device,
             queue,
             ClusterKey {
                 text: cluster.into(),
