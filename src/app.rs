@@ -1,5 +1,6 @@
 //! Application state and winit event handling.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
+use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
 use crate::event::UserEvent;
 use crate::input::key_to_bytes;
 use crate::renderer::{RenderError, Renderer, has_damage};
@@ -34,10 +36,29 @@ pub struct App {
     last_frame: Option<Instant>,
     /// Deferred redraw: fires in `about_to_wait` once this instant passes.
     redraw_at: Option<Instant>,
+    /// `Some` in `xlr8 --bench`.
+    bench: Option<BenchRun>,
+}
+
+/// State of an `xlr8 --bench` run.
+pub struct BenchRun {
+    /// File dumped through the PTY.
+    file: PathBuf,
+    /// When the dump command was spawned.
+    started: Option<Instant>,
+}
+
+impl BenchRun {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            started: None,
+        }
+    }
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, bench: Option<BenchRun>) -> Self {
         Self {
             window: None,
             renderer: None,
@@ -47,7 +68,51 @@ impl App {
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
+            bench,
         }
+    }
+
+    /// Ends `--bench`: writes the report, logs it and exits.
+    fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(run), Some(renderer), Some(session)) =
+            (&self.bench, &self.renderer, &mut self.session)
+        else {
+            return;
+        };
+        let seconds = run.started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let empty = FrameStats::default();
+        let stats = renderer.stats().unwrap_or(&empty);
+        let (adapter, backend) = renderer.adapter();
+        let size = session.size();
+        let report = BenchReport {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            adapter: adapter.to_owned(),
+            backend,
+            present_mode: format!("{:?}", renderer.present_mode()),
+            grid: [size.cols, size.rows],
+            bytes: BENCH_BYTES,
+            seconds,
+            mb_per_s: if seconds > 0.0 {
+                BENCH_BYTES as f64 / 1e6 / seconds
+            } else {
+                0.0
+            },
+            frames: stats.len(),
+            frame_mean_ms: bench::ms(stats.mean()),
+            frame_p99_ms: bench::ms(stats.p99()),
+            frame_max_ms: bench::ms(stats.max()),
+        };
+        match report.write() {
+            Ok(path) => log::info!("bench report written to {}", path.display()),
+            Err(err) => log::error!("failed to write bench report: {err}"),
+        }
+        match serde_json::to_string(&report) {
+            Ok(json) => log::info!("bench: {json}"),
+            Err(err) => log::error!("failed to serialize bench report: {err}"),
+        }
+        session.kill();
+        event_loop.exit();
     }
 
     /// Resizes the terminal grid and PTY to fit `size` physical pixels with
@@ -126,13 +191,22 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let px = window.inner_size();
         let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
-        match TermSession::spawn(default_shell(), size, self.proxy.clone()) {
+        let command = match &self.bench {
+            Some(run) => bench::command(&run.file),
+            None => default_shell(),
+        };
+        match TermSession::spawn(command, size, self.proxy.clone()) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
                 event_loop.exit();
                 return;
             }
+        }
+        let mut renderer = renderer;
+        if let Some(run) = &mut self.bench {
+            renderer.enable_stats();
+            run.started = Some(Instant::now());
         }
         self.renderer = Some(renderer);
         let millihertz = window
@@ -162,10 +236,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.schedule_redraw();
                 }
             }
+            // In `--bench` the dump command may exit while its last bytes
+            // are still being read; the sentinel title marks the real end.
+            UserEvent::PtyExited if self.bench.is_some() => {
+                log::info!("bench: dump command exited, waiting for the sentinel");
+            }
             UserEvent::PtyExited => event_loop.exit(),
-            // Only `xlr8 --bench` prints the sentinel; the bench mode that
-            // reacts to it lands in SPEC 02 step 21.
-            UserEvent::BenchDone => log::info!("bench sentinel received"),
+            UserEvent::BenchDone if self.bench.is_some() => self.finish_bench(event_loop),
+            UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
         }
     }
 

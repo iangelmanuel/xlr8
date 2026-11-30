@@ -184,6 +184,11 @@ impl TermSession {
     }
 
     /// The emulator state shared with the reader thread.
+    /// Current grid size in cells.
+    pub fn size(&self) -> TermSize {
+        self.size
+    }
+
     pub fn term(&self) -> &FairMutex<Term<EventProxy>> {
         &self.term
     }

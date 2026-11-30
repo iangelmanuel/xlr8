@@ -24,6 +24,7 @@ use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
 use self::fonts::{FontSet, FontStyle};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout};
+use crate::bench::FrameStats;
 
 /// Background color `#0d1117` as sRGB components.
 const BACKGROUND_SRGB: [f64; 3] = [
@@ -130,6 +131,12 @@ pub struct Renderer {
     cursor: CursorState,
     /// When the cursor blink phase changes next; `None` when not blinking.
     next_blink: Option<Instant>,
+    /// GPU adapter, for the bench report.
+    adapter: wgpu::AdapterInfo,
+    /// Frame times; `Some` only in `--bench`, so normal use pays nothing.
+    stats: Option<FrameStats>,
+    /// Start of the frame being measured (set in `update_grid`).
+    frame_start: Option<Instant>,
     /// Cursor instances, outside `grid` so that the cursor never damages a
     /// line: the block fill (drawn over the grid backgrounds) and up to
     /// [`cursor::MAX_DECO`] strokes (drawn over the glyphs).
@@ -224,6 +231,9 @@ impl Renderer {
             cell,
             cursor: CursorState::new(),
             next_blink: None,
+            adapter: adapter.get_info(),
+            stats: None,
+            frame_start: None,
             scale,
             full_damage: true,
         })
@@ -271,6 +281,25 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
+    /// Starts recording frame times (`--bench`).
+    pub fn enable_stats(&mut self) {
+        self.stats = Some(FrameStats::default());
+    }
+
+    /// Frame times recorded since [`Renderer::enable_stats`].
+    pub fn stats(&self) -> Option<&FrameStats> {
+        self.stats.as_ref()
+    }
+
+    /// GPU adapter name and graphics backend.
+    pub fn adapter(&self) -> (&str, String) {
+        (&self.adapter.name, format!("{:?}", self.adapter.backend))
+    }
+
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
+
     /// Keyboard input or PTY output happened: the cursor shows and its blink
     /// restarts.
     pub fn note_activity(&mut self, now: Instant) {
@@ -292,6 +321,9 @@ impl Renderer {
     /// with the terminal locked, then release the lock before
     /// [`Renderer::render`].
     pub fn update_grid<T: EventListener>(&mut self, term: &mut Term<T>) {
+        if self.stats.is_some() {
+            self.frame_start = Some(Instant::now());
+        }
         self.cursor.update(term);
         let layout = GridLayout {
             cell: self.cell,
@@ -428,6 +460,9 @@ impl Renderer {
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
+        if let (Some(stats), Some(start)) = (&mut self.stats, self.frame_start.take()) {
+            stats.push(start.elapsed());
+        }
         Ok(())
     }
 }
