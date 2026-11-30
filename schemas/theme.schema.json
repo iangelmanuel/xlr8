@@ -1,0 +1,295 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "AnsiColors": {
+      "additionalProperties": false,
+      "description": "The 16 ANSI colors, by name.",
+      "properties": {
+        "black": {
+          "$ref": "#/definitions/Color"
+        },
+        "blue": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_black": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_blue": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_cyan": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_green": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_magenta": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_red": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_white": {
+          "$ref": "#/definitions/Color"
+        },
+        "bright_yellow": {
+          "$ref": "#/definitions/Color"
+        },
+        "cyan": {
+          "$ref": "#/definitions/Color"
+        },
+        "green": {
+          "$ref": "#/definitions/Color"
+        },
+        "magenta": {
+          "$ref": "#/definitions/Color"
+        },
+        "red": {
+          "$ref": "#/definitions/Color"
+        },
+        "white": {
+          "$ref": "#/definitions/Color"
+        },
+        "yellow": {
+          "$ref": "#/definitions/Color"
+        }
+      },
+      "type": "object"
+    },
+    "Color": {
+      "description": "sRGB color \"#rrggbb\".",
+      "pattern": "^#[0-9a-fA-F]{6}$",
+      "type": "string"
+    },
+    "UiTokens": {
+      "additionalProperties": false,
+      "description": "Interface colors.",
+      "properties": {
+        "accent": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Accent (focus, active items)."
+        },
+        "border": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Borders and separators."
+        },
+        "error": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Errors (also the error text of the overlay row)."
+        },
+        "git_added": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Added lines (git)."
+        },
+        "git_deleted": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Deleted lines (git)."
+        },
+        "success": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Success state."
+        },
+        "surface": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Panel background."
+        },
+        "surface_elevated": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Raised surfaces: overlay row (search, notices), menus."
+        },
+        "text_muted": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Secondary text; the scrollbar uses it at 50 % alpha."
+        },
+        "warning": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Color"
+            }
+          ],
+          "description": "Warnings."
+        }
+      },
+      "type": "object"
+    },
+    "Variant": {
+      "description": "Light or dark theme: missing colors come from xlr8 Dark or xlr8 Light.",
+      "enum": [
+        "dark",
+        "light"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "xlr8 theme. Only `name` is required: every missing color comes from the base theme of its `variant`.",
+  "properties": {
+    "$schema": {
+      "description": "Path of the JSON Schema used by editors.",
+      "type": "string"
+    },
+    "ansi": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AnsiColors"
+        }
+      ],
+      "description": "The 16 ANSI colors."
+    },
+    "author": {
+      "description": "Author of the theme.",
+      "type": "string"
+    },
+    "background": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Default background color."
+    },
+    "cursor": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Cursor color."
+    },
+    "cursor_text": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Text under a block cursor."
+    },
+    "foreground": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Default text color."
+    },
+    "name": {
+      "description": "Theme name, used in `\"theme\"` of config.json (case-insensitive). A user theme with the name of a bundled one replaces it.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "search_current": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Background of the selected search match."
+    },
+    "search_current_text": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Text of the selected search match."
+    },
+    "search_match": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Background of the search matches."
+    },
+    "search_match_text": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Text of the search matches."
+    },
+    "selection_background": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Color"
+        }
+      ],
+      "description": "Selection background."
+    },
+    "selection_foreground": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Color"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Selected text color; `null` keeps the text color."
+    },
+    "ui": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/UiTokens"
+        }
+      ],
+      "description": "Interface colors."
+    },
+    "variant": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Variant"
+        }
+      ],
+      "description": "Base theme for the missing colors."
+    },
+    "version": {
+      "description": "Format version of this file.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "xlr8 theme",
+  "type": "object"
+}

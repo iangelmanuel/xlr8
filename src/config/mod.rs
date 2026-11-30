@@ -11,12 +11,14 @@
 #![allow(dead_code)]
 
 pub mod paths;
+pub mod schema;
 pub mod theme;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -52,19 +54,37 @@ pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
 
-/// Preferences from `config.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// xlr8 preferences (`config.json`). Every key is optional: missing keys use
+/// their default. Changes apply when the file is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields, title = "xlr8 config.json")]
 pub struct Config {
+    /// Format version of this file.
+    #[schemars(range(min = 1))]
     pub version: u32,
+    /// Terminal font.
     pub font: FontConfig,
+    /// Interface scale (validated and stored; used from xlr8 0.7).
+    #[schemars(range(min = 0.5, max = 3.0))]
     pub ui_scale: f32,
+    /// Space between the window edge and the grid, in logical pixels.
+    #[schemars(range(min = 0.0, max = 64.0))]
     pub padding: f32,
+    /// Default cursor style. Applications can still change it (DECSCUSR).
     pub cursor: CursorConfig,
+    /// Lines of history kept above the screen.
+    #[schemars(range(min = 0, max = 100_000))]
     pub scrollback_lines: usize,
+    /// Name of the active theme (bundled or in `themes/`), case-insensitive.
     pub theme: String,
+    /// Default shell profile (validated and stored; used from xlr8 0.6).
     pub default_profile: Option<String>,
+    /// Clipboard, paste and keyboard behavior.
     pub behavior: BehaviorConfig,
+    /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
+    /// disables it. `windows`, `linux` and `macos` override the general map on
+    /// their OS.
     pub keybindings: KeybindingsConfig,
 }
 
@@ -85,16 +105,25 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Terminal font.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 pub struct FontConfig {
-    /// `None`: the per-platform list (Cascadia Mono/Consolas, Menlo, …).
+    /// Installed font family; `null` uses the platform default (Cascadia
+    /// Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).
     pub family: Option<String>,
-    /// Logical pixels.
+    /// Size in logical pixels.
+    #[schemars(range(min = 6.0, max = 72.0))]
     pub size: f32,
-    /// Multiple of the font size.
+    /// Line height as a multiple of the font size.
+    #[schemars(range(min = 1.0, max = 2.0))]
     pub line_height: f32,
+    /// Weight of regular text.
+    #[schemars(range(min = 100, max = 900))]
     pub weight: u16,
+    /// Weight of bold text.
+    #[schemars(range(min = 100, max = 900))]
     pub bold_weight: u16,
 }
 
@@ -110,14 +139,18 @@ impl Default for FontConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Default cursor style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 pub struct CursorConfig {
+    /// Cursor shape.
     pub shape: CursorShapeConfig,
+    /// Whether the cursor blinks.
     pub blink: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorShapeConfig {
     #[default]
@@ -126,13 +159,18 @@ pub enum CursorShapeConfig {
     Underline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Clipboard, paste and keyboard behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 pub struct BehaviorConfig {
+    /// Copy the selection to the clipboard when the mouse button is released.
     pub copy_on_select: bool,
+    /// Ask before pasting text with several lines.
     pub paste_warn_multiline: bool,
-    /// macOS only; ignored elsewhere.
+    /// Which Option keys act as Meta/Alt (macOS only; ignored elsewhere).
     pub option_as_meta: OptionAsMeta,
+    /// Characters that end a word on double-click selection.
     pub word_separators: String,
 }
 
@@ -147,7 +185,7 @@ impl Default for BehaviorConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsMeta {
     #[default]
@@ -163,15 +201,21 @@ pub enum OptionAsMeta {
 /// Only overrides of the SPEC 03 defaults are stored. The OS sections win over
 /// the general map on their OS; `null` disables a shortcut. Action names and
 /// combos are validated when the `Keymap` is built.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(
+    description = "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it."
+)]
 pub struct KeybindingsConfig {
     #[serde(flatten)]
     pub all: BTreeMap<String, Option<String>>,
+    /// Overrides used only on Windows.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub windows: BTreeMap<String, Option<String>>,
+    /// Overrides used only on Linux.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub linux: BTreeMap<String, Option<String>>,
+    /// Overrides used only on macOS.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub macos: BTreeMap<String, Option<String>>,
 }

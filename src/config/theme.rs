@@ -6,9 +6,11 @@
 //! Light), so a theme written for an older version keeps working when tokens
 //! are added.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -79,6 +81,20 @@ impl fmt::Display for Rgb {
     }
 }
 
+impl JsonSchema for Rgb {
+    fn schema_name() -> Cow<'static, str> {
+        "Color".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "sRGB color \"#rrggbb\".",
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+        })
+    }
+}
+
 impl Serialize for Rgb {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
@@ -92,36 +108,59 @@ impl<'de> Deserialize<'de> for Rgb {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Light or dark theme: missing colors come from xlr8 Dark or xlr8 Light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Variant {
     Dark,
     Light,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// xlr8 theme. Only `name` is required: every missing color comes from the
+/// base theme of its `variant`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, title = "xlr8 theme")]
 pub struct Theme {
+    /// Format version of this file.
+    #[schemars(range(min = 1))]
     pub version: u32,
+    /// Theme name, used in `"theme"` of config.json (case-insensitive). A
+    /// user theme with the name of a bundled one replaces it.
+    #[schemars(length(min = 1))]
     pub name: String,
+    /// Author of the theme.
     pub author: String,
+    /// Base theme for the missing colors.
     pub variant: Variant,
+    /// The 16 ANSI colors.
     pub ansi: AnsiColors,
+    /// Default text color.
     pub foreground: Rgb,
+    /// Default background color.
     pub background: Rgb,
+    /// Cursor color.
     pub cursor: Rgb,
+    /// Text under a block cursor.
     pub cursor_text: Rgb,
+    /// Selection background.
     pub selection_background: Rgb,
-    /// `None`: the selection keeps the text color.
+    /// Selected text color; `null` keeps the text color.
     pub selection_foreground: Option<Rgb>,
+    /// Background of the search matches.
     pub search_match: Rgb,
+    /// Text of the search matches.
     pub search_match_text: Rgb,
+    /// Background of the selected search match.
     pub search_current: Rgb,
+    /// Text of the selected search match.
     pub search_current_text: Rgb,
+    /// Interface colors.
     pub ui: UiTokens,
 }
 
 /// The 16 ANSI colors, by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AnsiColors {
     pub black: Rgb,
     pub red: Rgb,
@@ -206,17 +245,29 @@ impl AnsiColors {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Interface colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct UiTokens {
+    /// Panel background.
     pub surface: Rgb,
+    /// Raised surfaces: overlay row (search, notices), menus.
     pub surface_elevated: Rgb,
+    /// Borders and separators.
     pub border: Rgb,
+    /// Accent (focus, active items).
     pub accent: Rgb,
+    /// Secondary text; the scrollbar uses it at 50 % alpha.
     pub text_muted: Rgb,
+    /// Success state.
     pub success: Rgb,
+    /// Errors (also the error text of the overlay row).
     pub error: Rgb,
+    /// Warnings.
     pub warning: Rgb,
+    /// Added lines (git).
     pub git_added: Rgb,
+    /// Deleted lines (git).
     pub git_deleted: Rgb,
 }
 

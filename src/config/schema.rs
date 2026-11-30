@@ -1,0 +1,174 @@
+//! JSON Schemas of `config.json` and the theme files, generated from the
+//! types with `schemars` (SPEC 04).
+//!
+//! The repo keeps a copy in `schemas/`; the `schemas_up_to_date` test checks
+//! it matches the types (`UPDATE_SCHEMAS=1 cargo test schemas` regenerates
+//! it). xlr8 writes the same text to the config directory so editors validate
+//! and complete the files offline.
+
+use schemars::generate::SchemaSettings;
+use schemars::{JsonSchema, Schema};
+use serde_json::{Value, json};
+
+use super::Config;
+use super::theme::Theme;
+
+/// File name of the config schema, next to `config.json`.
+pub const CONFIG_SCHEMA_FILE: &str = "config.schema.json";
+/// File name of the theme schema, in the config directory (themes refer to it
+/// as `../theme.schema.json`).
+pub const THEME_SCHEMA_FILE: &str = "theme.schema.json";
+
+/// Schema of `config.json`, as stable pretty-printed JSON.
+pub fn config_schema() -> String {
+    let mut schema = root_schema::<Config>();
+    allow_schema_key(&mut schema);
+    to_text(&schema)
+}
+
+/// Schema of a theme file, as stable pretty-printed JSON.
+pub fn theme_schema() -> String {
+    let mut schema = root_schema::<Theme>();
+    allow_schema_key(&mut schema);
+    // Themes are partial: only `name` is required, every other field falls
+    // back to the base theme of its variant.
+    if let Some(obj) = schema.as_object_mut() {
+        obj.insert("required".to_owned(), json!(["name"]));
+        if let Some(Value::Object(defs)) = obj.get_mut("definitions") {
+            for def in defs.values_mut() {
+                if let Some(def) = def.as_object_mut() {
+                    def.remove("required");
+                }
+            }
+        }
+    }
+    to_text(&schema)
+}
+
+/// Draft-07: the draft editors (VS Code included) support best.
+fn root_schema<T: JsonSchema>() -> Schema {
+    SchemaSettings::draft07()
+        .into_generator()
+        .into_root_schema_for::<T>()
+}
+
+/// Files carry `"$schema"` for their editor; it is not part of the types.
+fn allow_schema_key(schema: &mut Schema) {
+    if let Some(Value::Object(props)) = schema.get_mut("properties") {
+        props.insert(
+            "$schema".to_owned(),
+            json!({
+                "description": "Path of the JSON Schema used by editors.",
+                "type": "string"
+            }),
+        );
+    }
+}
+
+/// Readable output: doc-comment line breaks become spaces and `f32` values
+/// lose their binary noise (`1.2`, not `1.2000000476837158`).
+fn tidy(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                match v {
+                    Value::String(s) if key == "description" => {
+                        *s = s.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                    }
+                    _ => tidy(v),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(tidy),
+        Value::Number(n) if n.is_f64() => {
+            let rounded = n.as_f64().map(|f| (f * 1e6).round() / 1e6);
+            if let Some(num) = rounded.and_then(serde_json::Number::from_f64) {
+                *n = num;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn to_text(schema: &Schema) -> String {
+    let mut value = schema.as_value().clone();
+    tidy(&mut value);
+    let mut text = serde_json::to_string_pretty(&value).unwrap_or_else(|err| {
+        log::error!("schema: cannot serialize: {err}");
+        String::from("{}")
+    });
+    text.push('\n');
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn repo_schema(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("schemas")
+            .join(name)
+    }
+
+    /// The committed schemas match the types. With `UPDATE_SCHEMAS=1` the
+    /// files are rewritten instead.
+    #[test]
+    fn schemas_up_to_date() {
+        let update = std::env::var_os("UPDATE_SCHEMAS").is_some_and(|v| v == "1");
+        for (name, text) in [
+            (CONFIG_SCHEMA_FILE, config_schema()),
+            (THEME_SCHEMA_FILE, theme_schema()),
+        ] {
+            let path = repo_schema(name);
+            if update {
+                std::fs::create_dir_all(path.parent().expect("schemas dir"))
+                    .expect("create schemas/");
+                std::fs::write(&path, &text).expect("write schema");
+                continue;
+            }
+            // A checkout with CRLF line endings is still up to date.
+            let committed = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            assert!(
+                committed == text,
+                "{} is out of date; run `UPDATE_SCHEMAS=1 cargo test schemas`",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn config_schema_describes_keys_ranges_and_enums() {
+        let schema: Value = serde_json::from_str(&config_schema()).expect("valid JSON");
+        let props = &schema["properties"];
+        assert_eq!(props["$schema"]["type"], "string");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(props["scrollback_lines"]["maximum"], 100_000);
+        let font = &schema["definitions"]["FontConfig"]["properties"];
+        assert_eq!(font["size"]["minimum"], 6.0);
+        assert_eq!(font["size"]["maximum"], 72.0);
+        let shapes = &schema["definitions"]["CursorShapeConfig"]["enum"];
+        assert_eq!(*shapes, json!(["block", "beam", "underline"]));
+        assert!(schema.get("required").is_none());
+    }
+
+    #[test]
+    fn theme_schema_requires_only_name() {
+        let schema: Value = serde_json::from_str(&theme_schema()).expect("valid JSON");
+        assert_eq!(schema["required"], json!(["name"]));
+        assert!(
+            schema["definitions"]["AnsiColors"]
+                .get("required")
+                .is_none()
+        );
+        assert!(schema["definitions"]["UiTokens"].get("required").is_none());
+        assert_eq!(
+            schema["definitions"]["Color"]["pattern"],
+            "^#[0-9a-fA-F]{6}$"
+        );
+        assert_eq!(schema["properties"]["$schema"]["type"], "string");
+    }
+}

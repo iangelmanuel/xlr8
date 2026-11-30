@@ -1,0 +1,267 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "BehaviorConfig": {
+      "additionalProperties": false,
+      "description": "Clipboard, paste and keyboard behavior.",
+      "properties": {
+        "copy_on_select": {
+          "default": false,
+          "description": "Copy the selection to the clipboard when the mouse button is released.",
+          "type": "boolean"
+        },
+        "option_as_meta": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OptionAsMeta"
+            }
+          ],
+          "default": "none",
+          "description": "Which Option keys act as Meta/Alt (macOS only; ignored elsewhere)."
+        },
+        "paste_warn_multiline": {
+          "default": true,
+          "description": "Ask before pasting text with several lines.",
+          "type": "boolean"
+        },
+        "word_separators": {
+          "default": ",│`|:\"' ()[]{}<>\t",
+          "description": "Characters that end a word on double-click selection.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CursorConfig": {
+      "additionalProperties": false,
+      "description": "Default cursor style.",
+      "properties": {
+        "blink": {
+          "default": false,
+          "description": "Whether the cursor blinks.",
+          "type": "boolean"
+        },
+        "shape": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CursorShapeConfig"
+            }
+          ],
+          "default": "block",
+          "description": "Cursor shape."
+        }
+      },
+      "type": "object"
+    },
+    "CursorShapeConfig": {
+      "enum": [
+        "block",
+        "beam",
+        "underline"
+      ],
+      "type": "string"
+    },
+    "FontConfig": {
+      "additionalProperties": false,
+      "description": "Terminal font.",
+      "properties": {
+        "bold_weight": {
+          "default": 700,
+          "description": "Weight of bold text.",
+          "format": "uint16",
+          "maximum": 900,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "family": {
+          "default": null,
+          "description": "Installed font family; `null` uses the platform default (Cascadia Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_height": {
+          "default": 1.2,
+          "description": "Line height as a multiple of the font size.",
+          "format": "float",
+          "maximum": 2.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "size": {
+          "default": 15.0,
+          "description": "Size in logical pixels.",
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 6.0,
+          "type": "number"
+        },
+        "weight": {
+          "default": 400,
+          "description": "Weight of regular text.",
+          "format": "uint16",
+          "maximum": 900,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "KeybindingsConfig": {
+      "additionalProperties": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it.",
+      "properties": {
+        "linux": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Overrides used only on Linux.",
+          "type": "object"
+        },
+        "macos": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Overrides used only on macOS.",
+          "type": "object"
+        },
+        "windows": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Overrides used only on Windows.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "OptionAsMeta": {
+      "enum": [
+        "none",
+        "both",
+        "left",
+        "right"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "xlr8 preferences (`config.json`). Every key is optional: missing keys use their default. Changes apply when the file is saved.",
+  "properties": {
+    "$schema": {
+      "description": "Path of the JSON Schema used by editors.",
+      "type": "string"
+    },
+    "behavior": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorConfig"
+        }
+      ],
+      "default": {
+        "copy_on_select": false,
+        "option_as_meta": "none",
+        "paste_warn_multiline": true,
+        "word_separators": ",│`|:\"' ()[]{}<>\t"
+      },
+      "description": "Clipboard, paste and keyboard behavior."
+    },
+    "cursor": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CursorConfig"
+        }
+      ],
+      "default": {
+        "blink": false,
+        "shape": "block"
+      },
+      "description": "Default cursor style. Applications can still change it (DECSCUSR)."
+    },
+    "default_profile": {
+      "default": null,
+      "description": "Default shell profile (validated and stored; used from xlr8 0.6).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "font": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/FontConfig"
+        }
+      ],
+      "default": {
+        "bold_weight": 700,
+        "family": null,
+        "line_height": 1.2,
+        "size": 15.0,
+        "weight": 400
+      },
+      "description": "Terminal font."
+    },
+    "keybindings": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/KeybindingsConfig"
+        }
+      ],
+      "default": {},
+      "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS."
+    },
+    "padding": {
+      "default": 4.0,
+      "description": "Space between the window edge and the grid, in logical pixels.",
+      "format": "float",
+      "maximum": 64.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "scrollback_lines": {
+      "default": 10000,
+      "description": "Lines of history kept above the screen.",
+      "format": "uint",
+      "maximum": 100000,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "theme": {
+      "default": "xlr8 Dark",
+      "description": "Name of the active theme (bundled or in `themes/`), case-insensitive.",
+      "type": "string"
+    },
+    "ui_scale": {
+      "default": 1.0,
+      "description": "Interface scale (validated and stored; used from xlr8 0.7).",
+      "format": "float",
+      "maximum": 3.0,
+      "minimum": 0.5,
+      "type": "number"
+    },
+    "version": {
+      "default": 1,
+      "description": "Format version of this file.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "title": "xlr8 config.json",
+  "type": "object"
+}
