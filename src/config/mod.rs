@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 
 use self::paths::Paths;
 use self::theme::{Theme, Variant};
+use crate::bindings::{Keymap, Platform};
 
 /// Current `config.json` format version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -250,11 +251,12 @@ impl fmt::Display for ConfigWarning {
     }
 }
 
-/// Everything the app applies: the config and the resolved theme.
+/// Everything the app applies: config, resolved theme and shortcuts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub config: Config,
     pub theme: Theme,
+    pub keymap: Keymap,
 }
 
 impl Default for Settings {
@@ -262,6 +264,7 @@ impl Default for Settings {
         Self {
             config: Config::default(),
             theme: Theme::base(Variant::Dark),
+            keymap: Keymap::default(),
         }
     }
 }
@@ -288,7 +291,15 @@ pub fn load_startup(paths: Option<&Paths>) -> (Settings, Vec<ConfigWarning>) {
     };
     let themes_dir = paths.map(Paths::themes_dir);
     let theme = theme::resolve(&config.theme, themes_dir.as_deref(), &mut warnings);
-    (Settings { config, theme }, warnings)
+    let keymap = Keymap::from_config(&config.keybindings, Platform::current(), &mut warnings);
+    (
+        Settings {
+            config,
+            theme,
+            keymap,
+        },
+        warnings,
+    )
 }
 
 /// Reads and parses `file`: `Ok(None)` when it does not exist.

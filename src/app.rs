@@ -20,7 +20,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
-use crate::bindings::{Action, default_binding};
+use crate::bindings::Action;
 use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PASTE_WARN_MULTILINE, PasteTarget,
     line_count, paste_bytes,
@@ -203,7 +203,8 @@ impl App {
             return;
         }
         let mods = Mods::from_winit(&self.modifiers);
-        if let Some(action) = default_binding(&event.logical_key, mods) {
+        let base = event.key_without_modifiers();
+        if let Some(action) = self.settings.keymap.lookup(&base, mods) {
             let consumed = if event.state == ElementState::Released {
                 // A shortcut's release is swallowed with it, unless the
                 // press went to the PTY.
@@ -624,7 +625,7 @@ impl App {
                 state.query.pop();
                 SearchStep::Query
             }
-            key if default_binding(key, mods) == Some(Action::Paste) => {
+            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
                 self.clipboard
                     .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
                 return;
