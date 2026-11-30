@@ -11,6 +11,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
+use alacritty_terminal::grid::Scroll;
+
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::{Mods, key_to_bytes};
@@ -166,6 +168,10 @@ impl App {
         };
         if let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) {
             session.write(&bytes);
+            // Typing returns the viewport to the bottom.
+            if session.scroll(Scroll::Bottom) {
+                self.schedule_redraw();
+            }
         }
     }
 
@@ -175,13 +181,30 @@ impl App {
         match action {
             // No selection exists yet (SPEC 03 step 17): Ctrl+C is ^C.
             Action::CopyOrInterrupt => false,
-            Action::Copy
-            | Action::Paste
-            | Action::OpenSearch
-            | Action::ScrollPageUp
+            Action::ScrollPageUp
             | Action::ScrollPageDown
             | Action::ScrollTop
             | Action::ScrollBottom => {
+                let Some(session) = &self.session else {
+                    return true;
+                };
+                // The alternate screen has no scrollback: the app gets the
+                // key (less, vim).
+                if session.alt_screen() {
+                    return false;
+                }
+                let scroll = match action {
+                    Action::ScrollPageUp => Scroll::PageUp,
+                    Action::ScrollPageDown => Scroll::PageDown,
+                    Action::ScrollTop => Scroll::Top,
+                    _ => Scroll::Bottom,
+                };
+                if session.scroll(scroll) {
+                    self.schedule_redraw();
+                }
+                true
+            }
+            Action::Copy | Action::Paste | Action::OpenSearch => {
                 log::debug!("shortcut {action:?} is not wired yet");
                 true
             }

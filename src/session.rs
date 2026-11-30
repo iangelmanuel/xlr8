@@ -18,7 +18,7 @@ use std::thread;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, TermMode};
 
@@ -30,6 +30,9 @@ use winit::event_loop::EventLoopProxy;
 use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
+
+/// Lines of scrollback kept above the screen (configurable in SPEC 04).
+pub const SCROLLBACK_LINES: usize = 10_000;
 
 /// Size of the PTY read buffer.
 const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -151,6 +154,7 @@ impl TermSession {
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
         let mut config = Config::default();
         config.default_cursor_style.blinking = CURSOR_BLINK;
+        config.scrolling_history = SCROLLBACK_LINES;
         // `alacritty_terminal` handles the kitty push/pop/query sequences.
         config.kitty_keyboard = true;
         let term = Arc::new(FairMutex::new(Term::new(
@@ -234,6 +238,18 @@ impl TermSession {
             kitty: KittyFlags::from_mode(mode),
             win32_input: self.win32_input.load(Ordering::Acquire),
         }
+    }
+
+    /// Whether the alternate screen (full-screen apps) is active. It has no
+    /// scrollback, so scroll shortcuts go to the app there.
+    pub fn alt_screen(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Scrolls the viewport through the scrollback. Returns whether it
+    /// moved, i.e. whether a redraw is needed.
+    pub fn scroll(&self, scroll: Scroll) -> bool {
+        scroll_term(&mut self.term.lock(), scroll)
     }
 
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.
@@ -385,6 +401,15 @@ fn last_win32_request(bytes: &[u8]) -> Option<bool> {
     result
 }
 
+/// Scrolls `term`'s viewport; `true` if the display offset changed. An
+/// unchanged offset marks no damage, so scrolling to the bottom on every
+/// key costs nothing when already there.
+fn scroll_term<T: EventListener>(term: &mut Term<T>, scroll: Scroll) -> bool {
+    let before = term.grid().display_offset();
+    term.scroll_display(scroll);
+    term.grid().display_offset() != before
+}
+
 fn write_all(writer: &SharedWriter, bytes: &[u8]) {
     let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(err) = writer.write_all(bytes).and_then(|()| writer.flush()) {
@@ -404,6 +429,41 @@ mod tests {
         underline_thickness: 1.0,
         strikeout_pos: 10.0,
     };
+
+    /// A `Term` of 10x5 with `lines` lines printed into it.
+    fn term_with_lines(lines: usize) -> Term<alacritty_terminal::event::VoidListener> {
+        let config = Config {
+            scrolling_history: SCROLLBACK_LINES,
+            ..Config::default()
+        };
+        let size = TermSize { cols: 10, rows: 5 };
+        let mut term = Term::new(config, &size, alacritty_terminal::event::VoidListener);
+        let mut processor: Processor = Processor::new();
+        for i in 0..lines {
+            processor.advance(&mut term, format!("{i}\r\n").as_bytes());
+        }
+        term
+    }
+
+    #[test]
+    fn scroll_moves_through_history_and_back() {
+        let mut term = term_with_lines(100);
+        assert!(scroll_term(&mut term, Scroll::PageUp));
+        // A page is one screen height.
+        assert_eq!(term.grid().display_offset(), 5);
+        assert!(scroll_term(&mut term, Scroll::Top));
+        assert_eq!(term.grid().display_offset(), term.grid().history_size());
+        assert!(scroll_term(&mut term, Scroll::Bottom));
+        assert_eq!(term.grid().display_offset(), 0);
+        // Already at the bottom: nothing moves, no redraw.
+        assert!(!scroll_term(&mut term, Scroll::Bottom));
+    }
+
+    #[test]
+    fn scrollback_keeps_scrollback_lines() {
+        let term = term_with_lines(SCROLLBACK_LINES + 500);
+        assert_eq!(term.grid().history_size(), SCROLLBACK_LINES);
+    }
 
     #[test]
     fn win32_mode_found_in_one_block() {
