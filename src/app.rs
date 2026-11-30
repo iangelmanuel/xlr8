@@ -14,6 +14,7 @@ use crate::event::UserEvent;
 use crate::input::key_to_bytes;
 use crate::renderer::{RenderError, Renderer, has_damage};
 use crate::session::{TermSession, TermSize};
+use crate::shell::default_shell;
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -125,7 +126,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let px = window.inner_size();
         let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
-        match TermSession::spawn(size, self.proxy.clone()) {
+        match TermSession::spawn(default_shell(), size, self.proxy.clone()) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
@@ -162,6 +163,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PtyExited => event_loop.exit(),
+            // Only `xlr8 --bench` prints the sentinel; the bench mode that
+            // reacts to it lands in SPEC 02 step 21.
+            UserEvent::BenchDone => log::info!("bench sentinel received"),
         }
     }
 

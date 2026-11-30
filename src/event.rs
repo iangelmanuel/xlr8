@@ -7,4 +7,6 @@ pub enum UserEvent {
     PtyOutput,
     /// The child process exited; close the window.
     PtyExited,
+    /// The child printed the bench end sentinel title (`xlr8 --bench`).
+    BenchDone,
 }

@@ -21,12 +21,11 @@ use alacritty_terminal::term::{Config, TermMode};
 
 use crate::renderer::CURSOR_BLINK;
 use alacritty_terminal::vte::ansi::Processor;
-use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use winit::event_loop::EventLoopProxy;
 
 use crate::event::UserEvent;
 use crate::renderer::CellMetrics;
-use crate::shell::default_shell;
 
 /// Size of the PTY read buffer.
 const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -84,19 +83,38 @@ impl Dimensions for TermSize {
     }
 }
 
-/// Receives events from `Term`. Only `PtyWrite` (replies to terminal
-/// queries) matters for now; the rest is ignored.
+/// Window title (OSC 0/2) that ends `xlr8 --bench`: the bench file prints
+/// it last. ConPTY does not close the pipe when the child exits, so EOF
+/// cannot mark the end.
+pub const BENCH_DONE_TITLE: &str = "xlr8-bench-done";
+
+/// Receives events from `Term`: replies to terminal queries (`PtyWrite`) go
+/// back to the PTY, and the bench sentinel title becomes
+/// [`UserEvent::BenchDone`]. The rest is ignored.
 #[derive(Clone)]
 pub struct EventProxy {
     writer: SharedWriter,
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
-        if let Event::PtyWrite(text) = event {
-            write_all(&self.writer, text.as_bytes());
+        match event {
+            Event::PtyWrite(text) => write_all(&self.writer, text.as_bytes()),
+            Event::Title(title)
+                if is_bench_done(&title)
+                    && self.proxy.send_event(UserEvent::BenchDone).is_err() =>
+            {
+                log::debug!("event loop closed; bench end not delivered");
+            }
+            _ => {}
         }
     }
+}
+
+/// Whether a window title set by the child is the bench end sentinel.
+fn is_bench_done(title: &str) -> bool {
+    title == BENCH_DONE_TITLE
 }
 
 pub struct TermSession {
@@ -109,11 +127,15 @@ pub struct TermSession {
 }
 
 impl TermSession {
-    /// Opens a PTY of `size`, spawns the default shell and starts the reader
+    /// Opens a PTY of `size`, spawns `command` in it and starts the reader
     /// and waiter threads.
-    pub fn spawn(size: TermSize, proxy: EventLoopProxy<UserEvent>) -> Result<Self, Box<dyn Error>> {
+    pub fn spawn(
+        command: CommandBuilder,
+        size: TermSize,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Result<Self, Box<dyn Error>> {
         let pair = native_pty_system().openpty(size.pty_size())?;
-        let mut child = pair.slave.spawn_command(default_shell())?;
+        let mut child = pair.slave.spawn_command(command)?;
         // The slave end belongs to the child now; holding it would delay EOF.
         drop(pair.slave);
         let killer = child.clone_killer();
@@ -127,6 +149,7 @@ impl TermSession {
             &size,
             EventProxy {
                 writer: Arc::clone(&writer),
+                proxy: proxy.clone(),
             },
         )));
         let output_pending = Arc::new(AtomicBool::new(false));
@@ -254,6 +277,14 @@ mod tests {
         underline_thickness: 1.0,
         strikeout_pos: 10.0,
     };
+
+    #[test]
+    fn only_the_exact_sentinel_title_ends_the_bench() {
+        assert!(is_bench_done("xlr8-bench-done"));
+        assert!(!is_bench_done("xlr8-bench-done "));
+        assert!(!is_bench_done("pwsh"));
+        assert!(!is_bench_done(""));
+    }
 
     #[test]
     fn term_size_floors_to_whole_cells() {
