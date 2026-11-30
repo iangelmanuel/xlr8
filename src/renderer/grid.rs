@@ -6,7 +6,7 @@ use std::ops::Range;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -158,6 +158,33 @@ pub struct GridInstances {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Highlights {
     pub selection: Option<SelectionRange>,
+    /// Link under the pointer with Ctrl/Cmd held: underlined.
+    pub hover_link: Option<(Point, Point)>,
+}
+
+/// Highlighted columns of one line, per kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowSpans {
+    selection: Option<(usize, usize)>,
+    hover: Option<(usize, usize)>,
+}
+
+impl Highlights {
+    fn row_spans(&self, line: Line, cols: usize) -> RowSpans {
+        RowSpans {
+            selection: self
+                .selection
+                .as_ref()
+                .and_then(|range| row_span(range, line, cols)),
+            hover: self.hover_link.and_then(|(start, end)| {
+                row_span(&SelectionRange::new(start, end, false), line, cols)
+            }),
+        }
+    }
+}
+
+fn in_span(span: Option<(usize, usize)>, col: usize) -> bool {
+    span.is_some_and(|(start, end)| (start..=end).contains(&col))
 }
 
 /// Columns (inclusive) of `line` covered by `range`, clamped to `cols`.
@@ -258,12 +285,7 @@ impl GridInstances {
             let cols = self.cols;
             for row in 0..rows {
                 let line = Line(row as i32 - offset);
-                let span = |h: &Highlights| {
-                    h.selection
-                        .as_ref()
-                        .and_then(|range| row_span(range, line, cols))
-                };
-                if span(highlights) != span(&self.highlights) {
+                if highlights.row_spans(line, cols) != self.highlights.row_spans(line, cols) {
                     self.damaged.push(row);
                 }
             }
@@ -295,11 +317,7 @@ impl GridInstances {
         let default_bg = opaque(palette::BACKGROUND);
         let line_index = Line(row as i32 - grid.display_offset() as i32);
         let line = &grid[line_index];
-        let selected = self
-            .highlights
-            .selection
-            .as_ref()
-            .and_then(|range| row_span(range, line_index, cols));
+        let spans = self.highlights.row_spans(line_index, cols);
         for col in 0..cols {
             let slot = row * cols + col;
             let cell = &line[Column(col)];
@@ -318,7 +336,7 @@ impl GridInstances {
                 1
             };
 
-            let in_selection = selected.is_some_and(|(start, end)| (start..=end).contains(&col));
+            let in_selection = in_span(spans.selection, col);
             let bg = if in_selection {
                 palette::SELECTION_BG
             } else {
@@ -335,8 +353,15 @@ impl GridInstances {
                 }
             };
 
-            self.deco[2 * slot..2 * slot + 2]
-                .copy_from_slice(&decorations(cell, col, row, span, layout, colors));
+            self.deco[2 * slot..2 * slot + 2].copy_from_slice(&decorations(
+                cell,
+                col,
+                row,
+                span,
+                layout,
+                colors,
+                in_span(spans.hover, col),
+            ));
 
             let glyph_slot = &mut self.glyphs[slot];
             *glyph_slot = GlyphInstance::zeroed();
@@ -485,6 +510,7 @@ fn decorations(
     span: u16,
     layout: GridLayout,
     colors: &Colors,
+    hover_link: bool,
 ) -> [DecoInstance; 2] {
     let mut out = [DecoInstance::zeroed(); 2];
     let flags = cell.flags;
@@ -505,7 +531,7 @@ fn decorations(
         Some((DecoKind::Dotted, metrics.underline_pos, t))
     } else if flags.contains(Flags::DASHED_UNDERLINE) {
         Some((DecoKind::Dashed, metrics.underline_pos, t))
-    } else if flags.contains(Flags::UNDERLINE) {
+    } else if flags.contains(Flags::UNDERLINE) || hover_link {
         Some((DecoKind::Solid, metrics.underline_pos, t))
     } else {
         None
@@ -865,6 +891,7 @@ mod tests {
                 Point::new(Line(end.0), Column(end.1)),
                 false,
             )),
+            hover_link: None,
         }
     }
 
@@ -924,5 +951,33 @@ mod tests {
         assert_eq!(row_span(&range, Line(3), 10), Some((0, 2)));
         let block = SelectionRange::new(p(1, 2), p(3, 5), true);
         assert_eq!(row_span(&block, Line(2), 10), Some((2, 5)));
+    }
+
+    #[test]
+    fn hovered_link_is_underlined_and_only_its_row_rebuilt() {
+        use alacritty_terminal::index::Point;
+        let mut term = term_with(10, 3, b"\r\nlink here");
+        let mut grid = GridInstances::new();
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
+        let hover = Highlights {
+            selection: None,
+            hover_link: Some((
+                Point::new(Line(1), Column(0)),
+                Point::new(Line(1), Column(3)),
+            )),
+        };
+        grid.rebuild(&mut term, &hover, &mut FakeGlyphs, LAYOUT, false);
+        // Row 1 (the link, also the cursor row).
+        assert_eq!(grid.damaged, [1]);
+        let underline = |col: usize| grid.deco[2 * (10 + col)];
+        assert_eq!(underline(0).kind, DecoKind::Solid as u32);
+        assert!(underline(3).rect[2] > 0.0);
+        assert_eq!(underline(4).rect, [0.0; 4]);
     }
 }

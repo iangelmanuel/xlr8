@@ -4,9 +4,6 @@
 //! Detection only runs on demand (Ctrl/Cmd held over a new cell), so plain
 //! output never pays for the regex.
 
-// Wired to the app in SPEC 03 step 27.
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 
 use alacritty_terminal::Term;

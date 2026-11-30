@@ -27,6 +27,7 @@ use crate::clipboard::{
 use crate::event::UserEvent;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
+use crate::links::{Link, allowed_scheme, link_at};
 use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{BarStyle, Highlights, OverlayBar, RenderError, Renderer, has_damage};
 use crate::scroll::{
@@ -52,6 +53,8 @@ pub struct App {
     clipboard: ClipboardWorker,
     /// What the keyboard talks to instead of the PTY, if anything.
     prompt: Prompt,
+    /// Link under the pointer while Ctrl/Cmd is held.
+    hover_link: Option<Link>,
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
@@ -93,6 +96,7 @@ impl App {
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             proxy,
             prompt: Prompt::None,
+            hover_link: None,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
@@ -240,6 +244,32 @@ impl App {
         }
     }
 
+    /// Detects the link under the pointer while Ctrl (Cmd on macOS) is
+    /// held: underline it and show the hand pointer. Runs only when the
+    /// pointer cell or the modifiers change, so plain output costs nothing.
+    fn update_hover_link(&mut self) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let link = match (&self.session, self.pointer.cell) {
+            (Some(session), Some((point, _))) if link_modifier(mods) => {
+                link_at(&session.term().lock(), point)
+            }
+            _ => None,
+        };
+        if link == self.hover_link {
+            return;
+        }
+        let icon = if link.is_some() {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Text
+        };
+        if let Some(window) = &self.window {
+            window.set_cursor(icon);
+        }
+        self.hover_link = link;
+        self.schedule_redraw();
+    }
+
     /// Whether mouse events go to the app: it enabled a mouse mode
     /// (1000/1002/1003) and Shift is not held (Shift forces local selection
     /// and scrolling).
@@ -289,6 +319,10 @@ impl App {
             return;
         }
         self.pointer.cell = Some(cell);
+        self.update_hover_link();
+        let Some(session) = &self.session else {
+            return;
+        };
 
         let pressed = self.pointer.pressed;
         if self.pointer.press_reported || (pressed.is_none() && self.app_has_mouse()) {
@@ -327,6 +361,14 @@ impl App {
             _ => return,
         };
         let pressed = state == ElementState::Pressed;
+        // Ctrl+click (Cmd+click) on a link opens it; the click is not
+        // reported to the app and does not select.
+        if pressed && button == MouseButton::Left {
+            if let Some(link) = &self.hover_link {
+                open_link(&link.uri);
+                return;
+            }
+        }
         if pressed {
             self.pointer.pressed = Some(button);
             // A press goes to the app when it has the mouse; its release and
@@ -600,6 +642,27 @@ impl App {
     }
 }
 
+/// The modifier that turns links active: Ctrl, or Cmd on macOS.
+fn link_modifier(mods: Mods) -> bool {
+    if cfg!(target_os = "macos") {
+        mods.super_key()
+    } else {
+        mods.ctrl()
+    }
+}
+
+/// Opens `uri` with the system handler, if its scheme is allowed. Does not
+/// block: the handler runs detached.
+fn open_link(uri: &str) {
+    if !allowed_scheme(uri) {
+        log::debug!("link not opened, scheme not allowed: {uri}");
+        return;
+    }
+    if let Err(err) = open::that_detached(uri) {
+        log::warn!("failed to open {uri}: {err}");
+    }
+}
+
 /// A prompt in the overlay row that takes the keyboard.
 enum Prompt {
     None,
@@ -773,7 +836,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 event_loop.exit();
             }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+                // Pressing or releasing Ctrl/Cmd with the pointer still.
+                self.update_hover_link();
+            }
             WindowEvent::Focused(focused) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
@@ -821,6 +888,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let mut term = session.term().lock();
                     let highlights = Highlights {
                         selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
+                        hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
                     };
                     renderer.update_grid(&mut term, &highlights);
                 }
