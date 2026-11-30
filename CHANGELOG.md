@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- SPEC 03 — complete terminal interaction:
+  - Scrollback of 10,000 lines: mouse wheel (3 lines per notch, up to ×4 for fast bursts; touchpads scroll by pixels), Shift+PgUp/PgDn/Home/End, and a thin scrollbar indicator that hides 1 s after the last scroll. Typing returns to the bottom. In full-screen apps without mouse mode the wheel sends arrow keys (`less` scrolls).
+  - Selection: drag, double click (word), triple click (line), Alt+drag (block) and Shift+click (extend), highlighted in `#264f78`. Any key sent to the shell clears it.
+  - Clipboard on its own thread (`arboard`): Ctrl+Shift+C / Ctrl+Shift+V (Cmd+C / Cmd+V on macOS); Ctrl+C copies when there is a selection and interrupts otherwise; right click copies a selection or pastes. Linux: selecting copies to PRIMARY and middle click pastes it.
+  - Paste: line breaks become `\r`; bracketed paste wraps the text and strips `ESC` and `^C` from it; without bracketed paste, a multi-line paste asks first (`Paste N lines? Enter: paste · Esc: cancel`). Pastes over 64 KiB are written from a background thread.
+  - OSC 52 copy (write-only; clipboard reads are ignored).
+  - Mouse reporting for TUIs: modes 1000/1002/1003 with the normal, UTF-8 (1005) and SGR (1006) encodings, wheel (vertical and horizontal) and modifiers. Shift forces local selection and scrolling.
+  - Full keyboard: xterm modifiers on arrows, Home/End, Insert/Delete, PgUp/PgDn and F1–F12; Shift+Tab, Ctrl+Space, Ctrl+Backspace, Alt+Backspace, Ctrl+symbols, Alt as Meta (Option composes text on macOS), application keypad.
+  - kitty keyboard protocol with all five flags when an app enables it (Shift+Enter → `CSI 13;2u`).
+  - win32-input-mode on Windows when ConPTY asks for it (`CSI ?9001h`): every key and modifier goes as a Windows key event, like Windows Terminal.
+  - Focus reporting (mode 1004).
+  - Links: URLs and OSC 8 hyperlinks are underlined while Ctrl (Cmd) is held over them and open with Ctrl+click (Cmd+click). Only `http`, `https`, `mailto` and `file` open.
+  - Search in the output with Ctrl+Shift+F (Cmd+F): incremental, newest to oldest over the scrollback, Enter / Shift+Enter to move with wrap-around, Alt+C for case and Alt+R for regex, matches highlighted, invalid regex in red, `No matches`.
+  - Window title from OSC 0/2 (`xlr8` when empty or reset).
+  - Visual bell: a 100 ms flash.
+  - Text pointer over the grid, hand pointer over an active link.
+  - Overlay row over the last line of the window, used by the search bar and the paste warning.
+
+### Changed
+
+- `src/input.rs` is now `src/input/` with separate xterm, kitty, win32 and mouse encoders that do not depend on platform event types.
+- Window shortcuts are defined in `src/bindings.rs`.
+- Dependencies: `arboard` (without image support), `open`, and `windows-sys` on Windows.
+
+### Performance
+
+- Scrollback, selection, links and search add no idle cost: links are only detected with Ctrl/Cmd held, search highlights are only computed while the search bar is open, and the scrollbar and bell end with a single redraw.
+- Changing the selection, the hovered link or the search highlights rebuilds only the affected rows.
+- Search finds a match at the top of a full 10,000-line scrollback in about 17 ms on the reference machine. The 100 MB bench shows no regression against v0.3.0 (see `docs/PERFORMANCE.md`).
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
@@ -64,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iangelmanuel/xlr8/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iangelmanuel/xlr8/releases/tag/v0.1.0

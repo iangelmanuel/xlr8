@@ -8,7 +8,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | ---- | ---- | ------- | ------ |
 | 01 | MVP: una pestaña con el shell por defecto (render GPU, PTY, input, resize) | v0.2.0 | Implementado |
 | 02 | Motor de render GPU de alto rendimiento (atlas de glifos, color y atributos completos, daño por línea, DPI, benchmarks, macOS en CI) | v0.3.0 | Implementado |
-| 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Pendiente |
+| 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Implementado |
 | 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Pendiente |
 | 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Pendiente |
 | 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Pendiente |
@@ -29,5 +29,10 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
 | Box drawing y bloques propios (U+2500–259F, Powerline) | Dibujarlos con primitivas en vez de glifos de la fuente, para que encajen sin huecos entre celdas. Fuera de SPEC 02. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |
+| Auto-scroll al arrastrar una selección fuera de la ventana | Fuera de SPEC 03. |
+| Scrollbar arrastrable | SPEC 03 la deja solo como indicador; necesita hit-testing (toolkit de SPEC 06). |
+| Shift+Insert para pegar | Fuera de SPEC 03. |
+| Pedir atención a la ventana (`request_user_attention`) al sonar el bell sin foco | Fuera de SPEC 03. |
+| Caps Lock / Num Lock en los modificadores kitty | winit 0.30 no informa de su estado; en win32-input-mode se leen con `GetKeyState`. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |
 | winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |

@@ -1,6 +1,6 @@
 # SPEC 03 — Interacción completa de terminal
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 02
 > **Fecha:** 2026-11-30
 > **Objetivo:** Dar a xlr8 todas las interacciones estándar de una terminal moderna (scrollback, selección, portapapeles, ratón, teclado completo con kitty, enlaces, búsqueda, título y bell) para que vim, htop, less y Claude Code funcionen sin limitaciones.
@@ -312,22 +312,22 @@ Verificación manual en Windows con PowerShell 7 (y WSL para `htop`/`btm` si `ht
 
 Calidad y rendimiento:
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
 - [ ] El CI pasa en `windows-latest`, `ubuntu-latest` y `macos-latest`.
-- [ ] `cargo test --release -- --ignored search_perf` pasa: la búsqueda en 10 000 líneas de scrollback tarda < 50 ms, registrado en `docs/PERFORMANCE.md`.
-- [ ] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.3.0 en `docs/PERFORMANCE.md`.
+- [x] `cargo test --release -- --ignored search_perf` pasa: la búsqueda en 10 000 líneas de scrollback tarda < 50 ms, registrado en `docs/PERFORMANCE.md`.
+- [x] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.3.0 en `docs/PERFORMANCE.md`.
 - [ ] Con el prompt quieto 30 s tras desplazar el scrollback, seleccionar y hacer sonar el bell, Process Explorer muestra 0,00 % de CPU y el log `debug` no registra frames.
 
 Teclado:
 
-- [ ] Existen tests unitarios del encoder xterm (modificadores en flechas, teclas de edición, F1–F12, keypad), del encoder kitty (flags 1, 2, 4, 8, 16) y del encoder win32, y pasan.
+- [x] Existen tests unitarios del encoder xterm (modificadores en flechas, teclas de edición, F1–F12, keypad), del encoder kitty (flags 1, 2, 4, 8, 16) y del encoder win32, y pasan.
 - [ ] En Claude Code, Shift+Enter inserta un salto de línea sin enviar el mensaje.
 - [ ] En Claude Code y en Codex CLI (si está instalado), Esc, Ctrl+C, flechas y Tab funcionan como en Windows Terminal.
 - [ ] En `vim`, F1–F12, PgUp/PgDn, Insert/Delete y Ctrl+flechas llegan (`:map` de prueba o modo insert con Ctrl+V).
 - [ ] En PSReadLine, Ctrl+Backspace borra una palabra, Ctrl+flechas mueven por palabras y Shift+Tab completa hacia atrás.
 - [ ] Con distribución española, AltGr+2 escribe `@` y AltGr+E escribe `€`, sin enviar `ESC`.
 - [ ] Alt+B en `bash` (WSL) mueve una palabra atrás (Alt como Meta).
-- [ ] El spike del paso 1 está documentado en la sección de desviaciones con su resultado.
+- [x] El spike del paso 1 está documentado en la sección de desviaciones con su resultado.
 
 Scrollback y ratón:
 
@@ -337,7 +337,7 @@ Scrollback y ratón:
 - [ ] Teclar con el scrollback desplazado vuelve al fondo.
 - [ ] En `less` (WSL o Git Bash), la rueda desplaza el documento.
 - [ ] En `htop`/`btm` y en `vim` con `mouse=a`, clic y rueda actúan en la app; Shift+arrastrar selecciona texto localmente.
-- [ ] Existen tests unitarios del encoder de ratón SGR (y normal/UTF-8) y pasan.
+- [x] Existen tests unitarios del encoder de ratón SGR (y normal/UTF-8) y pasan.
 
 Selección y portapapeles:
 
@@ -360,7 +360,7 @@ Enlaces, búsqueda, título, foco y bell:
 
 Release:
 
-- [ ] `Cargo.toml` en `0.4.0`; `CHANGELOG.md`, `README.md` y `docs/ROADMAP.md` actualizados.
+- [x] `Cargo.toml` en `0.4.0`; `CHANGELOG.md`, `README.md` y `docs/ROADMAP.md` actualizados.
 
 ## Decisiones
 
@@ -411,7 +411,20 @@ Release:
 - **Keypad con solo el flag kitty 1** (paso 6): las teclas del keypad que escriben texto siguen enviando texto; los códigos `KP_*` solo se usan con el flag 8. Así una app que pide solo el flag 1 y no entiende `KP_*` no pierde los números del keypad.
 - **Shift+Enter con el flag 1** (paso 6): `CSI 13;2u`, como dice esta spec, aunque la especificación de kitty indica que con solo el flag 1 Shift no cuenta como modificador para Enter/Tab/Backspace.
 - **`KeyInput.key_without_mods`** (paso 7): campo nuevo con la tecla lógica sin modificadores (`KeyEventExtModifierSupplement::key_without_modifiers` de winit, disponible en Windows, macOS, X11 y Wayland). Da el código kitty correcto para teclas que no son letras (Ctrl+Shift+2 → código `2`, alternativa `@`).
-- **Caps Lock y Num Lock** (paso 2): winit 0.30 no informa de su estado, así que `Mods.caps_lock`/`num_lock` quedan en `false`.
+- **Caps Lock y Num Lock** (paso 2): winit 0.30 no informa de su estado, así que `Mods.caps_lock`/`num_lock` quedan en `false` en xterm y kitty. En win32-input-mode (paso 8) se leen con `GetKeyState` (también Scroll Lock) para rellenar `dwControlKeyState`.
+- **Teclas que borran la selección y vuelven al fondo** (paso 18): solo las pulsaciones que no son modificadores sueltos. En win32-input-mode y con el flag kitty 8 Shift y Ctrl también se envían al PTY; sin esta regla Ctrl+Shift+C borraría la selección antes de copiarla y Shift+clic no podría extenderla.
+- **Atajos y sueltas** (paso 9): la suelta de una tecla de atajo se descarta con ella (salvo Ctrl+C sin selección), para no enviar sueltas kitty huérfanas.
+- **`scrollbar_geom`** (paso 12): recibe un quinto parámetro con el alto mínimo del thumb (`2 * cell.height`).
+- **Fin del flash del bell y de la scrollbar** (pasos 12 y 15): cada uno tiene su propio plazo (`Timed`, con `ScrollbarState` como alias) en `about_to_wait`, no `redraw_at`: `RedrawRequested` limpia `redraw_at` y un frame aplazado anterior haría perder el redraw final. Sigue siendo un único redraw al terminar.
+- **Test de selección del paso 17**: cambiar la selección de la fila 3 a la 5 reconstruye las filas 3 y 5 más la del cursor, que `alacritty_terminal` siempre marca como dañada.
+- **Pegados grandes** (paso 20): el hilo escribe en bloques de 4 KiB tomando el lock del writer por bloque, para que una tecla pulsada durante el pegado no bloquee el event loop; esa tecla puede intercalarse entre bloques.
+- **`arboard` sin features por defecto** (paso 19): solo `wayland-data-control`; la feature `image-data` traía decodificadores de imagen que no se usan.
+- **Fila overlay** (paso 21): sus glifos van en un buffer del tamaño de la grid, en el hueco de su celda, porque el shader de glifos deduce la celda del índice de instancia; con la barra abierta y el cursor de bloque en la última fila, el recoloreado del cursor se desactiva.
+- **`PointerState.press_reported`** (paso 25): campo nuevo que recuerda si la pulsación se reportó a la app, para que su arrastre y su suelta vayan al mismo destino aunque Shift cambie entretanto.
+- **Rueda horizontal** (paso 25): un reporte 66/67 por muesca, sin aceleración.
+- **Regex de URLs** (paso 26): la misma lista de esquemas que Alacritty; los no permitidos se detectan y se rechazan al abrir.
+- **Barra de búsqueda** (paso 29): `[Aa]` y `[.*]` entre corchetes indican la opción activa; sin corchetes, inactiva. `SearchState` va en un `Box` dentro de `Prompt` (contiene los DFA compilados). Alt+C / Alt+R se reconocen por la tecla sin modificadores, para que funcionen con Option en macOS.
+- **Rendimiento** (paso 30): el bench salió más rápido que en v0.3.0 (0,74 frente a 0,385 MB/s de media). SPEC 03 no acelera la salida, así que se registra como variación entre sesiones y solo se afirma la no regresión.
 
 ### Resultado del spike de ConPTY (paso 1, 2026-11-30)
 

@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.3.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.4.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,8 +14,20 @@
 
 ## Status
 
-`v0.3.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
-PowerShell → cmd on Windows, `$SHELL` on Unix) on xlr8's own GPU cell renderer:
+`v0.4.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
+PowerShell → cmd on Windows, `$SHELL` on Unix) on xlr8's own GPU cell renderer, with
+everything you need to use it every day:
+
+- 10,000 lines of scrollback with an accelerated mouse wheel and a scrollbar indicator.
+- Selection (drag, word, line, block, extend), clipboard, safe paste (bracketed paste,
+  a warning before multi-line pastes) and OSC 52 copy.
+- Mouse support for TUIs (`vim`, `htop`, `less`); hold Shift to select locally.
+- A complete keyboard: modifiers on every key, the kitty keyboard protocol (Shift+Enter
+  works in Claude Code and Codex CLI) and win32-input-mode on Windows.
+- Clickable links (URLs and OSC 8) with Ctrl+click.
+- Search in the output, window titles from the shell, visual bell and focus reporting.
+
+Rendering:
 
 - Glyph atlas and instanced passes; only the lines that change are redrawn, and an idle
   prompt uses no CPU.
@@ -31,6 +43,26 @@ PowerShell → cmd on Windows, `$SHELL` on Unix) on xlr8's own GPU cell renderer
 
 Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present mode.
 
+### Shortcuts
+
+| Action | Windows / Linux | macOS |
+| ------ | --------------- | ----- |
+| Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
+| Paste | Ctrl+Shift+V | Cmd+V |
+| Copy selection / paste | Right click | Right click |
+| Paste PRIMARY (Linux) | Middle click | — |
+| Search | Ctrl+Shift+F | Cmd+F |
+| Search: next older / newer match | Enter / Shift+Enter | Enter / Shift+Enter |
+| Search: case / regex | Alt+C / Alt+R | Option+C / Option+R |
+| Scroll a page / to top / to bottom | Shift+PgUp/PgDn, Shift+Home/End | same |
+| Select word / line / block | Double click / triple click / Alt+drag | same |
+| Extend selection | Shift+click | Shift+click |
+| Open link | Ctrl+click | Cmd+click |
+| Select while an app has the mouse | Shift+drag | Shift+drag |
+
+Shortcuts are fixed for now; SPEC 04 makes them configurable. On Linux without a
+clipboard manager, X11 loses what you copied when xlr8 closes.
+
 The rest is built one spec at a time. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the
 plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 
@@ -45,6 +77,8 @@ plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 | Glyph atlas packing | [`etagere`](https://crates.io/crates/etagere)                       |
 | VT parser / grid    | [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) |
 | PTY (ConPTY / Unix) | [`portable-pty`](https://crates.io/crates/portable-pty)             |
+| Clipboard           | [`arboard`](https://crates.io/crates/arboard)                       |
+| Opening links       | [`open`](https://crates.io/crates/open)                             |
 
 ## Build
 
