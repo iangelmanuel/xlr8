@@ -2,6 +2,8 @@
 //! from its own instances, outside `GridInstances`, so moving it never
 //! damages a line.
 
+use std::time::{Duration, Instant};
+
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
@@ -21,6 +23,17 @@ pub enum CursorShape {
     HollowBlock,
     Hidden,
 }
+
+/// Default blinking of the cursor style: off. A blinking cursor is used
+/// only when the application asks for one with DECSCUSR (1, 3 or 5).
+pub const CURSOR_BLINK: bool = false;
+
+/// Time the cursor stays in each blink phase.
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+
+/// Blinking stops (cursor stays visible) after this long without input or
+/// output, so an idle terminal never wakes up.
+const BLINK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Beam width as a fraction of the cell width (at least 1 px).
 const BEAM_FACTOR: f32 = 0.12;
@@ -42,6 +55,12 @@ pub struct CursorState {
     /// Shape requested by the terminal (DECSCUSR, `SHOW_CURSOR`).
     term_shape: TermShape,
     focused: bool,
+    /// The terminal asked for a blinking cursor style (DECSCUSR).
+    blinking: bool,
+    /// Current blink phase: `false` while the cursor is blinked out.
+    visible_phase: bool,
+    /// Last keyboard input or PTY output; the blink phases count from here.
+    last_activity: Instant,
 }
 
 /// Instances that draw the cursor this frame.
@@ -60,13 +79,33 @@ impl CursorState {
             width: 1,
             term_shape: TermShape::Block,
             focused: true,
+            blinking: false,
+            visible_phase: true,
+            last_activity: Instant::now(),
         }
+    }
+
+    /// Input or output happened at `now`: the cursor shows and the blink
+    /// restarts.
+    pub fn note_activity(&mut self, now: Instant) {
+        self.last_activity = now;
+        self.visible_phase = true;
+    }
+
+    /// Updates the blink phase for `now`. Returns when the phase changes
+    /// next, or `None` when the cursor does not blink (no wakeups needed).
+    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let blinks = self.blinking && self.focused && self.shape() != CursorShape::Hidden;
+        let (visible, next) = blink_phase(blinks, self.last_activity, now);
+        self.visible_phase = visible;
+        next
     }
 
     /// Reads position and shape from `term`.
     pub fn update<T: EventListener>(&mut self, term: &Term<T>) {
         let content = term.renderable_content();
         self.term_shape = content.cursor.shape;
+        self.blinking = term.cursor_style().blinking;
         let point = content.cursor.point;
         let row = usize::try_from(point.line.0 + content.display_offset as i32)
             .ok()
@@ -89,17 +128,39 @@ impl CursorState {
 
     /// Cell under a block cursor, whose glyph takes the background color.
     pub fn block_cell(&self) -> Option<(usize, usize)> {
-        (self.shape() == CursorShape::Block)
+        (self.visible_phase && self.shape() == CursorShape::Block)
             .then_some(self.point)
             .flatten()
     }
 
     pub fn instances(&self, layout: GridLayout) -> CursorInstances {
         match self.point {
-            Some((col, row)) => instances(self.shape(), col, row, self.width, layout),
-            None => CursorInstances::default(),
+            Some((col, row)) if self.visible_phase => {
+                instances(self.shape(), col, row, self.width, layout)
+            }
+            _ => CursorInstances::default(),
         }
     }
+}
+
+/// Blink phase at `now` for a cursor last active at `last_activity`:
+/// whether it is visible, and when the phase changes next. Phases alternate
+/// every [`BLINK_INTERVAL`] starting visible; after [`BLINK_TIMEOUT`] the
+/// cursor stays visible and no further wakeup is needed.
+pub fn blink_phase(blinks: bool, last_activity: Instant, now: Instant) -> (bool, Option<Instant>) {
+    if !blinks {
+        return (true, None);
+    }
+    let elapsed = now.saturating_duration_since(last_activity);
+    if elapsed >= BLINK_TIMEOUT {
+        return (true, None);
+    }
+    let phase = elapsed.as_nanos() / BLINK_INTERVAL.as_nanos();
+    let visible = phase % 2 == 0;
+    let next = BLINK_INTERVAL
+        .checked_mul(u32::try_from(phase + 1).unwrap_or(u32::MAX))
+        .map_or(BLINK_TIMEOUT, |next| next.min(BLINK_TIMEOUT));
+    (visible, Some(last_activity + next))
 }
 
 /// Shape to draw for the terminal's requested shape: hidden stays hidden,
@@ -243,6 +304,53 @@ mod tests {
         assert_eq!(out.bg, None);
         assert_eq!(out.deco.len(), MAX_DECO);
         assert_eq!(out.deco[3].rect, [4.0 + 8.0, 5.0, 1.0, 16.0]);
+    }
+
+    #[test]
+    fn steady_cursor_never_wakes_up() {
+        let start = Instant::now();
+        assert_eq!(blink_phase(false, start, start), (true, None));
+        assert_eq!(
+            blink_phase(false, start, start + Duration::from_secs(1)),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn blink_alternates_every_530_ms() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(blink_phase(true, start, at(0)), (true, Some(at(530))));
+        assert_eq!(blink_phase(true, start, at(529)), (true, Some(at(530))));
+        assert_eq!(blink_phase(true, start, at(530)), (false, Some(at(1060))));
+        assert_eq!(blink_phase(true, start, at(1100)), (true, Some(at(1590))));
+    }
+
+    #[test]
+    fn blink_stops_visible_after_5_s_idle() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Phase 9 (4770..5300 ms) is cut short at the 5 s timeout.
+        assert_eq!(blink_phase(true, start, at(4800)), (false, Some(at(5000))));
+        assert_eq!(blink_phase(true, start, at(5000)), (true, None));
+        assert_eq!(blink_phase(true, start, at(60_000)), (true, None));
+    }
+
+    #[test]
+    fn activity_restarts_blink_visible() {
+        let start = Instant::now();
+        let mut cursor = CursorState::new();
+        cursor.blinking = true;
+        cursor.note_activity(start);
+        let next = cursor.tick(start + Duration::from_millis(600));
+        assert!(!cursor.visible_phase);
+        assert_eq!(next, Some(start + Duration::from_millis(1060)));
+        cursor.note_activity(start + Duration::from_millis(700));
+        assert!(cursor.visible_phase);
+        // Without focus there is no blink and no wakeup.
+        cursor.set_focused(false);
+        assert_eq!(cursor.tick(start + Duration::from_millis(1300)), None);
+        assert!(cursor.visible_phase);
     }
 
     #[test]

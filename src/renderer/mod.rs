@@ -7,10 +7,12 @@ mod fonts;
 mod grid;
 mod palette;
 
+pub use self::cursor::CURSOR_BLINK;
 pub use self::grid::has_damage;
 
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
@@ -123,6 +125,8 @@ pub struct Renderer {
     /// Rebuild every line on the next update (DPI change, atlas reset).
     full_damage: bool,
     cursor: CursorState,
+    /// When the cursor blink phase changes next; `None` when not blinking.
+    next_blink: Option<Instant>,
     /// Cursor instances, outside `grid` so that the cursor never damages a
     /// line: the block fill (drawn over the grid backgrounds) and up to
     /// [`cursor::MAX_DECO`] strokes (drawn over the glyphs).
@@ -216,6 +220,7 @@ impl Renderer {
             pipelines,
             cell,
             cursor: CursorState::new(),
+            next_blink: None,
             scale,
             full_damage: true,
         })
@@ -241,6 +246,17 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Keyboard input or PTY output happened: the cursor shows and its blink
+    /// restarts.
+    pub fn note_activity(&mut self, now: Instant) {
+        self.cursor.note_activity(now);
+    }
+
+    /// When the next frame is due for the cursor blink, if it blinks.
+    pub fn next_blink(&self) -> Option<Instant> {
+        self.next_blink
     }
 
     /// Window focus: an unfocused window shows a hollow block cursor.
@@ -293,6 +309,7 @@ impl Renderer {
             cell: self.cell,
             padding: padding_px(self.scale),
         };
+        self.next_blink = self.cursor.tick(Instant::now());
         let cursor = self.cursor.instances(layout);
         if let Some(bg) = &cursor.bg {
             self.queue

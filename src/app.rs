@@ -137,6 +137,9 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 session.ack_output();
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.note_activity(Instant::now());
+                }
                 // Output that changed nothing visible costs no frame.
                 if has_damage(&mut session.term().lock()) {
                     self.schedule_redraw();
@@ -147,7 +150,11 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        match self.redraw_at {
+        // Wake for a deferred redraw or the next cursor blink phase,
+        // whichever comes first; with neither, sleep until the next event.
+        let blink_at = self.renderer.as_ref().and_then(Renderer::next_blink);
+        let next = [self.redraw_at, blink_at].into_iter().flatten().min();
+        match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;
                 if let Some(window) = &self.window {
@@ -176,6 +183,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.schedule_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.note_activity(Instant::now());
+                }
                 let Some(session) = &self.session else {
                     return;
                 };

@@ -18,6 +18,8 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, TermMode};
+
+use crate::renderer::CURSOR_BLINK;
 use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
 use winit::event_loop::EventLoopProxy;
@@ -118,8 +120,10 @@ impl TermSession {
 
         let reader = pair.master.try_clone_reader()?;
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
+        let mut config = Config::default();
+        config.default_cursor_style.blinking = CURSOR_BLINK;
         let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
+            config,
             &size,
             EventProxy {
                 writer: Arc::clone(&writer),
