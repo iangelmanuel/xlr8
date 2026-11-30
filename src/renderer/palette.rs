@@ -17,6 +17,9 @@ pub const BACKGROUND: [u8; 3] = [0x0d, 0x11, 0x17];
 /// Scrollbar thumb: `#8b949e` at 50 % alpha (sRGB, straight alpha).
 pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
 
+/// Visual bell flash: white at 10 % alpha over the whole window.
+pub const BELL_FLASH: [u8; 4] = [0xff, 0xff, 0xff, 0x1a];
+
 /// Brightness factor applied by the dim attribute (SGR 2).
 const DIM_FACTOR: f32 = 0.66;
 

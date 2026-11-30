@@ -15,30 +15,46 @@ pub const WHEEL_MAX_MULT: u8 = 4;
 /// The scrollbar hides this long after the last scroll.
 pub const SCROLLBAR_HIDE_MS: u64 = 1000;
 
-/// When the scrollbar indicator is shown: from a scroll until
-/// `SCROLLBAR_HIDE_MS` after the last one. Hiding costs a single redraw.
-#[derive(Debug, Default)]
-pub struct ScrollbarState {
+/// How long the visual bell flash lasts.
+pub const BELL_FLASH_MS: u64 = 100;
+
+/// Something shown for a fixed time after its last trigger (the scrollbar,
+/// the bell flash). A new trigger extends the deadline. Hiding costs a
+/// single redraw: there is no continuous redraw while it is shown.
+#[derive(Debug)]
+pub struct Timed {
     visible_until: Option<Instant>,
+    duration: Duration,
 }
 
-impl ScrollbarState {
-    /// The viewport scrolled at `now`.
+/// The scrollbar: shown from a scroll until `SCROLLBAR_HIDE_MS` after the
+/// last one.
+pub type ScrollbarState = Timed;
+
+impl Timed {
+    pub const fn new(duration_ms: u64) -> Self {
+        Self {
+            visible_until: None,
+            duration: Duration::from_millis(duration_ms),
+        }
+    }
+
+    /// Triggered at `now`.
     pub fn show(&mut self, now: Instant) {
-        self.visible_until = Some(now + Duration::from_millis(SCROLLBAR_HIDE_MS));
+        self.visible_until = Some(now + self.duration);
     }
 
     pub fn visible(&self, now: Instant) -> bool {
         self.visible_until.is_some_and(|until| now < until)
     }
 
-    /// When the scrollbar must hide next, if shown.
+    /// When it must hide next, if shown.
     pub fn hide_at(&self) -> Option<Instant> {
         self.visible_until
     }
 
     /// Clears an expired deadline. Returns `true` exactly once per hide,
-    /// when a redraw is needed to remove the scrollbar.
+    /// when a redraw is needed to remove it.
     pub fn expire(&mut self, now: Instant) -> bool {
         match self.visible_until {
             Some(until) if now >= until => {
@@ -205,7 +221,7 @@ mod tests {
 
     #[test]
     fn scrollbar_hides_once_after_one_second() {
-        let mut bar = ScrollbarState::default();
+        let mut bar = ScrollbarState::new(SCROLLBAR_HIDE_MS);
         let t0 = Instant::now();
         assert!(!bar.visible(t0));
         assert_eq!(bar.hide_at(), None);
@@ -220,6 +236,17 @@ mod tests {
         assert!(bar.expire(end));
         assert!(!bar.expire(end));
         assert_eq!(bar.hide_at(), None);
+    }
+
+    #[test]
+    fn bell_flash_restarts_on_a_new_bell() {
+        let mut bell = Timed::new(BELL_FLASH_MS);
+        let t0 = Instant::now();
+        bell.show(t0);
+        bell.show(t0 + Duration::from_millis(80));
+        assert!(bell.visible(t0 + Duration::from_millis(150)));
+        assert!(bell.expire(t0 + Duration::from_millis(180)));
+        assert!(!bell.visible(t0 + Duration::from_millis(180)));
     }
 
     #[test]

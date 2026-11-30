@@ -50,6 +50,8 @@ pub fn scrollbar_geom(
 #[derive(Debug, Default)]
 pub struct Overlay {
     scrollbar: Option<ScrollbarGeom>,
+    /// Visual bell flash over the whole window.
+    bell: bool,
 }
 
 impl Overlay {
@@ -57,9 +59,13 @@ impl Overlay {
         self.scrollbar = geom;
     }
 
-    /// Deco instances to draw this frame. `width_px` is the surface width
-    /// and `scale` the window scale factor.
-    pub fn deco(&self, width_px: f32, scale: f32) -> Vec<DecoInstance> {
+    pub fn set_bell(&mut self, on: bool) {
+        self.bell = on;
+    }
+
+    /// Deco instances to draw this frame, for a `width_px`x`height_px`
+    /// surface at window scale `scale`.
+    pub fn deco(&self, width_px: f32, height_px: f32, scale: f32) -> Vec<DecoInstance> {
         // `Vec::new` does not allocate: frames without overlay cost nothing.
         let mut out = Vec::new();
         if let Some(geom) = self.scrollbar {
@@ -67,6 +73,13 @@ impl Overlay {
             out.push(DecoInstance {
                 rect: [width_px - width, geom.y, width, geom.height],
                 color: palette::SCROLLBAR,
+                kind: DecoKind::Solid as u32,
+            });
+        }
+        if self.bell {
+            out.push(DecoInstance {
+                rect: [0.0, 0.0, width_px, height_px],
+                color: palette::BELL_FLASH,
                 kind: DecoKind::Solid as u32,
             });
         }
@@ -140,14 +153,28 @@ mod tests {
     #[test]
     fn deco_is_a_thin_quad_on_the_right_edge() {
         let mut overlay = Overlay::default();
-        assert!(overlay.deco(800.0, 1.0).is_empty());
+        assert!(overlay.deco(800.0, 600.0, 1.0).is_empty());
         overlay.set_scrollbar(Some(ScrollbarGeom {
             y: 10.0,
             height: 50.0,
         }));
-        let deco = overlay.deco(800.0, 2.0);
+        let deco = overlay.deco(800.0, 600.0, 2.0);
         assert_eq!(deco.len(), 1);
         assert_eq!(deco[0].rect, [794.0, 10.0, 6.0, 50.0]);
         assert_eq!(deco[0].color, palette::SCROLLBAR);
+    }
+
+    #[test]
+    fn bell_covers_the_window_on_top() {
+        let mut overlay = Overlay::default();
+        overlay.set_scrollbar(Some(ScrollbarGeom {
+            y: 0.0,
+            height: 10.0,
+        }));
+        overlay.set_bell(true);
+        let deco = overlay.deco(800.0, 600.0, 1.0);
+        assert_eq!(deco.len(), 2);
+        assert_eq!(deco[1].rect, [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(deco[1].color, palette::BELL_FLASH);
     }
 }

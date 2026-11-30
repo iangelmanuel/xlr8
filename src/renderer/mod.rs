@@ -334,6 +334,11 @@ impl Renderer {
         self.cursor.set_focused(focused);
     }
 
+    /// Shows or hides the visual bell flash from the next frame.
+    pub fn set_bell(&mut self, on: bool) {
+        self.overlay.set_bell(on);
+    }
+
     /// Shows or hides the scrollbar from the next [`Renderer::update_grid`].
     pub fn set_scrollbar_visible(&mut self, visible: bool) {
         self.scrollbar_visible = visible;
@@ -423,7 +428,11 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(bg));
         }
-        let overlay_deco = self.overlay.deco(self.config.width as f32, self.scale);
+        let overlay_deco = self.overlay.deco(
+            self.config.width as f32,
+            self.config.height as f32,
+            self.scale,
+        );
         if !overlay_deco.is_empty() {
             self.queue
                 .write_buffer(&self.overlay_deco, 0, bytemuck::cast_slice(&overlay_deco));

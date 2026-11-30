@@ -18,7 +18,9 @@ use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::{Mods, focus_report, key_to_bytes};
 use crate::renderer::{RenderError, Renderer, has_damage};
-use crate::scroll::{ScrollbarState, WheelAccel, alternate_scroll_bytes};
+use crate::scroll::{
+    BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
+};
 use crate::session::{TermSession, TermSize};
 use crate::shell::default_shell;
 
@@ -36,6 +38,8 @@ pub struct App {
     modifiers: Modifiers,
     wheel: WheelAccel,
     scrollbar: ScrollbarState,
+    /// Visual bell flash.
+    bell: Timed,
     /// Current window title.
     title: String,
     /// Minimum time between two frames: one monitor refresh interval.
@@ -74,7 +78,8 @@ impl App {
             proxy,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
-            scrollbar: ScrollbarState::default(),
+            scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
+            bell: Timed::new(BELL_FLASH_MS),
             title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
             last_frame: None,
@@ -371,7 +376,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
             UserEvent::Title(title) => self.set_title(window_title(&title)),
             UserEvent::ResetTitle => self.set_title(APP_NAME),
-            UserEvent::Bell => log::debug!("bell (visual bell comes in SPEC 03 step 15)"),
+            UserEvent::Bell => {
+                // A bell during the flash restarts it.
+                self.bell.show(Instant::now());
+                self.schedule_redraw();
+            }
             UserEvent::ClipboardStore(kind, _) => {
                 log::debug!("OSC 52 store to {kind:?} (wired in SPEC 03 step 23)");
             }
@@ -379,18 +388,25 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // A scrollbar past its deadline costs one redraw to remove it.
-        if self.scrollbar.expire(Instant::now()) {
+        // A scrollbar or bell flash past its deadline costs one redraw to
+        // remove it.
+        let now = Instant::now();
+        if self.scrollbar.expire(now) | self.bell.expire(now) {
             self.schedule_redraw();
         }
         // Wake for a deferred redraw, the next cursor blink phase or the
         // scrollbar hiding, whichever comes first; with none, sleep until
         // the next event.
         let blink_at = self.renderer.as_ref().and_then(Renderer::next_blink);
-        let next = [self.redraw_at, blink_at, self.scrollbar.hide_at()]
-            .into_iter()
-            .flatten()
-            .min();
+        let next = [
+            self.redraw_at,
+            blink_at,
+            self.scrollbar.hide_at(),
+            self.bell.hide_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;
@@ -451,7 +467,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                renderer.set_scrollbar_visible(self.scrollbar.visible(Instant::now()));
+                let now = Instant::now();
+                renderer.set_scrollbar_visible(self.scrollbar.visible(now));
+                renderer.set_bell(self.bell.visible(now));
                 if let Some(session) = &self.session {
                     let mut term = session.term().lock();
                     renderer.update_grid(&mut term);
