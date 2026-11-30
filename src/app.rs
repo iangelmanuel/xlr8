@@ -19,6 +19,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
+use crate::clipboard::{ClipboardKind, ClipboardWorker};
 use crate::event::UserEvent;
 use crate::input::mouse::MouseButton;
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
@@ -44,6 +45,7 @@ pub struct App {
     modifiers: Modifiers,
     wheel: WheelAccel,
     pointer: PointerState,
+    clipboard: ClipboardWorker,
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
@@ -86,6 +88,7 @@ impl App {
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
+            clipboard: ClipboardWorker::spawn(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
             title: APP_NAME.to_owned(),
@@ -255,6 +258,11 @@ impl App {
 
     /// Mouse buttons: the left button starts a selection.
     fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
+        // Right click with a selection copies it and clears it.
+        if button == WinitMouseButton::Right && state == ElementState::Pressed {
+            self.copy_selection(true);
+            return;
+        }
         if button != WinitMouseButton::Left {
             return;
         }
@@ -311,12 +319,37 @@ impl App {
         self.scroll_viewport(Scroll::Delta(lines));
     }
 
+    /// Copies the selected text to the clipboard; `clear` also removes the
+    /// selection. Returns whether there was a selection to copy.
+    fn copy_selection(&mut self, clear: bool) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let mut term = session.term().lock();
+        let Some(text) = term.selection_to_string().filter(|text| !text.is_empty()) else {
+            return false;
+        };
+        if clear {
+            term.selection = None;
+        }
+        drop(term);
+        self.clipboard.store(ClipboardKind::Clipboard, text);
+        if clear {
+            self.schedule_redraw();
+        }
+        true
+    }
+
     /// Runs a shortcut. Returns `false` when the key should go to the PTY
     /// after all.
     fn perform(&mut self, action: Action) -> bool {
         match action {
-            // No selection exists yet (SPEC 03 step 17): Ctrl+C is ^C.
-            Action::CopyOrInterrupt => false,
+            // Ctrl+C copies and clears a selection; without one it is ^C.
+            Action::CopyOrInterrupt => self.copy_selection(true),
+            Action::Copy => {
+                self.copy_selection(false);
+                true
+            }
             Action::ScrollPageUp
             | Action::ScrollPageDown
             | Action::ScrollTop
@@ -338,7 +371,7 @@ impl App {
                 self.scroll_viewport(scroll);
                 true
             }
-            Action::Copy | Action::Paste | Action::OpenSearch => {
+            Action::Paste | Action::OpenSearch => {
                 log::debug!("shortcut {action:?} is not wired yet");
                 true
             }
