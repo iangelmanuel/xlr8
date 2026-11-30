@@ -1,11 +1,17 @@
 //! GPU renderer: wgpu surface, device and queue, plus glyphon text.
 
 use std::error::Error;
+use std::ops::Range;
 use std::sync::Arc;
 
+use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
 };
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -19,6 +25,26 @@ const BACKGROUND_SRGB: [f64; 3] = [
 
 /// Default foreground color `#c9d1d9`.
 const FOREGROUND: Color = Color::rgb(0xc9, 0xd1, 0xd9);
+
+/// ANSI 16-color palette (GitHub Dark), indexed by `NamedColor` 0..=15.
+const ANSI_PALETTE: [Color; 16] = [
+    Color::rgb(0x48, 0x4f, 0x58), // black
+    Color::rgb(0xff, 0x7b, 0x72), // red
+    Color::rgb(0x3f, 0xb9, 0x50), // green
+    Color::rgb(0xd2, 0x99, 0x22), // yellow
+    Color::rgb(0x58, 0xa6, 0xff), // blue
+    Color::rgb(0xbc, 0x8c, 0xff), // magenta
+    Color::rgb(0x39, 0xc5, 0xcf), // cyan
+    Color::rgb(0xb1, 0xba, 0xc4), // white
+    Color::rgb(0x6e, 0x76, 0x81), // bright black
+    Color::rgb(0xff, 0xa1, 0x98), // bright red
+    Color::rgb(0x56, 0xd3, 0x64), // bright green
+    Color::rgb(0xe3, 0xb3, 0x41), // bright yellow
+    Color::rgb(0x79, 0xc0, 0xff), // bright blue
+    Color::rgb(0xd2, 0xa8, 0xff), // bright magenta
+    Color::rgb(0x56, 0xd4, 0xdd), // bright cyan
+    Color::rgb(0xff, 0xff, 0xff), // bright white
+];
 
 /// Font size in logical pixels; scaled by the window scale factor.
 const FONT_SIZE: f32 = 15.0;
@@ -40,14 +66,17 @@ pub struct CellMetrics {
     pub height: f32,
 }
 
-/// glyphon state: fonts, glyph cache, GPU atlas and the text buffer.
+/// glyphon state: fonts, glyph cache, GPU atlas and one text buffer per
+/// visible grid row.
 struct TextState {
     font_system: FontSystem,
     swash_cache: SwashCache,
     viewport: Viewport,
     atlas: TextAtlas,
     renderer: TextRenderer,
-    buffer: Buffer,
+    rows: Vec<Buffer>,
+    metrics: Metrics,
+    width: f32,
 }
 
 pub struct Renderer {
@@ -136,7 +165,55 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        self.text.set_size(size.width as f32, size.height as f32);
+        self.text.set_width(size.width as f32);
+    }
+
+    /// Rebuilds the row buffers from the visible grid of `term`. Call with the
+    /// terminal locked, then release the lock before [`Renderer::render`].
+    pub fn update_grid<T>(&mut self, term: &Term<T>) {
+        let grid = term.grid();
+        let cols = grid.columns();
+        let offset = grid.display_offset() as i32;
+        self.text.ensure_rows(grid.screen_lines());
+
+        let TextState {
+            rows, font_system, ..
+        } = &mut self.text;
+        let mut line_text = String::with_capacity(cols);
+        let mut runs: Vec<(Range<usize>, Color)> = Vec::new();
+        for (row, buffer) in rows.iter_mut().enumerate() {
+            line_text.clear();
+            runs.clear();
+            let line = &grid[Line(row as i32 - offset)];
+            for col in 0..cols {
+                let cell = &line[Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let start = line_text.len();
+                if cell.flags.contains(Flags::HIDDEN) {
+                    line_text.push(' ');
+                } else {
+                    line_text.push(cell.c);
+                    if let Some(zerowidth) = cell.zerowidth() {
+                        line_text.extend(zerowidth);
+                    }
+                }
+                let color = ansi_color(cell.fg);
+                match runs.last_mut() {
+                    Some((range, run_color)) if *run_color == color => range.end = line_text.len(),
+                    _ => runs.push((start..line_text.len(), color)),
+                }
+            }
+            let spans = runs
+                .iter()
+                .map(|(range, color)| (&line_text[range.clone()], attrs().color(*color)));
+            buffer.set_rich_text(font_system, spans, &attrs(), Shaping::Advanced, None);
+            buffer.shape_until_scroll(font_system, false);
+        }
     }
 
     /// Draws one frame.
@@ -162,27 +239,29 @@ impl Renderer {
                 height: self.config.height,
             },
         );
-        let area = TextArea {
-            buffer: &text.buffer,
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: self.config.width as i32,
+            bottom: self.config.height as i32,
+        };
+        let cell_height = self.cell.height;
+        let areas = text.rows.iter().enumerate().map(|(row, buffer)| TextArea {
+            buffer,
             left: 0.0,
-            top: 0.0,
+            top: row as f32 * cell_height,
             scale: 1.0,
-            bounds: TextBounds {
-                left: 0,
-                top: 0,
-                right: self.config.width as i32,
-                bottom: self.config.height as i32,
-            },
+            bounds,
             default_color: FOREGROUND,
             custom_glyphs: &[],
-        };
+        });
         if let Err(err) = text.renderer.prepare(
             &self.device,
             &self.queue,
             &mut text.font_system,
             &mut text.atlas,
             &text.viewport,
-            [area],
+            areas,
             &mut text.swash_cache,
         ) {
             log::warn!("text prepare failed: {err}");
@@ -245,31 +324,67 @@ impl TextState {
             height: line_height,
         };
 
-        let mut buffer = Buffer::new(&mut font_system, metrics);
-        buffer.set_size(
-            &mut font_system,
-            Some(config.width as f32),
-            Some(config.height as f32),
-        );
-        buffer.set_text(&mut font_system, "xlr8 ready", &attrs(), Shaping::Advanced);
-        buffer.shape_until_scroll(&mut font_system, false);
-
         let state = Self {
             font_system,
             swash_cache: SwashCache::new(),
             viewport,
             atlas,
             renderer,
-            buffer,
+            rows: Vec::new(),
+            metrics,
+            width: config.width as f32,
         };
         (state, cell)
     }
 
-    fn set_size(&mut self, width: f32, height: f32) {
-        self.buffer
-            .set_size(&mut self.font_system, Some(width), Some(height));
-        self.buffer.shape_until_scroll(&mut self.font_system, false);
+    /// Grows or shrinks the row buffers to `count`.
+    fn ensure_rows(&mut self, count: usize) {
+        self.rows.truncate(count);
+        while self.rows.len() < count {
+            let mut buffer = Buffer::new(&mut self.font_system, self.metrics);
+            buffer.set_wrap(&mut self.font_system, Wrap::None);
+            buffer.set_size(
+                &mut self.font_system,
+                Some(self.width),
+                Some(self.metrics.line_height),
+            );
+            self.rows.push(buffer);
+        }
     }
+
+    fn set_width(&mut self, width: f32) {
+        self.width = width;
+        for buffer in &mut self.rows {
+            buffer.set_size(
+                &mut self.font_system,
+                Some(width),
+                Some(self.metrics.line_height),
+            );
+        }
+    }
+}
+
+/// Maps a terminal color to the ANSI 16 palette. Default, dim and
+/// out-of-range colors (256-color, truecolor) use the default foreground.
+fn ansi_color(color: AnsiColor) -> Color {
+    let index = match color {
+        AnsiColor::Named(named) => match named {
+            NamedColor::DimBlack => Some(0),
+            NamedColor::DimRed => Some(1),
+            NamedColor::DimGreen => Some(2),
+            NamedColor::DimYellow => Some(3),
+            NamedColor::DimBlue => Some(4),
+            NamedColor::DimMagenta => Some(5),
+            NamedColor::DimCyan => Some(6),
+            NamedColor::DimWhite => Some(7),
+            other => Some(other as usize),
+        },
+        AnsiColor::Indexed(index) => Some(usize::from(index)),
+        AnsiColor::Spec(_) => None,
+    };
+    index
+        .and_then(|index| ANSI_PALETTE.get(index).copied())
+        .unwrap_or(FOREGROUND)
 }
 
 fn attrs() -> Attrs<'static> {
@@ -312,5 +427,36 @@ fn srgb_to_linear(c: f64) -> f64 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_colors_map_to_palette() {
+        assert_eq!(
+            ansi_color(AnsiColor::Named(NamedColor::Red)),
+            ANSI_PALETTE[1]
+        );
+        assert_eq!(
+            ansi_color(AnsiColor::Named(NamedColor::BrightRed)),
+            ANSI_PALETTE[9]
+        );
+        assert_eq!(
+            ansi_color(AnsiColor::Named(NamedColor::DimRed)),
+            ANSI_PALETTE[1]
+        );
+    }
+
+    #[test]
+    fn default_and_extended_colors_use_foreground() {
+        assert_eq!(
+            ansi_color(AnsiColor::Named(NamedColor::Foreground)),
+            FOREGROUND
+        );
+        assert_eq!(ansi_color(AnsiColor::Indexed(200)), FOREGROUND);
+        assert_eq!(ansi_color(AnsiColor::Indexed(4)), ANSI_PALETTE[4]);
     }
 }

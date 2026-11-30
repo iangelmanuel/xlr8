@@ -96,7 +96,6 @@ impl EventListener for EventProxy {
 }
 
 pub struct TermSession {
-    #[expect(dead_code, reason = "read by the renderer (SPEC 01, step 8)")]
     term: Arc<FairMutex<Term<EventProxy>>>,
     #[expect(dead_code, reason = "keyboard input (SPEC 01, step 10)")]
     writer: SharedWriter,
@@ -156,6 +155,11 @@ impl TermSession {
             killer,
             output_pending,
         })
+    }
+
+    /// The emulator state shared with the reader thread.
+    pub fn term(&self) -> &FairMutex<Term<EventProxy>> {
+        &self.term
     }
 
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.

@@ -106,6 +106,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
+                if let Some(session) = &self.session {
+                    let term = session.term().lock();
+                    renderer.update_grid(&term);
+                }
                 if let Err(RenderError::OutOfMemory) = renderer.render() {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
