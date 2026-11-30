@@ -13,8 +13,8 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
 use glyphon::{
-    Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
+    Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
 };
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -73,6 +73,10 @@ const FONT_SIZE: f32 = 15.0;
 
 /// Line height as a multiple of the font size.
 const LINE_HEIGHT_FACTOR: f32 = 1.2;
+
+/// Environment variable that forces a present mode: `mailbox`, `fifo` or
+/// `immediate`.
+const PRESENT_MODE_ENV: &str = "XLR8_PRESENT_MODE";
 
 /// Outcome of a render attempt that the caller must react to.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,20 +154,21 @@ impl Renderer {
             }))?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(wgpu::TextureFormat::is_srgb)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("surface reports no supported texture formats")?;
+        let format =
+            choose_format(&caps.formats).ok_or("surface reports no supported texture formats")?;
+        let requested = std::env::var(PRESENT_MODE_ENV).ok();
+        let (present_mode, warning) =
+            choose_present_mode(&caps.present_modes, requested.as_deref());
+        if let Some(warning) = warning {
+            log::warn!("{warning}");
+        }
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
+            present_mode,
+            desired_maximum_frame_latency: 1,
             alpha_mode: caps
                 .alpha_modes
                 .first()
@@ -173,7 +178,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         log::info!(
-            "renderer ready: {} ({:?}), format {format:?}",
+            "renderer ready: {} ({:?}), format {format:?}, present mode {present_mode:?}",
             adapter.get_info().name,
             adapter.get_info().backend
         );
@@ -375,7 +380,13 @@ impl TextState {
         let mut font_system = FontSystem::new();
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
-        let mut atlas = TextAtlas::new(device, queue, &cache, format);
+        // Non-sRGB surfaces take sRGB colors as-is (blending in gamma space).
+        let color_mode = if format.is_srgb() {
+            ColorMode::Accurate
+        } else {
+            ColorMode::Web
+        };
+        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, color_mode);
         let renderer =
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
 
@@ -444,6 +455,58 @@ fn measure_cell_width(font_system: &mut FontSystem, metrics: Metrics) -> f32 {
         .next()
         .filter(|w| *w > 0.0)
         .unwrap_or(metrics.font_size * 0.6)
+}
+
+/// Surface format: a non-sRGB 8-bit format if available, so text blends in
+/// gamma space like native rasterizers. Falls back to the first format.
+fn choose_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+    formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, Bgra8Unorm | Rgba8Unorm))
+        .or_else(|| formats.iter().copied().find(|f| !f.is_srgb()))
+        .or_else(|| formats.first().copied())
+}
+
+/// Picks the present mode: `Mailbox` if supported, else `Fifo`. `requested`
+/// (the value of `XLR8_PRESENT_MODE`) forces `mailbox`, `fifo` or
+/// `immediate`; an unknown or unsupported value is ignored and returned as a
+/// warning message.
+fn choose_present_mode(
+    supported: &[wgpu::PresentMode],
+    requested: Option<&str>,
+) -> (wgpu::PresentMode, Option<String>) {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    let default = if supported.contains(&Mailbox) {
+        Mailbox
+    } else {
+        Fifo
+    };
+    let Some(requested) = requested.map(str::trim).filter(|r| !r.is_empty()) else {
+        return (default, None);
+    };
+    let forced = match requested.to_ascii_lowercase().as_str() {
+        "mailbox" => Some(Mailbox),
+        "fifo" => Some(Fifo),
+        "immediate" => Some(Immediate),
+        _ => None,
+    };
+    match forced {
+        Some(mode) if supported.contains(&mode) => (mode, None),
+        Some(mode) => (
+            default,
+            Some(format!(
+                "{PRESENT_MODE_ENV}={requested}: {mode:?} is not supported, using {default:?}"
+            )),
+        ),
+        None => (
+            default,
+            Some(format!(
+                "{PRESENT_MODE_ENV}={requested}: unknown value (expected mailbox, fifo or immediate), using {default:?}"
+            )),
+        ),
+    }
 }
 
 /// Visible cursor cell, or `None` if the cursor is hidden or scrolled out.
@@ -595,6 +658,60 @@ fn srgb_to_linear(c: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use wgpu::PresentMode::{AutoNoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+    use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8UnormSrgb, Rgba16Float};
+
+    #[test]
+    fn present_mode_prefers_mailbox_then_fifo() {
+        assert_eq!(
+            choose_present_mode(&[Fifo, Mailbox, Immediate], None),
+            (Mailbox, None)
+        );
+        assert_eq!(
+            choose_present_mode(&[Fifo, FifoRelaxed], None),
+            (Fifo, None)
+        );
+        assert_eq!(
+            choose_present_mode(&[Fifo, Mailbox], Some("")),
+            (Mailbox, None)
+        );
+    }
+
+    #[test]
+    fn present_mode_override_is_honored_when_supported() {
+        let supported = [Fifo, Mailbox, Immediate];
+        assert_eq!(choose_present_mode(&supported, Some("fifo")), (Fifo, None));
+        assert_eq!(
+            choose_present_mode(&supported, Some(" Immediate ")),
+            (Immediate, None)
+        );
+        assert_eq!(choose_present_mode(&[Fifo], Some("FIFO")), (Fifo, None));
+    }
+
+    #[test]
+    fn present_mode_override_falls_back_with_warning() {
+        let (mode, warning) = choose_present_mode(&[Fifo, Mailbox], Some("immediate"));
+        assert_eq!(mode, Mailbox);
+        assert!(warning.is_some());
+        let (mode, warning) = choose_present_mode(&[Fifo, AutoNoVsync], Some("vsync"));
+        assert_eq!(mode, Fifo);
+        assert!(warning.is_some());
+    }
+
+    #[test]
+    fn format_prefers_non_srgb() {
+        assert_eq!(
+            choose_format(&[Bgra8UnormSrgb, Bgra8Unorm]),
+            Some(Bgra8Unorm)
+        );
+        assert_eq!(
+            choose_format(&[Rgba8UnormSrgb, Rgba16Float]),
+            Some(Rgba16Float)
+        );
+        assert_eq!(choose_format(&[Bgra8UnormSrgb]), Some(Bgra8UnormSrgb));
+        assert_eq!(choose_format(&[]), None);
+    }
 
     fn assert_close(actual: [f32; 4], expected: [f32; 4]) {
         for (a, e) in actual.iter().zip(expected) {
