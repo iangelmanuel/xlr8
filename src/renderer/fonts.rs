@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use cosmic_text::fontdb::{self, Family, Query, Stretch, Style, Weight};
 use cosmic_text::{
     Attrs, Buffer, CacheKey, CacheKeyFlags, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
+    SwashImage,
 };
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Format, Transform};
@@ -39,9 +40,8 @@ pub struct FontSet {
     family: String,
     /// `FONT_SIZE * scale`, in physical pixels.
     size_px: f32,
-    /// Fallback cache: which font and glyph draw each cluster (`None` when no
-    /// installed font has it).
-    lookup: HashMap<ClusterKey, Option<GlyphKey>>,
+    /// Fallback cache: which font and glyph(s) draw each cluster.
+    lookup: HashMap<ClusterKey, ClusterGlyphs>,
     /// swash scaler state for synthetic bold, which `SwashCache` cannot do.
     scale_ctx: ScaleContext,
 }
@@ -108,9 +108,21 @@ pub struct GlyphKey {
     size_bits: u32,
 }
 
+/// How a cluster is drawn, as cached in [`FontSet`]'s lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClusterGlyphs {
+    /// No installed font has it: the cell draws no glyph.
+    Missing,
+    /// One glyph, cached in the atlas by its [`GlyphKey`].
+    Single(GlyphKey),
+    /// Several glyphs (base + combining marks), composed into one bitmap and
+    /// cached in the atlas by the cluster itself.
+    Composed,
+}
+
 /// Borrowed form of [`ClusterKey`], so the fallback cache can be queried
 /// with a `&str` without allocating.
-trait ClusterRef {
+pub trait ClusterRef {
     fn text(&self) -> &str;
     fn style(&self) -> FontStyle;
 }
@@ -212,11 +224,11 @@ impl FontSet {
         style: FontStyle,
     ) -> Option<AtlasEntry> {
         let query: &dyn ClusterRef = &(cluster, style);
-        let key = match self.lookup.get(query) {
-            Some(key) => (*key)?,
+        let glyphs = match self.lookup.get(query) {
+            Some(glyphs) => *glyphs,
             None => {
-                let key = self.resolve(cluster, style);
-                if key.is_none() {
+                let glyphs = self.classify(cluster, style);
+                if glyphs == ClusterGlyphs::Missing {
                     log::debug!("no font has a glyph for {cluster:?}");
                 }
                 self.lookup.insert(
@@ -224,23 +236,32 @@ impl FontSet {
                         text: cluster.into(),
                         style,
                     },
-                    key,
+                    glyphs,
                 );
-                key?
+                glyphs
             }
         };
-        if let Some(entry) = atlas.get(&key) {
-            return Some(entry);
-        }
-        let entry = self.rasterize(atlas, queue, key);
+        let entry = match glyphs {
+            ClusterGlyphs::Missing => return None,
+            ClusterGlyphs::Single(key) => match atlas.get(&key) {
+                Some(entry) => return Some(entry),
+                None => self.rasterize(atlas, queue, key),
+            },
+            ClusterGlyphs::Composed => match atlas.get_cluster(query) {
+                Some(entry) => return Some(entry),
+                None => self.compose(atlas, queue, cluster, style),
+            },
+        };
         if entry.is_none() {
             log::warn!("glyph atlas full, {cluster:?} not drawn");
         }
         entry
     }
 
-    /// Picks the font and glyph for `cluster` with cosmic-text's fallback.
-    fn resolve(&mut self, cluster: &str, style: FontStyle) -> Option<GlyphKey> {
+    /// Shapes `cluster` with cosmic-text's font fallback. Returns each glyph
+    /// with its pen position in whole pixels (x right, y down, origin on the
+    /// baseline); glyphs no font has (`.notdef`) are dropped.
+    fn shape(&mut self, cluster: &str, style: FontStyle) -> Vec<(GlyphKey, i32, i32)> {
         let attrs = Attrs::new()
             .family(Family::Name(&self.family))
             .weight(if style.is_bold() {
@@ -256,19 +277,39 @@ impl FontSet {
         let mut buffer = Buffer::new_empty(Metrics::new(self.size_px, self.size_px));
         buffer.set_text(&mut self.system, cluster, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.system, false);
-        let glyph = buffer
+        let glyphs: Vec<_> = buffer
             .layout_runs()
             .flat_map(|run| run.glyphs.iter())
-            .next()
-            .filter(|glyph| glyph.glyph_id != 0)?;
-        let (fake_bold, fake_italic) = self.synthetic(glyph.font_id, style);
-        Some(GlyphKey {
-            font_id: glyph.font_id,
-            glyph_id: glyph.glyph_id,
-            style,
-            synthetic: fake_bold || fake_italic,
-            size_bits: self.size_px.to_bits(),
-        })
+            .filter(|glyph| glyph.glyph_id != 0)
+            .map(|glyph| {
+                let physical = glyph.physical((0.0, 0.0), 1.0);
+                (glyph.font_id, glyph.glyph_id, physical.x, physical.y)
+            })
+            .collect();
+        glyphs
+            .into_iter()
+            .map(|(font_id, glyph_id, x, y)| {
+                let (fake_bold, fake_italic) = self.synthetic(font_id, style);
+                let key = GlyphKey {
+                    font_id,
+                    glyph_id,
+                    style,
+                    synthetic: fake_bold || fake_italic,
+                    size_bits: self.size_px.to_bits(),
+                };
+                (key, x, y)
+            })
+            .collect()
+    }
+
+    /// Whether `cluster` draws as nothing, one glyph, or several glyphs
+    /// (base + combining marks) that must be composed into one bitmap.
+    fn classify(&mut self, cluster: &str, style: FontStyle) -> ClusterGlyphs {
+        match self.shape(cluster, style).as_slice() {
+            [] => ClusterGlyphs::Missing,
+            [(key, _, _)] => ClusterGlyphs::Single(*key),
+            _ => ClusterGlyphs::Composed,
+        }
     }
 
     /// Whether `style` needs synthetic bold / italic on face `font_id`.
@@ -282,14 +323,11 @@ impl FontSet {
         )
     }
 
-    fn rasterize(
-        &mut self,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        key: GlyphKey,
-    ) -> Option<AtlasEntry> {
+    /// Rasterizes one glyph, applying synthetic bold / italic when the face
+    /// lacks the real style.
+    fn render(&mut self, key: GlyphKey) -> Option<SwashImage> {
         let (fake_bold, fake_italic) = self.synthetic(key.font_id, key.style);
-        let image = if fake_bold {
+        if fake_bold {
             // SwashCache can skew but not embolden: render with swash directly.
             let font = self.system.get_font(key.font_id)?;
             let mut scaler = self
@@ -311,7 +349,7 @@ impl FontSet {
                     Angle::from_degrees(0.0),
                 )
             }))
-            .render(&mut scaler, key.glyph_id)?
+            .render(&mut scaler, key.glyph_id)
         } else {
             let flags = if fake_italic {
                 CacheKeyFlags::FAKE_ITALIC
@@ -320,8 +358,17 @@ impl FontSet {
             };
             let (cache_key, _, _) =
                 CacheKey::new(key.font_id, key.glyph_id, self.size_px, (0.0, 0.0), flags);
-            self.swash.get_image_uncached(&mut self.system, cache_key)?
-        };
+            self.swash.get_image_uncached(&mut self.system, cache_key)
+        }
+    }
+
+    fn rasterize(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        key: GlyphKey,
+    ) -> Option<AtlasEntry> {
+        let image = self.render(key)?;
         let alpha = alpha_mask(image.content, &image.data);
         atlas.insert(
             queue,
@@ -332,6 +379,45 @@ impl FontSet {
                 left: image.placement.left,
                 top: image.placement.top,
                 alpha: &alpha,
+            },
+        )
+    }
+
+    /// Rasterizes every glyph of a multi-glyph cluster (base + combining
+    /// marks) and merges them into one atlas entry for the cell.
+    fn compose(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        cluster: &str,
+        style: FontStyle,
+    ) -> Option<AtlasEntry> {
+        let mut parts = Vec::new();
+        for (key, x, y) in self.shape(cluster, style) {
+            let Some(image) = self.render(key) else {
+                continue;
+            };
+            parts.push(Part {
+                x: x + image.placement.left,
+                y: y - image.placement.top,
+                width: image.placement.width,
+                height: image.placement.height,
+                alpha: alpha_mask(image.content, &image.data).into_owned(),
+            });
+        }
+        let composed = composite(&parts);
+        atlas.insert_cluster(
+            queue,
+            ClusterKey {
+                text: cluster.into(),
+                style,
+            },
+            &GlyphBitmap {
+                width: composed.width,
+                height: composed.height,
+                left: composed.left,
+                top: composed.top,
+                alpha: &composed.alpha,
             },
         )
     }
@@ -379,6 +465,68 @@ const DEFAULT_FACE_METRICS: FaceMetrics = FaceMetrics {
     strikeout_offset: 250.0,
     stroke_size: 50.0,
 };
+
+/// One glyph bitmap placed relative to the pen (x right, y down from the
+/// baseline), before composing.
+struct Part {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    alpha: Vec<u8>,
+}
+
+/// Several glyph bitmaps merged into one, placed like a swash image: `left`
+/// from the pen, `top` above the baseline.
+#[derive(Debug, PartialEq)]
+struct Composed {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    alpha: Vec<u8>,
+}
+
+/// Merges `parts` into their bounding box, keeping the strongest coverage
+/// where they overlap.
+fn composite(parts: &[Part]) -> Composed {
+    let drawn = || parts.iter().filter(|p| p.width > 0 && p.height > 0);
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        drawn().map(|p| p.x).min(),
+        drawn().map(|p| p.y).min(),
+        drawn().map(|p| p.x + p.width as i32).max(),
+        drawn().map(|p| p.y + p.height as i32).max(),
+    ) else {
+        return Composed {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+            alpha: Vec::new(),
+        };
+    };
+    let width = (x1 - x0) as u32;
+    let height = (y1 - y0) as u32;
+    let mut alpha = vec![0u8; width as usize * height as usize];
+    for part in drawn() {
+        let dx = (part.x - x0) as usize;
+        let dy = (part.y - y0) as usize;
+        for row in 0..part.height as usize {
+            let src = &part.alpha[row * part.width as usize..][..part.width as usize];
+            let dst = &mut alpha[(dy + row) * width as usize + dx..][..part.width as usize];
+            for (d, s) in dst.iter_mut().zip(src) {
+                *d = (*d).max(*s);
+            }
+        }
+    }
+    Composed {
+        left: x0,
+        top: -y0,
+        width,
+        height,
+        alpha,
+    }
+}
 
 /// Coverage bytes of a swash image. Color bitmaps (emoji) keep only their
 /// alpha channel, so they draw as a mask tinted with the foreground color.
@@ -525,6 +673,50 @@ mod tests {
             glyph_id: 43,
             ..key
         }));
+    }
+
+    #[test]
+    fn composite_merges_base_and_mark() {
+        // Base 2x2 at the pen, 2 px tall above the baseline; a 1x1 mark 3 px
+        // above the baseline, one pixel right.
+        let parts = [
+            Part {
+                x: 0,
+                y: -2,
+                width: 2,
+                height: 2,
+                alpha: vec![10, 20, 30, 40],
+            },
+            Part {
+                x: 1,
+                y: -3,
+                width: 1,
+                height: 1,
+                alpha: vec![255],
+            },
+        ];
+        assert_eq!(
+            composite(&parts),
+            Composed {
+                left: 0,
+                top: 3,
+                width: 2,
+                height: 3,
+                alpha: vec![0, 255, 10, 20, 30, 40],
+            }
+        );
+    }
+
+    #[test]
+    fn composite_of_nothing_is_empty() {
+        let empty = Part {
+            x: 5,
+            y: 5,
+            width: 0,
+            height: 0,
+            alpha: Vec::new(),
+        };
+        assert_eq!(composite(&[empty]).width, 0);
     }
 
     #[test]

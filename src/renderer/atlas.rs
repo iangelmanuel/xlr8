@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use etagere::{AtlasAllocator, size2};
 
-use super::fonts::GlyphKey;
+use super::fonts::{ClusterKey, ClusterRef, GlyphKey};
 
 /// Side of the atlas texture when created.
 pub const INITIAL_SIZE: u32 = 1024;
@@ -51,6 +51,9 @@ pub struct GlyphAtlas {
     max_size: u32,
     packer: AtlasAllocator,
     entries: HashMap<GlyphKey, AtlasEntry>,
+    /// Composed clusters (base + combining marks), which have no single
+    /// [`GlyphKey`].
+    clusters: HashMap<ClusterKey, AtlasEntry>,
 }
 
 impl GlyphAtlas {
@@ -66,6 +69,7 @@ impl GlyphAtlas {
             max_size,
             packer: AtlasAllocator::new(size2(side(size), side(size))),
             entries: HashMap::new(),
+            clusters: HashMap::new(),
         }
     }
 
@@ -90,6 +94,11 @@ impl GlyphAtlas {
         self.entries.get(key).copied()
     }
 
+    /// Entry of a composed cluster (base + combining marks).
+    pub fn get_cluster(&self, key: &dyn ClusterRef) -> Option<AtlasEntry> {
+        self.clusters.get(key).copied()
+    }
+
     /// Packs and uploads `bitmap` under `key`. Returns `None` if the atlas is
     /// full; the caller decides whether to grow or reset it.
     pub fn insert(
@@ -98,14 +107,32 @@ impl GlyphAtlas {
         key: GlyphKey,
         bitmap: &GlyphBitmap<'_>,
     ) -> Option<AtlasEntry> {
+        let entry = self.pack(queue, bitmap)?;
+        self.entries.insert(key, entry);
+        Some(entry)
+    }
+
+    /// Like [`GlyphAtlas::insert`], for a composed cluster.
+    pub fn insert_cluster(
+        &mut self,
+        queue: &wgpu::Queue,
+        key: ClusterKey,
+        bitmap: &GlyphBitmap<'_>,
+    ) -> Option<AtlasEntry> {
+        let entry = self.pack(queue, bitmap)?;
+        self.clusters.insert(key, entry);
+        Some(entry)
+    }
+
+    /// Allocates space for `bitmap` and uploads it. Empty bitmaps take no
+    /// space.
+    fn pack(&mut self, queue: &wgpu::Queue, bitmap: &GlyphBitmap<'_>) -> Option<AtlasEntry> {
         let offset = [clamp_i16(bitmap.left), clamp_i16(bitmap.top)];
         if bitmap.width == 0 || bitmap.height == 0 {
-            let entry = AtlasEntry {
+            return Some(AtlasEntry {
                 offset,
                 ..AtlasEntry::default()
-            };
-            self.entries.insert(key, entry);
-            return Some(entry);
+            });
         }
         let (w, h) = (
             u16::try_from(bitmap.width).ok()?,
@@ -139,13 +166,11 @@ impl GlyphAtlas {
                 depth_or_array_layers: 1,
             },
         );
-        let entry = AtlasEntry {
+        Some(AtlasEntry {
             uv: [x, y],
             size: [w, h],
             offset,
-        };
-        self.entries.insert(key, entry);
-        Some(entry)
+        })
     }
 }
 

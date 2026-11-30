@@ -195,20 +195,34 @@ impl GridInstances {
                 let slot = row * cols + col;
                 let cell = &line[Column(col)];
 
+                // The second half of a wide character is drawn by its first
+                // cell, which spans both.
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    self.bg[slot] = BgInstance::zeroed();
+                    self.deco[2 * slot..2 * slot + 2].fill(DecoInstance::zeroed());
+                    self.glyphs[slot] = GlyphInstance::zeroed();
+                    continue;
+                }
+                let span = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+
                 let bg = palette::resolve_bg(cell, colors);
                 self.bg[slot] = if bg == default_bg {
                     BgInstance::zeroed()
                 } else {
                     BgInstance {
                         cell: [cell_u16(col), cell_u16(row)],
-                        span: 1,
+                        span,
                         _pad: 0,
                         color: bg,
                     }
                 };
 
                 self.deco[2 * slot..2 * slot + 2]
-                    .copy_from_slice(&decorations(cell, col, row, layout, colors));
+                    .copy_from_slice(&decorations(cell, col, row, span, layout, colors));
 
                 let glyph_slot = &mut self.glyphs[slot];
                 *glyph_slot = GlyphInstance::zeroed();
@@ -278,12 +292,13 @@ impl GridInstances {
     }
 }
 
-/// Underline and strikethrough instances of one cell (empty when unset or
-/// hidden).
+/// Underline and strikethrough instances of a cell `span` cells wide (empty
+/// when unset or hidden).
 fn decorations(
     cell: &Cell,
     col: usize,
     row: usize,
+    span: u16,
     layout: GridLayout,
     colors: &Colors,
 ) -> [DecoInstance; 2] {
@@ -294,6 +309,7 @@ fn decorations(
     }
     let metrics = layout.cell;
     let x = layout.padding + col as f32 * metrics.width;
+    let width = f32::from(span) * metrics.width;
     let top = layout.padding + row as f32 * metrics.height;
     let t = metrics.underline_thickness;
     let underline = if flags.contains(Flags::DOUBLE_UNDERLINE) {
@@ -314,14 +330,14 @@ fn decorations(
         // Keep the whole decoration inside its cell.
         let y = y.min(metrics.height - height).max(0.0);
         out[0] = DecoInstance {
-            rect: [x, top + y, metrics.width, height],
+            rect: [x, top + y, width, height],
             color: palette::resolve_underline(cell, colors),
             kind: kind as u32,
         };
     }
     if flags.contains(Flags::STRIKEOUT) {
         out[1] = DecoInstance {
-            rect: [x, top + metrics.strikeout_pos, metrics.width, t],
+            rect: [x, top + metrics.strikeout_pos, width, t],
             color: palette::resolve_fg(cell, colors),
             kind: DecoKind::Solid as u32,
         };
@@ -538,6 +554,45 @@ mod tests {
         assert_eq!(grid.deco[0].color, [255, 0, 0, 255]);
         let rect = grid.deco[0].rect;
         assert!(rect[1] + rect[3] <= 4.0 + 18.0, "curly stays in the cell");
+    }
+
+    #[test]
+    fn wide_char_spans_two_cells_and_spacer_is_empty() {
+        // Blue background, underlined; then a narrow 'x'.
+        let grid = rebuilt(&term_with(4, 1, "\x1b[44;4m日\x1b[0mx".as_bytes()));
+        // Cell 0: glyph at its pen, background and underline 2 cells wide.
+        assert_eq!(grid.glyphs[0].uv, ['日' as u16, 0]);
+        assert_eq!(grid.bg[0].span, 2);
+        assert_eq!(grid.deco[0].rect[2], 18.0);
+        // Cell 1 (spacer): nothing at all.
+        assert_eq!(grid.glyphs[1], GlyphInstance::zeroed());
+        assert_eq!(grid.bg[1], BgInstance::zeroed());
+        assert_eq!(grid.deco[2], DecoInstance::zeroed());
+        // 'x' lands in cell 2.
+        assert_eq!(grid.glyphs[2].uv, ['x' as u16, 0]);
+        assert_eq!(grid.glyphs[2].pos[0], 4.0 + 2.0 * 9.0 + 1.0);
+    }
+
+    #[test]
+    fn three_cjk_chars_take_six_cells() {
+        let grid = rebuilt(&term_with(8, 1, "日本語".as_bytes()));
+        let drawn: Vec<usize> = (0..8).filter(|&i| grid.glyphs[i].size[0] > 0).collect();
+        assert_eq!(drawn, [0, 2, 4]);
+    }
+
+    #[test]
+    fn combining_marks_reach_the_glyph_source() {
+        struct Recording(Vec<String>);
+        impl GlyphSource for Recording {
+            fn glyph(&mut self, cluster: &str, _style: FontStyle) -> Option<AtlasEntry> {
+                self.0.push(cluster.to_owned());
+                None
+            }
+        }
+        let term = term_with(4, 1, "e\u{301}a".as_bytes());
+        let mut source = Recording(Vec::new());
+        GridInstances::new().rebuild(&term, &mut source, LAYOUT);
+        assert_eq!(source.0, ["e\u{301}", "a"]);
     }
 
     #[test]
