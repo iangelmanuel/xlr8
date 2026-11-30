@@ -6,9 +6,11 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
 use crate::event::UserEvent;
+use crate::input::key_to_bytes;
 use crate::renderer::{RenderError, Renderer};
 use crate::session::{TermSession, TermSize};
 
@@ -20,6 +22,7 @@ pub struct App {
     renderer: Option<Renderer>,
     session: Option<TermSession>,
     proxy: EventLoopProxy<UserEvent>,
+    modifiers: ModifiersState,
 }
 
 impl App {
@@ -29,6 +32,7 @@ impl App {
             renderer: None,
             session: None,
             proxy,
+            modifiers: ModifiersState::empty(),
         }
     }
 }
@@ -93,6 +97,15 @@ impl ApplicationHandler<UserEvent> for App {
                     session.kill();
                 }
                 event_loop.exit();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let Some(session) = &self.session else {
+                    return;
+                };
+                if let Some(bytes) = key_to_bytes(&event, self.modifiers, session.app_cursor()) {
+                    session.write(&bytes);
+                }
             }
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {

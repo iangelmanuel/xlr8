@@ -6,6 +6,7 @@
 
 mod app;
 mod event;
+mod input;
 mod renderer;
 mod session;
 mod shell;

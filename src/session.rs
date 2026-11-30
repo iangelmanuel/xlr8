@@ -17,7 +17,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::Config;
+use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
 use winit::event_loop::EventLoopProxy;
@@ -97,7 +97,6 @@ impl EventListener for EventProxy {
 
 pub struct TermSession {
     term: Arc<FairMutex<Term<EventProxy>>>,
-    #[expect(dead_code, reason = "keyboard input (SPEC 01, step 10)")]
     writer: SharedWriter,
     #[expect(
         dead_code,
@@ -160,6 +159,16 @@ impl TermSession {
     /// The emulator state shared with the reader thread.
     pub fn term(&self) -> &FairMutex<Term<EventProxy>> {
         &self.term
+    }
+
+    /// Sends input bytes (keyboard) to the shell.
+    pub fn write(&self, bytes: &[u8]) {
+        write_all(&self.writer, bytes);
+    }
+
+    /// Whether the terminal is in application cursor mode (DECCKM).
+    pub fn app_cursor(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.
