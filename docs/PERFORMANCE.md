@@ -1,0 +1,120 @@
+# Performance
+
+Speed is xlr8's first priority. This page explains how it is measured, what
+the current numbers are and how they compare with other terminals. Every
+spec that touches rendering or I/O must re-run the bench and must not make
+these numbers worse.
+
+## What is measured
+
+`xlr8 --bench` (added in SPEC 02, v0.3.0) does a full, real run:
+
+1. Generates (or reuses) `%TEMP%\xlr8-bench-100mb.txt` (`$TMPDIR` on
+   Linux/macOS): exactly 100,000,000 bytes produced by a fixed-seed LCG.
+   About half the tokens are plain ASCII words; the rest are SGR 16, 256 and
+   truecolor colors (foreground and background), attributes (bold, dim,
+   italic, underline, inverse, hidden, strikethrough) and CJK ideographs. It
+   ends with `ESC ] 2 ; xlr8-bench-done BEL`.
+2. Dumps it through the real PTY: `cmd.exe /c type <file>` on Windows
+   (ConPTY included), `/bin/sh -c "cat <file>"` elsewhere.
+3. Stops when the sentinel title arrives. ConPTY does not close the pipe when
+   the child exits, so the sentinel, not EOF, marks the end.
+4. Writes `xlr8-bench-<unix_secs>.json` to the current directory, logs it
+   at `info` and exits.
+
+Report fields:
+
+| Field | Meaning |
+| ----- | ------- |
+| `seconds` | From spawning the dump command until the sentinel is parsed. |
+| `mb_per_s` | `bytes / 1e6 / seconds`. |
+| `frames` | Frames presented during the run (at most one per monitor refresh). |
+| `frame_mean_ms`, `frame_p99_ms`, `frame_max_ms` | CPU time per frame: rebuilding the damaged lines plus `RedrawRequested` until `present()` returns. GPU time is not measured. |
+| `grid` | Columns and rows of the window during the run. |
+| `adapter`, `backend`, `present_mode` | GPU and swapchain used. |
+
+## How to run it
+
+```powershell
+cargo build --release
+.\target\release\xlr8.exe --bench    # run from a console to see the log
+Get-Content .\xlr8-bench-*.json
+```
+
+Do not touch the window while it runs; the first run also spends a few
+seconds generating the file.
+
+To compare with another terminal, run the same file and command inside it
+and time the dump from the shell. The script used for Windows Terminal:
+
+```powershell
+# dump-timed.ps1 <result-file>
+$file = Join-Path $env:TEMP 'xlr8-bench-100mb.txt'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+cmd /c type "$file"
+$sw.Stop()
+$sw.Elapsed.TotalSeconds | Out-File -Encoding ascii $args[0]
+```
+
+```powershell
+wt.exe -w new pwsh -NoProfile -File dump-timed.ps1 wt-result.txt
+```
+
+The floor, ConPTY and every terminal left out, is the same dump to `NUL`:
+
+```powershell
+Measure-Command { cmd /c "type $env:TEMP\xlr8-bench-100mb.txt > NUL" }
+```
+
+## Reference machine
+
+| | |
+| - | - |
+| CPU | AMD Ryzen 7 7435HS |
+| RAM | 24 GB |
+| GPU | NVIDIA GeForce RTX 4050 Laptop GPU, driver 32.0.16.2124, Vulkan backend |
+| Display | 165 Hz (frame interval 6.06 ms) |
+| OS | Windows 11 Home 10.0.26300 |
+| Shell host | ConPTY (system) |
+| Rust | 1.99.1, release profile (`lto = true`, `codegen-units = 1`) |
+| Date | 2026-11-30 |
+
+## Results (v0.3.0, Windows)
+
+xlr8 `--bench`, two runs, Mailbox present mode:
+
+| Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| 1 | 112×35 | 273.4 | 0.37 | 42,702 | 2.08 ms | 4.12 ms | 81.3 ms |
+| 2 | 115×34 | 249.3 | 0.40 | 39,110 | 2.01 ms | 3.77 ms | 59.2 ms |
+
+Same file and command in other terminals:
+
+| Terminal | Run 1 | Run 2 | Mean | xlr8 / terminal |
+| -------- | ----- | ----- | ---- | --------------- |
+| xlr8 0.3.0 | 273.4 s | 249.3 s | 261.3 s | — |
+| Windows Terminal 1.25.3131.0 | 221.2 s | 260.4 s | 240.8 s | 1.09× (worst pair 1.24×) |
+| Alacritty | not installed on the reference machine | | | |
+| No terminal (`type > NUL`) | 10.2 s | 9.9 s | ~10.5 s (3 runs) | — |
+
+### Reading the numbers
+
+- **Frame time.** p99 stays under 4.2 ms, under half of the 8 ms target and
+  inside one refresh at 165 Hz. A frame during the dump rebuilds the whole
+  screen (scrolling marks every line as damaged).
+- **Throughput.** Both terminals take more than 20 times longer than `type > NUL`,
+  and Windows Terminal is about as slow as xlr8. The cost is in ConPTY, which
+  parses this color-heavy output, keeps its own screen buffer and serializes
+  it again for the terminal, not in xlr8's renderer. xlr8 stays within the
+  1.5× target against Windows Terminal (1.09× on average, 1.24× in the worst
+  pairing).
+- **Variance.** Runs of the same terminal differ by about 10–15 %, so treat
+  differences smaller than that as noise.
+- **Method difference.** xlr8 times from spawning the dump command to
+  parsing the sentinel. The Windows Terminal number is the time `cmd /c type`
+  takes inside the shell, which ends when ConPTY has accepted the last byte,
+  slightly before the terminal has drawn it. If anything, this favors
+  Windows Terminal.
+- **Not measured yet.** Time to the first frame, key-to-pixel latency, idle
+  memory and the same bench on Linux and macOS. These belong to the
+  performance audit planned for `v1.0.0` (see `docs/SPEC_PLAN.md`).
