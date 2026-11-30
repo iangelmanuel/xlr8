@@ -10,6 +10,13 @@ keywords = ["terminal", "emulator", "gpu", "wgpu"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+alacritty_terminal = "0.26.0"
+env_logger = "0.11.12"
+glyphon = "0.9"
+log = "0.4.35"
+pollster = "1.0.3"
+portable-pty = "0.9.0"
+wgpu = "25"
 winit = "0.30"
 
 [profile.release]
