@@ -66,37 +66,115 @@ fn encode_functional(key: Functional, mods: Mods, app_cursor: bool) -> Vec<u8> {
 /// xterm bytes for a key, or `None` if the key produces no input (bare
 /// modifiers, unsupported keys).
 pub fn encode_xterm(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
+    encode_with(input, mode, ALT_IS_META)
+}
+
+/// Whether Alt acts as Meta (`ESC` prefix) for keys that produce text. On
+/// macOS Option composes characters (`@`, `#` on many layouts) instead.
+const ALT_IS_META: bool = !cfg!(target_os = "macos");
+
+/// [`encode_xterm`] with the platform Meta rule as a parameter, so both
+/// rules are tested on every OS.
+fn encode_with(input: &KeyInput, mode: &KeyboardMode, alt_is_meta: bool) -> Option<Vec<u8>> {
+    let mods = input.mods;
+    let meta = |bytes: Vec<u8>| {
+        if mods.alt() && alt_is_meta {
+            let mut out = Vec::with_capacity(bytes.len() + 1);
+            out.push(0x1b);
+            out.extend_from_slice(&bytes);
+            out
+        } else {
+            bytes
+        }
+    };
+
     if let Key::Named(named) = input.key {
         if let Some(key) = functional(*named) {
-            return Some(encode_functional(key, input.mods, mode.app_cursor));
+            return Some(encode_functional(key, mods, mode.app_cursor));
         }
         match named {
             NamedKey::Enter => return Some(b"\r".to_vec()),
-            NamedKey::Backspace => return Some(b"\x7f".to_vec()),
+            NamedKey::Tab if mods.shift() => return Some(b"\x1b[Z".to_vec()),
             NamedKey::Tab => return Some(b"\t".to_vec()),
             NamedKey::Escape => return Some(b"\x1b".to_vec()),
+            // Ctrl+Backspace = BS (delete word in PSReadLine); Alt+Backspace =
+            // ESC DEL on every OS: there is no composed text to lose.
+            NamedKey::Backspace => {
+                let byte = if mods.ctrl() { 0x08 } else { 0x7f };
+                let mut out = Vec::with_capacity(2);
+                if mods.alt() {
+                    out.push(0x1b);
+                }
+                out.push(byte);
+                return Some(out);
+            }
+            NamedKey::Space if mods.ctrl() => return Some(meta(vec![0x00])),
             _ => {}
         }
     }
 
-    // Ctrl+<letter> → C0 control code (Ctrl+C = 0x03). AltGr on Windows also
-    // reports Ctrl, but its keys are not plain ASCII letters, so they fall
-    // through to `text` below.
-    if input.mods.ctrl() {
-        if let Key::Character(chars) = input.key {
-            let mut it = chars.chars();
-            if let (Some(c), None) = (it.next(), it.next()) {
-                if c.is_ascii_alphabetic() {
-                    return Some(vec![(c.to_ascii_lowercase() as u8) & 0x1f]);
-                }
-            }
+    // AltGr: Windows reports it as Ctrl+Alt. If the key produced printable
+    // text (AltGr+2 = '@' on a Spanish layout), that text is what the user
+    // typed.
+    if mods.ctrl() && mods.alt() {
+        if let Some(text) = printable(input.text) {
+            return Some(text.as_bytes().to_vec());
         }
     }
 
-    input
-        .text
-        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
-        .map(|t| t.as_bytes().to_vec())
+    // Ctrl+<letter or symbol> → C0 control code (Ctrl+C = 0x03).
+    if mods.ctrl() {
+        if let Some(code) = single_char(input.key).and_then(ctrl_code) {
+            return Some(meta(vec![code]));
+        }
+    }
+
+    // Text. With Alt as Meta, fall back to the logical key when the platform
+    // reports no text for Alt+key.
+    let text = printable(input.text).or_else(|| {
+        if mods.alt() && alt_is_meta && !mods.ctrl() {
+            match input.key {
+                Key::Character(chars) => printable(Some(chars.as_str())),
+                Key::Named(NamedKey::Space) => Some(" "),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    })?;
+    let bytes = text.as_bytes().to_vec();
+    Some(if mods.ctrl() { bytes } else { meta(bytes) })
+}
+
+/// `text` if it is non-empty and has no control characters.
+fn printable(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+}
+
+/// The logical key's character, if it is exactly one.
+fn single_char(key: &Key) -> Option<char> {
+    let Key::Character(chars) = key else {
+        return None;
+    };
+    let mut it = chars.chars();
+    match (it.next(), it.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// C0 code for Ctrl+`c`, as xterm sends it.
+fn ctrl_code(c: char) -> Option<u8> {
+    Some(match c {
+        'a'..='z' | 'A'..='Z' => (c.to_ascii_lowercase() as u8) & 0x1f,
+        '@' | '2' => 0x00,
+        '[' => 0x1b,
+        '\\' => 0x1c,
+        ']' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '-' | '/' => 0x1f,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -318,5 +396,130 @@ mod tests {
         let key = Key::Character("@".into());
         let mods = Mods { lalt: true, ..CTRL };
         assert_eq!(encode(&key, Some("@"), mods, false), Some(b"@".to_vec()));
+    }
+
+    #[test]
+    fn altgr_euro_is_sent_as_text() {
+        // Spanish layout: AltGr+E = '€'; logical key under Ctrl+Alt is 'e'.
+        let key = Key::Character("e".into());
+        let mods = Mods { ralt: true, ..CTRL };
+        assert_eq!(
+            encode(&key, Some("€"), mods, false),
+            Some("€".as_bytes().to_vec())
+        );
+    }
+
+    /// Encodes with an explicit Meta rule (`alt_is_meta`).
+    fn encode_meta(
+        key: &Key,
+        text: Option<&str>,
+        mods: Mods,
+        alt_is_meta: bool,
+    ) -> Option<Vec<u8>> {
+        let input = KeyInput {
+            key,
+            text,
+            physical: None,
+            location: KeyLocation::Standard,
+            mods,
+            state: KeyState::Press,
+        };
+        encode_with(&input, &KeyboardMode::default(), alt_is_meta)
+    }
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    #[test]
+    fn shift_tab_sends_csi_z() {
+        assert_eq!(named_with(NamedKey::Tab, SHIFT, false), b"\x1b[Z");
+        assert_eq!(named_with(NamedKey::Tab, Mods::default(), false), b"\t");
+    }
+
+    #[test]
+    fn ctrl_space_sends_nul() {
+        assert_eq!(
+            encode(&Key::Named(NamedKey::Space), Some(" "), CTRL, false),
+            Some(vec![0x00])
+        );
+        assert_eq!(
+            encode(
+                &Key::Named(NamedKey::Space),
+                Some(" "),
+                Mods::default(),
+                false
+            ),
+            Some(b" ".to_vec())
+        );
+    }
+
+    #[test]
+    fn backspace_variants() {
+        assert_eq!(named_with(NamedKey::Backspace, CTRL, false), [0x08]);
+        assert_eq!(named_with(NamedKey::Backspace, ALT, false), [0x1b, 0x7f]);
+        assert_eq!(
+            named_with(NamedKey::Backspace, Mods::default(), false),
+            [0x7f]
+        );
+    }
+
+    #[test]
+    fn ctrl_symbols_send_c0_codes() {
+        let cases = [
+            ("@", 0x00),
+            ("2", 0x00),
+            ("[", 0x1b),
+            ("\\", 0x1c),
+            ("]", 0x1d),
+            ("^", 0x1e),
+            ("6", 0x1e),
+            ("_", 0x1f),
+            ("-", 0x1f),
+            ("/", 0x1f),
+        ];
+        for (key, code) in cases {
+            assert_eq!(
+                encode(&ch(key), None, CTRL, false),
+                Some(vec![code]),
+                "{key}"
+            );
+        }
+        // Ctrl+<other digit> is not mapped: falls back to the (absent) text.
+        assert_eq!(encode(&ch("1"), None, CTRL, false), None);
+    }
+
+    #[test]
+    fn alt_is_meta_on_windows_and_linux() {
+        assert_eq!(
+            encode_meta(&ch("b"), Some("b"), ALT, true),
+            Some(b"\x1bb".to_vec())
+        );
+        // No text reported for Alt+key: the logical key is used.
+        assert_eq!(
+            encode_meta(&ch("b"), None, ALT, true),
+            Some(b"\x1bb".to_vec())
+        );
+        // Ctrl+Alt+letter without AltGr text: ESC + control code.
+        let ctrl_alt = Mods { lalt: true, ..CTRL };
+        assert_eq!(
+            encode_meta(&ch("c"), None, ctrl_alt, true),
+            Some(vec![0x1b, 0x03])
+        );
+    }
+
+    #[test]
+    fn option_composes_text_on_macos() {
+        // Spanish Mac layout: Option+2 = '@'.
+        assert_eq!(
+            encode_meta(&ch("2"), Some("@"), ALT, false),
+            Some(b"@".to_vec())
+        );
+        assert_eq!(encode_meta(&ch("b"), None, ALT, false), None);
+        // Ctrl still sends control codes on macOS.
+        assert_eq!(
+            encode_meta(&ch("c"), Some("\x03"), CTRL, false),
+            Some(vec![0x03])
+        );
     }
 }
