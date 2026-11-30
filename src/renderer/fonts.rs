@@ -9,6 +9,8 @@ use cosmic_text::fontdb::{self, Family, Query, Stretch, Style, Weight};
 use cosmic_text::{
     Attrs, Buffer, CacheKey, CacheKeyFlags, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
 };
+use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+use swash::zeno::{Angle, Format, Transform};
 
 use super::CellMetrics;
 use super::atlas::{AtlasEntry, GlyphAtlas, GlyphBitmap};
@@ -40,16 +42,25 @@ pub struct FontSet {
     /// Fallback cache: which font and glyph draw each cluster (`None` when no
     /// installed font has it).
     lookup: HashMap<ClusterKey, Option<GlyphKey>>,
+    /// swash scaler state for synthetic bold, which `SwashCache` cannot do.
+    scale_ctx: ScaleContext,
 }
 
 /// Weights at or above this count as bold when checking a matched face.
 const BOLD_WEIGHT: u16 = 600;
 
+/// Skew of synthetic italic, matching cosmic-text's `FAKE_ITALIC`.
+const SYNTHETIC_ITALIC_DEGREES: f32 = 14.0;
+
+/// Synthetic bold stroke growth, as a fraction of the font size.
+const EMBOLDEN_FACTOR: f32 = 0.04;
+
+/// Synthetic bold strength in pixels for `size_px` (0.6 px at 15 px).
+fn embolden_strength(size_px: f32) -> f32 {
+    (size_px * EMBOLDEN_FACTOR).max(0.5)
+}
+
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "bold and italic cells are styled in SPEC 02 step 12"
-)]
 pub enum FontStyle {
     Regular,
     Bold,
@@ -58,6 +69,16 @@ pub enum FontStyle {
 }
 
 impl FontStyle {
+    /// Style for SGR bold (1) and italic (3).
+    pub fn new(bold: bool, italic: bool) -> Self {
+        match (bold, italic) {
+            (false, false) => Self::Regular,
+            (true, false) => Self::Bold,
+            (false, true) => Self::Italic,
+            (true, true) => Self::BoldItalic,
+        }
+    }
+
     fn is_bold(self) -> bool {
         matches!(self, Self::Bold | Self::BoldItalic)
     }
@@ -177,6 +198,7 @@ impl FontSet {
             family,
             size_px: FONT_SIZE * scale,
             lookup: HashMap::new(),
+            scale_ctx: ScaleContext::new(),
         }
     }
 
@@ -266,15 +288,40 @@ impl FontSet {
         queue: &wgpu::Queue,
         key: GlyphKey,
     ) -> Option<AtlasEntry> {
-        let (_, fake_italic) = self.synthetic(key.font_id, key.style);
-        let flags = if fake_italic {
-            CacheKeyFlags::FAKE_ITALIC
+        let (fake_bold, fake_italic) = self.synthetic(key.font_id, key.style);
+        let image = if fake_bold {
+            // SwashCache can skew but not embolden: render with swash directly.
+            let font = self.system.get_font(key.font_id)?;
+            let mut scaler = self
+                .scale_ctx
+                .builder(font.as_swash())
+                .size(self.size_px)
+                .hint(true)
+                .build();
+            Render::new(&[
+                Source::ColorOutline(0),
+                Source::ColorBitmap(StrikeWith::BestFit),
+                Source::Outline,
+            ])
+            .format(Format::Alpha)
+            .embolden(embolden_strength(self.size_px))
+            .transform(fake_italic.then(|| {
+                Transform::skew(
+                    Angle::from_degrees(SYNTHETIC_ITALIC_DEGREES),
+                    Angle::from_degrees(0.0),
+                )
+            }))
+            .render(&mut scaler, key.glyph_id)?
         } else {
-            CacheKeyFlags::empty()
+            let flags = if fake_italic {
+                CacheKeyFlags::FAKE_ITALIC
+            } else {
+                CacheKeyFlags::empty()
+            };
+            let (cache_key, _, _) =
+                CacheKey::new(key.font_id, key.glyph_id, self.size_px, (0.0, 0.0), flags);
+            self.swash.get_image_uncached(&mut self.system, cache_key)?
         };
-        let (cache_key, _, _) =
-            CacheKey::new(key.font_id, key.glyph_id, self.size_px, (0.0, 0.0), flags);
-        let image = self.swash.get_image_uncached(&mut self.system, cache_key)?;
         let alpha = alpha_mask(image.content, &image.data);
         atlas.insert(
             queue,
@@ -489,6 +536,22 @@ mod tests {
             &*alpha_mask(SwashContent::SubpixelMask, &[1, 9, 3, 0]),
             &[9]
         );
+    }
+
+    #[test]
+    fn style_from_bold_and_italic() {
+        assert_eq!(FontStyle::new(false, false), FontStyle::Regular);
+        assert_eq!(FontStyle::new(true, false), FontStyle::Bold);
+        assert_eq!(FontStyle::new(false, true), FontStyle::Italic);
+        assert_eq!(FontStyle::new(true, true), FontStyle::BoldItalic);
+        assert!(FontStyle::BoldItalic.is_bold() && FontStyle::BoldItalic.is_italic());
+    }
+
+    #[test]
+    fn embolden_scales_with_size() {
+        assert!((embolden_strength(15.0) - 0.6).abs() < 1e-6);
+        assert!((embolden_strength(22.5) - 0.9).abs() < 1e-6);
+        assert_eq!(embolden_strength(5.0), 0.5);
     }
 
     #[test]

@@ -3044,6 +3044,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "serde_json",
+ "swash",
  "wgpu",
  "winit",
 ]

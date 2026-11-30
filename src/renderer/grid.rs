@@ -173,7 +173,11 @@ impl GridInstances {
                 if let Some(zerowidth) = zerowidth {
                     self.cluster.extend(zerowidth);
                 }
-                let Some(entry) = glyphs.glyph(&self.cluster, FontStyle::Regular) else {
+                let style = FontStyle::new(
+                    cell.flags.contains(Flags::BOLD),
+                    cell.flags.contains(Flags::ITALIC),
+                );
+                let Some(entry) = glyphs.glyph(&self.cluster, style) else {
                     continue;
                 };
                 if entry.size[0] == 0 || entry.size[1] == 0 {
@@ -292,15 +296,15 @@ mod tests {
         padding: 4.0,
     };
 
-    /// Every non-space cluster maps to a 5×7 bitmap at uv (char, 0), 1 px
+    /// Every non-space cluster maps to a 5×7 bitmap at uv (char, style), 1 px
     /// right of the pen and 7 px above the baseline.
     struct FakeGlyphs;
 
     impl GlyphSource for FakeGlyphs {
-        fn glyph(&mut self, cluster: &str, _style: FontStyle) -> Option<AtlasEntry> {
+        fn glyph(&mut self, cluster: &str, style: FontStyle) -> Option<AtlasEntry> {
             let c = cluster.chars().next()?;
             Some(AtlasEntry {
-                uv: [c as u16, 0],
+                uv: [c as u16, style as u16],
                 size: [5, 7],
                 offset: [1, 7],
             })
@@ -360,6 +364,32 @@ mod tests {
             }
         );
         assert_eq!(grid.bg[4 + 2].span, 0);
+    }
+
+    #[test]
+    fn sgr_bold_and_italic_pick_font_style() {
+        // Regular, bold, bold+italic, italic only.
+        let grid = rebuilt(&term_with(4, 1, b"r\x1b[1mb\x1b[3mx\x1b[22mi"));
+        let styles: Vec<u16> = grid.glyphs.iter().map(|g| g.uv[1]).collect();
+        assert_eq!(
+            styles,
+            [
+                FontStyle::Regular as u16,
+                FontStyle::Bold as u16,
+                FontStyle::BoldItalic as u16,
+                FontStyle::Italic as u16,
+            ]
+        );
+    }
+
+    #[test]
+    fn dim_and_hidden() {
+        let grid = rebuilt(&term_with(4, 1, b"a\x1b[2mb\x1b[22;8mc"));
+        let [r, g, b] = palette::FOREGROUND;
+        let dim = [r, g, b].map(|c| (f32::from(c) * 0.66).round() as u8);
+        assert_eq!(grid.glyphs[0].color, opaque(palette::FOREGROUND));
+        assert_eq!(grid.glyphs[1].color, opaque(dim));
+        assert_eq!(grid.glyphs[2].size, [0, 0], "hidden draws no glyph");
     }
 
     #[test]
