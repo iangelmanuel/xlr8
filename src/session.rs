@@ -41,11 +41,13 @@ pub struct TermSize {
 }
 
 impl TermSize {
-    /// Cells that fit in `width`×`height` physical pixels, at least 1×1.
-    pub fn from_pixels(width: u32, height: u32, cell: CellMetrics) -> Self {
+    /// Cells that fit in `width`×`height` physical pixels after removing
+    /// `padding` px on each side, at least 1×1.
+    pub fn from_pixels(width: u32, height: u32, cell: CellMetrics, padding: f32) -> Self {
         let fit = |px: u32, cell_px: f32| {
-            if cell_px > 0.0 {
-                ((px as f32 / cell_px).floor() as usize).max(1)
+            let inner = px as f32 - 2.0 * padding;
+            if cell_px > 0.0 && inner > 0.0 {
+                ((inner / cell_px).floor() as usize).max(1)
             } else {
                 1
             }
@@ -252,7 +254,7 @@ mod tests {
     #[test]
     fn term_size_floors_to_whole_cells() {
         assert_eq!(
-            TermSize::from_pixels(1024, 640, CELL),
+            TermSize::from_pixels(1024, 640, CELL, 0.0),
             TermSize {
                 cols: 113,
                 rows: 35
@@ -263,8 +265,32 @@ mod tests {
     #[test]
     fn term_size_is_at_least_one_cell() {
         assert_eq!(
-            TermSize::from_pixels(0, 5, CELL),
+            TermSize::from_pixels(0, 5, CELL, 0.0),
             TermSize { cols: 1, rows: 1 }
+        );
+        assert_eq!(
+            TermSize::from_pixels(6, 6, CELL, 4.0),
+            TermSize { cols: 1, rows: 1 }
+        );
+    }
+
+    #[test]
+    fn term_size_subtracts_padding() {
+        // 1024 - 8 = 1016 → 112 cols; 640 - 8 = 632 → 35 rows.
+        assert_eq!(
+            TermSize::from_pixels(1024, 640, CELL, 4.0),
+            TermSize {
+                cols: 112,
+                rows: 35
+            }
+        );
+        // 1.5x: 6 px padding; 1536 - 12 = 1524 / 9 → 169; 960 - 12 = 948 / 18 → 52.
+        assert_eq!(
+            TermSize::from_pixels(1536, 960, CELL, 6.0),
+            TermSize {
+                cols: 169,
+                rows: 52
+            }
         );
     }
 }

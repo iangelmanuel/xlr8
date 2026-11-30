@@ -108,7 +108,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
-        let size = TermSize::from_pixels(px.width, px.height, renderer.cell());
+        let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
         match TermSession::spawn(size, self.proxy.clone()) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
@@ -178,8 +178,13 @@ impl ApplicationHandler<UserEvent> for App {
                     renderer.resize(size);
                     if let Some(session) = &mut self.session {
                         if size.width > 0 && size.height > 0 {
-                            let cell = renderer.cell();
-                            session.resize(TermSize::from_pixels(size.width, size.height, cell));
+                            let (cell, padding) = (renderer.cell(), renderer.padding());
+                            session.resize(TermSize::from_pixels(
+                                size.width,
+                                size.height,
+                                cell,
+                                padding,
+                            ));
                         }
                     }
                 }

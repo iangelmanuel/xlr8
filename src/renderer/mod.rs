@@ -71,6 +71,9 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 ";
 
+/// Inner padding on all four sides, in logical pixels.
+pub const PADDING: f32 = 4.0;
+
 /// Environment variable that forces a present mode: `mailbox`, `fifo` or
 /// `immediate`.
 const PRESENT_MODE_ENV: &str = "XLR8_PRESENT_MODE";
@@ -130,6 +133,8 @@ pub struct Renderer {
     fonts: FontSet,
     text: TextState,
     cell: CellMetrics,
+    /// Window scale factor.
+    scale: f32,
     cursor_rect: RectPipeline,
     cursor: Option<CursorCell>,
 }
@@ -205,12 +210,19 @@ impl Renderer {
             text,
             cell,
             cursor: None,
+            scale,
         })
     }
 
     /// Size of one terminal cell, in physical pixels.
     pub fn cell(&self) -> CellMetrics {
         self.cell
+    }
+
+    /// Inner padding in physical pixels: [`PADDING`] scaled and rounded to
+    /// whole pixels so the grid stays pixel-aligned.
+    pub fn padding(&self) -> f32 {
+        padding_px(self.scale)
     }
 
     /// Reconfigures the surface for the new window size. Zero sizes
@@ -316,10 +328,11 @@ impl Renderer {
             bottom: self.config.height as i32,
         };
         let cell_height = self.cell.height;
+        let padding = padding_px(self.scale);
         let areas = text.rows.iter().enumerate().map(|(row, buffer)| TextArea {
             buffer,
-            left: 0.0,
-            top: row as f32 * cell_height,
+            left: padding,
+            top: padding + row as f32 * cell_height,
             scale: 1.0,
             bounds,
             default_color: FOREGROUND,
@@ -364,6 +377,7 @@ impl Renderer {
                 let bounds = cursor_bounds(
                     cursor,
                     self.cell,
+                    padding_px(self.scale),
                     self.config.width as f32,
                     self.config.height as f32,
                 );
@@ -508,11 +522,22 @@ fn cursor_cell<T: EventListener>(term: &Term<T>) -> Option<CursorCell> {
     })
 }
 
+/// [`PADDING`] in physical pixels for `scale`, rounded to whole pixels.
+fn padding_px(scale: f32) -> f32 {
+    (PADDING * scale).round()
+}
+
 /// Cursor rectangle in clip space (`[x0, y0, x1, y1]`, y up) for a surface
-/// of `width`×`height` physical pixels.
-fn cursor_bounds(cursor: CursorCell, cell: CellMetrics, width: f32, height: f32) -> [f32; 4] {
-    let left = cursor.col as f32 * cell.width;
-    let top = cursor.row as f32 * cell.height;
+/// of `width`×`height` physical pixels with `padding` px around the grid.
+fn cursor_bounds(
+    cursor: CursorCell,
+    cell: CellMetrics,
+    padding: f32,
+    width: f32,
+    height: f32,
+) -> [f32; 4] {
+    let left = padding + cursor.col as f32 * cell.width;
+    let top = padding + cursor.row as f32 * cell.height;
     let right = left + cursor.width as f32 * cell.width;
     let bottom = top + cell.height;
     let to_x = |px: f32| px / width * 2.0 - 1.0;
@@ -693,6 +718,13 @@ mod tests {
         assert_eq!(choose_format(&[]), None);
     }
 
+    #[test]
+    fn padding_scales_and_rounds() {
+        assert_eq!(padding_px(1.0), 4.0);
+        assert_eq!(padding_px(1.5), 6.0);
+        assert_eq!(padding_px(1.25), 5.0);
+    }
+
     fn assert_close(actual: [f32; 4], expected: [f32; 4]) {
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
@@ -715,7 +747,7 @@ mod tests {
             width: 1,
         };
         assert_close(
-            cursor_bounds(cursor, cell, 100.0, 100.0),
+            cursor_bounds(cursor, cell, 0.0, 100.0, 100.0),
             [-1.0, 1.0, -0.8, 0.6],
         );
         let wide = CursorCell {
@@ -724,8 +756,13 @@ mod tests {
             width: 2,
         };
         assert_close(
-            cursor_bounds(wide, cell, 100.0, 100.0),
+            cursor_bounds(wide, cell, 0.0, 100.0, 100.0),
             [0.0, -0.6, 0.4, -1.0],
+        );
+        // 5 px of padding shifts the rectangle right and down.
+        assert_close(
+            cursor_bounds(cursor, cell, 5.0, 100.0, 100.0),
+            [-0.9, 0.9, -0.7, 0.5],
         );
     }
 }
