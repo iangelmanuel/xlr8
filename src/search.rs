@@ -131,7 +131,10 @@ mod tests {
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::Processor;
 
-    use crate::session::{SCROLLBACK_LINES, TermSize};
+    use crate::session::TermSize;
+
+    /// The default `scrollback_lines`.
+    const SCROLLBACK_LINES: usize = 10_000;
 
     fn term(rows: usize, input: &str) -> Term<VoidListener> {
         let config = Config {

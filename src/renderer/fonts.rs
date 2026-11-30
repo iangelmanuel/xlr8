@@ -15,12 +15,39 @@ use swash::zeno::{Angle, Format, Transform};
 
 use super::CellMetrics;
 use super::atlas::{AtlasEntry, GlyphAtlas, GlyphBitmap};
+use crate::config::FontConfig;
 
-/// Font size in logical pixels; scaled by the window scale factor.
-pub const FONT_SIZE: f32 = 15.0;
+/// Font settings from `config.json`: family, size in logical pixels (scaled
+/// by the window scale factor), line height and weights.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontParams {
+    /// `None`: the platform default ([`PREFERRED_FAMILIES`], then fontdb's
+    /// monospace family).
+    pub family: Option<String>,
+    pub size: f32,
+    /// Multiple of the font size.
+    pub line_height: f32,
+    pub weight: u16,
+    pub bold_weight: u16,
+}
 
-/// Line height as a multiple of the font size.
-const LINE_HEIGHT_FACTOR: f32 = 1.2;
+impl Default for FontParams {
+    fn default() -> Self {
+        Self::from(&FontConfig::default())
+    }
+}
+
+impl From<&FontConfig> for FontParams {
+    fn from(font: &FontConfig) -> Self {
+        Self {
+            family: font.family.clone(),
+            size: font.size,
+            line_height: font.line_height,
+            weight: font.weight,
+            bold_weight: font.bold_weight,
+        }
+    }
+}
 
 /// Primary font families, in order of preference. When none is installed,
 /// fontdb's default monospace family is used (fontconfig's `monospace` on
@@ -36,9 +63,11 @@ const PREFERRED_FAMILIES: &[&str] = &[];
 pub struct FontSet {
     system: FontSystem,
     swash: SwashCache,
+    /// Font settings in use.
+    params: FontParams,
     /// Resolved primary family.
     family: String,
-    /// `FONT_SIZE * scale`, in physical pixels.
+    /// `params.size * scale`, in physical pixels.
     size_px: f32,
     /// Fallback cache: which font and glyph(s) draw each cluster.
     lookup: HashMap<ClusterKey, ClusterGlyphs>,
@@ -46,7 +75,8 @@ pub struct FontSet {
     scale_ctx: ScaleContext,
 }
 
-/// Weights at or above this count as bold when checking a matched face.
+/// A matched face at or above this weight (or `bold_weight`, if lower) counts
+/// as bold: below it, bold text is emboldened synthetically.
 const BOLD_WEIGHT: u16 = 600;
 
 /// Skew of synthetic italic, matching cosmic-text's `FAKE_ITALIC`.
@@ -188,27 +218,16 @@ struct FaceMetrics {
 impl FontSet {
     /// Loads the system fonts and resolves the primary family. Blocking
     /// (font scan); call at startup only.
-    pub fn new(scale: f32) -> Self {
+    pub fn new(scale: f32, params: &FontParams) -> Self {
         let system = FontSystem::new();
-        let db = system.db();
-        let fallback = db.family_name(&Family::Monospace).to_owned();
-        let family = pick_family(
-            |name| {
-                db.faces().any(|face| {
-                    face.families
-                        .iter()
-                        .any(|(family, _)| family.eq_ignore_ascii_case(name))
-                })
-            },
-            PREFERRED_FAMILIES,
-            fallback,
-        );
+        let family = resolve_family(system.db(), params.family.as_deref());
         log::info!("font: {family}");
         Self {
             system,
             swash: SwashCache::new(),
             family,
-            size_px: FONT_SIZE * scale,
+            size_px: params.size * scale,
+            params: params.clone(),
             lookup: HashMap::new(),
             scale_ctx: ScaleContext::new(),
         }
@@ -217,7 +236,7 @@ impl FontSet {
     /// Switches to the font size of window scale `scale`. Cached glyph
     /// choices are dropped; the caller empties the atlas.
     pub fn set_scale(&mut self, scale: f32) {
-        self.size_px = FONT_SIZE * scale;
+        self.size_px = self.params.size * scale;
         self.lookup.clear();
     }
 
@@ -272,11 +291,11 @@ impl FontSet {
     fn shape(&mut self, cluster: &str, style: FontStyle) -> Vec<(GlyphKey, i32, i32)> {
         let attrs = Attrs::new()
             .family(Family::Name(&self.family))
-            .weight(if style.is_bold() {
-                Weight::BOLD
+            .weight(Weight(if style.is_bold() {
+                self.params.bold_weight
             } else {
-                Weight::NORMAL
-            })
+                self.params.weight
+            }))
             .style(if style.is_italic() {
                 Style::Italic
             } else {
@@ -326,7 +345,7 @@ impl FontSet {
             return (false, false);
         };
         (
-            style.is_bold() && face.weight.0 < BOLD_WEIGHT,
+            style.is_bold() && face.weight.0 < self.params.bold_weight.min(BOLD_WEIGHT),
             style.is_italic() && face.style == Style::Normal,
         )
     }
@@ -440,13 +459,13 @@ impl FontSet {
             log::warn!("no regular face for {}, using default metrics", self.family);
             DEFAULT_FACE_METRICS
         });
-        cell_metrics(face, self.size_px)
+        cell_metrics(face, self.size_px, self.params.line_height)
     }
 
     fn face_metrics(&mut self) -> Option<FaceMetrics> {
         let id = self.system.db().query(&Query {
             families: &[Family::Name(&self.family)],
-            weight: Weight::NORMAL,
+            weight: Weight(self.params.weight),
             stretch: Stretch::Normal,
             style: Style::Normal,
         })?;
@@ -555,6 +574,32 @@ fn alpha_mask(content: SwashContent, data: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+/// Primary family: `requested` when installed (with its installed spelling),
+/// else the first installed [`PREFERRED_FAMILIES`] entry, else fontdb's
+/// monospace family.
+fn resolve_family(db: &fontdb::Database, requested: Option<&str>) -> String {
+    let installed = |name: &str| -> Option<String> {
+        db.faces().find_map(|face| {
+            face.families
+                .iter()
+                .find(|(family, _)| family.eq_ignore_ascii_case(name))
+                .map(|(family, _)| family.clone())
+        })
+    };
+    if let Some(name) = requested {
+        if let Some(family) = installed(name) {
+            return family;
+        }
+        log::warn!("font: family {name:?} is not installed; using the platform default");
+    }
+    let fallback = db.family_name(&Family::Monospace).to_owned();
+    pick_family(
+        |name| installed(name).is_some(),
+        PREFERRED_FAMILIES,
+        fallback,
+    )
+}
+
 /// First preferred family that `installed` reports, else `fallback`.
 fn pick_family(installed: impl Fn(&str) -> bool, preferred: &[&str], fallback: String) -> String {
     preferred
@@ -564,12 +609,12 @@ fn pick_family(installed: impl Fn(&str) -> bool, preferred: &[&str], fallback: S
 }
 
 /// Integer cell metrics, in physical pixels: `width = round(advance of '0')`,
-/// `height = round(size_px * 1.2)`, baseline centered vertically. Positions
+/// `height = round(size_px * line_height)`, baseline centered vertically. Positions
 /// are measured from the top of the cell.
-fn cell_metrics(face: FaceMetrics, size_px: f32) -> CellMetrics {
+fn cell_metrics(face: FaceMetrics, size_px: f32, line_height: f32) -> CellMetrics {
     let scale = size_px / face.units_per_em;
     let width = (face.advance * scale).round().max(1.0);
-    let height = (size_px * LINE_HEIGHT_FACTOR).round().max(1.0);
+    let height = (size_px * line_height).round().max(1.0);
     let ascent = face.ascent * scale;
     let descent = face.descent.abs() * scale;
     let baseline = ((height - (ascent + descent)) / 2.0 + ascent).round();
@@ -611,7 +656,7 @@ mod tests {
             strikeout_offset: 550.0,
             stroke_size: 100.0,
         };
-        let cell = cell_metrics(face, 15.0);
+        let cell = cell_metrics(face, 15.0, 1.2);
         assert_eq!(cell.width, 9.0); // 8.79
         assert_eq!(cell.height, 18.0);
         // ascent 13.92 + descent 3.52 = 17.43 → (18 - 17.43) / 2 + 13.92
@@ -626,10 +671,34 @@ mod tests {
 
     #[test]
     fn metrics_scale_with_size() {
-        let cell = cell_metrics(DEFAULT_FACE_METRICS, 22.5);
+        let cell = cell_metrics(DEFAULT_FACE_METRICS, 22.5, 1.2);
         assert_eq!(cell.width, 14.0); // 13.5 rounds away from zero
         assert_eq!(cell.height, 27.0);
         assert!(cell.underline_pos + cell.underline_thickness <= cell.height);
+    }
+
+    #[test]
+    fn line_height_sets_cell_height() {
+        // 20 px font: 1.0 → 20 px rows, 1.5 → 30 px; width is unaffected.
+        let tight = cell_metrics(DEFAULT_FACE_METRICS, 20.0, 1.0);
+        let loose = cell_metrics(DEFAULT_FACE_METRICS, 20.0, 1.5);
+        assert_eq!(tight.height, 20.0);
+        assert_eq!(loose.height, 30.0);
+        assert_eq!(tight.width, loose.width);
+        // The glyph stays centered: extra height goes half above, half below.
+        assert_eq!(loose.baseline - tight.baseline, 5.0);
+        for cell in [tight, loose] {
+            assert!(cell.underline_pos + cell.underline_thickness <= cell.height);
+            assert!(cell.baseline <= cell.height);
+        }
+    }
+
+    #[test]
+    fn default_font_params_match_v0_4_0() {
+        let p = FontParams::default();
+        assert_eq!(p.family, None);
+        assert_eq!((p.size, p.line_height), (15.0, 1.2));
+        assert_eq!((p.weight, p.bold_weight), (400, 700));
     }
 
     #[test]
@@ -638,7 +707,7 @@ mod tests {
             underline_offset: -900.0,
             ..DEFAULT_FACE_METRICS
         };
-        let cell = cell_metrics(face, 15.0);
+        let cell = cell_metrics(face, 15.0, 1.2);
         assert_eq!(cell.underline_pos, cell.height - cell.underline_thickness);
     }
 

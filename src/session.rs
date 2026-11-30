@@ -23,18 +23,15 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::ClipboardType;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 
-use crate::renderer::CURSOR_BLINK;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use winit::event_loop::EventLoopProxy;
 
 use crate::clipboard::ClipboardKind;
+use crate::config::{self as settings, CursorShapeConfig};
 use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
-
-/// Lines of scrollback kept above the screen (configurable in SPEC 04).
-pub const SCROLLBACK_LINES: usize = 10_000;
 
 /// Bytes written per writer lock by [`TermSession::write_in_background`].
 const PASTE_CHUNK_BYTES: usize = 4 * 1024;
@@ -157,6 +154,30 @@ pub struct TermSession {
     size: TermSize,
 }
 
+/// Terminal options from `config.json`: default cursor style (DECSCUSR still
+/// overrides it), scrollback and word separators, plus the fixed OSC 52 and
+/// kitty keyboard settings.
+pub fn term_config(settings: &settings::Config) -> Config {
+    Config {
+        default_cursor_style: CursorStyle {
+            shape: match settings.cursor.shape {
+                CursorShapeConfig::Block => CursorShape::Block,
+                CursorShapeConfig::Beam => CursorShape::Beam,
+                CursorShapeConfig::Underline => CursorShape::Underline,
+            },
+            blinking: settings.cursor.blink,
+        },
+        scrolling_history: settings.scrollback_lines,
+        semantic_escape_chars: settings.behavior.word_separators.clone(),
+        // OSC 52 write-only: a remote app may set the clipboard but never
+        // read it (it could steal its contents).
+        osc52: Osc52::OnlyCopy,
+        // `alacritty_terminal` handles the kitty push/pop/query sequences.
+        kitty_keyboard: true,
+        ..Config::default()
+    }
+}
+
 impl TermSession {
     /// Opens a PTY of `size`, spawns `command` in it and starts the reader
     /// and waiter threads.
@@ -164,6 +185,7 @@ impl TermSession {
         command: CommandBuilder,
         size: TermSize,
         proxy: EventLoopProxy<UserEvent>,
+        settings: &settings::Config,
     ) -> Result<Self, Box<dyn Error>> {
         let pair = native_pty_system().openpty(size.pty_size())?;
         let mut child = pair.slave.spawn_command(command)?;
@@ -173,16 +195,8 @@ impl TermSession {
 
         let reader = pair.master.try_clone_reader()?;
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
-        let mut config = Config::default();
-        config.default_cursor_style.blinking = CURSOR_BLINK;
-        config.scrolling_history = SCROLLBACK_LINES;
-        // OSC 52 write-only: a remote app may set the clipboard but never
-        // read it (it could steal its contents).
-        config.osc52 = Osc52::OnlyCopy;
-        // `alacritty_terminal` handles the kitty push/pop/query sequences.
-        config.kitty_keyboard = true;
         let term = Arc::new(FairMutex::new(Term::new(
-            config,
+            term_config(settings),
             &size,
             EventProxy {
                 writer: Arc::clone(&writer),
@@ -460,6 +474,37 @@ fn write_all(writer: &SharedWriter, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default `scrollback_lines`.
+    const SCROLLBACK_LINES: usize = 10_000;
+
+    #[test]
+    fn term_config_follows_settings() {
+        let mut settings = settings::Config::default();
+        settings.cursor.shape = CursorShapeConfig::Beam;
+        settings.cursor.blink = true;
+        settings.scrollback_lines = 100;
+        settings.behavior.word_separators = " ".to_owned();
+        let config = term_config(&settings);
+        assert_eq!(config.default_cursor_style.shape, CursorShape::Beam);
+        assert!(config.default_cursor_style.blinking);
+        assert_eq!(config.scrolling_history, 100);
+        assert_eq!(config.semantic_escape_chars, " ");
+        assert_eq!(config.osc52, Osc52::OnlyCopy);
+        assert!(config.kitty_keyboard);
+    }
+
+    #[test]
+    fn default_term_config_matches_v0_4_0() {
+        let config = term_config(&settings::Config::default());
+        assert_eq!(config.default_cursor_style.shape, CursorShape::Block);
+        assert!(!config.default_cursor_style.blinking);
+        assert_eq!(config.scrolling_history, SCROLLBACK_LINES);
+        assert_eq!(
+            config.semantic_escape_chars,
+            alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS
+        );
+    }
 
     const CELL: CellMetrics = CellMetrics {
         width: 9.0,

@@ -24,10 +24,6 @@ pub enum CursorShape {
     Hidden,
 }
 
-/// Default blinking of the cursor style: off. A blinking cursor is used
-/// only when the application asks for one with DECSCUSR (1, 3 or 5).
-pub const CURSOR_BLINK: bool = false;
-
 /// Time the cursor stays in each blink phase.
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 

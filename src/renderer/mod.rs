@@ -8,7 +8,6 @@ mod grid;
 mod overlay;
 mod palette;
 
-pub use self::cursor::CURSOR_BLINK;
 pub use self::grid::{GridLayout, Highlights, has_damage};
 
 use std::error::Error;
@@ -24,6 +23,7 @@ use winit::window::Window;
 
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
+pub use self::fonts::FontParams;
 use self::fonts::{FontSet, FontStyle};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
 use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
@@ -40,9 +40,6 @@ const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
 
 /// Decoration pass shader (underlines, strikethrough).
 const DECO_SHADER: &str = include_str!("shaders/deco.wgsl");
-
-/// Inner padding on all four sides, in logical pixels.
-pub const PADDING: f32 = 4.0;
 
 /// Environment variable that forces a present mode: `mailbox`, `fifo` or
 /// `immediate`.
@@ -127,6 +124,8 @@ pub struct Renderer {
     cell: CellMetrics,
     /// Window scale factor.
     scale: f32,
+    /// Inner padding on all four sides, in logical pixels (config).
+    padding: f32,
     /// Rebuild every line on the next update (DPI change, atlas reset).
     full_damage: bool,
     cursor: CursorState,
@@ -161,7 +160,12 @@ pub struct Renderer {
 impl Renderer {
     /// Creates the surface for `window` and the GPU device. Blocks until the
     /// adapter and device are ready (startup only).
-    pub fn new(window: Arc<Window>, theme: &Theme) -> Result<Self, Box<dyn Error>> {
+    pub fn new(
+        window: Arc<Window>,
+        theme: &Theme,
+        font: &FontParams,
+        padding: f32,
+    ) -> Result<Self, Box<dyn Error>> {
         let size = window.inner_size();
         let scale = window.scale_factor() as f32;
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -210,7 +214,7 @@ impl Renderer {
         let palette = Palette::from(theme);
         let mut grid = GridInstances::new();
         grid.set_palette(palette.clone());
-        let mut fonts = FontSet::new(scale);
+        let mut fonts = FontSet::new(scale, font);
         let cell = fonts.cell_metrics();
         log::info!(
             "cell size: {}x{} px, baseline {}",
@@ -273,6 +277,7 @@ impl Renderer {
             stats: None,
             frame_start: None,
             scale,
+            padding,
             full_damage: true,
         })
     }
@@ -282,17 +287,17 @@ impl Renderer {
         self.cell
     }
 
-    /// Inner padding in physical pixels: [`PADDING`] scaled and rounded to
+    /// Inner padding in physical pixels: the configured padding scaled and rounded to
     /// whole pixels so the grid stays pixel-aligned.
     pub fn padding(&self) -> f32 {
-        padding_px(self.scale)
+        padding_px(self.padding, self.scale)
     }
 
     /// Cell size and grid offset, for pixel ↔ cell conversion.
     pub fn layout(&self) -> GridLayout {
         GridLayout {
             cell: self.cell,
-            padding: padding_px(self.scale),
+            padding: padding_px(self.padding, self.scale),
         }
     }
 
@@ -400,7 +405,7 @@ impl Renderer {
         self.overlay.set_scrollbar(geom);
         let layout = GridLayout {
             cell: self.cell,
-            padding: padding_px(self.scale),
+            padding: padding_px(self.padding, self.scale),
         };
         let mut glyphs = AtlasGlyphs {
             fonts: &mut self.fonts,
@@ -509,7 +514,7 @@ impl Renderer {
         );
         let layout = GridLayout {
             cell: self.cell,
-            padding: padding_px(self.scale),
+            padding: padding_px(self.padding, self.scale),
         };
         self.next_blink = self.cursor.tick(Instant::now());
         let cursor = self.cursor.instances(layout, self.palette.cursor);
@@ -542,7 +547,7 @@ impl Renderer {
         let globals = globals(
             [self.config.width, self.config.height],
             self.cell,
-            padding_px(self.scale),
+            padding_px(self.padding, self.scale),
             self.grid.cols(),
             block_cell,
             self.palette.cursor_text,
@@ -869,9 +874,10 @@ fn choose_present_mode(
     }
 }
 
-/// [`PADDING`] in physical pixels for `scale`, rounded to whole pixels.
-fn padding_px(scale: f32) -> f32 {
-    (PADDING * scale).round()
+/// `padding` (logical pixels) in physical pixels for `scale`, rounded to whole
+/// pixels.
+fn padding_px(padding: f32, scale: f32) -> f32 {
+    (padding * scale).round()
 }
 
 /// Clear color for the theme background `rgb`.
@@ -963,9 +969,9 @@ mod tests {
 
     #[test]
     fn padding_scales_and_rounds() {
-        assert_eq!(padding_px(1.0), 4.0);
-        assert_eq!(padding_px(1.5), 6.0);
-        assert_eq!(padding_px(1.25), 5.0);
+        assert_eq!(padding_px(4.0, 1.0), 4.0);
+        assert_eq!(padding_px(4.0, 1.5), 6.0);
+        assert_eq!(padding_px(4.0, 1.25), 5.0);
     }
 
     #[test]

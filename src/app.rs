@@ -31,7 +31,9 @@ use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
 use crate::pointer::{PointerState, pixel_to_cell};
-use crate::renderer::{BarStyle, Highlights, OverlayBar, RenderError, Renderer, has_damage};
+use crate::renderer::{
+    BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, has_damage,
+};
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
 };
@@ -859,7 +861,12 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
-        let renderer = match Renderer::new(Arc::clone(&window), &self.settings.theme) {
+        let renderer = match Renderer::new(
+            Arc::clone(&window),
+            &self.settings.theme,
+            &FontParams::from(&self.settings.config.font),
+            self.settings.config.padding,
+        ) {
             Ok(renderer) => renderer,
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
@@ -873,7 +880,7 @@ impl ApplicationHandler<UserEvent> for App {
             Some(run) => bench::command(&run.file),
             None => default_shell(),
         };
-        match TermSession::spawn(command, size, self.proxy.clone()) {
+        match TermSession::spawn(command, size, self.proxy.clone(), &self.settings.config) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
