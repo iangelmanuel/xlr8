@@ -24,7 +24,7 @@ use crate::bindings::Action;
 use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
-use crate::config::Settings;
+use crate::config::{ConfigWarning, Settings};
 use crate::event::UserEvent;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
@@ -34,7 +34,8 @@ use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, has_damage,
 };
 use crate::scroll::{
-    BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
+    BELL_FLASH_MS, NOTICE_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel,
+    alternate_scroll_bytes,
 };
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{TermSession, TermSize};
@@ -62,6 +63,8 @@ pub struct App {
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
+    /// Settings notice in the overlay row ([`Prompt::Notice`]).
+    notice: Timed,
     /// Current window title.
     title: String,
     /// Minimum time between two frames: one monitor refresh interval.
@@ -112,6 +115,7 @@ impl App {
             pointer: PointerState::default(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
+            notice: Timed::new(NOTICE_MS),
             title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
             last_frame: None,
@@ -182,11 +186,12 @@ impl App {
 
     /// Applies settings read by the config watcher, part by part. Unchanged
     /// settings cost nothing: no work and no frame.
-    fn apply_settings(&mut self, settings: Settings, changed_at: Instant) {
+    /// Returns whether anything changed.
+    fn apply_settings(&mut self, settings: Settings, changed_at: Instant) -> bool {
         let diff = SettingsDiff::new(&self.settings, &settings);
         if !diff.any() {
             log::debug!("config: no effective change");
-            return;
+            return false;
         }
         self.settings = settings;
         let config = &self.settings.config;
@@ -227,6 +232,22 @@ impl App {
         if diff.visible() {
             self.schedule_redraw();
         }
+        true
+    }
+
+    /// Shows `text` in the overlay row for [`NOTICE_MS`], in the error color.
+    /// When the row is busy (search, paste warning) it only goes to the log,
+    /// where the caller already wrote it.
+    fn show_notice(&mut self, text: String) {
+        if !matches!(self.prompt, Prompt::None | Prompt::Notice) {
+            return;
+        }
+        self.prompt = Prompt::Notice;
+        self.notice.show(Instant::now());
+        self.show_bar(Some(OverlayBar {
+            text,
+            style: BarStyle::Error,
+        }));
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -246,7 +267,7 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
-        if !matches!(self.prompt, Prompt::None) {
+        if !matches!(self.prompt, Prompt::None | Prompt::Notice) {
             self.prompt_key(event);
             return;
         }
@@ -812,6 +833,21 @@ fn link_modifier(mods: Mods) -> bool {
 
 /// Opens `uri` with the system handler, if its scheme is allowed. Does not
 /// block: the handler runs detached.
+/// Overlay text for the warnings of a reload: `config.json: <first> (+N
+/// more)`. Theme warnings already name their file.
+fn notice_text(warnings: &[ConfigWarning]) -> Option<String> {
+    let first = warnings.first()?;
+    let mut text = if first.path.starts_with("themes/") {
+        first.to_string()
+    } else {
+        format!("config.json: {first}")
+    };
+    if warnings.len() > 1 {
+        text.push_str(&format!(" (+{} more)", warnings.len() - 1));
+    }
+    Some(text)
+}
+
 /// Which parts of the settings changed between two reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct SettingsDiff {
@@ -884,6 +920,9 @@ enum Prompt {
     PasteConfirm(String),
     /// The search bar (boxed: it holds the compiled regex DFAs).
     Search(Box<SearchState>),
+    /// A settings warning or error, shown for [`NOTICE_MS`]. It does not own
+    /// the keyboard, and search or a paste warning replace it.
+    Notice,
 }
 
 /// What a key in the search bar asks for.
@@ -1070,9 +1109,16 @@ impl ApplicationHandler<UserEvent> for App {
                 for warning in &warnings {
                     log::warn!("config: {warning}");
                 }
-                self.apply_settings(*settings, changed_at);
+                if self.apply_settings(*settings, changed_at) {
+                    if let Some(text) = notice_text(&warnings) {
+                        self.show_notice(text);
+                    }
+                }
             }
-            UserEvent::SettingsError(err) => log::warn!("config: {err}"),
+            UserEvent::SettingsError(err) => {
+                log::warn!("config: {err}; keeping the previous settings");
+                self.show_notice(err);
+            }
         }
     }
 
@@ -1083,6 +1129,10 @@ impl ApplicationHandler<UserEvent> for App {
         if self.scrollbar.expire(now) | self.bell.expire(now) {
             self.schedule_redraw();
         }
+        if self.notice.expire(now) && matches!(self.prompt, Prompt::Notice) {
+            self.prompt = Prompt::None;
+            self.show_bar(None);
+        }
         // Wake for a deferred redraw, the next cursor blink phase or the
         // scrollbar hiding, whichever comes first; with none, sleep until
         // the next event.
@@ -1092,6 +1142,7 @@ impl ApplicationHandler<UserEvent> for App {
             blink_at,
             self.scrollbar.hide_at(),
             self.bell.hide_at(),
+            self.notice.hide_at(),
         ]
         .into_iter()
         .flatten()
@@ -1197,6 +1248,25 @@ impl ApplicationHandler<UserEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_text_shows_first_warning_and_count() {
+        assert_eq!(notice_text(&[]), None);
+        let one = [ConfigWarning::new("font.size", "500 is out of range")];
+        assert_eq!(
+            notice_text(&one).as_deref(),
+            Some("config.json: font.size: 500 is out of range")
+        );
+        let three = [
+            ConfigWarning::new("themes/x.json: ansi.red", "bad color"),
+            ConfigWarning::new("padding", "a"),
+            ConfigWarning::new("theme", "b"),
+        ];
+        assert_eq!(
+            notice_text(&three).as_deref(),
+            Some("themes/x.json: ansi.red: bad color (+2 more)")
+        );
+    }
 
     #[test]
     fn settings_diff_detects_each_part() {
