@@ -1,9 +1,13 @@
-//! Events sent from background threads (PTY reader) to the event loop.
+//! Events sent from background threads (PTY reader, clipboard, config
+//! watcher) to the event loop.
+
+use std::time::Instant;
 
 use crate::clipboard::{ClipboardKind, PasteTarget};
+use crate::config::{ConfigWarning, Settings};
 
 /// Custom winit user event.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
     /// New PTY bytes were processed into the terminal; request a redraw.
     PtyOutput,
@@ -21,4 +25,14 @@ pub enum UserEvent {
     ClipboardStore(ClipboardKind, String),
     /// Clipboard text read by the clipboard thread for a paste.
     Paste(PasteTarget, String),
+    /// config.json or a theme changed: the settings read and resolved by the
+    /// watcher thread, their warnings and when the first file event came.
+    SettingsReloaded {
+        settings: Box<Settings>,
+        warnings: Vec<ConfigWarning>,
+        changed_at: Instant,
+    },
+    /// config.json could not be read (syntax or I/O): the last valid
+    /// settings stay.
+    SettingsError(String),
 }

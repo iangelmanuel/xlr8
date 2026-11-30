@@ -15,6 +15,7 @@ pub mod init;
 pub mod paths;
 pub mod schema;
 pub mod theme;
+pub mod watcher;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -275,32 +276,41 @@ impl Default for Settings {
 /// means defaults plus a warning. Without `config.json` and `themes/` it
 /// costs two failed opens.
 pub fn load_startup(paths: Option<&Paths>) -> (Settings, Vec<ConfigWarning>) {
-    let mut warnings = Vec::new();
-    let config = match paths {
-        Some(paths) => {
-            let file = paths.config_file();
-            match read_config(&file, &mut warnings) {
-                Ok(Some(config)) => config,
-                Ok(None) => Config::default(),
-                Err(err) => {
-                    warnings.push(ConfigWarning::new("", format!("{err}; using the defaults")));
-                    Config::default()
-                }
-            }
-        }
-        None => Config::default(),
+    let Some(paths) = paths else {
+        let mut warnings = Vec::new();
+        let settings = resolve(Config::default(), None, &mut warnings);
+        return (settings, warnings);
     };
-    let themes_dir = paths.map(Paths::themes_dir);
-    let theme = theme::resolve(&config.theme, themes_dir.as_deref(), &mut warnings);
-    let keymap = Keymap::from_config(&config.keybindings, Platform::current(), &mut warnings);
-    (
-        Settings {
-            config,
-            theme,
-            keymap,
-        },
-        warnings,
-    )
+    load(paths).unwrap_or_else(|err| {
+        let mut warnings = vec![ConfigWarning::new("", format!("{err}; using the defaults"))];
+        let settings = resolve(Config::default(), Some(&paths.themes_dir()), &mut warnings);
+        (settings, warnings)
+    })
+}
+
+/// Full read (watcher, import): `config.json` (defaults when missing), the
+/// active theme and the shortcuts. `Err` only for a syntax or I/O error in
+/// `config.json`; everything else is a warning.
+pub fn load(paths: &Paths) -> Result<(Settings, Vec<ConfigWarning>), ConfigError> {
+    let mut warnings = Vec::new();
+    let config = read_config(&paths.config_file(), &mut warnings)?.unwrap_or_default();
+    let settings = resolve(config, Some(&paths.themes_dir()), &mut warnings);
+    Ok((settings, warnings))
+}
+
+/// Resolves the theme and shortcuts of `config`.
+fn resolve(
+    config: Config,
+    themes_dir: Option<&Path>,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Settings {
+    let theme = theme::resolve(&config.theme, themes_dir, warnings);
+    let keymap = Keymap::from_config(&config.keybindings, Platform::current(), warnings);
+    Settings {
+        config,
+        theme,
+        keymap,
+    }
 }
 
 /// Reads and parses `file`: `Ok(None)` when it does not exist.

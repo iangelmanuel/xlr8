@@ -48,6 +48,9 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         config::init::spawn(paths.clone());
     }
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    if let Some(paths) = paths {
+        config::watcher::spawn(paths, event_loop.create_proxy());
+    }
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App::new(event_loop.create_proxy(), bench, settings);
     event_loop.run_app(&mut app)

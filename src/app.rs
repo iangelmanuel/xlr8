@@ -971,6 +971,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // OSC 52 copy from the app (write-only: reads are ignored).
             UserEvent::ClipboardStore(kind, text) => self.clipboard.store(kind, text),
+            // Applied in step 11 of SPEC 04.
+            UserEvent::SettingsReloaded { .. } => log::debug!("config: settings reloaded"),
+            UserEvent::SettingsError(err) => log::warn!("config: {err}"),
         }
     }
 
