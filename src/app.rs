@@ -16,7 +16,7 @@ use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
-use crate::input::{Mods, key_to_bytes};
+use crate::input::{Mods, focus_report, key_to_bytes};
 use crate::renderer::{RenderError, Renderer, has_damage};
 use crate::scroll::{ScrollbarState, WheelAccel, alternate_scroll_bytes};
 use crate::session::{TermSession, TermSize};
@@ -389,6 +389,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(focused) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
+                }
+                if let Some(session) = &self.session {
+                    let focus_in_out = session.mode().contains(TermMode::FOCUS_IN_OUT);
+                    if let Some(bytes) = focus_report(focused, focus_in_out) {
+                        session.write(bytes);
+                    }
                 }
                 self.schedule_redraw();
             }

@@ -157,6 +157,16 @@ pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
     encode_xterm(input, mode)
 }
 
+/// Focus report for apps that enabled `FOCUS_IN_OUT` (mode 1004):
+/// `ESC[I` on focus gained, `ESC[O` on focus lost.
+pub fn focus_report(focused: bool, focus_in_out: bool) -> Option<&'static [u8]> {
+    match (focus_in_out, focused) {
+        (false, _) => None,
+        (true, true) => Some(b"\x1b[I"),
+        (true, false) => Some(b"\x1b[O"),
+    }
+}
+
 /// Bytes to send to the PTY for a winit key event.
 pub fn key_to_bytes(
     event: &KeyEvent,
@@ -207,6 +217,14 @@ mod tests {
             kitty: flags,
             ..KeyboardMode::default()
         }
+    }
+
+    #[test]
+    fn focus_reports_only_with_mode_1004() {
+        assert_eq!(focus_report(true, false), None);
+        assert_eq!(focus_report(false, false), None);
+        assert_eq!(focus_report(true, true), Some(&b"\x1b[I"[..]));
+        assert_eq!(focus_report(false, true), Some(&b"\x1b[O"[..]));
     }
 
     #[test]
