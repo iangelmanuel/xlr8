@@ -8,6 +8,7 @@ mod app;
 mod bench;
 mod bindings;
 mod clipboard;
+mod config;
 mod event;
 mod input;
 mod links;

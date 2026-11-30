@@ -14,12 +14,15 @@ alacritty_terminal = "0.26.0"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cosmic-text = "0.14"
+dirs = "7.0.0"
 env_logger = "0.11.12"
 etagere = "0.2"
 log = "0.4.35"
+notify = "8.2.1"
 open = "5.4.5"
 pollster = "1.0.3"
 portable-pty = "0.9.0"
+schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 swash = "0.2"
