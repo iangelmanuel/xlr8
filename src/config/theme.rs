@@ -23,7 +23,8 @@ pub const THEME_VERSION: u32 = 1;
 /// Migrations of theme files (see `config::migrate`). Empty in v1.
 const THEME_MIGRATIONS: &[fn(Value) -> Value] = &[];
 
-/// Bundled themes: (name, JSON). Parsed on demand only.
+/// Bundled themes: (name, JSON). Parsed on demand only. Third-party licenses
+/// are in `assets/themes/LICENSES.md`.
 pub const BUNDLED: &[(&str, &str)] = &[
     (
         "xlr8 Dark",
@@ -32,6 +33,32 @@ pub const BUNDLED: &[(&str, &str)] = &[
     (
         "xlr8 Light",
         include_str!("../../assets/themes/xlr8-light.json"),
+    ),
+    (
+        "xlr8 Mono",
+        include_str!("../../assets/themes/xlr8-mono.json"),
+    ),
+    (
+        "xlr8 Mono Light",
+        include_str!("../../assets/themes/xlr8-mono-light.json"),
+    ),
+    (
+        "Catppuccin Mocha",
+        include_str!("../../assets/themes/catppuccin-mocha.json"),
+    ),
+    (
+        "Catppuccin Latte",
+        include_str!("../../assets/themes/catppuccin-latte.json"),
+    ),
+    ("Dracula", include_str!("../../assets/themes/dracula.json")),
+    ("Nord", include_str!("../../assets/themes/nord.json")),
+    (
+        "Gruvbox Dark",
+        include_str!("../../assets/themes/gruvbox-dark.json"),
+    ),
+    (
+        "Tokyo Night",
+        include_str!("../../assets/themes/tokyo-night.json"),
     ),
 ];
 
@@ -649,6 +676,25 @@ mod tests {
         assert_eq!(Theme::base(Variant::Dark).name, "xlr8 Dark");
         assert_eq!(Theme::base(Variant::Light).name, "xlr8 Light");
         assert_eq!(Theme::base(Variant::Light).variant, Variant::Light);
+    }
+
+    #[test]
+    fn all_bundled_themes_are_complete_and_unique() {
+        assert_eq!(BUNDLED.len(), 10);
+        let mut names = Vec::new();
+        for (name, json) in BUNDLED {
+            // Complete documents: every field present (strict serde read).
+            let mut value: Value = serde_json::from_str(json).expect("valid JSON");
+            if let Some(obj) = value.as_object_mut() {
+                obj.remove("$schema");
+            }
+            let strict: Theme = serde_json::from_value(value).expect(name);
+            assert_eq!(strict.name, *name);
+            assert_eq!(resolve(name, None, &mut Vec::new()).name, *name);
+            let lower = name.to_lowercase();
+            assert!(!names.contains(&lower), "duplicate bundled theme {name}");
+            names.push(lower);
+        }
     }
 
     #[test]
