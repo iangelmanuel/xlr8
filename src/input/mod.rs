@@ -19,10 +19,8 @@ pub struct KeyInput<'a> {
     /// Text the key produces, with modifiers and dead keys applied.
     pub text: Option<&'a str>,
     /// Physical key, for kitty's base layout key and win32-input-mode.
-    #[allow(dead_code)] // used by the kitty and win32 encoders (SPEC 03 steps 7-8)
     pub physical: Option<KeyCode>,
     /// Standard, left/right or numpad.
-    #[allow(dead_code)] // used by the keypad encoder (SPEC 03 step 5)
     pub location: KeyLocation,
     pub mods: Mods,
     #[allow(dead_code)] // used by the kitty encoder (SPEC 03 step 7)
@@ -126,7 +124,6 @@ pub struct KeyboardMode {
     /// DECCKM: arrows and Home/End use their `ESC O` forms.
     pub app_cursor: bool,
     /// DECKPAM: keypad keys use their SS3 forms.
-    #[allow(dead_code)] // used by the keypad encoder (SPEC 03 step 5)
     pub app_keypad: bool,
     /// ConPTY asked for win32-input-mode (`CSI ?9001h`).
     #[allow(dead_code)] // used by the win32 encoder (SPEC 03 step 8)

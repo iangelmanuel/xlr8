@@ -1,6 +1,6 @@
 //! xterm/legacy key encoding: the default when no other protocol is active.
 
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey};
 
 use super::{KeyInput, KeyboardMode, Mods};
 
@@ -88,6 +88,12 @@ fn encode_with(input: &KeyInput, mode: &KeyboardMode, alt_is_meta: bool) -> Opti
         }
     };
 
+    if mode.app_keypad && !mods.ctrl() && !mods.alt() {
+        if let Some(fin) = keypad_ss3(input) {
+            return Some(vec![0x1b, b'O', fin]);
+        }
+    }
+
     if let Key::Named(named) = input.key {
         if let Some(key) = functional(*named) {
             return Some(encode_functional(key, mods, mode.app_cursor));
@@ -144,6 +150,38 @@ fn encode_with(input: &KeyInput, mode: &KeyboardMode, alt_is_meta: bool) -> Opti
     })?;
     let bytes = text.as_bytes().to_vec();
     Some(if mods.ctrl() { bytes } else { meta(bytes) })
+}
+
+/// Final byte of the SS3 form (`ESC O <fin>`) of a keypad key in
+/// application keypad mode (DECKPAM). Only keys that type a character or
+/// Enter: with Num Lock off the keypad reports navigation keys, which keep
+/// their normal encoding. Matched by physical key, so the decimal key is `n`
+/// even on layouts where it types ','.
+fn keypad_ss3(input: &KeyInput) -> Option<u8> {
+    if input.location != KeyLocation::Numpad
+        || !matches!(input.key, Key::Character(_) | Key::Named(NamedKey::Enter))
+    {
+        return None;
+    }
+    Some(match input.physical? {
+        KeyCode::Numpad0 => b'p',
+        KeyCode::Numpad1 => b'q',
+        KeyCode::Numpad2 => b'r',
+        KeyCode::Numpad3 => b's',
+        KeyCode::Numpad4 => b't',
+        KeyCode::Numpad5 => b'u',
+        KeyCode::Numpad6 => b'v',
+        KeyCode::Numpad7 => b'w',
+        KeyCode::Numpad8 => b'x',
+        KeyCode::Numpad9 => b'y',
+        KeyCode::NumpadEnter => b'M',
+        KeyCode::NumpadAdd => b'k',
+        KeyCode::NumpadSubtract => b'm',
+        KeyCode::NumpadMultiply => b'j',
+        KeyCode::NumpadDivide => b'o',
+        KeyCode::NumpadDecimal => b'n',
+        _ => return None,
+    })
 }
 
 /// `text` if it is non-empty and has no control characters.
@@ -521,5 +559,117 @@ mod tests {
             encode_meta(&ch("c"), Some("\x03"), CTRL, false),
             Some(vec![0x03])
         );
+    }
+
+    fn keypad(key: Key, text: Option<&str>, code: KeyCode, app_keypad: bool) -> Option<Vec<u8>> {
+        let input = KeyInput {
+            key: &key,
+            text,
+            physical: Some(code),
+            location: KeyLocation::Numpad,
+            mods: Mods::default(),
+            state: KeyState::Press,
+        };
+        let mode = KeyboardMode {
+            app_keypad,
+            ..KeyboardMode::default()
+        };
+        encode_xterm(&input, &mode)
+    }
+
+    #[test]
+    fn keypad_in_app_mode_sends_ss3() {
+        let digits = [
+            KeyCode::Numpad0,
+            KeyCode::Numpad1,
+            KeyCode::Numpad2,
+            KeyCode::Numpad3,
+            KeyCode::Numpad4,
+            KeyCode::Numpad5,
+            KeyCode::Numpad6,
+            KeyCode::Numpad7,
+            KeyCode::Numpad8,
+            KeyCode::Numpad9,
+        ];
+        for (i, code) in digits.into_iter().enumerate() {
+            let digit = i.to_string();
+            let fin = b'p' + i as u8;
+            assert_eq!(
+                keypad(ch(&digit), Some(&digit), code, true),
+                Some(vec![0x1b, b'O', fin]),
+                "{code:?}"
+            );
+        }
+        let symbols = [
+            ("+", KeyCode::NumpadAdd, b'k'),
+            ("-", KeyCode::NumpadSubtract, b'm'),
+            ("*", KeyCode::NumpadMultiply, b'j'),
+            ("/", KeyCode::NumpadDivide, b'o'),
+            // Spanish layout: the decimal key types ','.
+            (",", KeyCode::NumpadDecimal, b'n'),
+        ];
+        for (text, code, fin) in symbols {
+            assert_eq!(
+                keypad(ch(text), Some(text), code, true),
+                Some(vec![0x1b, b'O', fin]),
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            keypad(
+                Key::Named(NamedKey::Enter),
+                Some("\r"),
+                KeyCode::NumpadEnter,
+                true
+            ),
+            Some(b"\x1bOM".to_vec())
+        );
+    }
+
+    #[test]
+    fn keypad_without_app_mode_sends_text() {
+        assert_eq!(
+            keypad(ch("5"), Some("5"), KeyCode::Numpad5, false),
+            Some(b"5".to_vec())
+        );
+        assert_eq!(
+            keypad(ch("+"), Some("+"), KeyCode::NumpadAdd, false),
+            Some(b"+".to_vec())
+        );
+        assert_eq!(
+            keypad(
+                Key::Named(NamedKey::Enter),
+                Some("\r"),
+                KeyCode::NumpadEnter,
+                false
+            ),
+            Some(b"\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn keypad_navigation_keeps_normal_encoding() {
+        // Num Lock off: keypad 8 reports ArrowUp.
+        assert_eq!(
+            keypad(Key::Named(NamedKey::ArrowUp), None, KeyCode::Numpad8, true),
+            Some(b"\x1b[A".to_vec())
+        );
+    }
+
+    #[test]
+    fn main_row_digits_ignore_app_keypad() {
+        let input = KeyInput {
+            key: &ch("5"),
+            text: Some("5"),
+            physical: Some(KeyCode::Digit5),
+            location: KeyLocation::Standard,
+            mods: Mods::default(),
+            state: KeyState::Press,
+        };
+        let mode = KeyboardMode {
+            app_keypad: true,
+            ..KeyboardMode::default()
+        };
+        assert_eq!(encode_xterm(&input, &mode), Some(b"5".to_vec()));
     }
 }
