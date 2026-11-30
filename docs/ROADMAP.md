@@ -1,14 +1,31 @@
 # Roadmap
 
-Cada línea es una spec futura. Se crea con `/spec` cuando toca; el número real lo asigna la skill.
+Estado de las specs de xlr8 hasta `v1.0.0`. El detalle de cada spec y el prompt para generarla con `/spec` están en [`SPEC_PLAN.md`](SPEC_PLAN.md).
 
-| Spec | Tema | Estado |
-| ---- | ---- | ------ |
-| 01 | MVP: una pestaña con el shell por defecto (render GPU, PTY, input, resize) | Borrador |
-| 02 | Pestañas + shortcuts (`Ctrl+Shift+T` nueva, `Ctrl+Shift+W` cerrar, `Ctrl+Tab` / `Ctrl+Shift+Tab` navegar, `Ctrl+1..9`) | Pendiente |
-| 03 | Perfiles de shell: PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL, zsh/bash en Unix; selector al abrir pestaña | Pendiente |
-| 04 | Archivo de configuración TOML (fuente, tamaño, perfiles, shortcuts) con recarga en caliente | Pendiente |
-| 05 | Temas y colores (paleta ANSI de 16/256/truecolor configurable) | Pendiente |
-| 06 | Scrollback, selección con ratón, copiar/pegar | Pendiente |
-| 07 | Splits (paneles) dentro de una pestaña | Idea |
-| 08 | Benchmarks de latencia y throughput (`vtebench`) en CI | Idea |
+Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec implementada es una release minor.
+
+| Spec | Tema | Versión | Estado |
+| ---- | ---- | ------- | ------ |
+| 01 | MVP: una pestaña con el shell por defecto (render GPU, PTY, input, resize) | v0.2.0 | Implementado |
+| 02 | Motor de render GPU de alto rendimiento (atlas de glifos, color y atributos completos, daño por línea, DPI, benchmarks, macOS en CI) | v0.3.0 | Pendiente |
+| 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Pendiente |
+| 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Pendiente |
+| 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Pendiente |
+| 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Pendiente |
+| 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Pendiente |
+| 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Pendiente |
+| 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Pendiente |
+| 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Pendiente |
+| 11 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.12.0 | Pendiente |
+| 12 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.13.0 | Pendiente |
+| 13 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+
+## Después de 1.0
+
+| Idea | Notas |
+| ---- | ----- |
+| Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
+| Stage/commit desde el panel de diff | Extiende SPEC 11. |
+| Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
+| Autocompletado asistido por IA | Opcional; nunca por defecto. |
+| winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |

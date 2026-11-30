@@ -1,6 +1,8 @@
 # CLAUDE.md — xlr8
 
-GPU-accelerated terminal emulator in Rust. Priorities: **latency and throughput first**, then features.
+All-in-one GPU-accelerated terminal in Rust (Windows, Linux, macOS) with a modern UI: blocks, its own input editor, tabs and a sidebar, themes, git, files and a code viewer. Priorities: **latency and throughput first**, then features. If a design choice hurts performance, choose the faster one and record why in the spec.
+
+Product vision and the planned specs (with their `/spec` prompts) live in `docs/SPEC_PLAN.md`.
 
 ## Stack
 
@@ -12,13 +14,22 @@ GPU-accelerated terminal emulator in Rust. Priorities: **latency and throughput 
 - No feature code without an approved spec in `specs/`.
 - `/spec` writes specs (status `Borrador`). Human sets `Aprobado`. `/spec-impl NN` implements directly on `main` (no feature branches, no PRs: two-person project).
 - Implement exactly what the spec says. Out-of-scope ideas go to `docs/ROADMAP.md`, not into code.
-- After the last step: verify acceptance criteria, set status `Implementado`, update `CHANGELOG.md`.
+- Closing a spec is a release (Definition of Done):
+  1. Acceptance criteria verified; fmt, clippy, tests and release build pass.
+  2. `Cargo.toml` version bumped to the spec's target version (see `docs/SPEC_PLAN.md`).
+  3. `CHANGELOG.md`: new `## [X.Y.Z] - date` section + compare links.
+  4. `README.md`, `docs/ROADMAP.md` and user-facing docs updated.
+  5. Spec status `Implementado`, with approved deviations recorded in it.
+  6. The human commits, tags `vX.Y.Z` and pushes.
 
 ## Conventions
 
 - Specs in Spanish. Status words: `Borrador`, `En revisión`, `Aprobado`, `Implementado`, `Obsoleto`.
 - Code, comments, README, commit messages in English.
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `perf:`). SemVer tags `vX.Y.Z`.
+- Versioning: each spec is a minor release (`0.N.0`), fixes are patch releases, the last planned spec ships `v1.0.0`.
+- Cross-platform: every feature must build and work on Windows, Linux and macOS. Gate OS-specific code with `cfg` and keep a fallback.
+- User data is JSON files in the platform config/data dirs (`config.json`, `themes/*.json`, session/history/stats). No database.
 - No `unwrap()` in non-test code paths that can fail at runtime; log and degrade instead.
 - No blocking work on the event loop thread (PTY I/O lives on its own thread).
 
@@ -32,4 +43,4 @@ cargo run
 cargo build --release
 ```
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy, release build and tests on Windows and Ubuntu.
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, release build and tests on Windows and Ubuntu (macOS joins the matrix in SPEC 02).

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - SPEC 01 — single-tab MVP terminal:
@@ -26,5 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/OWNER/xlr8/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/xlr8/releases/tag/v0.1.0
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/iangelmanuel/xlr8/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/iangelmanuel/xlr8/releases/tag/v0.1.0

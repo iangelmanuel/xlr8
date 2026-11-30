@@ -1,9 +1,9 @@
 ---
 name: spec-impl
-description: Implements an approved spec. Validates that the state means "Approved" (in any language), creates a git branch named after the spec, switches to it, and starts the implementation step by step with pauses to review diffs.
+description: Implements an approved spec directly on main. Validates that the state means "Approved" (in any language), then implements step by step with pauses to review diffs, and closes the spec with a versioned release (version bump, CHANGELOG, docs).
 disable-model-invocation: true
 argument-hint: <NN-spec-name>
-allowed-tools: Read, Glob, Grep, Edit, Write, AskUserQuestion, Bash(git status:*), Bash(git branch:*), Bash(git checkout:*), Bash(git log:*), Bash(git diff:*), Bash(git stash:*), Bash(git add:*), Bash(git commit:*), Bash(git show:*), Bash(cat:*), Bash(ls:*)
+allowed-tools: Read, Glob, Grep, Edit, Write, AskUserQuestion, Bash(git status:*), Bash(git branch:*), Bash(git log:*), Bash(git diff:*), Bash(git add:*), Bash(git commit:*), Bash(git show:*), Bash(cat:*), Bash(ls:*)
 ---
 
 # /spec-impl — Implementer of approved specs
@@ -20,7 +20,7 @@ Specs available in this folder:
 !`ls specs/ 2>/dev/null || echo "The specs/ folder does not exist"`
 
 Workflow config:
-!`cat specs/.spec-config.yml 2>/dev/null || echo "No config file — defaults apply: AutoCreateBranch: true, AutoCommitSteps: false"`
+!`cat specs/.spec-config.yml 2>/dev/null || echo "No config file — defaults apply: AutoCommitSteps: false"`
 
 ---
 
@@ -99,55 +99,36 @@ Do not offer alternatives, do not suggest "I can still start if you want". The b
 
 ---
 
-### Phase 3 — Create the git branch and switch to it
+### Phase 3 — Check the working tree (work happens on `main`)
+
+This project has no feature branches and no pull requests: **every spec is implemented directly on `main`**. Never create, switch or delete branches.
 
 Once you have confirmed the state means `Approved`:
 
-0. **Check the working tree first.** Look at the `git status --short` output in the session context above. If it is **not empty**, stop and show the pending changes, then ask:
+0. **Check the current branch.** If the branch shown in the session context is not `main`, stop and tell the user: "You are on `<branch>`, but specs are implemented on `main`. Switch to `main` and re-run this command." Do not switch for them.
+
+1. **Check the working tree.** Look at the `git status --short` output in the session context above. If it is **not empty**, stop and show the pending changes, then ask:
 
    ```
    ⚠️ There are uncommitted changes in the working tree.
-   Switching branches would carry them over. What do you want to do?
+   They would get mixed with this spec's changes. What do you want to do?
      1. Commit or stash them yourself, then re-run this command  (recommended)
-     2. Continue anyway — the changes travel to the new branch
+     2. Continue anyway — the changes stay in the working tree
    ```
 
-   Wait for the answer. **Do not stash or commit on the user's behalf** unless they explicitly ask for it. If the working tree is clean, skip straight to step 1 without mentioning it.
+   Wait for the answer. **Do not stash or commit on the user's behalf** unless they explicitly ask for it. If the working tree is clean, skip straight to step 2 without mentioning it.
 
-1. Derive the branch name from the spec file's full name, without the extension. Format: `spec-NN-slug`. Examples:
+2. **Resuming previous work.** If `git log --oneline` shows commits for this spec (e.g. `spec-NN-step-MM` or `feat:` commits that match the plan), tell the user which steps of the plan already look done and which step you propose to resume from. Wait for confirmation on the resume point before implementing anything.
 
-   - `01-mvp-arkanoid.md` → branch `spec-01-mvp-arkanoid`
-   - `02-powerups.md` → branch `spec-02-powerups`
-
-2. Read the `AutoCreateBranch` flag from the **Workflow config** shown in the session context above.
-
-   - If the config file does not exist, the value is missing, or the value is unrecognized → treat it as `true` (the default).
-   - Only an explicit `false` (in any capitalization) disables automatic branch creation.
-
-   **If `AutoCreateBranch` is `true` (default):** proceed without asking.
-
-   - If the branch **does not exist**: create it with `git checkout -b spec-NN-slug`.
-   - If it **already exists**: this means previous work is being resumed. Switch to it, read `git log --oneline` on the branch, and tell the user which steps of the plan already look done and which step you propose to resume from. Commits named `spec-NN-step-MM` (created when `AutoCommitSteps` is `true`) mark exactly which steps are finished. Wait for confirmation on the resume point before implementing anything.
-   - In both cases: switch to the branch with `git checkout spec-NN-slug` and confirm the change was successful before continuing.
-
-   **If `AutoCreateBranch` is `false`:** ask before touching git. Show:
-
-   ```
-   AutoCreateBranch is set to false.
-   Create and switch to the branch spec-NN-slug? [y/N]
-   ```
-
-   - If the user answers **yes**: create/switch to the branch exactly as in the `true` case above.
-   - If the user answers **no** or leaves it empty: **do not create any branch.** Tell the user you will implement on the current branch (the one shown in the session context above) and ask for explicit confirmation to continue there. Do not improvise — wait for the answer.
-
-3. Visually confirm to the user the spec is ready and which branch is active:
+3. Visually confirm to the user the spec is ready:
 
    ```
    ✅ Ready to implement.
 
-   Spec:   specs/NN-slug.md
-   Branch: spec-NN-slug  (active)   (← or the current branch, if no new branch was created)
-   State:  Approved   (← echo back the actual value found in the spec)
+   Spec:    specs/NN-slug.md
+   Branch:  main
+   State:   Approved   (← echo back the actual value found in the spec)
+   Version: vX.Y.Z → vX.Y'.Z'   (← current Cargo.toml version → target version from docs/SPEC_PLAN.md or the spec)
    ```
 
 4. **Do not start implementing yet.** First show the spec summary to the user so they have it fresh. Extract and show:
@@ -208,16 +189,24 @@ Once confirmed, follow these rules during the entire implementation:
 
 - Remind them that it is out of this spec's scope.
 - Suggest noting it down for the next spec.
-- Do not implement it on this branch.
+- Do not implement it as part of this spec.
 
-**When finishing the last step:**
+**When finishing the last step:** close the spec as a release. Do all of this before reporting, without committing (unless `AutoCommitSteps` is `true`):
+
+1. Verify every acceptance criterion you can check yourself (`cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, plus anything you can observe without injecting input into the user's desktop). List the criteria that need a manual check by the user.
+2. **Version bump (SemVer):** set the target version in `Cargo.toml` (and let `Cargo.lock` update via `cargo build`). The target version comes from `docs/SPEC_PLAN.md` or the spec header; if neither says, ask.
+3. **CHANGELOG.md:** move the spec's entries from `[Unreleased]` into a new `## [X.Y.Z] - YYYY-MM-DD` section (Keep a Changelog groups: Added / Changed / Fixed / Removed / Performance), and update the compare links at the bottom.
+4. **Docs:** update `README.md` (status line and feature list), `docs/ROADMAP.md` (spec state + version) and any user-facing docs the spec touched (config/theme format, shortcuts).
+5. **Spec:** set its state to `Implemented` (or the repo's equivalent) and tick the acceptance criteria that passed. Record approved deviations in the spec.
+6. Report:
 
 ```
-✅ All steps of the plan are implemented.
+✅ All steps of the plan are implemented and the release is prepared.
 
-Next step: verify the spec's acceptance criteria one by one.
-If they all pass, update the spec's state to "Implemented" (or the equivalent
-in your repo's language) and make the final commit before merging this branch.
+Version: vX.Y.Z (Cargo.toml, CHANGELOG, README, ROADMAP updated)
+Manual checks pending: <list or "none">
+
+Next: commit, tag vX.Y.Z and push from your side.
 ```
 
 ---
@@ -229,19 +218,19 @@ in your repo's language) and make the final commit before merging this branch.
 
   Phase 1  →  Finds specs/01-mvp-arkanoid.md
   Phase 2  →  Reads the state → "Approved" (or "Aprobado", etc.) → ✅ continues
-  Phase 3  →  git checkout -b spec-01-mvp-arkanoid → git checkout spec-01-mvp-arkanoid
-              Shows objective, scope, plan and criteria
+  Phase 3  →  Confirms branch is main and the tree is clean
+              Shows objective, scope, plan, criteria and target version
   Phase 4  →  Implements step by step with pauses
-              Ends by reminding to verify the acceptance criteria
+              Closes the spec: verifies criteria, bumps version, CHANGELOG, docs
 
 /spec-impl 02-powerups  (state: Draft / Borrador)
 
   Phase 1  →  Finds specs/02-powerups.md
   Phase 2  →  Reads the state → "Draft" → ❌ stops
               Shows the standard error message
-              Does not create branch, does not touch code
+              Does not touch code
 ```
 
-**Branch creation is controlled by the `AutoCreateBranch` flag** in `specs/.spec-config.yml`. It defaults to `true` (create the branch automatically, as shown above). Set it to `false` to make Phase 3 ask `[y/N]` before creating the branch.
+**There are no feature branches:** every spec is implemented on `main`.
 
-**Per-step commits are controlled by the `AutoCommitSteps` flag** in the same file. It defaults to `false` (never commit). Set it to `true` to make Phase 4 commit each finished step as `spec-NN-step-MM`.
+**Per-step commits are controlled by the `AutoCommitSteps` flag** in `specs/.spec-config.yml`. It defaults to `false` (never commit). Set it to `true` to make Phase 4 commit each finished step as `spec-NN-step-MM`.
