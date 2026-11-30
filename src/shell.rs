@@ -6,10 +6,6 @@ use portable_pty::CommandBuilder;
 ///
 /// - Windows: `pwsh.exe` if found in `PATH`, else `powershell.exe`, else `cmd.exe`.
 /// - Unix: `$SHELL` if set and non-empty, else `/bin/sh`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "spawned by the PTY session (SPEC 01, step 6)")
-)]
 pub fn default_shell() -> CommandBuilder {
     let program = default_shell_program();
     log::info!("default shell: {program}");

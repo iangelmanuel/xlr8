@@ -1,0 +1,244 @@
+//! Terminal session: PTY + child shell + `alacritty_terminal` emulator.
+//!
+//! Threads:
+//! - reader: reads PTY output, feeds the VT processor, wakes the event loop.
+//! - waiter: blocks on the child and reports its exit. Needed because ConPTY
+//!   does not close the output pipe when the child exits.
+//!
+//! Neither thread touches wgpu.
+
+use std::error::Error;
+use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::Config;
+use alacritty_terminal::vte::ansi::Processor;
+use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
+use winit::event_loop::EventLoopProxy;
+
+use crate::event::UserEvent;
+use crate::renderer::CellMetrics;
+use crate::shell::default_shell;
+
+/// Size of the PTY read buffer.
+const READ_BUFFER_SIZE: usize = 64 * 1024;
+
+/// PTY writer shared between the event loop (keyboard input) and the reader
+/// thread (terminal replies such as cursor position reports).
+pub type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// Grid size in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSize {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl TermSize {
+    /// Cells that fit in `width`×`height` physical pixels, at least 1×1.
+    pub fn from_pixels(width: u32, height: u32, cell: CellMetrics) -> Self {
+        let fit = |px: u32, cell_px: f32| {
+            if cell_px > 0.0 {
+                ((px as f32 / cell_px).floor() as usize).max(1)
+            } else {
+                1
+            }
+        };
+        Self {
+            cols: fit(width, cell.width),
+            rows: fit(height, cell.height),
+        }
+    }
+
+    fn pty_size(self) -> PtySize {
+        PtySize {
+            rows: u16::try_from(self.rows).unwrap_or(u16::MAX),
+            cols: u16::try_from(self.cols).unwrap_or(u16::MAX),
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// Receives events from `Term`. Only `PtyWrite` (replies to terminal
+/// queries) matters for now; the rest is ignored.
+#[derive(Clone)]
+pub struct EventProxy {
+    writer: SharedWriter,
+}
+
+impl EventListener for EventProxy {
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(text) = event {
+            write_all(&self.writer, text.as_bytes());
+        }
+    }
+}
+
+pub struct TermSession {
+    #[expect(dead_code, reason = "read by the renderer (SPEC 01, step 8)")]
+    term: Arc<FairMutex<Term<EventProxy>>>,
+    #[expect(dead_code, reason = "keyboard input (SPEC 01, step 10)")]
+    writer: SharedWriter,
+    #[expect(
+        dead_code,
+        reason = "kept alive for the PTY; resized in SPEC 01, step 11"
+    )]
+    master: Box<dyn MasterPty + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    output_pending: Arc<AtomicBool>,
+}
+
+impl TermSession {
+    /// Opens a PTY of `size`, spawns the default shell and starts the reader
+    /// and waiter threads.
+    pub fn spawn(size: TermSize, proxy: EventLoopProxy<UserEvent>) -> Result<Self, Box<dyn Error>> {
+        let pair = native_pty_system().openpty(size.pty_size())?;
+        let mut child = pair.slave.spawn_command(default_shell())?;
+        // The slave end belongs to the child now; holding it would delay EOF.
+        drop(pair.slave);
+        let killer = child.clone_killer();
+
+        let reader = pair.master.try_clone_reader()?;
+        let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &size,
+            EventProxy {
+                writer: Arc::clone(&writer),
+            },
+        )));
+        let output_pending = Arc::new(AtomicBool::new(false));
+
+        {
+            let term = Arc::clone(&term);
+            let pending = Arc::clone(&output_pending);
+            let proxy = proxy.clone();
+            thread::Builder::new()
+                .name("pty-reader".into())
+                .spawn(move || read_loop(reader, &term, &pending, &proxy))?;
+        }
+        thread::Builder::new()
+            .name("pty-waiter".into())
+            .spawn(move || {
+                match child.wait() {
+                    Ok(status) => log::info!("shell exited: {status:?}"),
+                    Err(err) => log::warn!("waiting for shell failed: {err}"),
+                }
+                let _ = proxy.send_event(UserEvent::PtyExited);
+            })?;
+
+        log::info!("session started: {}x{}", size.cols, size.rows);
+        Ok(Self {
+            term,
+            writer,
+            master: pair.master,
+            killer,
+            output_pending,
+        })
+    }
+
+    /// Marks the last `PtyOutput` as handled so the reader sends the next one.
+    #[expect(dead_code, reason = "called on PtyOutput (SPEC 01, step 7)")]
+    pub fn ack_output(&self) {
+        self.output_pending.store(false, Ordering::Release);
+    }
+
+    /// Terminates the child process.
+    #[expect(dead_code, reason = "called on window close (SPEC 01, step 7)")]
+    pub fn kill(&mut self) {
+        if let Err(err) = self.killer.kill() {
+            log::warn!("failed to kill shell: {err}");
+        }
+    }
+}
+
+/// Reader thread body. Feeds PTY bytes to the VT processor and wakes the
+/// event loop, coalescing wakeups until the previous one is acknowledged.
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    term: &FairMutex<Term<EventProxy>>,
+    pending: &AtomicBool,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let mut processor: Processor = Processor::new();
+    let mut buf = vec![0u8; READ_BUFFER_SIZE];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => {
+                log::warn!("PTY read failed: {err}");
+                break;
+            }
+        };
+        {
+            let mut term = term.lock();
+            processor.advance(&mut *term, &buf[..n]);
+        }
+        if !pending.swap(true, Ordering::AcqRel) && proxy.send_event(UserEvent::PtyOutput).is_err()
+        {
+            // Event loop is gone; nobody is listening.
+            return;
+        }
+    }
+    log::info!("PTY reader reached EOF");
+    let _ = proxy.send_event(UserEvent::PtyExited);
+}
+
+fn write_all(writer: &SharedWriter, bytes: &[u8]) {
+    let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Err(err) = writer.write_all(bytes).and_then(|()| writer.flush()) {
+        log::warn!("PTY write failed: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CELL: CellMetrics = CellMetrics {
+        width: 9.0,
+        height: 18.0,
+    };
+
+    #[test]
+    fn term_size_floors_to_whole_cells() {
+        assert_eq!(
+            TermSize::from_pixels(1024, 640, CELL),
+            TermSize {
+                cols: 113,
+                rows: 35
+            }
+        );
+    }
+
+    #[test]
+    fn term_size_is_at_least_one_cell() {
+        assert_eq!(
+            TermSize::from_pixels(0, 5, CELL),
+            TermSize { cols: 1, rows: 1 }
+        );
+    }
+}

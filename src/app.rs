@@ -10,6 +10,7 @@ use winit::window::{Window, WindowId};
 
 use crate::event::UserEvent;
 use crate::renderer::{RenderError, Renderer};
+use crate::session::{TermSession, TermSize};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -17,7 +18,7 @@ const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
 pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    #[expect(dead_code, reason = "handed to the PTY session (SPEC 01, step 6)")]
+    session: Option<TermSession>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -26,6 +27,7 @@ impl App {
         Self {
             window: None,
             renderer: None,
+            session: None,
             proxy,
         }
     }
@@ -47,14 +49,25 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
-        match Renderer::new(Arc::clone(&window)) {
-            Ok(renderer) => self.renderer = Some(renderer),
+        let renderer = match Renderer::new(Arc::clone(&window)) {
+            Ok(renderer) => renderer,
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
                 event_loop.exit();
                 return;
             }
+        };
+        let px = window.inner_size();
+        let size = TermSize::from_pixels(px.width, px.height, renderer.cell());
+        match TermSession::spawn(size, self.proxy.clone()) {
+            Ok(session) => self.session = Some(session),
+            Err(err) => {
+                log::error!("failed to start shell session: {err}");
+                event_loop.exit();
+                return;
+            }
         }
+        self.renderer = Some(renderer);
         window.request_redraw();
         self.window = Some(window);
     }

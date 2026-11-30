@@ -57,7 +57,6 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     clear_color: wgpu::Color,
     text: TextState,
-    #[expect(dead_code, reason = "used to size the grid (SPEC 01, step 6)")]
     cell: CellMetrics,
 }
 
@@ -121,6 +120,11 @@ impl Renderer {
             text,
             cell,
         })
+    }
+
+    /// Size of one terminal cell, in physical pixels.
+    pub fn cell(&self) -> CellMetrics {
+        self.cell
     }
 
     /// Reconfigures the surface for the new window size. Zero sizes
