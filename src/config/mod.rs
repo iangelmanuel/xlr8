@@ -11,6 +11,7 @@
 // first run); removed once everything is in use.
 #![allow(dead_code)]
 
+pub mod init;
 pub mod paths;
 pub mod schema;
 pub mod theme;

@@ -42,7 +42,11 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     } else {
         None
     };
-    let settings = load_settings();
+    let (paths, settings) = load_settings();
+    // First run (directories, schemas, minimal config.json) off the startup path.
+    if let Some(paths) = &paths {
+        config::init::spawn(paths.clone());
+    }
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App::new(event_loop.create_proxy(), bench, settings);
@@ -51,7 +55,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
 
 /// Reads config.json and the active theme before the first frame; problems
 /// are logged and the defaults fill in.
-fn load_settings() -> Settings {
+fn load_settings() -> (Option<Paths>, Settings) {
     let started = Instant::now();
     let paths = Paths::detect();
     let (settings, warnings) = config::load_startup(paths.as_ref());
@@ -63,7 +67,7 @@ fn load_settings() -> Settings {
         started.elapsed(),
         settings.theme.name
     );
-    settings
+    (paths, settings)
 }
 
 /// Whether the command line asks for `--bench`. Other arguments are logged
