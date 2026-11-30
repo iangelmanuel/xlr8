@@ -206,7 +206,7 @@ pub(super) fn single_char(key: &Key) -> Option<char> {
 }
 
 /// C0 code for Ctrl+`c`, as xterm sends it.
-fn ctrl_code(c: char) -> Option<u8> {
+pub(super) fn ctrl_code(c: char) -> Option<u8> {
     Some(match c {
         'a'..='z' | 'A'..='Z' => (c.to_ascii_lowercase() as u8) & 0x1f,
         '@' | '2' => 0x00,

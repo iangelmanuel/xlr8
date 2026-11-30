@@ -6,6 +6,7 @@
 
 mod keyboard;
 mod kitty;
+mod win32;
 
 use winit::event::{ElementState, KeyEvent, Modifiers};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersKeyState, PhysicalKey};
@@ -132,15 +133,22 @@ pub struct KeyboardMode {
     pub app_keypad: bool,
     /// kitty keyboard protocol flags pushed by the application.
     pub kitty: KittyFlags,
-    /// ConPTY asked for win32-input-mode (`CSI ?9001h`).
-    #[allow(dead_code)] // used by the win32 encoder (SPEC 03 step 8)
+    /// ConPTY asked for win32-input-mode (`CSI ?9001h`). Only read on
+    /// Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub win32_input: bool,
 }
 
 /// Bytes to send to the PTY for a key, or `None` if the key produces no
-/// input. Precedence: win32-input-mode > kitty > xterm (win32 comes in step
-/// 8). Under kitty, keys the protocol leaves unchanged use xterm's encoding.
+/// input. Precedence: win32-input-mode > kitty > xterm. Under kitty, keys the
+/// protocol leaves unchanged use xterm's encoding.
 pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    if mode.win32_input {
+        if let Some(bytes) = win32::encode(input) {
+            return Some(bytes);
+        }
+    }
     if !mode.kitty.is_empty() {
         if let Some(bytes) = encode_kitty(input, mode.kitty) {
             return Some(bytes);
