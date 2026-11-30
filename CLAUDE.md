@@ -6,7 +6,7 @@ Product vision and the planned specs (with their `/spec` prompts) live in `docs/
 
 ## Stack
 
-- `winit` (window/input), `wgpu` (GPU), `glyphon` (text), `alacritty_terminal` (VT parser + grid), `portable-pty` (ConPTY on Windows, Unix PTY elsewhere).
+- `winit` (window/input), `wgpu` (GPU), `cosmic-text` + `swash` + `etagere` (fonts, glyph rasterizing, atlas packing), `alacritty_terminal` (VT parser + grid), `portable-pty` (ConPTY on Windows, Unix PTY elsewhere).
 - Edition 2024, MSRV 1.85. Single binary crate for now; split into a workspace only when a spec says so.
 
 ## Workflow (spec-driven)

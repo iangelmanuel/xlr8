@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.2.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.3.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,9 +14,22 @@
 
 ## Status
 
-`v0.2.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
-PowerShell → cmd on Windows, `$SHELL` on Unix), with GPU text rendering, ANSI colors,
-a block cursor, keyboard input and resize.
+`v0.3.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
+PowerShell → cmd on Windows, `$SHELL` on Unix) on xlr8's own GPU cell renderer:
+
+- Glyph atlas and instanced passes; only the lines that change are redrawn, and an idle
+  prompt uses no CPU.
+- Truecolor, 256 and 16 colors; bold, italic, dim, inverse, hidden, strikethrough and
+  five underline styles (with SGR 58 colors).
+- Wide (CJK) characters, combining marks, font fallback (Nerd Font symbols if installed)
+  and monochrome emoji.
+- Block, beam and underline cursors (DECSCUSR), hollow when unfocused, blinking only
+  when an app asks for it.
+- Sharp text when moving between monitors with different scaling.
+- `xlr8 --bench` measures throughput and frame times; results are in
+  [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+
+Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present mode.
 
 The rest is built one spec at a time. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the
 plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
@@ -27,7 +40,9 @@ plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 | ------------------- | ------------------------------------------------------------------- |
 | Window / input      | [`winit`](https://crates.io/crates/winit)                           |
 | GPU rendering       | [`wgpu`](https://crates.io/crates/wgpu)                             |
-| Text rendering      | [`glyphon`](https://crates.io/crates/glyphon)                       |
+| Fonts / shaping     | [`cosmic-text`](https://crates.io/crates/cosmic-text)               |
+| Glyph rasterizing   | [`swash`](https://crates.io/crates/swash)                           |
+| Glyph atlas packing | [`etagere`](https://crates.io/crates/etagere)                       |
 | VT parser / grid    | [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) |
 | PTY (ConPTY / Unix) | [`portable-pty`](https://crates.io/crates/portable-pty)             |
 

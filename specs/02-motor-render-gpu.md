@@ -1,6 +1,6 @@
 # SPEC 02 — Motor de render GPU de alto rendimiento
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 01
 > **Fecha:** 2026-11-30
 > **Objetivo:** Dibujar la grid de la terminal con un renderer de celdas propio (atlas de glifos + quads instanciados), con color y atributos completos y repintando solo las líneas que cambian.
@@ -216,14 +216,14 @@ Convenciones:
 
 Verificación manual en Windows con PowerShell 7. Linux y macOS se verifican por CI (compilación, clippy y tests).
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
 - [ ] El CI pasa en `windows-latest`, `ubuntu-latest` y `macos-latest`.
-- [ ] `glyphon` no aparece en `Cargo.toml`.
+- [x] `glyphon` no aparece en `Cargo.toml`.
 - [ ] Con el prompt quieto 30 s, Process Explorer muestra 0,00 % de CPU para `xlr8.exe` y el log `debug` no registra ningún frame.
 - [ ] Teclear un carácter en el prompt reconstruye exactamente 1 línea (log `debug`: `rebuilt 1 lines`) y el test de daño de `grid.rs` pasa.
-- [ ] `xlr8 --bench` en release termina, sale solo y escribe `xlr8-bench-<unix_secs>.json` con todos los campos de `BenchReport`.
-- [ ] `frame_p99_ms` del bench en release es < 8 ms en la máquina de referencia documentada en `docs/PERFORMANCE.md`.
-- [ ] El tiempo de volcado de 100 MB en xlr8 es ≤ 1,5× el de Alacritty con el mismo archivo y comando en la misma máquina (o ≤ 1,5× el de Windows Terminal si Alacritty no está instalado), registrado en `docs/PERFORMANCE.md`.
+- [x] `xlr8 --bench` en release termina, sale solo y escribe `xlr8-bench-<unix_secs>.json` con todos los campos de `BenchReport`.
+- [x] `frame_p99_ms` del bench en release es < 8 ms en la máquina de referencia documentada en `docs/PERFORMANCE.md`.
+- [x] El tiempo de volcado de 100 MB en xlr8 es ≤ 1,5× el de Alacritty con el mismo archivo y comando en la misma máquina (o ≤ 1,5× el de Windows Terminal si Alacritty no está instalado), registrado en `docs/PERFORMANCE.md`.
 - [ ] Durante `cmd /c type` del archivo de 100 MB la ventana se puede mover y redimensionar, y `Ctrl+C` detiene el volcado en menos de 1 s.
 - [ ] Un script de 256 colores y uno de truecolor (gradiente 24 bits) muestran todos los colores correctos en primer plano y en fondo.
 - [ ] Bold, italic, bold-italic, dim, inverse, hidden, strikethrough y los 5 estilos de underline se ven distintos entre sí; `\e[4:3m\e[58;2;255;0;0m` dibuja un curly rojo.
@@ -233,9 +233,9 @@ Verificación manual en Windows con PowerShell 7. Linux y macOS se verifican por
 - [ ] Con `\e[1 q` el cursor parpadea y deja de parpadear tras 5 s sin actividad; sin parpadeo activo no hay frames en reposo.
 - [ ] Mover la ventana entre un monitor al 100 % y otro al 150 % mantiene el texto nítido y `$Host.UI.RawUI.WindowSize` refleja la nueva grid.
 - [ ] El texto empieza a `PADDING` px lógicos de los bordes.
-- [ ] `XLR8_PRESENT_MODE=fifo` fuerza Fifo (visible en el log `info`); un valor no soportado registra un `warn` y no falla.
-- [ ] `docs/PERFORMANCE.md` existe con metodología, comandos exactos y resultados.
-- [ ] `Cargo.toml` en `0.3.0`; `CHANGELOG.md`, `README.md` y `docs/ROADMAP.md` actualizados.
+- [x] `XLR8_PRESENT_MODE=fifo` fuerza Fifo (visible en el log `info`); un valor no soportado registra un `warn` y no falla.
+- [x] `docs/PERFORMANCE.md` existe con metodología, comandos exactos y resultados.
+- [x] `Cargo.toml` en `0.3.0`; `CHANGELOG.md`, `README.md` y `docs/ROADMAP.md` actualizados.
 
 ## Decisiones
 
@@ -269,6 +269,36 @@ Verificación manual en Windows con PowerShell 7. Linux y macOS se verifican por
 - **Sí:** `serde` + `serde_json` ya. SPEC 04 los necesita para `config.json` y temas.
 - **Sí:** box drawing con los glifos de la fuente. Las primitivas propias van a `docs/ROADMAP.md`.
 - **Sí:** verificación manual solo en Windows. Linux (X11/Wayland) y macOS se cubren por CI; el riesgo queda registrado abajo.
+
+## Desviaciones aprobadas
+
+Aprobadas durante `/spec-impl 02`:
+
+- **`swash` como dependencia directa** (`swash = "0.2"`, la 0.2.10 que ya estaba en `Cargo.lock`). `SwashCache` aplica el skew de la itálica sintética pero no el embolden; la negrita sintética usa `swash::scale::Render::embolden` con un `ScaleContext` propio en `FontSet` (fuerza `size_px × 0.04`, mínimo 0,5 px).
+- **`etagere::BucketedAtlasAllocator`** en lugar de `AtlasAllocator`: en etagere 0.2.15 `AtlasAllocator` no tiene `grow`. El crecimiento por copia y las UV estables no cambian.
+- **`resolve_fg`/`resolve_bg(cell, colors)` mantienen el parámetro `Colors` sin usarlo**: los overrides OSC 4/10/11 llegan en SPEC 04 sin cambiar las llamadas.
+
+Detalles del modelo de datos que cambiaron al implementar:
+
+- `FontSet.lookup` guarda `ClusterGlyphs` (`Missing`, `Single(GlyphKey)`, `Composed`) en vez de `Option<GlyphKey>`. Un clúster con combinantes que la fuente no compone en un solo glifo se rasteriza glifo a glifo, se une en un bitmap y se guarda en un segundo mapa del atlas, `GlyphAtlas.clusters: HashMap<ClusterKey, AtlasEntry>`. `clear()` vacía los dos.
+- `GridInstances`: los buffers son `Option` y se crean en la primera subida, así la reconstrucción se prueba sin GPU. `rebuild` recibe un `GridLayout` (celda + padding). Hay campos extra `dirty` y `damaged`.
+- Cursor: `CursorState` añade `width` (2 sobre un carácter ancho) y la forma pedida por el terminal. El glifo bajo el cursor bloque se invierte en el shader de glifos: el índice de instancia da la celda y `Globals` lleva la celda del cursor y su color de texto. Así se cumple "el cursor no daña líneas". Beam, underline y bloque hueco usan un buffer propio de hasta 4 `DecoInstance`.
+- Uniformes compartidos (`Globals`, 48 bytes): tamaño de superficie, tamaño de celda, padding, columnas, celda del cursor bloque y color del texto bajo el cursor.
+- En `--bench` se ignora `PtyExited` hasta que llega el título centinela, porque el comando puede terminar antes de que se lean sus últimos bytes.
+- "100 MB" son 100 000 000 bytes.
+- Constantes que la spec no fijaba:
+  - dim ×0,66;
+  - curly de alto `max(20 % de la celda, 3 trazos)`;
+  - beam de `round(12 % del ancho)` px;
+  - cursor underline de `round(10 % del alto)` px;
+  - bloque hueco de `underline_thickness`;
+  - padding redondeado a píxel entero.
+
+Resultados y verificación:
+
+- El riesgo "ConPTY no reenvía el título centinela" no se dio: el título llega como `Event::Title`.
+- Alacritty no está instalado en la máquina de referencia. El criterio de throughput se midió contra Windows Terminal 1.25, como permite la spec: 1,09× de media y 1,24× en el peor par. Detalle en `docs/PERFORMANCE.md`.
+- Los criterios sin marcar requieren verificación manual en Windows o el CI en los tres SO tras el push.
 
 ## Riesgos
 

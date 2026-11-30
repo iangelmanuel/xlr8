@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
+### Added
+
+- SPEC 02 — high-performance GPU render engine:
+  - Own cell renderer in `src/renderer/`: a glyph atlas plus three instanced passes (backgrounds, glyphs, decorations) over fixed per-cell slots.
+  - Fonts with `cosmic-text` (fontdb + per-character fallback) rasterized with `swash`: Cascadia Mono → Consolas on Windows, Menlo on macOS, fontconfig `monospace` on Linux, at 15 px with whole-pixel cell metrics.
+  - Bold, italic and bold-italic with the real face, or synthetic embolden/skew when the font lacks it.
+  - Full color: ANSI 16 (GitHub Dark), the 256-color table and truecolor, for foreground and background.
+  - Attributes: dim, inverse, hidden, strikethrough and five underline styles (single, double, curly, dotted, dashed) with their own color (SGR 58).
+  - Wide characters span two cells; combining marks are drawn with their base character; emoji draw as monochrome glyphs in the text color.
+  - Cursor shapes from DECSCUSR (block, beam, underline), a hollow block when the window loses focus, and blinking only when the app asks for it (530 ms, stops after 5 s idle).
+  - Moving the window between monitors with different scaling updates the font size, metrics, grid and PTY.
+  - 4 px inner padding.
+  - `XLR8_PRESENT_MODE=mailbox|fifo|immediate` forces a present mode.
+  - `xlr8 --bench`: dumps a deterministic 100 MB file through the real PTY and writes `xlr8-bench-<unix_secs>.json` (throughput, frame mean/p99/max).
+  - `docs/PERFORMANCE.md`: methodology, reference machine and results against Windows Terminal.
+  - CI runs on macOS too.
+
+### Changed
+
+- Text is drawn in a non-sRGB surface, so it blends in gamma space like native rasterizers.
+- Present mode is Mailbox when available, else Fifo, with a frame latency of 1.
+- The terminal shell command is passed to `TermSession::spawn` instead of being fixed inside it.
+
+### Removed
+
+- `glyphon` dependency and the per-row text buffers.
+
+### Performance
+
+- Only the lines the terminal reports as damaged are rebuilt and uploaded; PTY output that changes nothing visible draws no frame, and an idle prompt draws none at all.
+- At most one frame per monitor refresh interval.
+- Glyph atlas grows by copying (1024² up to 8192²) instead of rasterizing again.
+- On the reference machine, frame p99 is under 4.2 ms during a 100 MB dump, and throughput is within 1.1× of Windows Terminal on average (ConPTY is the bottleneck).
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
@@ -28,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iangelmanuel/xlr8/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iangelmanuel/xlr8/releases/tag/v0.1.0
