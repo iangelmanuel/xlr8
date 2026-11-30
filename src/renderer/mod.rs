@@ -1,5 +1,6 @@
 //! GPU renderer: wgpu surface, device and queue, plus glyphon text.
 
+mod fonts;
 mod palette;
 
 use std::error::Error;
@@ -14,9 +15,11 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
 use glyphon::{
     Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
+    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
 };
 use winit::dpi::PhysicalSize;
+
+use self::fonts::FontSet;
 use winit::window::Window;
 
 /// Background color `#0d1117` as sRGB components.
@@ -68,12 +71,6 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 ";
 
-/// Font size in logical pixels; scaled by the window scale factor.
-const FONT_SIZE: f32 = 15.0;
-
-/// Line height as a multiple of the font size.
-const LINE_HEIGHT_FACTOR: f32 = 1.2;
-
 /// Environment variable that forces a present mode: `mailbox`, `fifo` or
 /// `immediate`.
 const PRESENT_MODE_ENV: &str = "XLR8_PRESENT_MODE";
@@ -85,18 +82,20 @@ pub enum RenderError {
     OutOfMemory,
 }
 
-/// Size of one terminal cell, in physical pixels.
+/// Cell size and in-cell positions, in physical pixels. All values are
+/// whole numbers; positions are measured from the top of the cell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CellMetrics {
     pub width: f32,
     pub height: f32,
+    pub baseline: f32,
+    pub underline_pos: f32,
+    pub underline_thickness: f32,
+    pub strikeout_pos: f32,
 }
 
-/// glyphon state: fonts, glyph cache, GPU atlas and one text buffer per
-/// visible grid row.
+/// glyphon state: GPU atlas and one text buffer per visible grid row.
 struct TextState {
-    font_system: FontSystem,
-    swash_cache: SwashCache,
     viewport: Viewport,
     atlas: TextAtlas,
     renderer: TextRenderer,
@@ -128,6 +127,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     clear_color: wgpu::Color,
+    fonts: FontSet,
     text: TextState,
     cell: CellMetrics,
     cursor_rect: RectPipeline,
@@ -183,8 +183,15 @@ impl Renderer {
             adapter.get_info().backend
         );
 
-        let (text, cell) = TextState::new(&device, &queue, format, scale, &config);
-        log::info!("cell size: {:.2}x{:.2} px", cell.width, cell.height);
+        let mut fonts = FontSet::new(scale);
+        let cell = fonts.cell_metrics();
+        log::info!(
+            "cell size: {}x{} px, baseline {}",
+            cell.width,
+            cell.height,
+            cell.baseline
+        );
+        let text = TextState::new(&device, &queue, format, &config, fonts.size_px(), cell);
         let cursor_rect = RectPipeline::new(&device, format);
 
         Ok(Self {
@@ -194,6 +201,7 @@ impl Renderer {
             clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
             cursor_rect,
             config,
+            fonts,
             text,
             cell,
             cursor: None,
@@ -214,7 +222,8 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        self.text.set_width(size.width as f32);
+        let (font_system, _) = self.fonts.parts_mut();
+        self.text.set_width(font_system, size.width as f32);
     }
 
     /// Rebuilds the row buffers from the visible grid of `term`. Call with the
@@ -223,14 +232,15 @@ impl Renderer {
         let grid = term.grid();
         let cols = grid.columns();
         let offset = grid.display_offset() as i32;
-        self.text.ensure_rows(grid.screen_lines());
+        let (font_system, _) = self.fonts.parts_mut();
+        self.text.ensure_rows(font_system, grid.screen_lines());
         self.cursor = cursor_cell(term);
         let cursor = self.cursor;
         let colors = term.colors();
 
-        let TextState {
-            rows, font_system, ..
-        } = &mut self.text;
+        let rows = &mut self.text.rows;
+        let family = self.fonts.family().to_owned();
+        let (font_system, _) = self.fonts.parts_mut();
         let mut line_text = String::with_capacity(cols);
         let mut runs: Vec<(Range<usize>, Color)> = Vec::new();
         for (row, buffer) in rows.iter_mut().enumerate() {
@@ -269,8 +279,8 @@ impl Renderer {
             }
             let spans = runs
                 .iter()
-                .map(|(range, color)| (&line_text[range.clone()], attrs().color(*color)));
-            buffer.set_rich_text(font_system, spans, &attrs(), Shaping::Advanced, None);
+                .map(|(range, color)| (&line_text[range.clone()], attrs(&family).color(*color)));
+            buffer.set_rich_text(font_system, spans, &attrs(&family), Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
         }
     }
@@ -291,6 +301,7 @@ impl Renderer {
         };
 
         let text = &mut self.text;
+        let (font_system, swash_cache) = self.fonts.parts_mut();
         text.viewport.update(
             &self.queue,
             Resolution {
@@ -317,11 +328,11 @@ impl Renderer {
         if let Err(err) = text.renderer.prepare(
             &self.device,
             &self.queue,
-            &mut text.font_system,
+            font_system,
             &mut text.atlas,
             &text.viewport,
             areas,
-            &mut text.swash_cache,
+            swash_cache,
         ) {
             log::warn!("text prepare failed: {err}");
         }
@@ -374,10 +385,10 @@ impl TextState {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        scale: f32,
         config: &wgpu::SurfaceConfiguration,
-    ) -> (Self, CellMetrics) {
-        let mut font_system = FontSystem::new();
+        font_size: f32,
+        cell: CellMetrics,
+    ) -> Self {
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
         // Non-sRGB surfaces take sRGB colors as-is (blending in gamma space).
@@ -389,36 +400,24 @@ impl TextState {
         let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, color_mode);
         let renderer =
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
-
-        let font_size = FONT_SIZE * scale;
-        let line_height = (font_size * LINE_HEIGHT_FACTOR).round();
-        let metrics = Metrics::new(font_size, line_height);
-        let cell = CellMetrics {
-            width: measure_cell_width(&mut font_system, metrics),
-            height: line_height,
-        };
-
-        let state = Self {
-            font_system,
-            swash_cache: SwashCache::new(),
+        Self {
             viewport,
             atlas,
             renderer,
             rows: Vec::new(),
-            metrics,
+            metrics: Metrics::new(font_size, cell.height),
             width: config.width as f32,
-        };
-        (state, cell)
+        }
     }
 
     /// Grows or shrinks the row buffers to `count`.
-    fn ensure_rows(&mut self, count: usize) {
+    fn ensure_rows(&mut self, font_system: &mut FontSystem, count: usize) {
         self.rows.truncate(count);
         while self.rows.len() < count {
-            let mut buffer = Buffer::new(&mut self.font_system, self.metrics);
-            buffer.set_wrap(&mut self.font_system, Wrap::None);
+            let mut buffer = Buffer::new(font_system, self.metrics);
+            buffer.set_wrap(font_system, Wrap::None);
             buffer.set_size(
-                &mut self.font_system,
+                font_system,
                 Some(self.width),
                 Some(self.metrics.line_height),
             );
@@ -426,35 +425,16 @@ impl TextState {
         }
     }
 
-    fn set_width(&mut self, width: f32) {
+    fn set_width(&mut self, font_system: &mut FontSystem, width: f32) {
         self.width = width;
         for buffer in &mut self.rows {
-            buffer.set_size(
-                &mut self.font_system,
-                Some(width),
-                Some(self.metrics.line_height),
-            );
+            buffer.set_size(font_system, Some(width), Some(self.metrics.line_height));
         }
     }
 }
 
-fn attrs() -> Attrs<'static> {
-    Attrs::new().family(Family::Monospace)
-}
-
-/// Advance width of one monospace glyph, in physical pixels. Falls back to
-/// 0.6 × font size if shaping yields no glyph.
-fn measure_cell_width(font_system: &mut FontSystem, metrics: Metrics) -> f32 {
-    let mut probe = Buffer::new(font_system, metrics);
-    probe.set_text(font_system, "M", &attrs(), Shaping::Advanced);
-    probe.shape_until_scroll(font_system, false);
-    probe
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter())
-        .map(|glyph| glyph.w)
-        .next()
-        .filter(|w| *w > 0.0)
-        .unwrap_or(metrics.font_size * 0.6)
+fn attrs(family: &str) -> Attrs<'_> {
+    Attrs::new().family(Family::Name(family))
 }
 
 /// Surface format: a non-sRGB 8-bit format if available, so text blends in
@@ -724,6 +704,10 @@ mod tests {
         let cell = CellMetrics {
             width: 10.0,
             height: 20.0,
+            baseline: 16.0,
+            underline_pos: 18.0,
+            underline_thickness: 1.0,
+            strikeout_pos: 11.0,
         };
         let cursor = CursorCell {
             col: 0,

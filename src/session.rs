@@ -243,6 +243,10 @@ mod tests {
     const CELL: CellMetrics = CellMetrics {
         width: 9.0,
         height: 18.0,
+        baseline: 14.0,
+        underline_pos: 16.0,
+        underline_thickness: 1.0,
+        strikeout_pos: 10.0,
     };
 
     #[test]
