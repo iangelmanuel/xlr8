@@ -1,6 +1,6 @@
 # SPEC 04 — Configuración JSON y temas
 
-> **Estado:** Borrador
+> **Estado:** Aprobado
 > **Depende de:** SPEC 02
 > **Fecha:** 2026-11-30
 > **Objetivo:** Cargar las preferencias desde `config.json` y los temas desde `themes/*.json`, aplicarlos en caliente al guardar y poder exportarlos e importarlos como un único `xlr8-settings.json`.
@@ -20,14 +20,14 @@ Todo respeta la prioridad de xlr8: arrancar sin `config.json` no puede costar m�
 
 - **Rutas** (`src/config/paths.rs`, crate `dirs` para home y carpetas conocidas):
 
-  | SO      | Configuración (`config.json`, `themes/`, esquemas)            | Datos (session/history/stats, specs futuras)       |
-  | ------- | ------------------------------------------------------------- | -------------------------------------------------- |
-  | Windows | `%APPDATA%\xlr8`                                              | `%LOCALAPPDATA%\xlr8`                              |
-  | Linux   | `$XDG_CONFIG_HOME/xlr8`, o `~/.config/xlr8`                   | `$XDG_DATA_HOME/xlr8`, o `~/.local/share/xlr8`     |
-  | macOS   | `$XDG_CONFIG_HOME/xlr8`, o `~/.config/xlr8`                   | `~/Library/Application Support/xlr8`               |
-
+  | SO      | Configuración (`config.json`, `themes/`, esquemas) | Datos (session/history/stats, specs futuras)   |
+  | ------- | -------------------------------------------------- | ---------------------------------------------- |
+  | Windows | `%APPDATA%\xlr8`                                   | `%LOCALAPPDATA%\xlr8`                          |
+  | Linux   | `$XDG_CONFIG_HOME/xlr8`, o `~/.config/xlr8`        | `$XDG_DATA_HOME/xlr8`, o `~/.local/share/xlr8` |
+  | macOS   | `$XDG_CONFIG_HOME/xlr8`, o `~/.config/xlr8`        | `~/Library/Application Support/xlr8`           |
   - El directorio de datos solo se define (`paths::data_dir()`); esta spec no lo crea ni escribe en él.
   - Si no se puede determinar el home, `log::warn`, xlr8 arranca con los defaults y sin recarga en caliente.
+
 - **`config.json`** (preferencias), con `"$schema"` y `"version": 1`:
   - `font`: `family` (`null` = lista por plataforma actual), `size` (px lógicos, 15), `line_height` (múltiplo, 1.2), `weight` (400) y `bold_weight` (700).
   - `ui_scale` (1.0): se valida y se guarda; no afecta al render hasta SPEC 06.
@@ -306,12 +306,12 @@ Ejemplo de `config.json`:
 {
   "$schema": "./config.schema.json",
   "version": 1,
-  "font": { "family": "JetBrains Mono", "size": 14, "line_height": 1.25 },
+  "font": {"family": "JetBrains Mono", "size": 14, "line_height": 1.25},
   "theme": "Catppuccin Mocha",
-  "behavior": { "copy_on_select": true },
+  "behavior": {"copy_on_select": true},
   "keybindings": {
     "open_search": "ctrl+f",
-    "macos": { "open_search": "cmd+f" }
+    "macos": {"open_search": "cmd+f"}
   }
 }
 ```
@@ -435,18 +435,18 @@ Documentación y release:
 
 ## Riesgos
 
-| Riesgo                                                                                             | Mitigación                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Algún tema de terceros no tiene licencia compatible                                                | Se verifica antes de incluirlo; si no es compatible se descarta y se registra como desviación.                                             |
-| FSEvents (macOS) agrupa eventos con latencia propia y la recarga supera 100 ms                      | El criterio de latencia se mide en Windows; en macOS se documenta la latencia observada y, si hace falta, se ajusta como patch `0.5.x`.     |
-| Un editor guarda en varios pasos y el watcher lee un archivo a medias                              | Debounce de 25 ms; si aun así falla la sintaxis se mantiene la config anterior y el siguiente evento la recarga.                           |
-| `inotify` sin watches disponibles en Linux o directorio en red                                     | `notify` falla al arrancar: `log::warn` y xlr8 sigue sin recarga en caliente.                                                               |
-| Cambiar la fuente en caliente provoca un frame lento (atlas vacío, rasterizado de todos los glifos) | Es un frame puntual tras una acción del usuario; no afecta al throughput ni al reposo.                                                     |
-| Reducir `scrollback_lines` en caliente pierde historial                                            | Comportamiento esperado de `Term::set_options`; se documenta en `docs/configuration.md`.                                                    |
-| Los tipos con parseo tolerante y `schemars` se desalinean (el esquema acepta algo que el parser no) | Test `schemas_up_to_date` y tests de parseo con los ejemplos de `docs/configuration.md`.                                                    |
-| `AttachConsole` no muestra la salida en algunas terminales de Windows (p. ej. al lanzar desde el Explorador) | Sin consola padre la operación se hace igual y el código de salida es correcto; se documenta.                                       |
-| Linux y macOS sin prueba manual de rutas, watcher y Option como Meta                               | Tests de `Paths::resolve` y del debounce en los tres SO por CI; fallos reportados se arreglan como patch `0.5.x`.                           |
-| Pasar la paleta de constantes a datos baja el throughput del render                                | La paleta se consulta igual que antes (arrays indexados); el criterio de no regresión del bench lo vigila.                                  |
+| Riesgo                                                                                                       | Mitigación                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Algún tema de terceros no tiene licencia compatible                                                          | Se verifica antes de incluirlo; si no es compatible se descarta y se registra como desviación.                                          |
+| FSEvents (macOS) agrupa eventos con latencia propia y la recarga supera 100 ms                               | El criterio de latencia se mide en Windows; en macOS se documenta la latencia observada y, si hace falta, se ajusta como patch `0.5.x`. |
+| Un editor guarda en varios pasos y el watcher lee un archivo a medias                                        | Debounce de 25 ms; si aun así falla la sintaxis se mantiene la config anterior y el siguiente evento la recarga.                        |
+| `inotify` sin watches disponibles en Linux o directorio en red                                               | `notify` falla al arrancar: `log::warn` y xlr8 sigue sin recarga en caliente.                                                           |
+| Cambiar la fuente en caliente provoca un frame lento (atlas vacío, rasterizado de todos los glifos)          | Es un frame puntual tras una acción del usuario; no afecta al throughput ni al reposo.                                                  |
+| Reducir `scrollback_lines` en caliente pierde historial                                                      | Comportamiento esperado de `Term::set_options`; se documenta en `docs/configuration.md`.                                                |
+| Los tipos con parseo tolerante y `schemars` se desalinean (el esquema acepta algo que el parser no)          | Test `schemas_up_to_date` y tests de parseo con los ejemplos de `docs/configuration.md`.                                                |
+| `AttachConsole` no muestra la salida en algunas terminales de Windows (p. ej. al lanzar desde el Explorador) | Sin consola padre la operación se hace igual y el código de salida es correcto; se documenta.                                           |
+| Linux y macOS sin prueba manual de rutas, watcher y Option como Meta                                         | Tests de `Paths::resolve` y del debounce en los tres SO por CI; fallos reportados se arreglan como patch `0.5.x`.                       |
+| Pasar la paleta de constantes a datos baja el throughput del render                                          | La paleta se consulta igual que antes (arrays indexados); el criterio de no regresión del bench lo vigila.                              |
 
 ## Qué **no** está en esta spec
 
