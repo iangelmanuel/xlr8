@@ -12,6 +12,44 @@ pub const WHEEL_BURST_MS: u64 = 50;
 /// Highest multiplier of a burst.
 pub const WHEEL_MAX_MULT: u8 = 4;
 
+/// The scrollbar hides this long after the last scroll.
+pub const SCROLLBAR_HIDE_MS: u64 = 1000;
+
+/// When the scrollbar indicator is shown: from a scroll until
+/// `SCROLLBAR_HIDE_MS` after the last one. Hiding costs a single redraw.
+#[derive(Debug, Default)]
+pub struct ScrollbarState {
+    visible_until: Option<Instant>,
+}
+
+impl ScrollbarState {
+    /// The viewport scrolled at `now`.
+    pub fn show(&mut self, now: Instant) {
+        self.visible_until = Some(now + Duration::from_millis(SCROLLBAR_HIDE_MS));
+    }
+
+    pub fn visible(&self, now: Instant) -> bool {
+        self.visible_until.is_some_and(|until| now < until)
+    }
+
+    /// When the scrollbar must hide next, if shown.
+    pub fn hide_at(&self) -> Option<Instant> {
+        self.visible_until
+    }
+
+    /// Clears an expired deadline. Returns `true` exactly once per hide,
+    /// when a redraw is needed to remove the scrollbar.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        match self.visible_until {
+            Some(until) if now >= until => {
+                self.visible_until = None;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Converts wheel events into lines, accelerating bursts of notches.
 #[derive(Debug, Default)]
 pub struct WheelAccel {
@@ -163,6 +201,25 @@ mod tests {
         assert_eq!(accel.lines(px(10.0), t0, CELL), 1); // 20 px → 1 line, 2 left
         assert_eq!(accel.lines(px(34.0), t0, CELL), 2); // 36 px → 2 lines
         assert_eq!(accel.lines(px(-18.0), t0, CELL), -1);
+    }
+
+    #[test]
+    fn scrollbar_hides_once_after_one_second() {
+        let mut bar = ScrollbarState::default();
+        let t0 = Instant::now();
+        assert!(!bar.visible(t0));
+        assert_eq!(bar.hide_at(), None);
+        bar.show(t0);
+        assert!(bar.visible(t0 + Duration::from_millis(999)));
+        // A new scroll extends the deadline.
+        bar.show(t0 + Duration::from_millis(500));
+        assert!(!bar.expire(t0 + Duration::from_millis(1200)));
+        assert!(bar.visible(t0 + Duration::from_millis(1200)));
+        let end = t0 + Duration::from_millis(1500);
+        assert!(!bar.visible(end));
+        assert!(bar.expire(end));
+        assert!(!bar.expire(end));
+        assert_eq!(bar.hide_at(), None);
     }
 
     #[test]

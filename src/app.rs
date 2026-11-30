@@ -18,7 +18,7 @@ use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::{Mods, key_to_bytes};
 use crate::renderer::{RenderError, Renderer, has_damage};
-use crate::scroll::{WheelAccel, alternate_scroll_bytes};
+use crate::scroll::{ScrollbarState, WheelAccel, alternate_scroll_bytes};
 use crate::session::{TermSession, TermSize};
 use crate::shell::default_shell;
 
@@ -35,6 +35,7 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     modifiers: Modifiers,
     wheel: WheelAccel,
+    scrollbar: ScrollbarState,
     /// Minimum time between two frames: one monitor refresh interval.
     frame_interval: Duration,
     /// Start of the last frame, for pacing.
@@ -71,6 +72,7 @@ impl App {
             proxy,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
+            scrollbar: ScrollbarState::default(),
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
@@ -173,9 +175,18 @@ impl App {
         if let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) {
             session.write(&bytes);
             // Typing returns the viewport to the bottom.
-            if session.scroll(Scroll::Bottom) {
-                self.schedule_redraw();
-            }
+            self.scroll_viewport(Scroll::Bottom);
+        }
+    }
+
+    /// Scrolls the viewport; if it moved, shows the scrollbar and redraws.
+    fn scroll_viewport(&mut self, scroll: Scroll) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        if session.scroll(scroll) {
+            self.scrollbar.show(Instant::now());
+            self.schedule_redraw();
         }
     }
 
@@ -199,9 +210,7 @@ impl App {
             }
             return;
         }
-        if session.scroll(Scroll::Delta(lines)) {
-            self.schedule_redraw();
-        }
+        self.scroll_viewport(Scroll::Delta(lines));
     }
 
     /// Runs a shortcut. Returns `false` when the key should go to the PTY
@@ -228,9 +237,7 @@ impl App {
                     Action::ScrollTop => Scroll::Top,
                     _ => Scroll::Bottom,
                 };
-                if session.scroll(scroll) {
-                    self.schedule_redraw();
-                }
+                self.scroll_viewport(scroll);
                 true
             }
             Action::Copy | Action::Paste | Action::OpenSearch => {
@@ -345,10 +352,18 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Wake for a deferred redraw or the next cursor blink phase,
-        // whichever comes first; with neither, sleep until the next event.
+        // A scrollbar past its deadline costs one redraw to remove it.
+        if self.scrollbar.expire(Instant::now()) {
+            self.schedule_redraw();
+        }
+        // Wake for a deferred redraw, the next cursor blink phase or the
+        // scrollbar hiding, whichever comes first; with none, sleep until
+        // the next event.
         let blink_at = self.renderer.as_ref().and_then(Renderer::next_blink);
-        let next = [self.redraw_at, blink_at].into_iter().flatten().min();
+        let next = [self.redraw_at, blink_at, self.scrollbar.hide_at()]
+            .into_iter()
+            .flatten()
+            .min();
         match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;
@@ -403,6 +418,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
+                renderer.set_scrollbar_visible(self.scrollbar.visible(Instant::now()));
                 if let Some(session) = &self.session {
                     let mut term = session.term().lock();
                     renderer.update_grid(&mut term);

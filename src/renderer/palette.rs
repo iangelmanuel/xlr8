@@ -14,6 +14,9 @@ pub const FOREGROUND: [u8; 3] = [0xc9, 0xd1, 0xd9];
 /// Default background `#0d1117`.
 pub const BACKGROUND: [u8; 3] = [0x0d, 0x11, 0x17];
 
+/// Scrollbar thumb: `#8b949e` at 50 % alpha (sRGB, straight alpha).
+pub const SCROLLBAR: [u8; 4] = [0x8b, 0x94, 0x9e, 0x80];
+
 /// Brightness factor applied by the dim attribute (SGR 2).
 const DIM_FACTOR: f32 = 0.66;
 

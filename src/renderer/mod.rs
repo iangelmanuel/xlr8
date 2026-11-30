@@ -5,6 +5,7 @@ mod atlas;
 mod cursor;
 mod fonts;
 mod grid;
+mod overlay;
 mod palette;
 
 pub use self::cursor::CURSOR_BLINK;
@@ -16,6 +17,7 @@ use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::Dimensions;
 use bytemuck::{Pod, Zeroable};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -24,6 +26,7 @@ use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
 use self::fonts::{FontSet, FontStyle};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout};
+use self::overlay::{Overlay, scrollbar_geom};
 use crate::bench::FrameStats;
 
 /// Background color `#0d1117` as sRGB components.
@@ -142,6 +145,11 @@ pub struct Renderer {
     /// [`cursor::MAX_DECO`] strokes (drawn over the glyphs).
     cursor_bg: wgpu::Buffer,
     cursor_deco: wgpu::Buffer,
+    /// Scrollbar (and later bell and overlay row), with its own buffer.
+    overlay: Overlay,
+    overlay_deco: wgpu::Buffer,
+    /// Whether the scrollbar is shown (recent scrolling).
+    scrollbar_visible: bool,
 }
 
 impl Renderer {
@@ -216,6 +224,13 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        let overlay_deco = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 overlay strokes"),
+            size: (overlay::MAX_DECO * std::mem::size_of::<DecoInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Ok(Self {
             surface,
             device,
@@ -223,6 +238,9 @@ impl Renderer {
             clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
             cursor_bg,
             cursor_deco,
+            overlay: Overlay::default(),
+            overlay_deco,
+            scrollbar_visible: false,
             config,
             fonts,
             atlas,
@@ -316,6 +334,11 @@ impl Renderer {
         self.cursor.set_focused(focused);
     }
 
+    /// Shows or hides the scrollbar from the next [`Renderer::update_grid`].
+    pub fn set_scrollbar_visible(&mut self, visible: bool) {
+        self.scrollbar_visible = visible;
+    }
+
     /// Rebuilds the cell instances of the lines `term` reports as damaged
     /// (all of them after a full-damage event) and resets its damage. Call
     /// with the terminal locked, then release the lock before
@@ -325,6 +348,17 @@ impl Renderer {
             self.frame_start = Some(Instant::now());
         }
         self.cursor.update(term);
+        let geom = self.scrollbar_visible.then(|| {
+            let grid = term.grid();
+            scrollbar_geom(
+                grid.display_offset(),
+                grid.history_size(),
+                grid.screen_lines(),
+                self.config.height as f32,
+                overlay::min_thumb(self.cell.height),
+            )
+        });
+        self.overlay.set_scrollbar(geom);
         let layout = GridLayout {
             cell: self.cell,
             padding: padding_px(self.scale),
@@ -388,6 +422,11 @@ impl Renderer {
         if let Some(bg) = &cursor.bg {
             self.queue
                 .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(bg));
+        }
+        let overlay_deco = self.overlay.deco(self.config.width as f32, self.scale);
+        if !overlay_deco.is_empty() {
+            self.queue
+                .write_buffer(&self.overlay_deco, 0, bytemuck::cast_slice(&overlay_deco));
         }
         if !cursor.deco.is_empty() {
             let deco = cursor::padded_deco(&cursor.deco);
@@ -456,6 +495,13 @@ impl Renderer {
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
                 pass.draw(0..4, 0..strokes);
+            }
+            if !overlay_deco.is_empty() {
+                let count = u32::try_from(overlay_deco.len()).unwrap_or(0);
+                pass.set_pipeline(&self.pipelines.deco);
+                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
+                pass.draw(0..4, 0..count);
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
