@@ -10,6 +10,7 @@ mod bindings;
 mod clipboard;
 mod event;
 mod input;
+mod pointer;
 mod renderer;
 mod scroll;
 mod session;

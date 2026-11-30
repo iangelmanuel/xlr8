@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, Modifiers, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
 use alacritty_terminal::grid::Scroll;
@@ -17,6 +17,7 @@ use alacritty_terminal::term::TermMode;
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::{Mods, focus_report, key_to_bytes};
+use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{RenderError, Renderer, has_damage};
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
@@ -37,6 +38,7 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     modifiers: Modifiers,
     wheel: WheelAccel,
+    pointer: PointerState,
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
@@ -78,6 +80,7 @@ impl App {
             proxy,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
+            pointer: PointerState::default(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
             title: APP_NAME.to_owned(),
@@ -210,6 +213,21 @@ impl App {
         }
     }
 
+    /// Pointer motion: tracks the cell under the pointer.
+    fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
+        self.pointer.position = position;
+        let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
+            return;
+        };
+        let display_offset = session.term().lock().grid().display_offset();
+        self.pointer.cell = Some(pixel_to_cell(
+            position,
+            renderer.layout(),
+            session.size(),
+            display_offset,
+        ));
+    }
+
     /// Mouse wheel: scrolls the scrollback, or sends arrow keys in the
     /// alternate screen when the app asked for `ALTERNATE_SCROLL`.
     fn handle_wheel(&mut self, delta: MouseScrollDelta) {
@@ -304,7 +322,10 @@ impl ApplicationHandler<UserEvent> for App {
             .with_title(APP_NAME)
             .with_inner_size(DEFAULT_SIZE);
         let window = match event_loop.create_window(attrs) {
-            Ok(window) => Arc::new(window),
+            Ok(window) => {
+                window.set_cursor(CursorIcon::Text);
+                Arc::new(window)
+            }
             Err(err) => {
                 log::error!("failed to create window: {err}");
                 event_loop.exit();
@@ -443,6 +464,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
             WindowEvent::MouseWheel { delta, .. } => self.handle_wheel(delta),
+            WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);

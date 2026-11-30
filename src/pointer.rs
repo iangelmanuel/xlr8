@@ -1,0 +1,182 @@
+//! Mouse pointer state: pixel → cell conversion and multi-click detection.
+
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use winit::dpi::PhysicalPosition;
+
+use crate::input::mouse::MouseButton;
+use crate::renderer::GridLayout;
+use crate::session::TermSize;
+
+/// Clicks on the same cell within this window count as double/triple.
+#[allow(dead_code)] // selection (SPEC 03 step 17)
+pub const MULTI_CLICK_MS: u64 = 400;
+
+/// Cell under a pixel position, and which half of it.
+///
+/// `(pos - padding) / cell`, clamped to the grid; `Side::Left` when the
+/// pointer is in the left half of the cell (or left of the grid). The line
+/// accounts for `display_offset`: negative lines are in the scrollback.
+pub fn pixel_to_cell(
+    pos: PhysicalPosition<f64>,
+    layout: GridLayout,
+    size: TermSize,
+    display_offset: usize,
+) -> (Point, Side) {
+    let cell_w = f64::from(layout.cell.width).max(1.0);
+    let cell_h = f64::from(layout.cell.height).max(1.0);
+    let padding = f64::from(layout.padding);
+    let x = pos.x - padding;
+    let y = pos.y - padding;
+
+    let max_col = size.cols.saturating_sub(1);
+    let max_row = size.rows.saturating_sub(1);
+    let raw_col = (x / cell_w).floor();
+    let col = clamp_index(raw_col, max_col);
+    let row = clamp_index((y / cell_h).floor(), max_row);
+
+    let side = if raw_col < 0.0 {
+        Side::Left
+    } else if raw_col > max_col as f64 {
+        Side::Right
+    } else if x - col as f64 * cell_w < cell_w / 2.0 {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let line = Line(row as i32 - display_offset as i32);
+    (Point::new(line, Column(col)), side)
+}
+
+fn clamp_index(value: f64, max: usize) -> usize {
+    if value <= 0.0 {
+        0
+    } else {
+        (value as usize).min(max)
+    }
+}
+
+/// Counts consecutive clicks on the same cell: 1, 2 (double), 3 (triple),
+/// then back to 1.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // selection (SPEC 03 step 17)
+pub struct ClickTracker {
+    last: Option<(Instant, Point)>,
+    count: u8,
+}
+
+#[allow(dead_code)] // selection (SPEC 03 step 17)
+impl ClickTracker {
+    /// Registers a press at `at` and returns the click count (1..=3).
+    pub fn click(&mut self, now: Instant, at: Point) -> u8 {
+        let window = Duration::from_millis(MULTI_CLICK_MS);
+        let repeat = self.last.is_some_and(|(time, point)| {
+            point == at && now.saturating_duration_since(time) < window
+        });
+        self.count = if repeat { self.count % 3 + 1 } else { 1 };
+        self.last = Some((now, at));
+        self.count
+    }
+}
+
+/// Where the mouse is and what it is doing.
+#[derive(Debug, Default)]
+pub struct PointerState {
+    pub position: PhysicalPosition<f64>,
+    /// Cell under the pointer (line includes the display offset).
+    pub cell: Option<(Point, Side)>,
+    /// Button held down, if any.
+    #[allow(dead_code)] // selection and mouse reporting (SPEC 03 steps 17, 25)
+    pub pressed: Option<MouseButton>,
+    #[allow(dead_code)] // selection (SPEC 03 step 17)
+    pub clicks: ClickTracker,
+    /// Last viewport cell (column, row) reported to the app on motion.
+    #[allow(dead_code)] // mouse reporting (SPEC 03 step 25)
+    pub last_reported: Option<(usize, usize)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::CellMetrics;
+
+    const CELL: CellMetrics = CellMetrics {
+        width: 10.0,
+        height: 20.0,
+        baseline: 15.0,
+        underline_pos: 18.0,
+        underline_thickness: 1.0,
+        strikeout_pos: 10.0,
+    };
+    const SIZE: TermSize = TermSize { cols: 80, rows: 24 };
+
+    fn layout(padding: f32) -> GridLayout {
+        GridLayout {
+            cell: CELL,
+            padding,
+        }
+    }
+
+    fn at(x: f64, y: f64, padding: f32, offset: usize) -> (Point, Side) {
+        pixel_to_cell(PhysicalPosition::new(x, y), layout(padding), SIZE, offset)
+    }
+
+    fn point(line: i32, col: usize) -> Point {
+        Point::new(Line(line), Column(col))
+    }
+
+    #[test]
+    fn converts_with_padding() {
+        // 4 px padding: x 4..14 is column 0, y 4..24 is row 0.
+        assert_eq!(at(5.0, 5.0, 4.0, 0), (point(0, 0), Side::Left));
+        assert_eq!(at(10.0, 5.0, 4.0, 0), (point(0, 0), Side::Right));
+        assert_eq!(at(14.0, 24.0, 4.0, 0), (point(1, 1), Side::Left));
+        assert_eq!(
+            at(4.0 + 34.0, 4.0 + 50.0, 4.0, 0),
+            (point(2, 3), Side::Left)
+        );
+        assert_eq!(
+            at(4.0 + 35.0, 4.0 + 50.0, 4.0, 0),
+            (point(2, 3), Side::Right)
+        );
+    }
+
+    #[test]
+    fn clamps_to_the_grid() {
+        assert_eq!(at(0.0, 0.0, 4.0, 0), (point(0, 0), Side::Left));
+        assert_eq!(at(-50.0, -50.0, 4.0, 0), (point(0, 0), Side::Left));
+        assert_eq!(at(10_000.0, 10_000.0, 4.0, 0), (point(23, 79), Side::Right));
+    }
+
+    #[test]
+    fn display_offset_moves_into_scrollback() {
+        // Row 0 of the viewport, 10 lines scrolled up → line -10.
+        assert_eq!(at(5.0, 5.0, 0.0, 10).0, point(-10, 0));
+        assert_eq!(at(5.0, 5.0 + 20.0 * 12.0, 0.0, 10).0, point(2, 0));
+    }
+
+    #[test]
+    fn double_and_triple_click_in_window() {
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        let p = point(3, 4);
+        let ms = Duration::from_millis;
+        assert_eq!(clicks.click(t0, p), 1);
+        assert_eq!(clicks.click(t0 + ms(200), p), 2);
+        assert_eq!(clicks.click(t0 + ms(399), p), 3);
+        // Cycles back after a triple click.
+        assert_eq!(clicks.click(t0 + ms(500), p), 1);
+    }
+
+    #[test]
+    fn slow_or_moved_click_starts_over() {
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(clicks.click(t0, point(0, 0)), 1);
+        assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS), point(0, 0)), 1);
+        assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS + 100), point(0, 1)), 1);
+        assert_eq!(clicks.click(t0 + ms(MULTI_CLICK_MS + 200), point(0, 1)), 2);
+    }
+}

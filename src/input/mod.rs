@@ -6,6 +6,7 @@
 
 mod keyboard;
 mod kitty;
+pub mod mouse;
 mod win32;
 
 use winit::event::{ElementState, KeyEvent, Modifiers};

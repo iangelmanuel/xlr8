@@ -9,7 +9,7 @@ mod overlay;
 mod palette;
 
 pub use self::cursor::CURSOR_BLINK;
-pub use self::grid::has_damage;
+pub use self::grid::{GridLayout, has_damage};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use winit::window::Window;
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
 use self::fonts::{FontSet, FontStyle};
-use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout};
+use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
 use self::overlay::{Overlay, scrollbar_geom};
 use crate::bench::FrameStats;
 
@@ -266,6 +266,14 @@ impl Renderer {
     /// whole pixels so the grid stays pixel-aligned.
     pub fn padding(&self) -> f32 {
         padding_px(self.scale)
+    }
+
+    /// Cell size and grid offset, for pixel ↔ cell conversion.
+    pub fn layout(&self) -> GridLayout {
+        GridLayout {
+            cell: self.cell,
+            padding: padding_px(self.scale),
+        }
     }
 
     /// Applies a new window scale factor (DPI change): font size and cell
