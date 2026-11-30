@@ -2,6 +2,7 @@
 //! passes that draw the terminal grid.
 
 mod atlas;
+mod cursor;
 mod fonts;
 mod grid;
 mod palette;
@@ -13,18 +14,14 @@ use std::sync::Arc;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::CursorShape;
 use bytemuck::{Pod, Zeroable};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 use self::atlas::{AtlasEntry, GlyphAtlas};
+use self::cursor::CursorState;
 use self::fonts::{FontSet, FontStyle};
-use self::grid::{
-    BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout, cell_u16,
-};
+use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout};
 
 /// Background color `#0d1117` as sRGB components.
 const BACKGROUND_SRGB: [f64; 3] = [
@@ -41,9 +38,6 @@ const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
 
 /// Decoration pass shader (underlines, strikethrough).
 const DECO_SHADER: &str = include_str!("shaders/deco.wgsl");
-
-/// Block cursor color (the default foreground).
-const CURSOR_COLOR: [u8; 3] = palette::FOREGROUND;
 
 /// Inner padding on all four sides, in logical pixels.
 pub const PADDING: f32 = 4.0;
@@ -113,15 +107,6 @@ impl GlyphSource for AtlasGlyphs<'_> {
     }
 }
 
-/// Cursor position in grid cells, relative to the top-left of the viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CursorCell {
-    col: usize,
-    row: usize,
-    /// 2 for wide characters, 1 otherwise.
-    width: usize,
-}
-
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -137,10 +122,12 @@ pub struct Renderer {
     scale: f32,
     /// Rebuild every line on the next update (DPI change, atlas reset).
     full_damage: bool,
-    /// One background instance for the block cursor, drawn over the grid
-    /// backgrounds; the cursor never touches `grid`.
+    cursor: CursorState,
+    /// Cursor instances, outside `grid` so that the cursor never damages a
+    /// line: the block fill (drawn over the grid backgrounds) and up to
+    /// [`cursor::MAX_DECO`] strokes (drawn over the glyphs).
     cursor_bg: wgpu::Buffer,
-    cursor: Option<CursorCell>,
+    cursor_deco: wgpu::Buffer,
 }
 
 impl Renderer {
@@ -208,6 +195,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let cursor_deco = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 cursor strokes"),
+            size: (cursor::MAX_DECO * std::mem::size_of::<DecoInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Ok(Self {
             surface,
@@ -215,13 +208,14 @@ impl Renderer {
             queue,
             clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
             cursor_bg,
+            cursor_deco,
             config,
             fonts,
             atlas,
             grid: GridInstances::new(),
             pipelines,
             cell,
-            cursor: None,
+            cursor: CursorState::new(),
             scale,
             full_damage: true,
         })
@@ -249,12 +243,17 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
+    /// Window focus: an unfocused window shows a hollow block cursor.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.cursor.set_focused(focused);
+    }
+
     /// Rebuilds the cell instances of the lines `term` reports as damaged
     /// (all of them after a full-damage event) and resets its damage. Call
     /// with the terminal locked, then release the lock before
     /// [`Renderer::render`].
     pub fn update_grid<T: EventListener>(&mut self, term: &mut Term<T>) {
-        self.cursor = cursor_cell(term);
+        self.cursor.update(term);
         let layout = GridLayout {
             cell: self.cell,
             padding: padding_px(self.scale),
@@ -290,25 +289,26 @@ impl Renderer {
             self.grid.last_rebuilt_lines(),
             self.grid.last_uploaded_bytes()
         );
-        let cursor = self.cursor.map(|cursor| {
-            let [r, g, b] = CURSOR_COLOR;
-            BgInstance {
-                cell: [cell_u16(cursor.col), cell_u16(cursor.row)],
-                span: cell_u16(cursor.width),
-                _pad: 0,
-                color: [r, g, b, 0xff],
-            }
-        });
-        if let Some(cursor) = &cursor {
+        let layout = GridLayout {
+            cell: self.cell,
+            padding: padding_px(self.scale),
+        };
+        let cursor = self.cursor.instances(layout);
+        if let Some(bg) = &cursor.bg {
             self.queue
-                .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(cursor));
+                .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(bg));
+        }
+        if !cursor.deco.is_empty() {
+            let deco = cursor::padded_deco(&cursor.deco);
+            self.queue
+                .write_buffer(&self.cursor_deco, 0, bytemuck::cast_slice(&deco));
         }
         let globals = globals(
             [self.config.width, self.config.height],
             self.cell,
             padding_px(self.scale),
             self.grid.cols(),
-            self.cursor,
+            self.cursor.block_cell(),
         );
         self.queue
             .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
@@ -343,7 +343,7 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..4, 0..instances);
             }
-            if cursor.is_some() {
+            if cursor.bg.is_some() {
                 pass.set_vertex_buffer(0, self.cursor_bg.slice(..));
                 pass.draw(0..4, 0..1);
             }
@@ -358,6 +358,13 @@ impl Renderer {
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..4, 0..instances.saturating_mul(2));
+            }
+            if !cursor.deco.is_empty() {
+                let strokes = u32::try_from(cursor.deco.len()).unwrap_or(0);
+                pass.set_pipeline(&self.pipelines.deco);
+                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
+                pass.draw(0..4, 0..strokes);
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -510,7 +517,7 @@ fn globals(
     cell: CellMetrics,
     padding: f32,
     cols: usize,
-    cursor: Option<CursorCell>,
+    block_cursor: Option<(usize, usize)>,
 ) -> Globals {
     let to_i32 = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
     let [r, g, b] = palette::BACKGROUND;
@@ -519,7 +526,7 @@ fn globals(
         cell: [cell.width, cell.height],
         padding,
         cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
-        cursor: cursor.map_or([-1, -1], |c| [to_i32(c.col), to_i32(c.row)]),
+        cursor: block_cursor.map_or([-1, -1], |(col, row)| [to_i32(col), to_i32(row)]),
         cursor_text: [r, g, b, 0xff].map(|c| f32::from(c) / 255.0),
     }
 }
@@ -597,25 +604,6 @@ fn choose_present_mode(
             )),
         ),
     }
-}
-
-/// Visible cursor cell, or `None` if the cursor is hidden or scrolled out.
-fn cursor_cell<T: EventListener>(term: &Term<T>) -> Option<CursorCell> {
-    let content = term.renderable_content();
-    if content.cursor.shape == CursorShape::Hidden {
-        return None;
-    }
-    let point = content.cursor.point;
-    let row = usize::try_from(point.line.0 + content.display_offset as i32).ok()?;
-    if row >= term.screen_lines() {
-        return None;
-    }
-    let wide = term.grid()[point].flags.contains(Flags::WIDE_CHAR);
-    Some(CursorCell {
-        col: point.column.0,
-        row,
-        width: if wide { 2 } else { 1 },
-    })
 }
 
 /// [`PADDING`] in physical pixels for `scale`, rounded to whole pixels.
@@ -722,12 +710,7 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         };
-        let cursor = CursorCell {
-            col: 3,
-            row: 2,
-            width: 1,
-        };
-        let g = globals([800, 600], cell, 4.0, 80, Some(cursor));
+        let g = globals([800, 600], cell, 4.0, 80, Some((3, 2)));
         assert_eq!(g.cursor, [3, 2]);
         assert_eq!(g.cols, 80);
         assert_eq!(g.cell, [9.0, 18.0]);

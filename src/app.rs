@@ -169,6 +169,12 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::Focused(focused) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_focused(focused);
+                }
+                self.schedule_redraw();
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let Some(session) = &self.session else {
                     return;
