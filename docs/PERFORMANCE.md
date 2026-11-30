@@ -118,3 +118,29 @@ Same file and command in other terminals:
 - **Not measured yet.** Time to the first frame, key-to-pixel latency, idle
   memory and the same bench on Linux and macOS. These belong to the
   performance audit planned for `v1.0.0` (see `docs/SPEC_PLAN.md`).
+
+## Results (v0.4.0, Windows)
+
+SPEC 03 adds scrollback (10,000 lines), selection, search, mouse and
+keyboard protocols. Same machine and method as v0.3.0, measured on
+2026-11-30 before the version bump (the report still says `0.3.0`).
+
+xlr8 `--bench`, two runs, Mailbox present mode:
+
+| Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| 1 | 112×35 | 148.2 | 0.67 | 22,930 | 1.45 ms | 2.48 ms | 36.5 ms |
+| 2 | 112×35 | 122.9 | 0.81 | 19,890 | 1.26 ms | 1.98 ms | 18.6 ms |
+
+No-regression criterion of SPEC 03 (`mb_per_s` ≥ 95 % and `frame_p99_ms`
+≤ 105 % of v0.3.0): met. Mean throughput is 0.74 MB/s against 0.385 MB/s
+and mean p99 2.23 ms against 3.95 ms. Nothing in SPEC 03 makes the output
+path faster (the only addition on it is the `?9001h` scan on Windows), so
+most of the gain is machine and ConPTY variance between sessions, not an
+improvement: read it as "no regression", not as "2× faster".
+
+Search (`cargo test --release -- --ignored search_perf`): finding a match at
+the top of a full 10,000-line scrollback (80×24 grid, literal query) takes
+**~17 ms** (16.9, 17.1, 17.2 ms in three runs), under the 50 ms target.
+Regexes much more complex than a literal can take longer; they are outside
+the criterion.
