@@ -1,6 +1,912 @@
 //! User configuration: `config.json`, themes and their on-disk locations
 //! (SPEC 04).
+//!
+//! Parsing is tolerant: strict JSON syntax (an error rejects the whole file),
+//! but with valid syntax every field is read on its own. A wrong type falls
+//! back to that field's default, an out-of-range number is clamped and an
+//! unknown key is ignored; each correction becomes a [`ConfigWarning`] and the
+//! rest of the file still applies.
 
 // Wired into startup in step 5 of SPEC 04.
-#[allow(dead_code)]
+#![allow(dead_code)]
+
 pub mod paths;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Current `config.json` format version.
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Migrations of `config.json`: entry `i` turns a version `i + 1` document
+/// into version `i + 2`. Empty in v1.
+const CONFIG_MIGRATIONS: &[fn(Value) -> Value] = &[];
+
+/// Keys allowed at the root of `config.json`.
+const CONFIG_KEYS: &[&str] = &[
+    "$schema",
+    "version",
+    "font",
+    "ui_scale",
+    "padding",
+    "cursor",
+    "scrollback_lines",
+    "theme",
+    "default_profile",
+    "behavior",
+    "keybindings",
+];
+
+pub const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
+pub const LINE_HEIGHT_RANGE: (f32, f32) = (1.0, 2.0);
+pub const WEIGHT_RANGE: (u64, u64) = (100, 900);
+pub const UI_SCALE_RANGE: (f32, f32) = (0.5, 3.0);
+pub const PADDING_RANGE: (f32, f32) = (0.0, 64.0);
+pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
+
+/// Name of the theme used when `theme` is missing or does not exist.
+pub const DEFAULT_THEME: &str = "xlr8 Dark";
+
+/// Preferences from `config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub version: u32,
+    pub font: FontConfig,
+    pub ui_scale: f32,
+    pub padding: f32,
+    pub cursor: CursorConfig,
+    pub scrollback_lines: usize,
+    pub theme: String,
+    pub default_profile: Option<String>,
+    pub behavior: BehaviorConfig,
+    pub keybindings: KeybindingsConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            font: FontConfig::default(),
+            ui_scale: 1.0,
+            padding: 4.0,
+            cursor: CursorConfig::default(),
+            scrollback_lines: 10_000,
+            theme: DEFAULT_THEME.to_owned(),
+            default_profile: None,
+            behavior: BehaviorConfig::default(),
+            keybindings: KeybindingsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontConfig {
+    /// `None`: the per-platform list (Cascadia Mono/Consolas, Menlo, …).
+    pub family: Option<String>,
+    /// Logical pixels.
+    pub size: f32,
+    /// Multiple of the font size.
+    pub line_height: f32,
+    pub weight: u16,
+    pub bold_weight: u16,
+}
+
+impl Default for FontConfig {
+    fn default() -> Self {
+        Self {
+            family: None,
+            size: 15.0,
+            line_height: 1.2,
+            weight: 400,
+            bold_weight: 700,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CursorConfig {
+    pub shape: CursorShapeConfig,
+    pub blink: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorShapeConfig {
+    #[default]
+    Block,
+    Beam,
+    Underline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BehaviorConfig {
+    pub copy_on_select: bool,
+    pub paste_warn_multiline: bool,
+    /// macOS only; ignored elsewhere.
+    pub option_as_meta: OptionAsMeta,
+    pub word_separators: String,
+}
+
+impl Default for BehaviorConfig {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            paste_warn_multiline: true,
+            option_as_meta: OptionAsMeta::None,
+            word_separators: alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionAsMeta {
+    #[default]
+    None,
+    Both,
+    Left,
+    Right,
+}
+
+/// `"keybindings": { "copy": "ctrl+shift+c", "open_search": null,
+///                   "macos": { "copy": "cmd+c" } }`
+///
+/// Only overrides of the SPEC 03 defaults are stored. The OS sections win over
+/// the general map on their OS; `null` disables a shortcut. Action names and
+/// combos are validated when the `Keymap` is built.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeybindingsConfig {
+    #[serde(flatten)]
+    pub all: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub linux: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub macos: BTreeMap<String, Option<String>>,
+}
+
+/// Non-fatal parse problem: JSON path of the field and what was done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    pub path: String,
+    pub message: String,
+}
+
+impl ConfigWarning {
+    pub fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.path.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.path, self.message)
+        }
+    }
+}
+
+/// Fatal error reading a settings file: the previous settings stay.
+#[derive(Debug)]
+pub enum ConfigError {
+    Io(PathBuf, std::io::Error),
+    Syntax {
+        file: PathBuf,
+        line: usize,
+        column: usize,
+        message: String,
+    },
+}
+
+impl ConfigError {
+    /// Syntax error of `file` from a `serde_json` error.
+    pub fn syntax(file: PathBuf, err: &serde_json::Error) -> Self {
+        let text = err.to_string();
+        // serde_json appends " at line L column C"; line and column are kept
+        // as fields instead.
+        let message = match text.rfind(" at line ") {
+            Some(i) => text[..i].to_owned(),
+            None => text,
+        };
+        Self::Syntax {
+            file,
+            line: err.line(),
+            column: err.column(),
+            message,
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(path, err) => write!(f, "{}: {err}", path.display()),
+            Self::Syntax {
+                file,
+                line,
+                column,
+                message,
+            } => {
+                let name = file
+                    .file_name()
+                    .unwrap_or(file.as_os_str())
+                    .to_string_lossy();
+                write!(f, "{name}: line {line}, column {column}: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Tolerant parse of `config.json`: strict syntax, fields one by one.
+pub fn parse_config(
+    text: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Result<Config, serde_json::Error> {
+    let value: Value = serde_json::from_str(text)?;
+    let value = migrate_config(value, warnings);
+    let Some(root) = value.as_object() else {
+        warnings.push(ConfigWarning::new(
+            "",
+            format!("expected an object, found {}; using defaults", kind(&value)),
+        ));
+        return Ok(Config::default());
+    };
+    let d = Config::default();
+    let mut r = Reader { warnings };
+    r.unknown_keys(root, "", CONFIG_KEYS);
+
+    let font = match r.section(root, "font", "") {
+        Some(obj) => {
+            let p = "font";
+            r.unknown_keys(
+                obj,
+                p,
+                &["family", "size", "line_height", "weight", "bold_weight"],
+            );
+            FontConfig {
+                family: r.opt_string(obj, "family", p, d.font.family.clone()),
+                size: r.float(obj, "size", p, d.font.size, FONT_SIZE_RANGE),
+                line_height: r.float(obj, "line_height", p, d.font.line_height, LINE_HEIGHT_RANGE),
+                weight: r.int(obj, "weight", p, d.font.weight.into(), WEIGHT_RANGE) as u16,
+                bold_weight: r.int(
+                    obj,
+                    "bold_weight",
+                    p,
+                    d.font.bold_weight.into(),
+                    WEIGHT_RANGE,
+                ) as u16,
+            }
+        }
+        None => d.font.clone(),
+    };
+
+    let cursor = match r.section(root, "cursor", "") {
+        Some(obj) => {
+            let p = "cursor";
+            r.unknown_keys(obj, p, &["shape", "blink"]);
+            CursorConfig {
+                shape: r.choice(
+                    obj,
+                    "shape",
+                    p,
+                    d.cursor.shape,
+                    &[
+                        ("block", CursorShapeConfig::Block),
+                        ("beam", CursorShapeConfig::Beam),
+                        ("underline", CursorShapeConfig::Underline),
+                    ],
+                ),
+                blink: r.boolean(obj, "blink", p, d.cursor.blink),
+            }
+        }
+        None => d.cursor,
+    };
+
+    let behavior = match r.section(root, "behavior", "") {
+        Some(obj) => {
+            let p = "behavior";
+            r.unknown_keys(
+                obj,
+                p,
+                &[
+                    "copy_on_select",
+                    "paste_warn_multiline",
+                    "option_as_meta",
+                    "word_separators",
+                ],
+            );
+            BehaviorConfig {
+                copy_on_select: r.boolean(obj, "copy_on_select", p, d.behavior.copy_on_select),
+                paste_warn_multiline: r.boolean(
+                    obj,
+                    "paste_warn_multiline",
+                    p,
+                    d.behavior.paste_warn_multiline,
+                ),
+                option_as_meta: r.choice(
+                    obj,
+                    "option_as_meta",
+                    p,
+                    d.behavior.option_as_meta,
+                    &[
+                        ("none", OptionAsMeta::None),
+                        ("both", OptionAsMeta::Both),
+                        ("left", OptionAsMeta::Left),
+                        ("right", OptionAsMeta::Right),
+                    ],
+                ),
+                word_separators: r.string(
+                    obj,
+                    "word_separators",
+                    p,
+                    d.behavior.word_separators.clone(),
+                ),
+            }
+        }
+        None => d.behavior.clone(),
+    };
+
+    let keybindings = match r.section(root, "keybindings", "") {
+        Some(obj) => r.keybindings(obj),
+        None => d.keybindings.clone(),
+    };
+
+    Ok(Config {
+        version: CONFIG_VERSION,
+        font,
+        ui_scale: r.float(root, "ui_scale", "", d.ui_scale, UI_SCALE_RANGE),
+        padding: r.float(root, "padding", "", d.padding, PADDING_RANGE),
+        cursor,
+        scrollback_lines: r.int(
+            root,
+            "scrollback_lines",
+            "",
+            d.scrollback_lines as u64,
+            SCROLLBACK_RANGE,
+        ) as usize,
+        theme: r.string(root, "theme", "", d.theme.clone()),
+        default_profile: r.opt_string(root, "default_profile", "", d.default_profile.clone()),
+        behavior,
+        keybindings,
+    })
+}
+
+/// Migration chain of `config.json` up to [`CONFIG_VERSION`].
+fn migrate_config(value: Value, warnings: &mut Vec<ConfigWarning>) -> Value {
+    migrate(value, CONFIG_VERSION, CONFIG_MIGRATIONS, warnings)
+}
+
+/// Runs `migrations` on `value` from its `"version"` (1 when missing) up to
+/// `current`. A newer version is read as is, with a warning.
+pub(crate) fn migrate(
+    mut value: Value,
+    current: u32,
+    migrations: &[fn(Value) -> Value],
+    warnings: &mut Vec<ConfigWarning>,
+) -> Value {
+    let version = match value.get("version") {
+        None => 1,
+        Some(v) => match v.as_u64() {
+            Some(n) if n >= 1 => u32::try_from(n).unwrap_or(u32::MAX),
+            _ => {
+                warnings.push(ConfigWarning::new(
+                    "version",
+                    format!("expected a version number >= 1, found {v}; reading as version 1"),
+                ));
+                1
+            }
+        },
+    };
+    if version > current {
+        warnings.push(ConfigWarning::new(
+            "version",
+            format!(
+                "written by a newer xlr8 (version {version}, supported {current}); \
+                 unknown keys are ignored"
+            ),
+        ));
+        return value;
+    }
+    for migration in migrations
+        .iter()
+        .skip(version as usize - 1)
+        .take((current - version) as usize)
+    {
+        value = migration(value);
+    }
+    value
+}
+
+/// JSON type name for warnings.
+pub(crate) fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+pub(crate) fn join(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+/// Field-by-field reader that records every correction as a warning.
+pub(crate) struct Reader<'w> {
+    pub warnings: &'w mut Vec<ConfigWarning>,
+}
+
+impl Reader<'_> {
+    pub fn warn(&mut self, path: String, message: String) {
+        self.warnings.push(ConfigWarning { path, message });
+    }
+
+    fn wrong_type(
+        &mut self,
+        path: String,
+        expected: &str,
+        found: &Value,
+        default: impl fmt::Display,
+    ) {
+        self.warn(
+            path,
+            format!(
+                "expected {expected}, found {}; using the default ({default})",
+                kind(found)
+            ),
+        );
+    }
+
+    /// Warns about every key of `obj` not in `known`.
+    pub fn unknown_keys(&mut self, obj: &Map<String, Value>, prefix: &str, known: &[&str]) {
+        for key in obj.keys() {
+            if !known.contains(&key.as_str()) {
+                self.warn(join(prefix, key), "unknown key, ignored".to_owned());
+            }
+        }
+    }
+
+    /// The object at `key`; `None` when missing or not an object (warned).
+    pub fn section<'v>(
+        &mut self,
+        obj: &'v Map<String, Value>,
+        key: &str,
+        prefix: &str,
+    ) -> Option<&'v Map<String, Value>> {
+        match obj.get(key)? {
+            Value::Object(map) => Some(map),
+            other => {
+                self.warn(
+                    join(prefix, key),
+                    format!(
+                        "expected an object, found {}; using the defaults",
+                        kind(other)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    pub fn float(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: f32,
+        (min, max): (f32, f32),
+    ) -> f32 {
+        let Some(v) = obj.get(key) else {
+            return default;
+        };
+        let Some(n) = v.as_f64() else {
+            self.wrong_type(join(prefix, key), "a number", v, default);
+            return default;
+        };
+        let n = n as f32;
+        if n < min || n > max {
+            let clamped = n.clamp(min, max);
+            self.warn(
+                join(prefix, key),
+                format!("{n} is out of range {min}..{max}; using {clamped}"),
+            );
+            return clamped;
+        }
+        n
+    }
+
+    pub fn int(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: u64,
+        (min, max): (u64, u64),
+    ) -> u64 {
+        let Some(v) = obj.get(key) else {
+            return default;
+        };
+        let n = match v {
+            Value::Number(num) => num.as_f64().filter(|f| f.fract() == 0.0),
+            _ => None,
+        };
+        let Some(n) = n else {
+            self.wrong_type(join(prefix, key), "an integer", v, default);
+            return default;
+        };
+        if n < min as f64 || n > max as f64 {
+            let clamped = n.clamp(min as f64, max as f64) as u64;
+            self.warn(
+                join(prefix, key),
+                format!("{n} is out of range {min}..{max}; using {clamped}"),
+            );
+            return clamped;
+        }
+        n as u64
+    }
+
+    pub fn boolean(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: bool,
+    ) -> bool {
+        match obj.get(key) {
+            None => default,
+            Some(Value::Bool(b)) => *b,
+            Some(v) => {
+                self.wrong_type(join(prefix, key), "true or false", v, default);
+                default
+            }
+        }
+    }
+
+    pub fn string(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: String,
+    ) -> String {
+        match obj.get(key) {
+            None => default,
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => {
+                self.wrong_type(join(prefix, key), "a string", v, format!("{default:?}"));
+                default
+            }
+        }
+    }
+
+    pub fn opt_string(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: Option<String>,
+    ) -> Option<String> {
+        match obj.get(key) {
+            None => default,
+            Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(v) => {
+                self.wrong_type(
+                    join(prefix, key),
+                    "a string or null",
+                    v,
+                    format!("{default:?}"),
+                );
+                default
+            }
+        }
+    }
+
+    /// One of the string values in `choices`; the default otherwise (warned).
+    pub fn choice<T: Copy + PartialEq>(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: T,
+        choices: &[(&str, T)],
+    ) -> T {
+        let Some(v) = obj.get(key) else {
+            return default;
+        };
+        let found = v
+            .as_str()
+            .and_then(|s| choices.iter().find(|(name, _)| *name == s))
+            .map(|(_, t)| *t);
+        if let Some(t) = found {
+            return t;
+        }
+        let names: Vec<String> = choices.iter().map(|(n, _)| format!("{n:?}")).collect();
+        let default_name = choices
+            .iter()
+            .find(|(_, t)| *t == default)
+            .map_or("", |(n, _)| n);
+        self.warn(
+            join(prefix, key),
+            format!(
+                "expected one of {}, found {v}; using {default_name:?}",
+                names.join(", ")
+            ),
+        );
+        default
+    }
+
+    /// Map action → combo (string or null). Values of other types are
+    /// skipped with a warning.
+    fn binding_map(
+        &mut self,
+        obj: &Map<String, Value>,
+        prefix: &str,
+    ) -> BTreeMap<String, Option<String>> {
+        let mut map = BTreeMap::new();
+        for (action, v) in obj {
+            match v {
+                Value::Null => {
+                    map.insert(action.clone(), None);
+                }
+                Value::String(s) => {
+                    map.insert(action.clone(), Some(s.clone()));
+                }
+                other => self.warn(
+                    join(prefix, action),
+                    format!(
+                        "expected a key combination or null, found {}; ignored",
+                        kind(other)
+                    ),
+                ),
+            }
+        }
+        map
+    }
+
+    fn keybindings(&mut self, obj: &Map<String, Value>) -> KeybindingsConfig {
+        let p = "keybindings";
+        let mut general = obj.clone();
+        let mut cfg = KeybindingsConfig::default();
+        for os in ["windows", "linux", "macos"] {
+            let Some(section) = general.remove(os) else {
+                continue;
+            };
+            let path = join(p, os);
+            let map = match &section {
+                Value::Object(map) => self.binding_map(map, &path),
+                other => {
+                    self.warn(
+                        path,
+                        format!("expected an object, found {}; ignored", kind(other)),
+                    );
+                    continue;
+                }
+            };
+            match os {
+                "windows" => cfg.windows = map,
+                "linux" => cfg.linux = map,
+                _ => cfg.macos = map,
+            }
+        }
+        cfg.all = self.binding_map(&general, p);
+        cfg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> (Config, Vec<ConfigWarning>) {
+        let mut warnings = Vec::new();
+        let cfg = parse_config(text, &mut warnings).expect("valid syntax");
+        (cfg, warnings)
+    }
+
+    #[test]
+    fn empty_object_is_defaults() {
+        let (cfg, warnings) = parse("{}");
+        assert_eq!(cfg, Config::default());
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn defaults_match_v0_4_0() {
+        let d = Config::default();
+        assert_eq!(d.font.size, 15.0);
+        assert_eq!(d.font.line_height, 1.2);
+        assert_eq!(d.padding, 4.0);
+        assert_eq!(d.scrollback_lines, 10_000);
+        assert_eq!(d.cursor.shape, CursorShapeConfig::Block);
+        assert!(!d.cursor.blink);
+        assert_eq!(d.theme, "xlr8 Dark");
+        assert!(d.behavior.paste_warn_multiline);
+        assert!(!d.behavior.copy_on_select);
+        assert_eq!(
+            d.behavior.word_separators,
+            alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS
+        );
+    }
+
+    #[test]
+    fn schema_and_version_keys_need_no_warning() {
+        let (_, warnings) = parse(r#"{ "$schema": "./config.schema.json", "version": 1 }"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn wrong_type_uses_field_default_and_keeps_the_rest() {
+        let (cfg, warnings) =
+            parse(r#"{ "font": { "size": "big", "line_height": 1.5 }, "padding": 8 }"#);
+        assert_eq!(cfg.font.size, 15.0);
+        assert_eq!(cfg.font.line_height, 1.5);
+        assert_eq!(cfg.padding, 8.0);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "font.size");
+    }
+
+    #[test]
+    fn out_of_range_is_clamped() {
+        let (cfg, warnings) = parse(r#"{ "font": { "size": 500 } }"#);
+        assert_eq!(cfg.font.size, 72.0);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "font.size");
+
+        let (cfg, warnings) =
+            parse(r#"{ "scrollback_lines": -5, "ui_scale": 9, "font": { "weight": 50 } }"#);
+        assert_eq!(cfg.scrollback_lines, 0);
+        assert_eq!(cfg.ui_scale, 3.0);
+        assert_eq!(cfg.font.weight, 100);
+        assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn fractional_integer_is_a_type_error() {
+        let (cfg, warnings) = parse(r#"{ "scrollback_lines": 10.5 }"#);
+        assert_eq!(cfg.scrollback_lines, 10_000);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn unknown_key_is_ignored_with_warning() {
+        let (cfg, warnings) = parse(r#"{ "fnot": 1, "cursor": { "shape": "beam", "colour": 2 } }"#);
+        assert_eq!(cfg.cursor.shape, CursorShapeConfig::Beam);
+        let paths: Vec<_> = warnings.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(paths, ["fnot", "cursor.colour"]);
+    }
+
+    #[test]
+    fn bad_enum_value_warns() {
+        let (cfg, warnings) = parse(r#"{ "behavior": { "option_as_meta": "middle" } }"#);
+        assert_eq!(cfg.behavior.option_as_meta, OptionAsMeta::None);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("\"none\""), "{}", warnings[0]);
+    }
+
+    #[test]
+    fn section_of_wrong_type_uses_defaults() {
+        let (cfg, warnings) = parse(r#"{ "font": 12 }"#);
+        assert_eq!(cfg.font, FontConfig::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn root_must_be_an_object() {
+        let (cfg, warnings) = parse("[]");
+        assert_eq!(cfg, Config::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn syntax_error_has_line_and_column() {
+        let text = "{\n  \"padding\": 4,\n  \"theme\" \"x\"\n}";
+        let err = parse_config(text, &mut Vec::new()).expect_err("syntax error");
+        let ConfigError::Syntax {
+            line,
+            column,
+            message,
+            ..
+        } = ConfigError::syntax(PathBuf::from("config.json"), &err)
+        else {
+            panic!("expected a syntax error");
+        };
+        assert_eq!(line, 3);
+        assert!(column > 0);
+        assert!(!message.contains("at line"), "{message}");
+    }
+
+    #[test]
+    fn newer_version_loads_with_warning() {
+        let (cfg, warnings) = parse(r#"{ "version": 99, "padding": 10 }"#);
+        assert_eq!(cfg.padding, 10.0);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("written by a newer xlr8"));
+    }
+
+    #[test]
+    fn migration_chain_runs_from_document_version() {
+        fn v1_to_v2(mut v: Value) -> Value {
+            v["migrated"] = Value::from(true);
+            v["version"] = Value::from(2);
+            v
+        }
+        let migrations: &[fn(Value) -> Value] = &[v1_to_v2];
+        let out = migrate(serde_json::json!({}), 2, migrations, &mut Vec::new());
+        assert_eq!(out["migrated"], true);
+        let out = migrate(
+            serde_json::json!({ "version": 2 }),
+            2,
+            migrations,
+            &mut Vec::new(),
+        );
+        assert!(out.get("migrated").is_none());
+    }
+
+    #[test]
+    fn keybindings_split_general_and_os_sections() {
+        let (cfg, warnings) = parse(
+            r#"{ "keybindings": {
+                "open_search": "ctrl+f",
+                "copy": null,
+                "paste": 3,
+                "macos": { "open_search": "cmd+f" },
+                "linux": "nope"
+            } }"#,
+        );
+        let kb = &cfg.keybindings;
+        assert_eq!(kb.all.get("open_search"), Some(&Some("ctrl+f".to_owned())));
+        assert_eq!(kb.all.get("copy"), Some(&None));
+        assert!(!kb.all.contains_key("paste"));
+        assert!(!kb.all.contains_key("macos"));
+        assert_eq!(kb.macos.get("open_search"), Some(&Some("cmd+f".to_owned())));
+        assert!(kb.linux.is_empty());
+        let paths: Vec<_> = warnings.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(paths, ["keybindings.linux", "keybindings.paste"]);
+    }
+
+    #[test]
+    fn spec_example_parses_without_warnings() {
+        let (cfg, warnings) = parse(
+            r#"{
+              "$schema": "./config.schema.json",
+              "version": 1,
+              "font": {"family": "JetBrains Mono", "size": 14, "line_height": 1.25},
+              "theme": "Catppuccin Mocha",
+              "behavior": {"copy_on_select": true},
+              "keybindings": {
+                "open_search": "ctrl+f",
+                "macos": {"open_search": "cmd+f"}
+              }
+            }"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.font.family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(cfg.font.size, 14.0);
+        assert_eq!(cfg.theme, "Catppuccin Mocha");
+        assert!(cfg.behavior.copy_on_select);
+    }
+}
