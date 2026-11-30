@@ -1,33 +1,26 @@
-//! GPU renderer: wgpu surface, device and queue, plus glyphon text.
+//! GPU renderer: wgpu surface, device and queue, and the instanced cell
+//! passes that draw the terminal grid.
 
-// TODO(SPEC 02 step 9): remove both `allow`s once the glyph pass uses them.
-#[allow(dead_code, reason = "wired into the frame in SPEC 02 step 9")]
 mod atlas;
-#[allow(
-    dead_code,
-    reason = "glyph lookup is wired into the frame in SPEC 02 step 9"
-)]
 mod fonts;
+mod grid;
 mod palette;
 
 use std::error::Error;
-use std::ops::Range;
 use std::sync::Arc;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
-use glyphon::{
-    Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
-};
+use bytemuck::{Pod, Zeroable};
 use winit::dpi::PhysicalSize;
-
-use self::fonts::FontSet;
 use winit::window::Window;
+
+use self::atlas::{AtlasEntry, GlyphAtlas};
+use self::fonts::{FontSet, FontStyle};
+use self::grid::{GlyphInstance, GlyphSource, GridInstances, GridLayout};
 
 /// Background color `#0d1117` as sRGB components.
 const BACKGROUND_SRGB: [f64; 3] = [
@@ -36,19 +29,8 @@ const BACKGROUND_SRGB: [f64; 3] = [
     0x17 as f64 / 255.0,
 ];
 
-/// Background color as a glyphon color, used for the glyph under the cursor.
-const BACKGROUND: Color = Color::rgb(
-    palette::BACKGROUND[0],
-    palette::BACKGROUND[1],
-    palette::BACKGROUND[2],
-);
-
-/// Default foreground color as a glyphon color.
-const FOREGROUND: Color = Color::rgb(
-    palette::FOREGROUND[0],
-    palette::FOREGROUND[1],
-    palette::FOREGROUND[2],
-);
+/// Glyph pass shader.
+const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
 
 /// Cursor color (same as the default foreground) as sRGB components.
 const CURSOR_SRGB: [f64; 3] = [
@@ -104,14 +86,33 @@ pub struct CellMetrics {
     pub strikeout_pos: f32,
 }
 
-/// glyphon state: GPU atlas and one text buffer per visible grid row.
-struct TextState {
-    viewport: Viewport,
-    atlas: TextAtlas,
-    renderer: TextRenderer,
-    rows: Vec<Buffer>,
-    metrics: Metrics,
-    width: f32,
+/// Uniforms shared by the cell passes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    /// Surface size in physical pixels.
+    screen: [f32; 2],
+    _pad: [f32; 2],
+}
+
+/// Render pipelines of the cell passes, with their bind groups and uniforms.
+struct Pipelines {
+    globals: wgpu::Buffer,
+    glyph: wgpu::RenderPipeline,
+    glyph_bind_group: wgpu::BindGroup,
+}
+
+/// [`GlyphSource`] backed by the real fonts and the GPU atlas.
+struct AtlasGlyphs<'a> {
+    fonts: &'a mut FontSet,
+    atlas: &'a mut GlyphAtlas,
+    queue: &'a wgpu::Queue,
+}
+
+impl GlyphSource for AtlasGlyphs<'_> {
+    fn glyph(&mut self, cluster: &str, style: FontStyle) -> Option<AtlasEntry> {
+        self.fonts.glyph(self.atlas, self.queue, cluster, style)
+    }
 }
 
 /// Cursor position in grid cells, relative to the top-left of the viewport.
@@ -138,7 +139,9 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     clear_color: wgpu::Color,
     fonts: FontSet,
-    text: TextState,
+    atlas: GlyphAtlas,
+    grid: GridInstances,
+    pipelines: Pipelines,
     cell: CellMetrics,
     /// Window scale factor.
     scale: f32,
@@ -203,7 +206,8 @@ impl Renderer {
             cell.height,
             cell.baseline
         );
-        let text = TextState::new(&device, &queue, format, &config, fonts.size_px(), cell);
+        let atlas = GlyphAtlas::new(&device);
+        let pipelines = Pipelines::new(&device, format, &atlas);
         let cursor_rect = RectPipeline::new(&device, format);
 
         Ok(Self {
@@ -214,7 +218,9 @@ impl Renderer {
             cursor_rect,
             config,
             fonts,
-            text,
+            atlas,
+            grid: GridInstances::new(),
+            pipelines,
             cell,
             cursor: None,
             scale,
@@ -241,67 +247,23 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        let (font_system, _) = self.fonts.parts_mut();
-        self.text.set_width(font_system, size.width as f32);
     }
 
-    /// Rebuilds the row buffers from the visible grid of `term`. Call with the
-    /// terminal locked, then release the lock before [`Renderer::render`].
+    /// Rebuilds the cell instances from the visible grid of `term`. Call with
+    /// the terminal locked, then release the lock before [`Renderer::render`].
     pub fn update_grid<T: EventListener>(&mut self, term: &Term<T>) {
-        let grid = term.grid();
-        let cols = grid.columns();
-        let offset = grid.display_offset() as i32;
-        let (font_system, _) = self.fonts.parts_mut();
-        self.text.ensure_rows(font_system, grid.screen_lines());
         self.cursor = cursor_cell(term);
-        let cursor = self.cursor;
-        let colors = term.colors();
-
-        let rows = &mut self.text.rows;
-        let family = self.fonts.family().to_owned();
-        let (font_system, _) = self.fonts.parts_mut();
-        let mut line_text = String::with_capacity(cols);
-        let mut runs: Vec<(Range<usize>, Color)> = Vec::new();
-        for (row, buffer) in rows.iter_mut().enumerate() {
-            line_text.clear();
-            runs.clear();
-            let line = &grid[Line(row as i32 - offset)];
-            for col in 0..cols {
-                let cell = &line[Column(col)];
-                if cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    continue;
-                }
-                let start = line_text.len();
-                if cell.flags.contains(Flags::HIDDEN) {
-                    line_text.push(' ');
-                } else {
-                    line_text.push(cell.c);
-                    if let Some(zerowidth) = cell.zerowidth() {
-                        line_text.extend(zerowidth);
-                    }
-                }
-                let under_cursor =
-                    cursor.is_some_and(|cursor| cursor.row == row && cursor.col == col);
-                let color = if under_cursor {
-                    BACKGROUND
-                } else {
-                    let [r, g, b, a] = palette::resolve_fg(cell, colors);
-                    Color::rgba(r, g, b, a)
-                };
-                match runs.last_mut() {
-                    Some((range, run_color)) if *run_color == color => range.end = line_text.len(),
-                    _ => runs.push((start..line_text.len(), color)),
-                }
-            }
-            let spans = runs
-                .iter()
-                .map(|(range, color)| (&line_text[range.clone()], attrs(&family).color(*color)));
-            buffer.set_rich_text(font_system, spans, &attrs(&family), Shaping::Advanced, None);
-            buffer.shape_until_scroll(font_system, false);
-        }
+        let layout = GridLayout {
+            cell: self.cell,
+            padding: padding_px(self.scale),
+        };
+        let mut glyphs = AtlasGlyphs {
+            fonts: &mut self.fonts,
+            atlas: &mut self.atlas,
+            queue: &self.queue,
+        };
+        let cursor = self.cursor.map(|cursor| (cursor.col, cursor.row));
+        self.grid.rebuild(term, &mut glyphs, layout, cursor);
     }
 
     /// Draws one frame.
@@ -319,43 +281,13 @@ impl Renderer {
             }
         };
 
-        let text = &mut self.text;
-        let (font_system, swash_cache) = self.fonts.parts_mut();
-        text.viewport.update(
-            &self.queue,
-            Resolution {
-                width: self.config.width,
-                height: self.config.height,
-            },
-        );
-        let bounds = TextBounds {
-            left: 0,
-            top: 0,
-            right: self.config.width as i32,
-            bottom: self.config.height as i32,
+        self.grid.upload(&self.device, &self.queue);
+        let globals = Globals {
+            screen: [self.config.width as f32, self.config.height as f32],
+            _pad: [0.0; 2],
         };
-        let cell_height = self.cell.height;
-        let padding = padding_px(self.scale);
-        let areas = text.rows.iter().enumerate().map(|(row, buffer)| TextArea {
-            buffer,
-            left: padding,
-            top: padding + row as f32 * cell_height,
-            scale: 1.0,
-            bounds,
-            default_color: FOREGROUND,
-            custom_glyphs: &[],
-        });
-        if let Err(err) = text.renderer.prepare(
-            &self.device,
-            &self.queue,
-            font_system,
-            &mut text.atlas,
-            &text.viewport,
-            areas,
-            swash_cache,
-        ) {
-            log::warn!("text prepare failed: {err}");
-        }
+        self.queue
+            .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
 
         let view = frame
             .texture
@@ -390,72 +322,120 @@ impl Renderer {
                 );
                 self.cursor_rect.draw(&self.queue, &mut pass, bounds);
             }
-            if let Err(err) = text.renderer.render(&text.atlas, &text.viewport, &mut pass) {
-                log::warn!("text render failed: {err}");
+            if let Some(buf) = self.grid.glyph_buffer() {
+                let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
+                pass.set_pipeline(&self.pipelines.glyph);
+                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..4, 0..instances);
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
-        text.atlas.trim();
         Ok(())
     }
 }
 
-impl TextState {
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        config: &wgpu::SurfaceConfiguration,
-        font_size: f32,
-        cell: CellMetrics,
-    ) -> Self {
-        let cache = Cache::new(device);
-        let viewport = Viewport::new(device, &cache);
-        // Non-sRGB surfaces take sRGB colors as-is (blending in gamma space).
-        let color_mode = if format.is_srgb() {
-            ColorMode::Accurate
-        } else {
-            ColorMode::Web
-        };
-        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, color_mode);
-        let renderer =
-            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+impl Pipelines {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, atlas: &GlyphAtlas) -> Self {
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 globals"),
+            size: std::mem::size_of::<Globals>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let glyph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("xlr8 glyph layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("xlr8 glyph shader"),
+            source: wgpu::ShaderSource::Wgsl(GLYPH_SHADER.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("xlr8 glyph pipeline layout"),
+            bind_group_layouts: &[&glyph_layout],
+            push_constant_ranges: &[],
+        });
+        let glyph = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("xlr8 glyph pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[GlyphInstance::layout()],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let glyph_bind_group = glyph_bind_group(device, &glyph_layout, &globals, atlas);
         Self {
-            viewport,
-            atlas,
-            renderer,
-            rows: Vec::new(),
-            metrics: Metrics::new(font_size, cell.height),
-            width: config.width as f32,
-        }
-    }
-
-    /// Grows or shrinks the row buffers to `count`.
-    fn ensure_rows(&mut self, font_system: &mut FontSystem, count: usize) {
-        self.rows.truncate(count);
-        while self.rows.len() < count {
-            let mut buffer = Buffer::new(font_system, self.metrics);
-            buffer.set_wrap(font_system, Wrap::None);
-            buffer.set_size(
-                font_system,
-                Some(self.width),
-                Some(self.metrics.line_height),
-            );
-            self.rows.push(buffer);
-        }
-    }
-
-    fn set_width(&mut self, font_system: &mut FontSystem, width: f32) {
-        self.width = width;
-        for buffer in &mut self.rows {
-            buffer.set_size(font_system, Some(width), Some(self.metrics.line_height));
+            globals,
+            glyph,
+            glyph_bind_group,
         }
     }
 }
 
-fn attrs(family: &str) -> Attrs<'_> {
-    Attrs::new().family(Family::Name(family))
+/// Bind group of the glyph pass; rebuilt whenever the atlas texture changes.
+fn glyph_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    atlas: &GlyphAtlas,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("xlr8 glyph bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(atlas.view()),
+            },
+        ],
+    })
 }
 
 /// Surface format: a non-sRGB 8-bit format if available, so text blends in

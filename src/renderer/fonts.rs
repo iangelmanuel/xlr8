@@ -46,6 +46,10 @@ pub struct FontSet {
 const BOLD_WEIGHT: u16 = 600;
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "bold and italic cells are styled in SPEC 02 step 12"
+)]
 pub enum FontStyle {
     Regular,
     Bold,
@@ -283,21 +287,6 @@ impl FontSet {
                 alpha: &alpha,
             },
         )
-    }
-
-    /// Resolved primary family name.
-    pub fn family(&self) -> &str {
-        &self.family
-    }
-
-    /// Font size in physical pixels.
-    pub fn size_px(&self) -> f32 {
-        self.size_px
-    }
-
-    /// Font system and rasterizer cache, borrowed together.
-    pub fn parts_mut(&mut self) -> (&mut FontSystem, &mut SwashCache) {
-        (&mut self.system, &mut self.swash)
     }
 
     /// Integer cell metrics of the primary face at the current size.

@@ -40,6 +40,10 @@ pub struct GlyphBitmap<'a> {
     pub alpha: &'a [u8],
 }
 
+#[expect(
+    dead_code,
+    reason = "size and max_size drive atlas growth in SPEC 02 step 19"
+)]
 pub struct GlyphAtlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -70,11 +74,13 @@ impl GlyphAtlas {
         &self.view
     }
 
+    #[expect(dead_code, reason = "atlas growth, SPEC 02 step 19")]
     /// Current side of the (square) atlas texture.
     pub fn size(&self) -> u32 {
         self.size
     }
 
+    #[expect(dead_code, reason = "atlas growth, SPEC 02 step 19")]
     /// Largest side this atlas may grow to.
     pub fn max_size(&self) -> u32 {
         self.max_size
