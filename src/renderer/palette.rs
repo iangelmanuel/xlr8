@@ -86,10 +86,6 @@ pub fn resolve_fg(cell: &Cell, _colors: &Colors) -> [u8; 4] {
 /// Background color of `cell`, after inverse.
 ///
 /// `_colors` is unused for now; see [`resolve_fg`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "drawn by the background pass of SPEC 02 step 11")
-)]
 pub fn resolve_bg(cell: &Cell, _colors: &Colors) -> [u8; 4] {
     let rgb = if cell.flags.contains(Flags::INVERSE) {
         let fg = color(cell.fg);

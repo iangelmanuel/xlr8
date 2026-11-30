@@ -3,8 +3,12 @@
 // textureLoad (no filtering, no sampler).
 
 struct Globals {
-    screen: vec2<f32>, // surface size in physical pixels
-    _pad: vec2<f32>,   // uniform structs are padded to 16 bytes
+    screen: vec2<f32>,      // surface size, physical px
+    cell: vec2<f32>,        // cell size, physical px
+    padding: f32,           // grid offset from the top-left corner, px
+    cols: u32,              // grid columns
+    cursor: vec2<i32>,      // block cursor cell (col, row); -1 = none
+    cursor_text: vec4<f32>, // glyph color under the block cursor
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -24,7 +28,11 @@ struct VertexOut {
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> VertexOut {
+fn vs_main(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+    inst: Instance,
+) -> VertexOut {
     var out: VertexOut;
     if (inst.size.x == 0u || inst.size.y == 0u) {
         // Empty slot: collapse every vertex to one point outside the screen.
@@ -43,7 +51,15 @@ fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> VertexOut {
         1.0,
     );
     out.uv = vec2<f32>(inst.uv) + corner * size;
-    out.color = inst.color;
+    // Slots are row-major, so the slot index gives the cell. The glyph under
+    // a block cursor takes the cursor text color; the grid never changes for
+    // the cursor.
+    let cell = vec2<i32>(i32(slot % globals.cols), i32(slot / globals.cols));
+    if (all(cell == globals.cursor)) {
+        out.color = globals.cursor_text;
+    } else {
+        out.color = inst.color;
+    }
     return out;
 }
 

@@ -20,7 +20,7 @@ use winit::window::Window;
 
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::fonts::{FontSet, FontStyle};
-use self::grid::{GlyphInstance, GlyphSource, GridInstances, GridLayout};
+use self::grid::{BgInstance, GlyphInstance, GlyphSource, GridInstances, GridLayout, cell_u16};
 
 /// Background color `#0d1117` as sRGB components.
 const BACKGROUND_SRGB: [f64; 3] = [
@@ -29,36 +29,14 @@ const BACKGROUND_SRGB: [f64; 3] = [
     0x17 as f64 / 255.0,
 ];
 
+/// Background pass shader.
+const BG_SHADER: &str = include_str!("shaders/bg.wgsl");
+
 /// Glyph pass shader.
 const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
 
-/// Cursor color (same as the default foreground) as sRGB components.
-const CURSOR_SRGB: [f64; 3] = [
-    0xc9 as f64 / 255.0,
-    0xd1 as f64 / 255.0,
-    0xd9 as f64 / 255.0,
-];
-
-/// Solid-color rectangle shader used for the block cursor.
-const RECT_SHADER: &str = r"
-struct Rect {
-    bounds: vec4<f32>, // x0, y0, x1, y1 in clip space
-    color: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> rect: Rect;
-
-@vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let x = select(rect.bounds.x, rect.bounds.z, (i & 1u) == 1u);
-    let y = select(rect.bounds.y, rect.bounds.w, (i & 2u) == 2u);
-    return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return rect.color;
-}
-";
+/// Block cursor color (the default foreground).
+const CURSOR_COLOR: [u8; 3] = palette::FOREGROUND;
 
 /// Inner padding on all four sides, in logical pixels.
 pub const PADDING: f32 = 4.0;
@@ -86,18 +64,29 @@ pub struct CellMetrics {
     pub strikeout_pos: f32,
 }
 
-/// Uniforms shared by the cell passes.
+/// Uniforms shared by the cell passes (`Globals` in the shaders).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct Globals {
     /// Surface size in physical pixels.
     screen: [f32; 2],
-    _pad: [f32; 2],
+    /// Cell size in physical pixels.
+    cell: [f32; 2],
+    /// Grid offset from the top-left corner, physical pixels.
+    padding: f32,
+    /// Grid columns, to map an instance slot back to its cell.
+    cols: u32,
+    /// Block cursor cell (col, row), or `[-1, -1]` without one.
+    cursor: [i32; 2],
+    /// Glyph color under the block cursor (normalized sRGB).
+    cursor_text: [f32; 4],
 }
 
 /// Render pipelines of the cell passes, with their bind groups and uniforms.
 struct Pipelines {
     globals: wgpu::Buffer,
+    bg: wgpu::RenderPipeline,
+    bg_bind_group: wgpu::BindGroup,
     glyph: wgpu::RenderPipeline,
     glyph_bind_group: wgpu::BindGroup,
 }
@@ -124,14 +113,6 @@ struct CursorCell {
     width: usize,
 }
 
-/// Pipeline that draws one solid rectangle (the block cursor).
-struct RectPipeline {
-    pipeline: wgpu::RenderPipeline,
-    uniform: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    color: [f32; 4],
-}
-
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -145,7 +126,9 @@ pub struct Renderer {
     cell: CellMetrics,
     /// Window scale factor.
     scale: f32,
-    cursor_rect: RectPipeline,
+    /// One background instance for the block cursor, drawn over the grid
+    /// backgrounds; the cursor never touches `grid`.
+    cursor_bg: wgpu::Buffer,
     cursor: Option<CursorCell>,
 }
 
@@ -208,14 +191,19 @@ impl Renderer {
         );
         let atlas = GlyphAtlas::new(&device);
         let pipelines = Pipelines::new(&device, format, &atlas);
-        let cursor_rect = RectPipeline::new(&device, format);
+        let cursor_bg = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 cursor instance"),
+            size: std::mem::size_of::<BgInstance>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Ok(Self {
             surface,
             device,
             queue,
             clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
-            cursor_rect,
+            cursor_bg,
             config,
             fonts,
             atlas,
@@ -262,8 +250,7 @@ impl Renderer {
             atlas: &mut self.atlas,
             queue: &self.queue,
         };
-        let cursor = self.cursor.map(|cursor| (cursor.col, cursor.row));
-        self.grid.rebuild(term, &mut glyphs, layout, cursor);
+        self.grid.rebuild(term, &mut glyphs, layout);
     }
 
     /// Draws one frame.
@@ -282,10 +269,26 @@ impl Renderer {
         };
 
         self.grid.upload(&self.device, &self.queue);
-        let globals = Globals {
-            screen: [self.config.width as f32, self.config.height as f32],
-            _pad: [0.0; 2],
-        };
+        let cursor = self.cursor.map(|cursor| {
+            let [r, g, b] = CURSOR_COLOR;
+            BgInstance {
+                cell: [cell_u16(cursor.col), cell_u16(cursor.row)],
+                span: cell_u16(cursor.width),
+                _pad: 0,
+                color: [r, g, b, 0xff],
+            }
+        });
+        if let Some(cursor) = &cursor {
+            self.queue
+                .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(cursor));
+        }
+        let globals = globals(
+            [self.config.width, self.config.height],
+            self.cell,
+            padding_px(self.scale),
+            self.grid.cols(),
+            self.cursor,
+        );
         self.queue
             .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -312,18 +315,18 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(cursor) = self.cursor {
-                let bounds = cursor_bounds(
-                    cursor,
-                    self.cell,
-                    padding_px(self.scale),
-                    self.config.width as f32,
-                    self.config.height as f32,
-                );
-                self.cursor_rect.draw(&self.queue, &mut pass, bounds);
+            let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
+            pass.set_pipeline(&self.pipelines.bg);
+            pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+            if let Some(buf) = self.grid.bg_buffer() {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..4, 0..instances);
+            }
+            if cursor.is_some() {
+                pass.set_vertex_buffer(0, self.cursor_bg.slice(..));
+                pass.draw(0..4, 0..1);
             }
             if let Some(buf) = self.grid.glyph_buffer() {
-                let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
                 pass.set_pipeline(&self.pipelines.glyph);
                 pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -344,19 +347,43 @@ impl Pipelines {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let globals_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+
+        let bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("xlr8 bg layout"),
+            entries: &[globals_entry],
+        });
+        let bg = cell_pipeline(
+            device,
+            format,
+            "xlr8 bg",
+            BG_SHADER,
+            &bg_layout,
+            BgInstance::layout(),
+            None,
+        );
+        let bg_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xlr8 bg bind group"),
+            layout: &bg_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+
         let glyph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("xlr8 glyph layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                globals_entry,
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -369,49 +396,93 @@ impl Pipelines {
                 },
             ],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("xlr8 glyph shader"),
-            source: wgpu::ShaderSource::Wgsl(GLYPH_SHADER.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("xlr8 glyph pipeline layout"),
-            bind_group_layouts: &[&glyph_layout],
-            push_constant_ranges: &[],
-        });
-        let glyph = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("xlr8 glyph pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[GlyphInstance::layout()],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let glyph = cell_pipeline(
+            device,
+            format,
+            "xlr8 glyph",
+            GLYPH_SHADER,
+            &glyph_layout,
+            GlyphInstance::layout(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let glyph_bind_group = glyph_bind_group(device, &glyph_layout, &globals, atlas);
         Self {
             globals,
+            bg,
+            bg_bind_group,
             glyph,
             glyph_bind_group,
         }
+    }
+}
+
+/// Instanced quad pipeline (triangle strip of 4 vertices per instance).
+fn cell_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    label: &str,
+    source: &str,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    instance_layout: wgpu::VertexBufferLayout<'_>,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[bind_group_layout],
+        push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[instance_layout],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
+/// Uniform values for one frame. The glyph under a block cursor is drawn in
+/// the default background color.
+fn globals(
+    screen: [u32; 2],
+    cell: CellMetrics,
+    padding: f32,
+    cols: usize,
+    cursor: Option<CursorCell>,
+) -> Globals {
+    let to_i32 = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let [r, g, b] = palette::BACKGROUND;
+    Globals {
+        screen: [screen[0] as f32, screen[1] as f32],
+        cell: [cell.width, cell.height],
+        padding,
+        cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
+        cursor: cursor.map_or([-1, -1], |c| [to_i32(c.col), to_i32(c.row)]),
+        cursor_text: [r, g, b, 0xff].map(|c| f32::from(c) / 255.0),
     }
 }
 
@@ -514,115 +585,6 @@ fn padding_px(scale: f32) -> f32 {
     (PADDING * scale).round()
 }
 
-/// Cursor rectangle in clip space (`[x0, y0, x1, y1]`, y up) for a surface
-/// of `width`×`height` physical pixels with `padding` px around the grid.
-fn cursor_bounds(
-    cursor: CursorCell,
-    cell: CellMetrics,
-    padding: f32,
-    width: f32,
-    height: f32,
-) -> [f32; 4] {
-    let left = padding + cursor.col as f32 * cell.width;
-    let top = padding + cursor.row as f32 * cell.height;
-    let right = left + cursor.width as f32 * cell.width;
-    let bottom = top + cell.height;
-    let to_x = |px: f32| px / width * 2.0 - 1.0;
-    let to_y = |px: f32| 1.0 - px / height * 2.0;
-    [to_x(left), to_y(top), to_x(right), to_y(bottom)]
-}
-
-impl RectPipeline {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("xlr8 rect shader"),
-            source: wgpu::ShaderSource::Wgsl(RECT_SHADER.into()),
-        });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("xlr8 rect uniform"),
-            size: 32,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("xlr8 rect layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("xlr8 rect bind group"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("xlr8 rect pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("xlr8 rect pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
-        let c = wgpu_color(CURSOR_SRGB, format.is_srgb());
-        Self {
-            pipeline,
-            uniform,
-            bind_group,
-            color: [c.r as f32, c.g as f32, c.b as f32, 1.0],
-        }
-    }
-
-    /// Draws a rectangle with `bounds` in clip space.
-    fn draw(&self, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>, bounds: [f32; 4]) {
-        let mut data = [0u8; 32];
-        for (chunk, value) in data
-            .chunks_exact_mut(4)
-            .zip(bounds.iter().chain(self.color.iter()))
-        {
-            chunk.copy_from_slice(&value.to_ne_bytes());
-        }
-        queue.write_buffer(&self.uniform, 0, &data);
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.draw(0..4, 0..1);
-    }
-}
-
 /// Converts sRGB components to a clear/uniform color. sRGB surfaces expect
 /// linear values, so the components are linearized in that case.
 fn wgpu_color(srgb: [f64; 3], srgb_surface: bool) -> wgpu::Color {
@@ -712,44 +674,26 @@ mod tests {
         assert_eq!(padding_px(1.25), 5.0);
     }
 
-    fn assert_close(actual: [f32; 4], expected: [f32; 4]) {
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
-        }
-    }
-
     #[test]
-    fn cursor_bounds_maps_cell_to_clip_space() {
+    fn globals_mark_cursor_cell() {
         let cell = CellMetrics {
-            width: 10.0,
-            height: 20.0,
-            baseline: 16.0,
-            underline_pos: 18.0,
+            width: 9.0,
+            height: 18.0,
+            baseline: 14.0,
+            underline_pos: 16.0,
             underline_thickness: 1.0,
-            strikeout_pos: 11.0,
+            strikeout_pos: 10.0,
         };
         let cursor = CursorCell {
-            col: 0,
-            row: 0,
+            col: 3,
+            row: 2,
             width: 1,
         };
-        assert_close(
-            cursor_bounds(cursor, cell, 0.0, 100.0, 100.0),
-            [-1.0, 1.0, -0.8, 0.6],
-        );
-        let wide = CursorCell {
-            col: 5,
-            row: 4,
-            width: 2,
-        };
-        assert_close(
-            cursor_bounds(wide, cell, 0.0, 100.0, 100.0),
-            [0.0, -0.6, 0.4, -1.0],
-        );
-        // 5 px of padding shifts the rectangle right and down.
-        assert_close(
-            cursor_bounds(cursor, cell, 5.0, 100.0, 100.0),
-            [-0.9, 0.9, -0.7, 0.5],
-        );
+        let g = globals([800, 600], cell, 4.0, 80, Some(cursor));
+        assert_eq!(g.cursor, [3, 2]);
+        assert_eq!(g.cols, 80);
+        assert_eq!(g.cell, [9.0, 18.0]);
+        assert_eq!(globals([800, 600], cell, 4.0, 0, None).cursor, [-1, -1]);
+        assert_eq!(std::mem::size_of::<Globals>(), 48);
     }
 }
