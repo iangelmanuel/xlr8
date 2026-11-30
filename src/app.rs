@@ -6,17 +6,19 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, Modifiers, WindowEvent};
+use winit::event::{ElementState, KeyEvent, Modifiers, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
 use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, default_binding};
 use crate::event::UserEvent;
 use crate::input::{Mods, key_to_bytes};
 use crate::renderer::{RenderError, Renderer, has_damage};
+use crate::scroll::{WheelAccel, alternate_scroll_bytes};
 use crate::session::{TermSession, TermSize};
 use crate::shell::default_shell;
 
@@ -32,6 +34,7 @@ pub struct App {
     session: Option<TermSession>,
     proxy: EventLoopProxy<UserEvent>,
     modifiers: Modifiers,
+    wheel: WheelAccel,
     /// Minimum time between two frames: one monitor refresh interval.
     frame_interval: Duration,
     /// Start of the last frame, for pacing.
@@ -67,6 +70,7 @@ impl App {
             session: None,
             proxy,
             modifiers: Modifiers::default(),
+            wheel: WheelAccel::default(),
             frame_interval: refresh_interval(None),
             last_frame: None,
             redraw_at: None,
@@ -175,6 +179,31 @@ impl App {
         }
     }
 
+    /// Mouse wheel: scrolls the scrollback, or sends arrow keys in the
+    /// alternate screen when the app asked for `ALTERNATE_SCROLL`.
+    fn handle_wheel(&mut self, delta: MouseScrollDelta) {
+        let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
+            return;
+        };
+        let lines = self
+            .wheel
+            .lines(delta, Instant::now(), renderer.cell().height);
+        if lines == 0 {
+            return;
+        }
+        let mode = session.mode();
+        if mode.contains(TermMode::ALT_SCREEN) {
+            if mode.contains(TermMode::ALTERNATE_SCROLL) {
+                let app_cursor = mode.contains(TermMode::APP_CURSOR);
+                session.write(&alternate_scroll_bytes(lines, app_cursor));
+            }
+            return;
+        }
+        if session.scroll(Scroll::Delta(lines)) {
+            self.schedule_redraw();
+        }
+    }
+
     /// Runs a shortcut. Returns `false` when the key should go to the PTY
     /// after all.
     fn perform(&mut self, action: Action) -> bool {
@@ -190,7 +219,7 @@ impl App {
                 };
                 // The alternate screen has no scrollback: the app gets the
                 // key (less, vim).
-                if session.alt_screen() {
+                if session.mode().contains(TermMode::ALT_SCREEN) {
                     return false;
                 }
                 let scroll = match action {
@@ -349,6 +378,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.schedule_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
+            WindowEvent::MouseWheel { delta, .. } => self.handle_wheel(delta),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);

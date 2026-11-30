@@ -240,10 +240,9 @@ impl TermSession {
         }
     }
 
-    /// Whether the alternate screen (full-screen apps) is active. It has no
-    /// scrollback, so scroll shortcuts go to the app there.
-    pub fn alt_screen(&self) -> bool {
-        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    /// Current terminal modes (alternate screen, mouse reporting...).
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
     }
 
     /// Scrolls the viewport through the scrollback. Returns whether it

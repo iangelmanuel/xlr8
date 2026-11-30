@@ -10,6 +10,7 @@ mod bindings;
 mod event;
 mod input;
 mod renderer;
+mod scroll;
 mod session;
 mod shell;
 
