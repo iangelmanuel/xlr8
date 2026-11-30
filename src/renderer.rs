@@ -5,10 +5,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use alacritty_terminal::Term;
+use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Wrap,
@@ -23,8 +24,39 @@ const BACKGROUND_SRGB: [f64; 3] = [
     0x17 as f64 / 255.0,
 ];
 
+/// Background color as a glyphon color, used for the glyph under the cursor.
+const BACKGROUND: Color = Color::rgb(0x0d, 0x11, 0x17);
+
 /// Default foreground color `#c9d1d9`.
 const FOREGROUND: Color = Color::rgb(0xc9, 0xd1, 0xd9);
+
+/// Cursor color (same as the default foreground) as sRGB components.
+const CURSOR_SRGB: [f64; 3] = [
+    0xc9 as f64 / 255.0,
+    0xd1 as f64 / 255.0,
+    0xd9 as f64 / 255.0,
+];
+
+/// Solid-color rectangle shader used for the block cursor.
+const RECT_SHADER: &str = r"
+struct Rect {
+    bounds: vec4<f32>, // x0, y0, x1, y1 in clip space
+    color: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> rect: Rect;
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = select(rect.bounds.x, rect.bounds.z, (i & 1u) == 1u);
+    let y = select(rect.bounds.y, rect.bounds.w, (i & 2u) == 2u);
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return rect.color;
+}
+";
 
 /// ANSI 16-color palette (GitHub Dark), indexed by `NamedColor` 0..=15.
 const ANSI_PALETTE: [Color; 16] = [
@@ -79,6 +111,23 @@ struct TextState {
     width: f32,
 }
 
+/// Cursor position in grid cells, relative to the top-left of the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CursorCell {
+    col: usize,
+    row: usize,
+    /// 2 for wide characters, 1 otherwise.
+    width: usize,
+}
+
+/// Pipeline that draws one solid rectangle (the block cursor).
+struct RectPipeline {
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    color: [f32; 4],
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -87,6 +136,8 @@ pub struct Renderer {
     clear_color: wgpu::Color,
     text: TextState,
     cell: CellMetrics,
+    cursor_rect: RectPipeline,
+    cursor: Option<CursorCell>,
 }
 
 impl Renderer {
@@ -139,15 +190,18 @@ impl Renderer {
 
         let (text, cell) = TextState::new(&device, &queue, format, scale, &config);
         log::info!("cell size: {:.2}x{:.2} px", cell.width, cell.height);
+        let cursor_rect = RectPipeline::new(&device, format);
 
         Ok(Self {
             surface,
             device,
             queue,
-            clear_color: background_color(format.is_srgb()),
+            clear_color: wgpu_color(BACKGROUND_SRGB, format.is_srgb()),
+            cursor_rect,
             config,
             text,
             cell,
+            cursor: None,
         })
     }
 
@@ -170,11 +224,13 @@ impl Renderer {
 
     /// Rebuilds the row buffers from the visible grid of `term`. Call with the
     /// terminal locked, then release the lock before [`Renderer::render`].
-    pub fn update_grid<T>(&mut self, term: &Term<T>) {
+    pub fn update_grid<T: EventListener>(&mut self, term: &Term<T>) {
         let grid = term.grid();
         let cols = grid.columns();
         let offset = grid.display_offset() as i32;
         self.text.ensure_rows(grid.screen_lines());
+        self.cursor = cursor_cell(term);
+        let cursor = self.cursor;
 
         let TextState {
             rows, font_system, ..
@@ -202,7 +258,13 @@ impl Renderer {
                         line_text.extend(zerowidth);
                     }
                 }
-                let color = ansi_color(cell.fg);
+                let under_cursor =
+                    cursor.is_some_and(|cursor| cursor.row == row && cursor.col == col);
+                let color = if under_cursor {
+                    BACKGROUND
+                } else {
+                    ansi_color(cell.fg)
+                };
                 match runs.last_mut() {
                     Some((range, run_color)) if *run_color == color => range.end = line_text.len(),
                     _ => runs.push((start..line_text.len(), color)),
@@ -290,6 +352,15 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            if let Some(cursor) = self.cursor {
+                let bounds = cursor_bounds(
+                    cursor,
+                    self.cell,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                );
+                self.cursor_rect.draw(&self.queue, &mut pass, bounds);
+            }
             if let Err(err) = text.renderer.render(&text.atlas, &text.viewport, &mut pass) {
                 log::warn!("text render failed: {err}");
             }
@@ -406,13 +477,135 @@ fn measure_cell_width(font_system: &mut FontSystem, metrics: Metrics) -> f32 {
         .unwrap_or(metrics.font_size * 0.6)
 }
 
-/// Background clear color. sRGB surfaces expect linear values, so the sRGB
-/// components are linearized in that case.
-fn background_color(srgb_surface: bool) -> wgpu::Color {
+/// Visible cursor cell, or `None` if the cursor is hidden or scrolled out.
+fn cursor_cell<T: EventListener>(term: &Term<T>) -> Option<CursorCell> {
+    let content = term.renderable_content();
+    if content.cursor.shape == CursorShape::Hidden {
+        return None;
+    }
+    let point = content.cursor.point;
+    let row = usize::try_from(point.line.0 + content.display_offset as i32).ok()?;
+    if row >= term.screen_lines() {
+        return None;
+    }
+    let wide = term.grid()[point].flags.contains(Flags::WIDE_CHAR);
+    Some(CursorCell {
+        col: point.column.0,
+        row,
+        width: if wide { 2 } else { 1 },
+    })
+}
+
+/// Cursor rectangle in clip space (`[x0, y0, x1, y1]`, y up) for a surface
+/// of `width`×`height` physical pixels.
+fn cursor_bounds(cursor: CursorCell, cell: CellMetrics, width: f32, height: f32) -> [f32; 4] {
+    let left = cursor.col as f32 * cell.width;
+    let top = cursor.row as f32 * cell.height;
+    let right = left + cursor.width as f32 * cell.width;
+    let bottom = top + cell.height;
+    let to_x = |px: f32| px / width * 2.0 - 1.0;
+    let to_y = |px: f32| 1.0 - px / height * 2.0;
+    [to_x(left), to_y(top), to_x(right), to_y(bottom)]
+}
+
+impl RectPipeline {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("xlr8 rect shader"),
+            source: wgpu::ShaderSource::Wgsl(RECT_SHADER.into()),
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("xlr8 rect uniform"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("xlr8 rect layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xlr8 rect bind group"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("xlr8 rect pipeline layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("xlr8 rect pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let c = wgpu_color(CURSOR_SRGB, format.is_srgb());
+        Self {
+            pipeline,
+            uniform,
+            bind_group,
+            color: [c.r as f32, c.g as f32, c.b as f32, 1.0],
+        }
+    }
+
+    /// Draws a rectangle with `bounds` in clip space.
+    fn draw(&self, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>, bounds: [f32; 4]) {
+        let mut data = [0u8; 32];
+        for (chunk, value) in data
+            .chunks_exact_mut(4)
+            .zip(bounds.iter().chain(self.color.iter()))
+        {
+            chunk.copy_from_slice(&value.to_ne_bytes());
+        }
+        queue.write_buffer(&self.uniform, 0, &data);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..4, 0..1);
+    }
+}
+
+/// Converts sRGB components to a clear/uniform color. sRGB surfaces expect
+/// linear values, so the components are linearized in that case.
+fn wgpu_color(srgb: [f64; 3], srgb_surface: bool) -> wgpu::Color {
     let c = if srgb_surface {
-        BACKGROUND_SRGB.map(srgb_to_linear)
+        srgb.map(srgb_to_linear)
     } else {
-        BACKGROUND_SRGB
+        srgb
     };
     wgpu::Color {
         r: c[0],
@@ -447,6 +640,38 @@ mod tests {
         assert_eq!(
             ansi_color(AnsiColor::Named(NamedColor::DimRed)),
             ANSI_PALETTE[1]
+        );
+    }
+
+    fn assert_close(actual: [f32; 4], expected: [f32; 4]) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn cursor_bounds_maps_cell_to_clip_space() {
+        let cell = CellMetrics {
+            width: 10.0,
+            height: 20.0,
+        };
+        let cursor = CursorCell {
+            col: 0,
+            row: 0,
+            width: 1,
+        };
+        assert_close(
+            cursor_bounds(cursor, cell, 100.0, 100.0),
+            [-1.0, 1.0, -0.8, 0.6],
+        );
+        let wide = CursorCell {
+            col: 5,
+            row: 4,
+            width: 2,
+        };
+        assert_close(
+            cursor_bounds(wide, cell, 100.0, 100.0),
+            [0.0, -0.6, 0.4, -1.0],
         );
     }
 
