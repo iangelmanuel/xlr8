@@ -14,11 +14,18 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Implementado |
 | 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Implementado |
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Implementado |
-| 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Pendiente |
+| 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Pendiente |
 | 11 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.12.0 | Pendiente |
 | 12 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.13.0 | Pendiente |
 | 13 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+
+## Fixes pendientes (patch)
+
+| Fix | Notas |
+| --- | ----- |
+| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). |
+| Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 
 ## Después de 1.0
 
@@ -46,4 +53,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Opciones en `config.json` para ocultar barra superior o barra de estado | Fuera de SPEC 06. |
 | Primitiva de imágenes RGBA pequeñas en el toolkit de UI | Fuera de SPEC 06; se añadirá cuando una spec la requiera. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |
+| Flags por subcomando (`git commit --amend`), workspaces de Cargo, `justfile` y otros gestores de tareas | Fuera de SPEC 09. |
+| Filtros de `Ctrl+R` por proyecto o directorio; editar o borrar entradas sueltas del historial | Fuera de SPEC 09. |
+| Patrones de exclusión del historial configurables | SPEC 09 solo excluye los comandos con espacio inicial. |
+| Sincronizar el historial entre máquinas | Fuera de SPEC 09; hoy se mueve con `--export-settings` / `--import-settings`. |
+| Scroll con la rueda en el popup de `Tab` y popup "cargando" en carpetas aún sin caché | SPEC 09 hace scroll solo con el teclado; el primer `Tab` en una carpeta no listada pide el listado y el siguiente ya completa. |
 | winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |

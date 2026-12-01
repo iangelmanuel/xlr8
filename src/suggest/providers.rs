@@ -764,4 +764,40 @@ mod tests {
             Some((0..0, "one".into()))
         );
     }
+
+    /// SPEC 09: the `Tab` popup over 50 000 history entries, with a
+    /// 1-character prefix that matches all of them (worst case).
+    #[test]
+    fn popup_perf_50k() {
+        use std::time::{Duration, Instant};
+        let mut f = Fixture::new();
+        f.history = History::new(100_000);
+        f.history.merge(
+            (0..50_000u32)
+                .map(|i| HistoryEntry {
+                    command: format!("git commit -m \"change number {i}\""),
+                    count: i % 37 + 1,
+                    last_used: NOW - u64::from(i % 1000) * 3600,
+                    projects: Vec::new(),
+                })
+                .collect(),
+            NOW,
+        );
+        let src = f.src(ShellKind::Bash);
+        let _ = complete("g", 1, &src);
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let (items, _) = complete("g", 1, &src);
+            best = best.min(t.elapsed());
+            assert_eq!(items.len(), MAX_CANDIDATES);
+        }
+        eprintln!("Tab popup over 50 000 entries: {best:?}");
+        let budget = if cfg!(debug_assertions) {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(16)
+        };
+        assert!(best < budget, "popup took {best:?} (budget {budget:?})");
+    }
 }

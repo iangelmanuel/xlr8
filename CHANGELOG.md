@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
+### Added
+
+- SPEC 09 — smart history, autocompletion and usage statistics:
+  - Configuration (`src/config/mod.rs`, `schemas/config.schema.json`): new `"history"` section (`enabled: true`, `max_entries: 10000`, clamped to `100..=100000`) with hot reload; lowering `max_entries` trims the history in memory and on disk.
+  - Local time without new dependencies (`src/localtime.rs`): UTC offset from the OS (`localtime_r` on Unix, `GetTimeZoneInformation` + `SystemTimeToTzSpecificLocalTime` on Windows) with UTC fallback, used to group statistics by local day.
+  - Persistent history (`src/history/mod.rs`): only commands with text, `Succeeded` and exit code `0` from integrated tabs (`Editor` or `Classic`); commands starting with a space or tab never enter (the editor marks its own submissions private even if the shell strips the space). Exact-text deduplication, up to 4 git projects per entry, frecency ranking (`count × age weight × 2 in the active project`), batch eviction of the lowest-ranked 1 %, merge for imports, and `history.json` with `/` paths on every platform.
+  - Usage statistics (`src/history/stats.rs`): totals (run, succeeded, failed, interrupted, duration), most used programs (first token, without path, `PATHEXT` extension and case on Windows) and directories, the 10 slowest commands (never private ones), and focused time per local day accumulated without timers (input and focus events, 5-minute idle cutoff, 365 days kept).
+  - Background store (`src/history/store.rs`, `src/persist.rs`): `history-store` thread with a mirror copy of the history and statistics; loads both files at startup (`UserEvent::HistoryLoaded`, startup never waits), serializes only when a write is due, merges or adopts files changed outside xlr8 (`--import-settings` while running), quarantines corrupt files as `<name>.corrupt-<ts>.json` with a toast, and flushes on exit (waiting at most 1 s). `JsonWriter` (debounce 2 s, at most 30 s, atomic writes) is reusable by SPEC 12.
+  - Ghost text from the history (`src/suggest/mod.rs`): exact, case-sensitive prefix, single line, cursor at the end, no selection, no popup; `→`/`End` accept it all and `Ctrl+→` (`Option+→` on macOS) the next word. `↑`/`↓` walk the tab's session commands (failed ones included) and then the persistent history.
+  - `Tab` completion (`src/suggest/context.rs`, `src/suggest/providers.rs`, `src/ui/completion_popup.rs`): zsh style (one candidate inserted, several insert the common prefix and open a popup anchored above the cursor, 10 visible rows, 50 candidates, source tags). Providers: history commands and `PATH` executables + shell builtins for the command; files and folders (hidden only after `.`, folders with a trailing separator, paths with spaces quoted per shell) for arguments; git subcommands and branches; `npm run`/`pnpm run`/`yarn`/`bun run` scripts; Makefile targets; `cargo` subcommands and `.cargo/config.toml` aliases.
+  - `suggest-worker` thread (`src/suggest/worker.rs`): directory listings (at most 2,000 entries), `package.json`, `Makefile`, `.cargo/config.toml` and project roots, cached by `mtime` and preloaded when a tab changes `cwd` (`OSC 7`). Branches come from `git for-each-ref` on the `GitWorker` thread, cached per repo and refreshed with the git status. `CommandIndex` publishes a sorted name list for prefix search.
+  - `Ctrl+R` history search (`src/ui/history_search.rs`, new `history_search` action): only in the input editor (in classic mode and TUIs `Ctrl+R` reaches the PTY); fuzzy search over the whole history ordered by score then frecency, incremental refiltering, rows with `count` and relative age, `Enter` inserts without running and `Esc` restores the draft.
+  - Statistics panel (`src/ui/stats_panel.rs`): centered scrollable modal with summary, top 10 programs and directories, focused time of the last 14 days and the 10 slowest commands; opened with `open_stats` from the palette or the new `Statistics` entry at the foot of the sidebar (`Icon::Chart`).
+  - Palette actions `open_stats`, `pause_history` (`Pause history` / `Resume history`, this session only), `clear_history` and `reset_stats`, the last two with a two-step confirmation (`"Confirm: clear N entries?"`, `"Confirm: reset statistics?"`).
+  - Settings bundle `format: 2` (`src/config/transfer.rs`): optional `history` and `stats`; `--import-settings` accepts formats 1 and 2, merges the history and replaces the statistics keeping `stats.json.bak`, validating everything before writing.
+  - Updated `docs/configuration.md`, `docs/shortcuts.md`, `docs/ROADMAP.md` and `README.md`.
+
+### Changed
+
+- `Tab` in the input editor completes instead of inserting two spaces.
+- The editor lexer is a pure `lex()` shared by syntax highlighting and completion (`src/editor/highlight.rs`).
+- `CompletionItem` gains `kind` and `replace`; `EditorSnapshot` gains `project` and `has_selection`.
+- Lucide icon subset regenerated with `chart-column` (25 icons, 8.1 KiB); existing codepoints unchanged.
+
+### Performance
+
+- Ghost text: `best_prefix` over 50,000 entries with a 1-character prefix matching all of them takes ~0.3 ms (release), thanks to ranking keys stored contiguously in prefix order.
+- `Tab` popup over 50,000 entries: ~1.2 ms (top-50 selection in O(n)).
+- `Ctrl+R` over 50,000 entries: ~18 ms to open or refilter in the worst case, with an allocation-free `FuzzyQuery` (same scores as `fuzzy_score`).
+- No new runtime dependencies.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added
@@ -224,7 +257,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...v0.7.0

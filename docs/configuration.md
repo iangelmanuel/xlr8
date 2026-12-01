@@ -6,7 +6,7 @@ JSON Schema so editors such as VS Code autocomplete and validate them.
 
 ## Where the files are
 
-| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts; session, history, stats in future versions) |
+| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts, `history.json`, `stats.json`; session in a future version) |
 | ------- | ------------------------------------------------- | ------------------------------------------------ |
 | Windows | `%APPDATA%\xlr8`                                  | `%LOCALAPPDATA%\xlr8`                            |
 | Linux   | `$XDG_CONFIG_HOME/xlr8`, or `~/.config/xlr8`      | `$XDG_DATA_HOME/xlr8`, or `~/.local/share/xlr8`  |
@@ -74,6 +74,8 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `blocks.enabled` | boolean | `true` | | Enable command blocks and the built-in multiline input editor for integrated shells (`false` restores classic mode and keeps the shell's original prompt). |
 | `editor.submit_on_enter` | boolean | `true` | | When `true`, `Enter` submits and `Shift+Enter` inserts a newline; `false` inverts both. |
 | `editor.max_height_lines` | integer | `8` | 2–32 | Maximum visible lines before the input editor scrolls internally. |
+| `history.enabled` | boolean | `true` | | Record successful commands in the history and usage statistics. `false` stops recording both (suggestions keep using what is already stored). |
+| `history.max_entries` | integer | `10000` | 100–100000 | Maximum history entries. Lowering it while xlr8 runs trims the history (memory and `history.json`), dropping the lowest-ranked entries. |
 | `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,
@@ -201,6 +203,11 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `open_palette` | `ctrl+shift+p` | `cmd+shift+p` |
 | `prev_block` | `ctrl+up` | `cmd+up` |
 | `next_block` | `ctrl+down` | `cmd+down` |
+| `history_search` | `ctrl+r` (only in the input editor) | `ctrl+r` |
+| `open_stats` | — | — |
+| `pause_history` | — | — |
+| `clear_history` | — | — |
+| `reset_stats` | — | — |
 | `toggle_files` | `ctrl+shift+e` | `cmd+shift+e` |
 | `open_browser` | `ctrl+shift+b` | `cmd+shift+b` |
 | `open_in_editor` | `ctrl+shift+o` | `cmd+shift+o` |
@@ -258,10 +265,37 @@ Fonts installed while xlr8 is running need a restart to be found. Changes to
 `profiles` or `default_profile` do not restart the running shell (they apply to new
 sessions).
 
+## History and statistics
+
+xlr8 keeps a command history and usage statistics in the data directory, as plain
+JSON written atomically in the background (2 s after the last change, at most 30 s
+under continuous changes, and on exit):
+
+- `history.json`: commands that finished with exit code `0` in an integrated shell,
+  deduplicated, with how many times and when they ran and in which git projects.
+  Failed or interrupted commands, and commands that start with a space, never enter
+  it. It feeds the editor's ghost text, `Tab` completion, `↑`/`↓` and `Ctrl+R`.
+- `stats.json`: commands run, succeeded, failed and interrupted, total duration, the
+  most used programs and directories, the 10 slowest commands (never private ones)
+  and the focused time per local day (365 days kept).
+
+```json
+{
+  "history": { "enabled": true, "max_entries": 10000 }
+}
+```
+
+From the command palette: `Pause history` / `Resume history` (this session only),
+`Clear history` and `Reset statistics` (both ask for a second `Enter`), and
+`Statistics` (also at the foot of the sidebar) opens the statistics panel.
+
+A file that cannot be read is renamed to `<name>.corrupt-<unix time>.json` and xlr8
+starts with an empty one, showing a warning.
+
 ## Export and import
 
-All settings (`config.json` and every theme in `themes/`) can be moved as one
-`xlr8-settings.json`:
+All settings (`config.json`, every theme in `themes/`, and the history and
+statistics) can be moved as one `xlr8-settings.json`:
 
 ```powershell
 xlr8 --export-settings C:\tmp\xlr8-settings.json
@@ -269,16 +303,22 @@ xlr8 --import-settings C:\tmp\xlr8-settings.json
 ```
 
 ```json
-{ "format": 1, "app_version": "0.5.0", "config": { … }, "themes": [ { … } ] }
+{ "format": 2, "app_version": "0.10.0", "config": { … }, "themes": [ { … } ],
+  "history": { … }, "stats": { … } }
 ```
 
-- **Export** writes your `config.json` as is (or `{ "version": 1 }` if you have none)
-  and every valid theme. A `config.json` with a syntax error stops the export.
+- **Export** writes your `config.json` as is (or `{ "version": 1 }` if you have none),
+  every valid theme, and `history.json` and `stats.json` when they exist (an unreadable
+  one is skipped with a warning). A `config.json` with a syntax error stops the export.
 - **Import** checks the whole file first (JSON syntax, `format`, the config, a `name`
   in every theme). If anything is wrong it changes nothing. Otherwise it keeps your
   `config.json` as `config.json.bak`, writes each theme to `themes/<name>.json` and
   keeps any file it replaces (same path or same theme `name`) as `.bak`. Field
   warnings are printed but do not stop the import.
+- **History and statistics** (format 2): the imported history is **merged** with
+  yours (counts added, latest use kept, trimmed to `history.max_entries`); the
+  imported statistics **replace** yours, which are kept as `stats.json.bak`. Bundles
+  in format 1 (from xlr8 0.9 and older) are still accepted.
 - If xlr8 is open, the imported settings apply at once.
 - Both commands run without a window, print the result (stdout) or the error (stderr)
   and exit with code 0 or 1. They cannot be combined with each other or with

@@ -529,7 +529,9 @@ mod tests {
         let budget = if cfg!(debug_assertions) {
             Duration::from_secs(2)
         } else {
-            Duration::from_millis(30)
+            // Guard against regressions (~18 ms measured alone); headroom for
+            // other tests running in parallel.
+            Duration::from_millis(50)
         };
         assert!(
             open < budget && typed < budget,

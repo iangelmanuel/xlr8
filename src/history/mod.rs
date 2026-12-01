@@ -602,12 +602,20 @@ impl History {
             .map(|(pos, key)| (range.start + pos, key.score(now, project), key.last_used))
             .collect();
         // Positions are in byte order, so `a.0 < b.0` breaks ties by command.
-        scored.sort_by(|a, b| {
+        let order = |a: &(usize, f64, u64), b: &(usize, f64, u64)| {
             b.1.total_cmp(&a.1)
                 .then_with(|| b.2.cmp(&a.2))
                 .then_with(|| a.0.cmp(&b.0))
-        });
-        scored.truncate(limit);
+        };
+        // Only the best `limit` are sorted: O(n) selection first.
+        if limit == 0 {
+            return Vec::new();
+        }
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit - 1, order);
+            scored.truncate(limit);
+        }
+        scored.sort_by(order);
         scored
             .into_iter()
             .map(|(pos, _, _)| &self.entries[self.sorted[pos] as usize])

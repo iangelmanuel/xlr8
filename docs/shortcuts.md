@@ -36,6 +36,16 @@ in `config.json`.
 | `prev_block` | `Ctrl+Up` | `Cmd+Up` | Select and scroll to the previous command block |
 | `next_block` | `Ctrl+Down` | `Cmd+Down` | Select and scroll to the next command block |
 
+### History & statistics
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `history_search` | `Ctrl+R` | `Ctrl+R` | Fuzzy search of the command history. Only in the input editor: in classic mode, TUIs or while a command runs, `Ctrl+R` goes to the shell/app |
+| `open_stats` | *(none)* | *(none)* | Open the usage statistics panel (also in the palette and at the foot of the sidebar) |
+| `pause_history` | *(none)* | *(none)* | Pause / resume recording history and statistics for this session (palette) |
+| `clear_history` | *(none)* | *(none)* | Empty the history (palette, asks for a second `Enter`) |
+| `reset_stats` | *(none)* | *(none)* | Reset the usage statistics (palette, asks for a second `Enter`) |
+
 ### Reserved actions (upcoming specs)
 
 | Action (`config.json`) | Windows / Linux | macOS | Target |
@@ -63,7 +73,11 @@ in `config.json`.
   - `Ctrl+←/→` (`Option+←/→` on macOS) moves by word; `Ctrl+Backspace`/`Ctrl+Delete` (`Option+Backspace` on macOS) deletes by word; `Home`/`End` jumps to line start/end.
   - `Shift+arrows`, `Ctrl+A` (`Cmd+A`), mouse click/drag, double-click (word) and triple-click (line) select text.
   - `Ctrl+C`/`X`/`V` (`Cmd+C`/`X`/`V`) copy, cut and paste (multiline supported); `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` (`Cmd+Z` / `Cmd+Shift+Z`) undo/redo.
-  - `↑`/`↓` on the first/last line navigates session history while preserving your current draft.
+  - `↑`/`↓` on the first/last line walks the history while preserving your current draft: first this tab's session commands (failed ones included), then the persistent history by most recent use.
+  - **Ghost text:** typing the start of a command from the history shows the rest in muted text. `→` or `End` accept it all; `Ctrl+→` (`Option+→` on macOS) accepts the next word. Without ghost text these keys move the cursor as usual.
+  - **`Tab` completion:** one candidate is inserted; with several, their common prefix is inserted and a popup opens. Candidates: history commands and `PATH` executables for the command, files and folders for arguments, git subcommands and branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets and `cargo` subcommands and aliases. In the popup, `Tab`/`↓` and `Shift+Tab`/`↑` move, `Enter` accepts without running, `Esc` closes, a click accepts, typing refilters.
+  - **`Ctrl+R`:** fuzzy history search, prefilled with the editor text. `↑`/`↓` (or `Ctrl+R` again) move, `Enter` puts the command in the editor without running it, `Esc` restores your draft.
+- **Statistics panel:** `Esc` or a click outside closes it; mouse wheel, `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll.
 - **Command blocks:** click a block header to select it; hover or select to reveal quick actions (copy command, copy output, re-run, collapse/expand).
 
 ## Customizing shortcuts

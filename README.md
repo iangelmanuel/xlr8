@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.9.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.10.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,8 +14,9 @@
 
 ## Status
 
-`v0.9.0`: a multi-session terminal with navigable command blocks, a built-in
-multiline input editor (that steps aside for running commands and TUIs),
+`v0.10.0`: a multi-session terminal with navigable command blocks, a built-in
+multiline input editor (that steps aside for running commands and TUIs) with
+history-based suggestions, `Tab` completion and usage statistics,
 horizontal tabs, a resizable collapsible sidebar, configurable shortcuts, a
 fuzzy command palette, xlr8's own GPU UI toolkit, live git status, shell
 integration and automatic/custom shell profiles:
@@ -35,6 +36,20 @@ integration and automatic/custom shell profiles:
   highlighting (`CommandIndex` on a background thread), and bracketed-paste
   submission. Automatically dims to `"Running · Ctrl+C"` while a command runs
   and hides completely in TUIs (`vim`, `htop`, Claude Code, Codex CLI).
+- **Smart history & completion:** a persistent history that only learns from
+  commands that succeeded (exit code `0`; a leading space keeps a command
+  private), ranked by frecency with a bonus for the current git project. Ghost
+  text as you type (`→`/`End` accept, `Ctrl+→` one word), zsh-style `Tab`
+  completion (history, `PATH` executables, files and folders, git subcommands
+  and branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets, `cargo`
+  subcommands and aliases), `↑`/`↓` across the session and the history, and a
+  fuzzy `Ctrl+R` search. All local: no AI, no network, and nothing touches the
+  disk on the UI thread.
+- **Usage statistics:** commands run, success rate, average duration, most used
+  programs and directories, the slowest commands and focused time per day, in a
+  panel opened from the palette or the sidebar. History and statistics are JSON
+  files (`history.json`, `stats.json`) written atomically in the background,
+  exportable with `--export-settings`.
 - **Multi-session tabs & sidebar:** open multiple shell sessions in one window
   with non-blocking async spawning (`tab-spawn`) and active-`cwd` inheritance
   (`OSC 7`). Background tabs keep processing PTY output and shell marks without

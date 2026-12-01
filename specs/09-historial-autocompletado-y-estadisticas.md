@@ -1,6 +1,6 @@
 # SPEC 09 — Historial inteligente, autocompletado y estadísticas
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 04, SPEC 06, SPEC 07, SPEC 08
 > **Fecha:** 2026-12-01
 > **Objetivo:** Sugerir comandos en el editor de entrada a partir de un historial persistente que solo aprende de comandos exitosos y de fuentes locales, y registrar estadísticas de uso visibles en un panel, todo en memoria y persistido en JSON exportable.
@@ -336,7 +336,7 @@ Convenciones:
 - [ ] Ejecutar dos veces el mismo comando deja una sola entrada con `count: 2`.
 - [ ] Con `"history": { "enabled": false }` no se añaden entradas ni estadísticas; `Pause history` en la paleta hace lo mismo hasta `Resume history` o reiniciar.
 - [ ] `Clear history` y `Reset statistics` exigen un segundo `Enter` y, tras confirmar, vacían memoria y archivo.
-- [ ] Bajar `max_entries` en caliente recorta `history.json` al nuevo límite.
+- [x] Bajar `max_entries` en caliente recorta `history.json` al nuevo límite.
 - [ ] Al escribir el prefijo de un comando del historial aparece su ghost text en `ui.text_muted`; `→` o `End` lo aceptan entero y `Ctrl+→` (`Option+→` en macOS) acepta una palabra; sin ghost, esas teclas se comportan como en SPEC 08.
 - [ ] Un comando usado en el repo actual se sugiere antes que uno con igual `count` y edad usado solo en otro repo.
 - [ ] `Tab` con un único candidato lo inserta; con varios inserta el prefijo común y abre el popup, que se navega con `Tab`/`Shift+Tab`/`↑`/`↓`, acepta con `Enter` sin ejecutar y cierra con `Esc`.
@@ -344,13 +344,13 @@ Convenciones:
 - [ ] `Ctrl+R` en modo `Editor` abre la búsqueda difusa, `Enter` inserta sin ejecutar y `Esc` restaura el borrador; en `vim`, `htop` o modo `Classic`, `Ctrl+R` llega al PTY.
 - [ ] El panel de estadísticas se abre desde la paleta y desde `Statistics` en el sidebar, y muestra ejecutados, tasa de éxito, duración media, top 10 programas, top 10 directorios, uso de los últimos 14 días y top 10 lentos.
 - [ ] Con la ventana enfocada y actividad durante 10 minutos, el día local actual suma ≈ 600 s (±10 %); 10 minutos sin foco no suman nada.
-- [ ] `--export-settings` produce `format: 2` con `history` y `stats`; `--import-settings` acepta paquetes `format: 1` y `format: 2`, fusiona el historial y deja `stats.json.bak`.
-- [ ] Un `history.json` corrupto se renombra a `.corrupt-<ts>.json`, la app arranca y muestra un toast.
-- [ ] El test de rendimiento verifica `best_prefix` < 1 ms con 50 000 entradas; el arranque no espera a la carga del historial ni a la indexación del `PATH`.
-- [ ] Ninguna función del hilo de UI lee disco, lista directorios ni lanza `git` para sugerencias (revisado en code review: todo pasa por `suggest-worker`, `GitWorker` o `history-store`).
-- [ ] Existen tests unitarios verdes para `HistoryConfig`, `History`, `Stats`, `JsonWriter`, el almacén, la exportación formato 2, el ghost text, el contexto y cada proveedor, y el refiltro de `Ctrl+R`.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
-- [ ] `Cargo.toml` está en `0.10.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md` y `docs/shortcuts.md` están actualizados.
+- [x] `--export-settings` produce `format: 2` con `history` y `stats`; `--import-settings` acepta paquetes `format: 1` y `format: 2`, fusiona el historial y deja `stats.json.bak`.
+- [ ] Un `history.json` corrupto se renombra a `.corrupt-<ts>.json`, la app arranca y muestra un toast. *(Renombrado y aviso cubiertos por tests del almacén; el toast en la app queda para la verificación manual.)*
+- [x] El test de rendimiento verifica `best_prefix` < 1 ms con 50 000 entradas; el arranque no espera a la carga del historial ni a la indexación del `PATH`.
+- [x] Ninguna función del hilo de UI lee disco, lista directorios ni lanza `git` para sugerencias (revisado en code review: todo pasa por `suggest-worker`, `GitWorker` o `history-store`).
+- [x] Existen tests unitarios verdes para `HistoryConfig`, `History`, `Stats`, `JsonWriter`, el almacén, la exportación formato 2, el ghost text, el contexto y cada proveedor, y el refiltro de `Ctrl+R`.
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS. *(Verificado en Windows; Linux y macOS pendientes de CI.)*
+- [x] `Cargo.toml` está en `0.10.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md` y `docs/shortcuts.md` están actualizados.
 
 ## Decisiones
 
@@ -381,6 +381,21 @@ Convenciones:
 - **No:** Añadir `chrono` o `time`. Dependencia extra para un único cálculo de offset.
 - **Sí:** Proveedores git/scripts estáticos + lectura ligera en segundo plano con caché por `mtime`. Cubre los casos frecuentes sin coste en el hilo de UI.
 - **No:** Flags por subcomando, workspaces de Cargo o `justfile`. Mucho alcance para poco valor en esta versión.
+
+## Desviaciones aprobadas durante la implementación
+
+- **`JsonWriter` sin hilo propio** (decidido por el usuario en el paso 4): es un planificador de debounce por ruta (2 s / máx. 30 s) con `write_atomic` que vive en el hilo dueño de los datos (`history-store`; en SPEC 12, el de la sesión). Así se serializa solo cuando toca escribir y la comprobación de `mtime` ocurre justo antes de escribir. Sustituye al `tx: mpsc::Sender<WriteJob>` del modelo de datos.
+- **`History` con `keys: Vec<RankKey>`** alineado con `sorted`: claves de ranking contiguas (count, `last_used`, longitud, multilínea, proyectos internados). Con solo `sorted` y punteros a cada entrada `best_prefix` tardaba ~10 ms en release; con las claves contiguas, ~0,3 ms. No hizo falta la mitigación de cortar candidatos.
+- **`Tab.private_cmd_id: Option<u64>`** en lugar de `next_record_private: bool`: al enviar desde el editor con espacio inicial se anota el id exacto del siguiente registro (`CommandLog::next_id()`), robusto ante eventos desordenados. `Tab` gana además `history_nav` (lista de `↑`/`↓` cacheada durante el recorrido).
+- **Hora local en Windows:** `GetTimeZoneInformation` + `SystemTimeToTzSpecificLocalTime`, para que el offset aplique el horario de verano de la fecha consultada.
+- **Separador de carpetas en el popup:** `\` para pwsh/PowerShell en Windows, pero `/` para bash, zsh y fish también en Windows (Git Bash interpreta `\` como escape); si el token ya tiene separador se respeta.
+- **`Stats` con `Default` manual** para que `version` sea `1`.
+- **`FuzzyQuery`** en `src/ui/palette.rs`: el mismo algoritmo y puntuación que `fuzzy_score`, preparado por consulta y sin reservas por texto. Con `fuzzy_score` directo, `Ctrl+R` sobre 50 000 entradas tardaba ~100 ms; ahora ~18 ms en el peor caso. El test de `Ctrl+R` es una guarda de 50 ms (la spec no fija presupuesto).
+- **`prefix_candidates`** selecciona los N mejores en O(n) antes de ordenar: el popup de `Tab` con 50 000 entradas baja de ~11 ms a ~1,2 ms.
+- **Icono `Chart`:** subset de Lucide regenerado con `lucide-static` 1.85.0 (`chart-column`, `U+E2A3`), verificando que los 24 codepoints existentes no cambian (25 glifos, 8,1 KiB).
+- **`HistoryLoaded` también tras adoptar un archivo cambiado fuera**, para que la UI vea lo importado con xlr8 abierto.
+- **Comportamientos no especificados:** `Tab` con el primer token vacío no ofrece candidatos; el popup de `Tab` no hace scroll con la rueda (solo teclado, a `docs/ROADMAP.md`); el primer `Tab` en una carpeta aún sin listar pide el listado y no abre nada; `clear_history`/`reset_stats` asignados a un atajo por el usuario se ejecutan sin la confirmación de la paleta; el historial en el popup aparece solo en el primer token.
+- **Lexer puro `lex()`** extraído de `highlight_command` para reutilizarlo en el contexto de completado sin las búsquedas de `CommandIndex`.
 
 ## Riesgos
 
