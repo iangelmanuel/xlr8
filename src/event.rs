@@ -13,6 +13,9 @@ pub enum UserEvent {
     PtyOutput,
     /// The child process exited; close the window.
     PtyExited,
+    /// The session's command log changed (record created or closed, new
+    /// cwd). Coalesced like `PtyOutput`.
+    CommandLogChanged,
     /// The child printed the bench end sentinel title (`xlr8 --bench`).
     BenchDone,
     /// Window title set by the child (OSC 0/2).

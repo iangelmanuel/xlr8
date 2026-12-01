@@ -38,7 +38,7 @@ use crate::scroll::{
     alternate_scroll_bytes,
 };
 use crate::search::{SearchState, scroll_delta};
-use crate::session::{TermSession, TermSize};
+use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::default_shell;
 
 const APP_NAME: &str = "xlr8";
@@ -1034,7 +1034,12 @@ impl ApplicationHandler<UserEvent> for App {
             Some(run) => bench::command(&run.file),
             None => default_shell(),
         };
-        match TermSession::spawn(command, size, self.proxy.clone(), &self.settings.config) {
+        match TermSession::spawn(
+            Launch::classic(command),
+            size,
+            self.proxy.clone(),
+            &self.settings.config,
+        ) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
@@ -1073,6 +1078,12 @@ impl ApplicationHandler<UserEvent> for App {
                 // Output that changed nothing visible costs no frame.
                 if has_damage(&mut session.term().lock()) {
                     self.schedule_redraw();
+                }
+            }
+            UserEvent::CommandLogChanged => {
+                if let Some(session) = &self.session {
+                    session.ack_command_log();
+                    log_command_log(session);
                 }
             }
             // In `--bench` the dump command may exit while its last bytes
@@ -1243,6 +1254,43 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
     }
+}
+
+/// Logs the last command record at `debug`. Nothing consumes the command
+/// log yet (SPEC 06 and 08 will).
+fn log_command_log(session: &TermSession) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let cwd = session.cwd();
+    let log = session
+        .command_log()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(record) = log.records().back() else {
+        log::debug!("command log: cwd {cwd:?}, no records");
+        return;
+    };
+    log::debug!(
+        "command log: #{} {:?} {:?} exit {:?} in {:?} (started {:?}, finished {:?}),          cwd {:?}, lines {:?}{}; now cwd {:?}, integrated {}, {} records",
+        record.id,
+        record.command,
+        record.state,
+        record.exit_code,
+        record.duration,
+        record.started_at,
+        record.finished_at,
+        record.cwd,
+        record.lines,
+        if log.is_evicted(record.lines.prompt) {
+            " (evicted)"
+        } else {
+            ""
+        },
+        cwd,
+        log.is_integrated(),
+        log.records().len(),
+    );
 }
 
 #[cfg(test)]

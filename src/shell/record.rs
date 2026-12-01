@@ -4,9 +4,6 @@
 //! the cursor's [`AbsLine`] and the UI thread reads the [`CommandLog`] when
 //! it needs it. Everything stays in memory.
 
-// Wired into the reader thread in a later step of SPEC 05.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};

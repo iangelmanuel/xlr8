@@ -14,9 +14,6 @@
 //! `set_scrolling_region` itself. Nothing is counted on the alternate
 //! screen, which has no history.
 
-// Wired into the reader thread in a later step of SPEC 05.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, GridCell};

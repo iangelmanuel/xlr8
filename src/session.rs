@@ -7,14 +7,21 @@
 //!
 //! Neither thread touches wgpu.
 //!
+//! The reader also scans the output for shell integration marks (OSC 133,
+//! 633;E, 7): it feeds vte up to the end of each mark through a
+//! [`LineTracker`], takes the cursor's absolute line there and applies the
+//! mark to the session's [`CommandLog`].
+//!
 //! On Windows the reader also watches for ConPTY's win32-input-mode request
 //! (`CSI ?9001h` / `CSI ?9001l`), which `alacritty_terminal` does not track.
 
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Instant, SystemTime};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -32,6 +39,9 @@ use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
 use crate::shell::SessionNotifier;
+use crate::shell::marks::{Mark, MarkScanner, local_hostname};
+use crate::shell::record::{AbsLine, CommandLog};
+use crate::shell::tracker::{LineCounter, LineTracker};
 
 /// Bytes written per writer lock by [`TermSession::write_in_background`].
 const PASTE_CHUNK_BYTES: usize = 4 * 1024;
@@ -179,12 +189,38 @@ fn is_bench_done(title: &str) -> bool {
     title == BENCH_DONE_TITLE
 }
 
+/// What a session launches.
+pub struct Launch {
+    pub command: CommandBuilder,
+    /// Nonce that `OSC 633;E` must carry; empty in classic mode (no command
+    /// text is accepted).
+    pub nonce: String,
+    /// The cwd the shell starts in, until the first OSC 7.
+    pub cwd: Option<PathBuf>,
+}
+
+impl Launch {
+    /// `command` without shell integration.
+    pub fn classic(command: CommandBuilder) -> Self {
+        Self {
+            command,
+            nonce: String::new(),
+            cwd: None,
+        }
+    }
+}
+
 pub struct TermSession {
     term: Arc<FairMutex<Term<EventProxy>>>,
+    /// Commands seen through shell integration marks; written only by the
+    /// reader thread.
+    command_log: Arc<Mutex<CommandLog>>,
     writer: SharedWriter,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output_pending: Arc<AtomicBool>,
+    /// A `CommandLogChanged` wakeup is in flight.
+    log_pending: Arc<AtomicBool>,
     /// Whether ConPTY asked for win32-input-mode (`CSI ?9001h`). Written by
     /// the reader thread; always `false` outside Windows.
     win32_input: Arc<AtomicBool>,
@@ -216,17 +252,17 @@ pub fn term_config(settings: &settings::Config) -> Config {
 }
 
 impl TermSession {
-    /// Opens a PTY of `size`, spawns `command` in it and starts the reader
-    /// and waiter threads, which report through `notifier`.
+    /// Opens a PTY of `size`, spawns the launch command in it and starts
+    /// the reader and waiter threads, which report through `notifier`.
     pub fn spawn<N: SessionNotifier>(
-        command: CommandBuilder,
+        launch: Launch,
         size: TermSize,
         notifier: N,
         settings: &settings::Config,
     ) -> Result<Self, Box<dyn Error>> {
         let notifier = Notifier::new(notifier);
         let pair = native_pty_system().openpty(size.pty_size())?;
-        let mut child = pair.slave.spawn_command(command)?;
+        let mut child = pair.slave.spawn_command(launch.command)?;
         // The slave end belongs to the child now; holding it would delay EOF.
         drop(pair.slave);
         let killer = child.clone_killer();
@@ -242,32 +278,43 @@ impl TermSession {
             },
         )));
         let output_pending = Arc::new(AtomicBool::new(false));
+        let log_pending = Arc::new(AtomicBool::new(false));
         let win32_input = Arc::new(AtomicBool::new(false));
+        let command_log = Arc::new(Mutex::new(CommandLog::new(launch.cwd)));
 
         {
-            let term = Arc::clone(&term);
-            let flags = ReaderFlags {
-                pending: Arc::clone(&output_pending),
+            let shared = ReaderShared {
+                term: Arc::clone(&term),
+                command_log: Arc::clone(&command_log),
+                output_pending: Arc::clone(&output_pending),
+                log_pending: Arc::clone(&log_pending),
                 win32_input: Arc::clone(&win32_input),
+                notifier: notifier.clone(),
             };
-            let notifier = notifier.clone();
+            let scanner = MarkScanner::new(launch.nonce, local_hostname());
             thread::Builder::new()
                 .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &term, &flags, &notifier))?;
+                .spawn(move || read_loop(reader, &shared, scanner))?;
         }
-        thread::Builder::new()
-            .name("pty-waiter".into())
-            .spawn(move || {
-                match child.wait() {
-                    Ok(status) => log::info!("shell exited: {status:?}"),
-                    Err(err) => log::warn!("waiting for shell failed: {err}"),
-                }
-                notifier.notify(UserEvent::PtyExited);
-            })?;
+        {
+            let command_log = Arc::clone(&command_log);
+            thread::Builder::new()
+                .name("pty-waiter".into())
+                .spawn(move || {
+                    match child.wait() {
+                        Ok(status) => log::info!("shell exited: {status:?}"),
+                        Err(err) => log::warn!("waiting for shell failed: {err}"),
+                    }
+                    lock(&command_log).shell_exited();
+                    notifier.notify(UserEvent::PtyExited);
+                })?;
+        }
 
         log::info!("session started: {}x{}", size.cols, size.rows);
         Ok(Self {
             term,
+            command_log,
+            log_pending,
             writer,
             master: pair.master,
             killer,
@@ -351,6 +398,22 @@ impl TermSession {
         scroll_term(&mut self.term.lock(), scroll)
     }
 
+    /// Commands seen through shell integration marks.
+    pub fn command_log(&self) -> &Mutex<CommandLog> {
+        &self.command_log
+    }
+
+    /// The shell's cwd: the last OSC 7, or the one it was launched in.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        lock(&self.command_log).cwd().map(PathBuf::from)
+    }
+
+    /// Marks the last `CommandLogChanged` as handled so the reader sends
+    /// the next one.
+    pub fn ack_command_log(&self) {
+        self.log_pending.store(false, Ordering::Release);
+    }
+
     /// Marks the last `PtyOutput` as handled so the reader sends the next one.
     pub fn ack_output(&self) {
         self.output_pending.store(false, Ordering::Release);
@@ -364,28 +427,93 @@ impl TermSession {
     }
 }
 
-/// Atomics the reader thread shares with [`TermSession`].
-struct ReaderFlags {
+/// What the reader thread shares with [`TermSession`].
+struct ReaderShared {
+    term: Arc<FairMutex<Term<EventProxy>>>,
+    command_log: Arc<Mutex<CommandLog>>,
     /// A `PtyOutput` wakeup is in flight.
-    pending: Arc<AtomicBool>,
+    output_pending: Arc<AtomicBool>,
+    /// A `CommandLogChanged` wakeup is in flight.
+    log_pending: Arc<AtomicBool>,
     /// ConPTY asked for win32-input-mode.
     #[cfg_attr(not(windows), allow(dead_code))]
     win32_input: Arc<AtomicBool>,
+    notifier: Notifier,
+}
+
+/// Reader-thread state that lives across reads.
+struct ReadState {
+    processor: Processor,
+    scanner: MarkScanner,
+    counter: LineCounter,
+    /// Marks found in the current read, applied after the `Term` lock is
+    /// released. Reused between reads.
+    marks: Vec<(Mark, AbsLine)>,
+    /// History size of the primary screen at the last read.
+    history_size: usize,
+    /// `(lines_to_history, history_size)` last copied to the command log.
+    synced: (u64, usize),
+    kitty_mode: TermMode,
+}
+
+impl ReadState {
+    fn new(scanner: MarkScanner) -> Self {
+        Self {
+            processor: Processor::new(),
+            scanner,
+            counter: LineCounter::default(),
+            marks: Vec::new(),
+            history_size: 0,
+            synced: (0, 0),
+            kitty_mode: TermMode::empty(),
+        }
+    }
+
+    /// Feeds `bytes` to the emulator, stopping at each shell mark to take
+    /// the cursor's absolute line. Returns whether the command log changed.
+    fn process(&mut self, bytes: &[u8], shared: &ReaderShared) -> bool {
+        {
+            let mut term = shared.term.lock();
+            let mut tracker = LineTracker::new(&mut term, &mut self.counter);
+            let mut from = 0;
+            while let Some((end, mark)) = self.scanner.next(bytes, from) {
+                self.processor.advance(&mut tracker, &bytes[from..end]);
+                self.marks.push((mark, tracker.cursor_line()));
+                from = end;
+            }
+            self.processor.advance(&mut tracker, &bytes[from..]);
+            drop(tracker);
+            if !term.mode().contains(TermMode::ALT_SCREEN) {
+                self.history_size = term.grid().history_size();
+            }
+            let kitty = *term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL;
+            if kitty != self.kitty_mode {
+                log::debug!("kitty keyboard flags: {:?} -> {kitty:?}", self.kitty_mode);
+                self.kitty_mode = kitty;
+            }
+        }
+        let history = (self.counter.lines_to_history(), self.history_size);
+        if self.marks.is_empty() && history == self.synced {
+            return false;
+        }
+        let mut log = lock(&shared.command_log);
+        log.set_history(history.0, history.1);
+        self.synced = history;
+        let mut changed = false;
+        for (mark, at) in self.marks.drain(..) {
+            changed |= log.apply(mark, at, (SystemTime::now(), Instant::now()));
+        }
+        changed
+    }
 }
 
 /// Reader thread body. Feeds PTY bytes to the VT processor and wakes the
 /// event loop, coalescing wakeups until the previous one is acknowledged.
-fn read_loop(
-    mut reader: Box<dyn Read + Send>,
-    term: &FairMutex<Term<EventProxy>>,
-    flags: &ReaderFlags,
-    notifier: &Notifier,
-) {
-    let mut processor: Processor = Processor::new();
+fn read_loop(mut reader: Box<dyn Read + Send>, shared: &ReaderShared, scanner: MarkScanner) {
+    let mut state = ReadState::new(scanner);
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     #[cfg(windows)]
     let mut win32_scanner = Win32ModeScanner::default();
-    let mut kitty_mode = TermMode::empty();
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
@@ -398,7 +526,7 @@ fn read_loop(
         };
         #[cfg(windows)]
         if let Some(on) = win32_scanner.scan(&buf[..n]) {
-            if flags.win32_input.swap(on, Ordering::AcqRel) != on {
+            if shared.win32_input.swap(on, Ordering::AcqRel) != on {
                 log::info!(
                     "ConPTY win32-input-mode {}",
                     if on {
@@ -409,22 +537,23 @@ fn read_loop(
                 );
             }
         }
+        let log_changed = state.process(&buf[..n], shared);
+        if log_changed
+            && !shared.log_pending.swap(true, Ordering::AcqRel)
+            && !shared.notifier.notify(UserEvent::CommandLogChanged)
         {
-            let mut term = term.lock();
-            processor.advance(&mut *term, &buf[..n]);
-            let kitty = *term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL;
-            if kitty != kitty_mode {
-                log::debug!("kitty keyboard flags: {kitty_mode:?} -> {kitty:?}");
-                kitty_mode = kitty;
-            }
+            return;
         }
-        if !flags.pending.swap(true, Ordering::AcqRel) && !notifier.notify(UserEvent::PtyOutput) {
+        if !shared.output_pending.swap(true, Ordering::AcqRel)
+            && !shared.notifier.notify(UserEvent::PtyOutput)
+        {
             // Event loop is gone; nobody is listening.
             return;
         }
     }
     log::info!("PTY reader reached EOF");
-    notifier.notify(UserEvent::PtyExited);
+    lock(&shared.command_log).shell_exited();
+    shared.notifier.notify(UserEvent::PtyExited);
 }
 
 /// `CSI ?9001h`: ConPTY asks for keys as win32 `INPUT_RECORD` sequences.
@@ -505,6 +634,11 @@ fn scroll_term<T: EventListener>(term: &mut Term<T>, scroll: Scroll) -> bool {
     let before = term.grid().display_offset();
     term.scroll_display(scroll);
     term.grid().display_offset() != before
+}
+
+/// Locks `mutex`, recovering the data if a thread panicked holding it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn write_all(writer: &SharedWriter, bytes: &[u8]) {
@@ -692,7 +826,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let size = TermSize { cols: 80, rows: 24 };
         let mut session = TermSession::spawn(
-            crate::shell::default_shell(),
+            Launch::classic(crate::shell::default_shell()),
             size,
             tx,
             &settings::Config::default(),
@@ -702,6 +836,217 @@ mod tests {
         let exited = wait_for(&rx, &UserEvent::PtyExited);
         session.kill();
         assert!(exited, "no PtyExited within 10 s");
+    }
+
+    const REPLAY_NONCE: &str = "6f1c0de2a9b84e57";
+
+    /// Output of a bash session with the xlr8 script, as the PTY delivers
+    /// it: `echo hi`, `false`, `cd /tmp`, an empty line, `seq 100` and a
+    /// forged `633;E` printed by `cat`.
+    fn bash_session() -> Vec<u8> {
+        let osc = |payload: &str| format!("\x1b]{payload}\x07");
+        let prompt = |cwd: &str| {
+            format!(
+                "{}{}\x1b[32mme@box\x1b[0m:\x1b[34m{cwd}\x1b[0m$ {}",
+                osc(&format!("7;file://{cwd_url}", cwd_url = cwd_url(cwd))),
+                osc("133;A"),
+                osc("133;B"),
+            )
+        };
+        let run = |echo: &str, text: &str, output: &str, exit: i32| {
+            format!(
+                "{echo}\r\n{}{}{output}{}",
+                osc(&format!("633;E;{text};{REPLAY_NONCE}")),
+                osc("133;C"),
+                osc(&format!("133;D;{exit}")),
+            )
+        };
+        let seq: String = (1..=100).map(|i| format!("{i}\r\n")).collect();
+        let mut out = String::new();
+        out += &prompt("/home/me");
+        out += &run("echo hi", "echo hi", "hi\r\n", 0);
+        out += &prompt("/home/me");
+        out += &run("false", "false", "", 1);
+        out += &prompt("/home/me");
+        out += &run("cd /tmp", "cd /tmp", "", 0);
+        out += &prompt("/tmp");
+        // Empty line: bash prints a new prompt without E, C or D.
+        out += "\r\n";
+        out += &prompt("/tmp");
+        out += &run("seq 100", "seq 100", &seq, 0);
+        out += &prompt("/tmp");
+        out += &run(
+            "cat evil.txt",
+            "cat evil.txt",
+            "\x1b]633;E;rm -rf /;nonce-falso\x07\r\n",
+            0,
+        );
+        out += &prompt("/tmp");
+        out.into_bytes()
+    }
+
+    /// `file://` URL path for `cwd` as the shell would send it.
+    fn cwd_url(cwd: &str) -> String {
+        if cfg!(windows) {
+            format!("/C:{cwd}")
+        } else {
+            cwd.to_owned()
+        }
+    }
+
+    fn local_path(cwd: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", cwd.replace('/', "\\")))
+        } else {
+            PathBuf::from(cwd)
+        }
+    }
+
+    /// Yields one chunk per `read`, like a PTY.
+    struct ChunkReader(std::collections::VecDeque<Vec<u8>>);
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            let n = chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            if n < chunk.len() {
+                self.0.push_front(chunk[n..].to_vec());
+            }
+            Ok(n)
+        }
+    }
+
+    /// Runs the reader thread body over `chunks` on a 80x24 terminal.
+    fn replay(
+        chunks: Vec<Vec<u8>>,
+    ) -> (
+        Vec<crate::shell::record::CommandRecord>,
+        Option<PathBuf>,
+        Vec<UserEvent>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let notifier = Notifier::new(tx);
+        let writer: SharedWriter = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let term = Term::new(
+            term_config(&settings::Config::default()),
+            &TermSize { cols: 80, rows: 24 },
+            EventProxy {
+                writer,
+                notifier: notifier.clone(),
+            },
+        );
+        let shared = ReaderShared {
+            term: Arc::new(FairMutex::new(term)),
+            command_log: Arc::new(Mutex::new(CommandLog::new(Some(local_path("/start"))))),
+            output_pending: Arc::new(AtomicBool::new(false)),
+            log_pending: Arc::new(AtomicBool::new(false)),
+            win32_input: Arc::new(AtomicBool::new(false)),
+            notifier,
+        };
+        let scanner = MarkScanner::new(REPLAY_NONCE.to_owned(), "box".to_owned());
+        read_loop(Box::new(ChunkReader(chunks.into())), &shared, scanner);
+        let log = lock(&shared.command_log);
+        let records = log.records().iter().cloned().collect();
+        let cwd = log.cwd().map(PathBuf::from);
+        (records, cwd, rx.try_iter().collect())
+    }
+
+    fn assert_bash_records(records: &[crate::shell::record::CommandRecord]) {
+        use crate::shell::record::CommandState;
+        let summary: Vec<_> = records
+            .iter()
+            .map(|r| (r.id, r.command.as_deref(), r.exit_code, r.state))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (1, Some("echo hi"), Some(0), CommandState::Succeeded),
+                (2, Some("false"), Some(1), CommandState::Failed),
+                (3, Some("cd /tmp"), Some(0), CommandState::Succeeded),
+                (4, Some("seq 100"), Some(0), CommandState::Succeeded),
+                (5, Some("cat evil.txt"), Some(0), CommandState::Succeeded),
+            ]
+        );
+        // `echo hi`: prompt and input on line 0, output on line 1 after the
+        // echoed Enter, end after "hi".
+        assert_eq!(
+            records[0].lines,
+            crate::shell::record::LineRange {
+                prompt: AbsLine(0),
+                input: Some(AbsLine(0)),
+                output: AbsLine(1),
+                end: Some(AbsLine(2)),
+            }
+        );
+        // Each command starts on the line after the previous one ended; the
+        // empty line before `seq 100` takes one more.
+        assert_eq!(records[1].lines.prompt, AbsLine(2));
+        assert_eq!(records[2].lines.prompt, AbsLine(3));
+        assert_eq!(records[3].lines.prompt, AbsLine(5));
+        // 100 lines of output, across the 24-row screen into the history.
+        let seq = &records[3].lines;
+        assert_eq!(seq.end.map(|end| end.0 - seq.output.0), Some(100));
+        assert_eq!(records[4].lines.prompt, seq.end.unwrap_or(AbsLine(0)));
+        assert_eq!(
+            records[2].cwd.as_deref(),
+            Some(local_path("/home/me").as_path())
+        );
+        assert_eq!(
+            records[3].cwd.as_deref(),
+            Some(local_path("/tmp").as_path())
+        );
+        assert!(records.iter().all(|r| r.duration.is_some()));
+    }
+
+    #[test]
+    fn replayed_bash_session_builds_the_records() {
+        let bytes = bash_session();
+        let (records, cwd, events) = replay(vec![bytes.clone()]);
+        assert_bash_records(&records);
+        assert_eq!(cwd, Some(local_path("/tmp")));
+        // Coalesced: never acknowledged, so a single wakeup.
+        let changes = events
+            .iter()
+            .filter(|e| **e == UserEvent::CommandLogChanged)
+            .count();
+        assert_eq!(changes, 1);
+        assert_eq!(events.last(), Some(&UserEvent::PtyExited));
+
+        // The same bytes split into small reads give the same records.
+        for size in [1, 7, 64] {
+            let chunks = bytes.chunks(size).map(<[u8]>::to_vec).collect();
+            let (split, _, _) = replay(chunks);
+            assert_bash_records(&split);
+        }
+    }
+
+    #[test]
+    fn classic_session_accepts_no_command_text() {
+        let mut bytes = bash_session();
+        bytes.extend_from_slice(b"\x1b]133;C\x07");
+        // Same output, but the session was launched without a nonce.
+        let mut scanner = MarkScanner::new(String::new(), "box".to_owned());
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some((end, mark)) = scanner.next(&bytes, from) {
+            found.push(mark);
+            from = end;
+        }
+        assert!(!found.iter().any(|m| matches!(m, Mark::CommandText(_))));
+        assert!(found.contains(&Mark::OutputStart));
+    }
+
+    #[test]
+    fn shell_exit_interrupts_the_running_record() {
+        let bytes = b"\x1b]133;A\x07$ \x1b]133;B\x07sleep 30\r\n\x1b]133;C\x07".to_vec();
+        let (records, _, _) = replay(vec![bytes]);
+        assert_eq!(
+            records.last().map(|r| r.state),
+            Some(crate::shell::record::CommandState::Interrupted)
+        );
     }
 
     #[test]

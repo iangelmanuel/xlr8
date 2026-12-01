@@ -7,9 +7,6 @@
 //! [`MAX_MARK_BYTES`]). Every byte still goes to vte, which ignores these
 //! OSCs, so the screen output does not change.
 
-// Wired into the reader thread in a later step of SPEC 05.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::path::PathBuf;
 
 use memchr::{memchr, memchr2};
