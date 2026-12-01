@@ -472,7 +472,6 @@ fn item(
 
 /// Longest common prefix of every candidate's text when all replace the
 /// same range (zsh-style insertion with several candidates).
-#[allow(dead_code)] // Used by the Tab popup (SPEC 09 step 10).
 pub fn common_insertion(items: &[CompletionItem]) -> Option<(Range<usize>, String)> {
     let first = items.first()?;
     if items.iter().any(|i| i.replace != first.replace) {

@@ -59,7 +59,6 @@ pub enum CompletionKind {
 
 impl CompletionKind {
     /// Tag shown next to the label in the popup.
-    #[allow(dead_code)] // Drawn by the completion popup (SPEC 09 step 10).
     pub fn tag(self) -> &'static str {
         match self {
             Self::History => "history",
@@ -324,6 +323,28 @@ impl InputEditor {
         self.delete_selection_inner();
         self.text.insert_str(self.cursor, &normalized);
         self.cursor += normalized.len();
+        self.preferred_col = None;
+        self.history_cursor = None;
+    }
+
+    /// Replaces the bytes `range` with `s` (one undo step) and puts the
+    /// cursor after it: accepting a completion (SPEC 09).
+    pub fn replace_range(&mut self, range: std::ops::Range<usize>, s: &str) {
+        let end = range.end.min(self.text.len());
+        let start = range.start.min(end);
+        if !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+            return;
+        }
+        let normalized = normalize_newlines(s);
+        if self.text[start..end] == *normalized {
+            self.cursor = start + normalized.len();
+            self.anchor = None;
+            return;
+        }
+        self.push_undo();
+        self.text.replace_range(start..end, &normalized);
+        self.cursor = start + normalized.len();
+        self.anchor = None;
         self.preferred_col = None;
         self.history_cursor = None;
     }

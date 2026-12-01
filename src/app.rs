@@ -35,6 +35,7 @@ use crate::editor::highlight::CommandIndex;
 use crate::editor::render::{
     EditorRenderContext, compute_editor_height_px, hit_test_line_col, render_editor,
 };
+use crate::editor::{CompletionItem, CompletionProvider, EditorSnapshot};
 use crate::editor::{format_for_pty, session_history, should_submit};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
@@ -55,10 +56,13 @@ use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::shell::record::{AbsLine, CommandState};
+use crate::suggest::context::analyze as analyze_token;
+use crate::suggest::providers::common_insertion;
 use crate::suggest::worker::{SuggestWorker, WorkerEvent};
 use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
+use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
@@ -152,6 +156,8 @@ pub struct App {
     command_index: CommandIndex,
     /// Suggestions (SPEC 09): owns the UI thread's persistent history.
     suggest: SuggestionEngine,
+    /// Open `Tab` completion popup (SPEC 09).
+    completion: Option<CompletionPopup>,
     /// True while dragging a mouse selection inside the built-in input editor.
     editor_dragging: bool,
     /// Last click in the input editor for double/triple click selection.
@@ -297,6 +303,7 @@ impl App {
                 command_index.clone(),
                 suggest_worker,
             ),
+            completion: None,
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
@@ -652,6 +659,7 @@ impl App {
     /// Updates renderer, overlay, title and git state after switching tabs.
     fn on_active_tab_changed(&mut self) {
         self.hover_link = None;
+        self.completion = None;
         if !matches!(self.prompt, Prompt::None) {
             if matches!(self.prompt, Prompt::RenameTab { .. }) {
                 self.commit_rename_tab();
@@ -997,7 +1005,7 @@ impl App {
     /// suggestion engine's conditions (single line, cursor at the end, no
     /// selection) and the tab's project.
     fn active_ghost(&self) -> Option<String> {
-        if self.active_input_mode() != InputMode::Editor {
+        if self.active_input_mode() != InputMode::Editor || self.completion.is_some() {
             return None;
         }
         let tab = self.tabs.active()?;
@@ -1162,8 +1170,121 @@ impl App {
         }
     }
 
-    /// Routes a key press to the active tab's [`InputEditor`] in `InputMode::Editor`.
+    /// Routes a key press to the active tab's [`InputEditor`] in
+    /// `InputMode::Editor`. With the completion popup open, its keys come
+    /// first and any other edit refilters it.
     fn handle_editor_key(&mut self, event: &KeyEvent, mods: Mods) {
+        if self.completion.is_some() && self.completion_key(event, mods) {
+            return;
+        }
+        self.handle_editor_key_inner(event, mods);
+        if self.completion.is_some() {
+            self.refresh_completion();
+        }
+    }
+
+    /// Keys of the open completion popup: `Tab`/`↓` next, `Shift+Tab`/`↑`
+    /// previous, `Enter` accepts without running, `Esc` closes. Returns
+    /// whether the key was used.
+    fn completion_key(&mut self, event: &KeyEvent, mods: Mods) -> bool {
+        let Some(popup) = &mut self.completion else {
+            return false;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Tab) if mods.shift() => popup.prev(),
+            Key::Named(NamedKey::Tab) | Key::Named(NamedKey::ArrowDown) => popup.next(),
+            Key::Named(NamedKey::ArrowUp) => popup.prev(),
+            Key::Named(NamedKey::Enter) => {
+                let item = popup.selected_item().cloned();
+                self.completion = None;
+                if let Some(item) = item {
+                    self.apply_completion(&item);
+                }
+            }
+            Key::Named(NamedKey::Escape) => self.completion = None,
+            _ => return false,
+        }
+        self.schedule_redraw();
+        true
+    }
+
+    /// Snapshot of `tab`'s editor for the suggestion engine.
+    fn editor_snapshot(tab: &Tab) -> EditorSnapshot {
+        tab.editor.snapshot(
+            tab.cwd.clone(),
+            tab.project_root.clone(),
+            tab.profile.kind(),
+        )
+    }
+
+    /// `Tab` in the editor, zsh style: one candidate is inserted; several
+    /// insert their common prefix (when it lengthens the token) and open the
+    /// popup; none does nothing (no tab character either).
+    fn tab_complete(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let tab_id = tab.id;
+        let mut snapshot = Self::editor_snapshot(tab);
+        let mut items = self.suggest.completions(&snapshot);
+        if items.len() > 1
+            && let Some((range, prefix)) = common_insertion(&items)
+            && let Some(current) = snapshot.text.get(range.clone())
+            && prefix.len() > current.len()
+        {
+            if let Some(tab) = self.tabs.active_mut() {
+                tab.editor.replace_range(range, &prefix);
+                snapshot = Self::editor_snapshot(tab);
+            }
+            items = self.suggest.completions(&snapshot);
+        }
+        match items.len() {
+            0 => {}
+            1 => self.apply_completion(&items[0]),
+            _ => {
+                let token_start = analyze_token(&snapshot.text, snapshot.cursor_byte)
+                    .map_or(snapshot.cursor_byte, |c| c.replace.start);
+                self.completion = Some(CompletionPopup::new(tab_id, items, token_start));
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Replaces the candidate's range of the active editor with its text.
+    fn apply_completion(&mut self, item: &CompletionItem) {
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.editor
+                .replace_range(item.replace.clone(), &item.insert_text);
+            self.schedule_redraw();
+        }
+    }
+
+    /// Recomputes the open popup's candidates for the current text: closes
+    /// it when the cursor went before the token, the tab changed or nothing
+    /// matches any more.
+    fn refresh_completion(&mut self) {
+        let Some(popup) = &self.completion else {
+            return;
+        };
+        let items = match self.tabs.active() {
+            Some(tab)
+                if tab.id == popup.tab
+                    && tab.input_mode == InputMode::Editor
+                    && tab.editor.cursor() >= popup.token_start =>
+            {
+                self.suggest.completions(&Self::editor_snapshot(tab))
+            }
+            _ => Vec::new(),
+        };
+        if items.is_empty() {
+            self.completion = None;
+        } else if let Some(popup) = &mut self.completion {
+            popup.set_items(items);
+        }
+        self.schedule_redraw();
+    }
+
+    fn handle_editor_key_inner(&mut self, event: &KeyEvent, mods: Mods) {
         let is_mac = cfg!(target_os = "macos");
         let cmd_mod = if is_mac {
             mods.super_key() && !mods.ctrl() && !mods.alt()
@@ -1380,12 +1501,7 @@ impl App {
                     }
                 }
             }
-            Key::Named(NamedKey::Tab) => {
-                if let Some(tab) = self.tabs.active_mut() {
-                    tab.editor.insert_str("  ");
-                    self.schedule_redraw();
-                }
-            }
+            Key::Named(NamedKey::Tab) if !mods.shift() => self.tab_complete(),
             _ => {
                 // Printable text (allow AltGr on Windows/Linux, ignore Ctrl+key / Cmd+key).
                 let text = event
@@ -1408,6 +1524,7 @@ impl App {
     /// editor, and scrolls the block viewport to the bottom.
     fn submit_editor_command(&mut self) {
         let vh = self.block_viewport_rect().h;
+        self.completion = None;
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
@@ -1782,6 +1899,29 @@ impl App {
                 self.schedule_redraw();
             }
             return;
+        }
+        // Completion popup: a click on a row accepts it, anywhere else closes
+        // the popup and is handled as usual.
+        if pressed && let Some(popup) = &self.completion {
+            let hit_id = self
+                .ui_state
+                .hit_test(pos[0], pos[1])
+                .filter(|h| h.enabled)
+                .map(|h| h.id);
+            if let Some(WidgetId::CompletionItem(row)) = hit_id {
+                if button == MouseButton::Left {
+                    let item = popup.items.get(popup.index_of_row(row)).cloned();
+                    self.completion = None;
+                    if let Some(item) = item {
+                        self.apply_completion(&item);
+                    }
+                }
+                return;
+            }
+            if !popup.rect.contains(pos[0], pos[1]) {
+                self.completion = None;
+                self.schedule_redraw();
+            }
         }
         if pressed && matches!(self.prompt, Prompt::Palette(_)) {
             let hit_id = self
@@ -3464,8 +3604,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.suggest.set_project_root(cwd, root);
             }
             UserEvent::GitRefsUpdated { root, refs } => self.suggest.set_git_refs(root, refs),
-            // The completion popup refreshes from the cache (SPEC 09 step 10).
-            UserEvent::SuggestCacheUpdated { .. } => {}
+            // Listings arrived: an open popup refilters with them.
+            UserEvent::SuggestCacheUpdated { .. } => {
+                if self.completion.is_some() {
+                    self.refresh_completion();
+                }
+            }
             UserEvent::TabSpawned {
                 id,
                 profile,
@@ -3876,7 +4020,7 @@ impl ApplicationHandler<UserEvent> for App {
                             command_index: &self.command_index,
                             completion_provider: &self.suggest,
                             project: tab.project_root.as_deref(),
-                            ghost_enabled: mode == InputMode::Editor,
+                            ghost_enabled: mode == InputMode::Editor && self.completion.is_none(),
                             dimmed_direct: mode == InputMode::DirectCommand,
                             running_elapsed: elapsed_str.as_deref(),
                             hovered: hovered_widget,
@@ -3891,6 +4035,32 @@ impl ApplicationHandler<UserEvent> for App {
                             &mut hits,
                         );
                         self.ui_draw.finish_layer();
+                        // The popup lives only with the editor of its tab.
+                        if mode != InputMode::Editor
+                            || self.completion.as_ref().is_some_and(|p| p.tab != tab.id)
+                        {
+                            self.completion = None;
+                        }
+                        if let Some(popup) = &mut self.completion {
+                            let bounds = Rect::new(
+                                insets.left,
+                                insets.top,
+                                (viewport.w - insets.left).max(0.0),
+                                (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                            );
+                            render_completion_popup(
+                                popup,
+                                tab.editor.cursor_pixel_rect(),
+                                bounds,
+                                &self.ui_state,
+                                &self.settings.theme,
+                                ui_scale,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                            );
+                        }
                     }
                 } else if let Some(tab) = self.tabs.active_mut() {
                     let mut term = tab.session.term().lock();

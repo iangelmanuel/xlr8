@@ -62,6 +62,8 @@ pub enum WidgetId {
     BlockToggleCollapse(u64),
     InputEditor,
     DirectCancel,
+    /// Visible row of the `Tab` completion popup (SPEC 09).
+    CompletionItem(usize),
 }
 
 /// Hit-testable rectangle registered during UI layout.
