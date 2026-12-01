@@ -6,6 +6,8 @@
 //! listings and project files come from the `suggest-worker` thread
 //! ([`worker`]), branches from the git worker, both through caches.
 
+pub mod context;
+pub mod providers;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +34,7 @@ pub struct SuggestionEngine {
 
 impl SuggestionEngine {
     /// History only (tests).
+    #[cfg(test)]
     pub fn new(history: History) -> Self {
         Self::with_sources(history, CommandIndex::unready(), None)
     }
@@ -48,10 +51,6 @@ impl SuggestionEngine {
             project_roots: HashMap::new(),
             git_refs: HashMap::new(),
         }
-    }
-
-    pub fn index(&self) -> &CommandIndex {
-        &self.index
     }
 
     /// Shared listings and project files (read with `try_read`).
@@ -139,9 +138,46 @@ impl CompletionProvider for SuggestionEngine {
         )
     }
 
-    fn completions(&self, _snapshot: &EditorSnapshot) -> Vec<CompletionItem> {
-        Vec::new()
+    /// `Tab` candidates for the snapshot, from memory only. Listings or
+    /// project files missing from the cache are requested from the worker;
+    /// `UserEvent::SuggestCacheUpdated` tells when to ask again.
+    fn completions(&self, snapshot: &EditorSnapshot) -> Vec<CompletionItem> {
+        let guard = self.cache().and_then(|c| c.try_read().ok());
+        let home = dirs_home();
+        let src = providers::Sources {
+            history: &self.history,
+            index: &self.index,
+            cache: guard.as_deref(),
+            git_refs: snapshot
+                .project
+                .as_deref()
+                .map_or(&[], |root| self.git_refs(root)),
+            shell: snapshot.shell,
+            cwd: snapshot.cwd.as_deref(),
+            project: snapshot.project.as_deref(),
+            home: home.as_deref(),
+            now: unix_secs(SystemTime::now()),
+            windows: cfg!(windows),
+        };
+        let (items, missing) = providers::complete(&snapshot.text, snapshot.cursor_byte, &src);
+        drop(guard);
+        for dir in &missing.dirs {
+            self.request_dir(dir);
+        }
+        if let Some(cwd) = &missing.project_files {
+            self.request_project_files(cwd);
+        }
+        items
     }
+}
+
+/// Home directory from the environment (no system call that touches the
+/// disk).
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Part of `ghost` accepted by `Ctrl+→` (`Option+→` on macOS): leading

@@ -149,38 +149,50 @@ impl CommandIndex {
     }
 }
 
-/// Tokenizes `text` into sorted, non-overlapping [`HighlightSpan`]s.
-/// Whitespace between tokens is omitted (rendered as plain text).
-#[allow(dead_code)]
-pub fn highlight_command(
-    text: &str,
-    index: &CommandIndex,
-    shell: ShellKind,
-    cwd: Option<&Path>,
-) -> Vec<HighlightSpan> {
-    let mut spans = Vec::new();
+/// Lexical class of a [`LexToken`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexKind {
+    /// Plain word, up to whitespace, a quote or an operator.
+    Word,
+    /// `'...'` or `"..."` (to the end of the text when unclosed).
+    Quoted,
+    /// Shell operator; `starts_command` for `|`, `&&`, `||`, `;`, `&`…
+    Operator { starts_command: bool },
+    /// A line break: the next word is a command again.
+    Newline,
+}
+
+/// Byte range of one lexical token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LexToken {
+    pub start: usize,
+    pub end: usize,
+    pub kind: LexKind,
+}
+
+/// Splits `text` into words, quoted strings, operators and newlines
+/// (horizontal whitespace is skipped). Pure: shared by the highlighter and
+/// the completion context (SPEC 09).
+pub fn lex(text: &str) -> Vec<LexToken> {
+    let mut tokens = Vec::new();
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
-    let mut expect_command = true;
-
     while i < len {
         let b = bytes[i];
-
-        // Newlines start a fresh command segment.
         if b == b'\n' {
-            expect_command = true;
+            tokens.push(LexToken {
+                start: i,
+                end: i + 1,
+                kind: LexKind::Newline,
+            });
             i += 1;
             continue;
         }
-
-        // Skip horizontal whitespace.
         if b == b' ' || b == b'\t' || b == b'\r' {
             i += 1;
             continue;
         }
-
-        // Quoted string literal (`'...'` or `"..."`).
         if b == b'\'' || b == b'"' {
             let start = i;
             let quote = b;
@@ -196,30 +208,22 @@ pub fn highlight_command(
                 }
                 i += 1;
             }
-            spans.push(HighlightSpan {
-                byte_start: start,
-                byte_end: i,
-                kind: TokenKind::StringLiteral,
+            tokens.push(LexToken {
+                start,
+                end: i.min(len),
+                kind: LexKind::Quoted,
             });
-            expect_command = false;
             continue;
         }
-
-        // Shell operators.
-        if let Some((op_len, starts_cmd)) = match_operator(bytes, i) {
-            spans.push(HighlightSpan {
-                byte_start: i,
-                byte_end: i + op_len,
-                kind: TokenKind::Operator,
+        if let Some((op_len, starts_command)) = match_operator(bytes, i) {
+            tokens.push(LexToken {
+                start: i,
+                end: i + op_len,
+                kind: LexKind::Operator { starts_command },
             });
-            if starts_cmd {
-                expect_command = true;
-            }
             i += op_len;
             continue;
         }
-
-        // Regular word token (up to whitespace, quote, or operator).
         let start = i;
         while i < len {
             let c = bytes[i];
@@ -235,31 +239,69 @@ pub fn highlight_command(
             }
             i += 1;
         }
-        let token = &text[start..i];
-        let kind = if expect_command {
-            if is_env_assignment(token) {
-                // `FOO=bar cmd` keeps command position for `cmd`.
-                TokenKind::Plain
-            } else {
+        tokens.push(LexToken {
+            start,
+            end: i,
+            kind: LexKind::Word,
+        });
+    }
+    tokens
+}
+
+/// Tokenizes `text` into sorted, non-overlapping [`HighlightSpan`]s.
+/// Whitespace between tokens is omitted (rendered as plain text).
+#[allow(dead_code)]
+pub fn highlight_command(
+    text: &str,
+    index: &CommandIndex,
+    shell: ShellKind,
+    cwd: Option<&Path>,
+) -> Vec<HighlightSpan> {
+    let mut spans = Vec::new();
+    let mut expect_command = true;
+    for token in lex(text) {
+        let kind = match token.kind {
+            LexKind::Newline => {
+                expect_command = true;
+                continue;
+            }
+            LexKind::Quoted => {
                 expect_command = false;
-                match index.lookup(token, shell, cwd) {
-                    Some(true) => TokenKind::CommandValid,
-                    Some(false) => TokenKind::CommandInvalid,
-                    None => TokenKind::Plain,
+                TokenKind::StringLiteral
+            }
+            LexKind::Operator { starts_command } => {
+                if starts_command {
+                    expect_command = true;
+                }
+                TokenKind::Operator
+            }
+            LexKind::Word => {
+                let word = &text[token.start..token.end];
+                if expect_command {
+                    if is_env_assignment(word) {
+                        // `FOO=bar cmd` keeps command position for `cmd`.
+                        TokenKind::Plain
+                    } else {
+                        expect_command = false;
+                        match index.lookup(word, shell, cwd) {
+                            Some(true) => TokenKind::CommandValid,
+                            Some(false) => TokenKind::CommandInvalid,
+                            None => TokenKind::Plain,
+                        }
+                    }
+                } else if word.starts_with('-') && word.len() > 1 {
+                    TokenKind::Flag
+                } else {
+                    TokenKind::Plain
                 }
             }
-        } else if token.starts_with('-') && token.len() > 1 {
-            TokenKind::Flag
-        } else {
-            TokenKind::Plain
         };
         spans.push(HighlightSpan {
-            byte_start: start,
-            byte_end: i,
+            byte_start: token.start,
+            byte_end: token.end,
             kind,
         });
     }
-
     spans
 }
 
@@ -289,7 +331,7 @@ fn match_operator(bytes: &[u8], i: usize) -> Option<(usize, bool)> {
 }
 
 /// True for POSIX-style `NAME=value` prefixes before a command.
-fn is_env_assignment(token: &str) -> bool {
+pub fn is_env_assignment(token: &str) -> bool {
     let Some((name, _)) = token.split_once('=') else {
         return false;
     };
@@ -411,6 +453,21 @@ fn scan_path_env() -> HashSet<String> {
     }
 
     set
+}
+
+/// Builtins of `shell` (lowercase for PowerShell), for completion.
+pub fn shell_builtins(shell: ShellKind) -> Vec<&'static str> {
+    match shell {
+        ShellKind::Pwsh | ShellKind::PowerShell => PWSH_BUILTINS.to_vec(),
+        ShellKind::Bash => BASH_BUILTINS.to_vec(),
+        ShellKind::Zsh => BASH_BUILTINS
+            .iter()
+            .chain(ZSH_EXTRA_BUILTINS)
+            .copied()
+            .collect(),
+        ShellKind::Fish => FISH_BUILTINS.to_vec(),
+        ShellKind::Other => Vec::new(),
+    }
 }
 
 fn is_shell_builtin(token: &str, shell: ShellKind) -> bool {

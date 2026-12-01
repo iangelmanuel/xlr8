@@ -10,6 +10,7 @@
 pub mod highlight;
 pub mod render;
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use crate::shell::profiles::ShellKind;
@@ -38,6 +39,38 @@ pub struct CompletionItem {
     pub label: String,
     pub insert_text: String,
     pub detail: Option<String>,
+    /// Source, shown as a tag in the popup (SPEC 09).
+    pub kind: CompletionKind,
+    /// Byte range of the editor text replaced on accept.
+    pub replace: Range<usize>,
+}
+
+/// Where a [`CompletionItem`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionKind {
+    History,
+    Command,
+    File,
+    Dir,
+    Git,
+    Branch,
+    Script,
+}
+
+impl CompletionKind {
+    /// Tag shown next to the label in the popup.
+    #[allow(dead_code)] // Drawn by the completion popup (SPEC 09 step 10).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Command => "command",
+            Self::File => "file",
+            Self::Dir => "dir",
+            Self::Git => "git",
+            Self::Branch => "branch",
+            Self::Script => "script",
+        }
+    }
 }
 
 /// Extension contract for SPEC 09 (ghost text + popup suggestions).
@@ -1081,6 +1114,8 @@ mod tests {
                         label: "status".to_owned(),
                         insert_text: "status".to_owned(),
                         detail: Some("Show working tree status".to_owned()),
+                        kind: CompletionKind::Git,
+                        replace: 4..snapshot.text.len(),
                     }]
                 } else {
                     Vec::new()
