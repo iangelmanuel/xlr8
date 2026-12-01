@@ -39,7 +39,8 @@ use crate::scroll::{
 };
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
-use crate::shell::default_shell;
+use crate::shell::detect::RealSystem;
+use crate::shell::profiles::resolve_startup;
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -122,6 +123,33 @@ impl App {
             redraw_at: None,
             bench,
             settings,
+        }
+    }
+
+    /// The shell to launch: the profile resolved from `config.json`,
+    /// started in its directory (home by default).
+    fn startup_launch(&self) -> Launch {
+        let mut warnings = Vec::new();
+        let profile = resolve_startup(None, &self.settings.config, &mut warnings);
+        for warning in &warnings {
+            log::warn!("profile: {warning}");
+        }
+        let start_dir = profile.start_dir(&RealSystem);
+        log::info!(
+            "profile: {:?} ({}) in {:?}, integration {}",
+            profile.name,
+            profile.command_line(),
+            start_dir,
+            if profile.integrates() {
+                "auto (not injected yet)"
+            } else {
+                "off"
+            }
+        );
+        Launch {
+            command: profile.command_builder(start_dir.as_deref()),
+            nonce: String::new(),
+            cwd: start_dir,
         }
     }
 
@@ -1030,16 +1058,11 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let px = window.inner_size();
         let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
-        let command = match &self.bench {
-            Some(run) => bench::command(&run.file),
-            None => default_shell(),
+        let launch = match &self.bench {
+            Some(run) => Launch::classic(bench::command(&run.file)),
+            None => self.startup_launch(),
         };
-        match TermSession::spawn(
-            Launch::classic(command),
-            size,
-            self.proxy.clone(),
-            &self.settings.config,
-        ) {
+        match TermSession::spawn(launch, size, self.proxy.clone(), &self.settings.config) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");

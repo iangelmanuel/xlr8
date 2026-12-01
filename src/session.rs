@@ -826,7 +826,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let size = TermSize { cols: 80, rows: 24 };
         let mut session = TermSession::spawn(
-            Launch::classic(crate::shell::default_shell()),
+            Launch::classic(
+                crate::shell::profiles::resolve_startup(
+                    None,
+                    &settings::Config::default(),
+                    &mut Vec::new(),
+                )
+                .command_builder(None),
+            ),
             size,
             tx,
             &settings::Config::default(),

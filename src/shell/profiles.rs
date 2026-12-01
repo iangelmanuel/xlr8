@@ -1,0 +1,559 @@
+//! Shell profiles: the detected ones merged with `config.json` → `profiles`,
+//! and the choice of the profile to launch.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use portable_pty::CommandBuilder;
+
+use super::detect::{self, RealSystem, System};
+use crate::config::{Config, ConfigWarning, IntegrationMode, ProfileConfig};
+
+/// Shells xlr8 has an integration script for, by executable name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Pwsh,
+    PowerShell,
+    Bash,
+    Zsh,
+    Fish,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// Variables to set; `None` removes the variable.
+    pub env: BTreeMap<String, Option<String>>,
+    /// Start directory; `None` is the home directory.
+    pub cwd: Option<PathBuf>,
+    pub icon: Option<String>,
+    pub integration: IntegrationMode,
+    pub hidden: bool,
+    /// Found on the system rather than defined in `config.json`.
+    pub detected: bool,
+}
+
+impl Profile {
+    /// A detected profile: `command` without arguments.
+    pub fn detected(name: &str, command: PathBuf) -> Self {
+        Self {
+            name: name.to_owned(),
+            command,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            icon: None,
+            integration: IntegrationMode::Auto,
+            hidden: false,
+            detected: true,
+        }
+    }
+
+    /// The shell, from the executable's name without extension.
+    pub fn kind(&self) -> ShellKind {
+        let stem = self
+            .command
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        match stem.as_str() {
+            "pwsh" => ShellKind::Pwsh,
+            "powershell" => ShellKind::PowerShell,
+            "bash" => ShellKind::Bash,
+            "zsh" => ShellKind::Zsh,
+            "fish" => ShellKind::Fish,
+            _ => ShellKind::Other,
+        }
+    }
+
+    /// Whether the integration script is injected: `auto`, a known shell
+    /// and no arguments of its own.
+    pub fn integrates(&self) -> bool {
+        self.integration == IntegrationMode::Auto
+            && self.kind() != ShellKind::Other
+            && self.args.is_empty()
+    }
+
+    /// The directory the shell starts in: the profile's if it exists, else
+    /// the home directory.
+    pub fn start_dir(&self, sys: &dyn System) -> Option<PathBuf> {
+        if let Some(cwd) = &self.cwd {
+            if sys.is_dir(cwd) {
+                return Some(cwd.clone());
+            }
+            log::warn!(
+                "profile {:?}: cwd {} is not a directory; using the home directory",
+                self.name,
+                cwd.display()
+            );
+        }
+        sys.home().filter(|home| sys.is_dir(home))
+    }
+
+    /// The command to spawn, without integration: program, arguments,
+    /// environment and start directory.
+    pub fn command_builder(&self, start_dir: Option<&Path>) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(&self.command);
+        cmd.args(&self.args);
+        for (key, value) in &self.env {
+            match value {
+                Some(value) => cmd.env(key, value),
+                None => cmd.env_remove(key),
+            }
+        }
+        if let Some(dir) = start_dir {
+            cmd.cwd(dir);
+        }
+        cmd
+    }
+
+    /// The command line as text, for logs and `--list-profiles`.
+    pub fn command_line(&self) -> String {
+        let mut line = self.command.display().to_string();
+        for arg in &self.args {
+            line.push(' ');
+            if arg.is_empty() || arg.contains(char::is_whitespace) {
+                line.push_str(&format!("{arg:?}"));
+            } else {
+                line.push_str(arg);
+            }
+        }
+        line
+    }
+}
+
+/// The user's profiles merged into the detected ones: one with the name of
+/// a detected profile replaces it in place, the rest follow in config order.
+/// Hidden profiles stay (marked) so they can still replace and hide.
+pub fn merge(
+    detected: Vec<Profile>,
+    user: &[ProfileConfig],
+    home: Option<&Path>,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<Profile> {
+    let mut profiles = detected;
+    for (i, config) in user.iter().enumerate() {
+        let existing = profiles
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(&config.name));
+        let Some(profile) = user_profile(config, home) else {
+            if config.hidden {
+                // Hiding a detected profile needs no command.
+                match existing {
+                    Some(i) => profiles[i].hidden = true,
+                    None => log::debug!("hidden profile {:?} matches nothing", config.name),
+                }
+            } else {
+                warnings.push(ConfigWarning::new(
+                    format!("profiles[{i}].command"),
+                    format!("profile {:?} has no command; ignored", config.name),
+                ));
+            }
+            continue;
+        };
+        match existing {
+            Some(i) => {
+                log::info!(
+                    "profile {:?} from config.json replaces the detected one",
+                    profile.name
+                );
+                profiles[i] = profile;
+            }
+            None => profiles.push(profile),
+        }
+    }
+    profiles
+}
+
+fn user_profile(config: &ProfileConfig, home: Option<&Path>) -> Option<Profile> {
+    let command = config.command.as_deref().filter(|c| !c.trim().is_empty())?;
+    Some(Profile {
+        name: config.name.clone(),
+        command: PathBuf::from(command),
+        args: config.args.clone(),
+        env: config.env.clone(),
+        cwd: config.cwd.as_deref().map(|cwd| expand_home(cwd, home)),
+        icon: config.icon.clone(),
+        integration: config.integration,
+        hidden: config.hidden,
+        detected: false,
+    })
+}
+
+/// `~` and `~/…` (or `~\…`) relative to `home`; other paths as written.
+pub fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else {
+        return PathBuf::from(path);
+    };
+    if path == "~" {
+        return home.to_path_buf();
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+/// The profile to launch at startup, without external processes:
+/// `requested` (`--profile`) > `default_profile` > the platform rule. A name
+/// that matches no profile is warned and the platform rule applies.
+pub fn resolve_startup(
+    requested: Option<&str>,
+    config: &Config,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Profile {
+    resolve_with(&RealSystem, requested, config, warnings)
+}
+
+pub(crate) fn resolve_with(
+    sys: &dyn System,
+    requested: Option<&str>,
+    config: &Config,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Profile {
+    let home = sys.home();
+    let profiles = merge(
+        detect::detect(sys),
+        &config.profiles,
+        home.as_deref(),
+        warnings,
+    );
+    let visible: Vec<&Profile> = profiles.iter().filter(|p| !p.hidden).collect();
+    let wanted = match requested {
+        Some(name) => Some(("--profile", name)),
+        None => config
+            .default_profile
+            .as_deref()
+            .map(|name| ("default_profile", name)),
+    };
+    if let Some((source, name)) = wanted {
+        if let Some(profile) = visible.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+            return (*profile).clone();
+        }
+        let fallback = platform_default(sys, &visible);
+        warnings.push(ConfigWarning::new(
+            source,
+            format!("profile {name:?} not found; launching {:?}", fallback.name),
+        ));
+        return fallback;
+    }
+    platform_default(sys, &visible)
+}
+
+/// Windows: `PowerShell` → `Windows PowerShell` → `Command Prompt`
+/// (`cmd.exe` if none is listed).
+#[cfg(windows)]
+fn platform_default(_sys: &dyn System, visible: &[&Profile]) -> Profile {
+    use super::detect::windows_names as names;
+    [
+        names::POWERSHELL,
+        names::WINDOWS_POWERSHELL,
+        names::COMMAND_PROMPT,
+    ]
+    .iter()
+    .find_map(|name| visible.iter().find(|p| p.name == *name))
+    .map_or_else(
+        || Profile::detected(names::COMMAND_PROMPT, PathBuf::from("cmd.exe")),
+        |p| (*p).clone(),
+    )
+}
+
+/// Unix: the profile of `$SHELL`, else `$SHELL` itself, else `/bin/sh`.
+#[cfg(not(windows))]
+fn platform_default(sys: &dyn System, visible: &[&Profile]) -> Profile {
+    let shell = sys
+        .var("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .map(PathBuf::from);
+    let Some(shell) = shell else {
+        return Profile::detected("sh", PathBuf::from("/bin/sh"));
+    };
+    let name = shell.file_name().map(|f| f.to_string_lossy().into_owned());
+    visible
+        .iter()
+        .find(|p| p.command == shell)
+        .or_else(|| visible.iter().find(|p| Some(&p.name) == name.as_ref()))
+        .map_or_else(
+            || Profile::detected(name.as_deref().unwrap_or("sh"), shell.clone()),
+            |p| (*p).clone(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::detect::tests::{FakeSystem, names};
+
+    fn user(name: &str, command: Option<&str>) -> ProfileConfig {
+        ProfileConfig {
+            name: name.to_owned(),
+            command: command.map(str::to_owned),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            icon: None,
+            integration: IntegrationMode::Auto,
+            hidden: false,
+        }
+    }
+
+    fn detected() -> Vec<Profile> {
+        vec![
+            Profile::detected("PowerShell", PathBuf::from("pwsh.exe")),
+            Profile::detected("Command Prompt", PathBuf::from("cmd.exe")),
+        ]
+    }
+
+    #[test]
+    fn kind_and_integration() {
+        let mut p = Profile::detected("x", PathBuf::from("/usr/bin/zsh"));
+        assert_eq!(p.kind(), ShellKind::Zsh);
+        assert!(p.integrates());
+        p.command = PathBuf::from(r"C:\Program Files\PowerShell\7\PWSH.EXE");
+        assert_eq!(p.kind(), ShellKind::Pwsh);
+        p.command = PathBuf::from("powershell.exe");
+        assert_eq!(p.kind(), ShellKind::PowerShell);
+        p.command = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        assert_eq!(p.kind(), ShellKind::Bash);
+        p.command = PathBuf::from("fish");
+        assert_eq!(p.kind(), ShellKind::Fish);
+        p.args = vec!["-l".to_owned()];
+        assert!(!p.integrates(), "own args → classic");
+        p.args.clear();
+        p.integration = IntegrationMode::Off;
+        assert!(!p.integrates());
+        for other in ["cmd.exe", "wsl.exe", "nu", "tcsh"] {
+            let p = Profile::detected("x", PathBuf::from(other));
+            assert_eq!(p.kind(), ShellKind::Other, "{other}");
+            assert!(!p.integrates());
+        }
+    }
+
+    #[test]
+    fn user_profile_replaces_detected_in_place() {
+        let mut replacement = user("powershell", Some("C:/pwsh/pwsh.exe"));
+        replacement.args = vec!["-NoProfile".to_owned()];
+        let mut warnings = Vec::new();
+        let merged = merge(
+            detected(),
+            &[user("Mine", Some("bash")), replacement],
+            None,
+            &mut warnings,
+        );
+        assert!(warnings.is_empty());
+        assert_eq!(names(&merged), ["powershell", "Command Prompt", "Mine"]);
+        assert!(!merged[0].detected);
+        assert_eq!(merged[0].args, ["-NoProfile"]);
+    }
+
+    #[test]
+    fn hidden_profiles() {
+        let mut hide = user("command prompt", None);
+        hide.hidden = true;
+        let mut hidden_own = user("Secret", Some("zsh"));
+        hidden_own.hidden = true;
+        let mut warnings = Vec::new();
+        let merged = merge(detected(), &[hide, hidden_own], None, &mut warnings);
+        assert!(warnings.is_empty());
+        let visible: Vec<_> = merged.iter().filter(|p| !p.hidden).cloned().collect();
+        assert_eq!(names(&visible), ["PowerShell"]);
+        assert_eq!(merged.len(), 3);
+    }
+
+    #[test]
+    fn visible_profile_without_command_is_ignored() {
+        let mut warnings = Vec::new();
+        let merged = merge(detected(), &[user("PowerShell", None)], None, &mut warnings);
+        assert_eq!(merged, detected());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "profiles[0].command");
+    }
+
+    #[test]
+    fn cwd_expands_home() {
+        let home = Path::new("/home/me");
+        assert_eq!(expand_home("~", Some(home)), PathBuf::from("/home/me"));
+        assert_eq!(expand_home("~/dev", Some(home)), home.join("dev"));
+        assert_eq!(expand_home("~\\dev", Some(home)), home.join("dev"));
+        assert_eq!(expand_home("~dev", Some(home)), PathBuf::from("~dev"));
+        assert_eq!(expand_home("/tmp", Some(home)), PathBuf::from("/tmp"));
+        assert_eq!(expand_home("~/dev", None), PathBuf::from("~/dev"));
+        let mut config = user("x", Some("bash"));
+        config.cwd = Some("~/dev".to_owned());
+        let merged = merge(Vec::new(), &[config], Some(home), &mut Vec::new());
+        assert_eq!(merged[0].cwd, Some(home.join("dev")));
+    }
+
+    #[test]
+    fn start_dir_falls_back_to_home() {
+        let sys = FakeSystem::default().home("/home/me").dir("/work");
+        let mut p = Profile::detected("x", PathBuf::from("bash"));
+        assert_eq!(p.start_dir(&sys), Some(PathBuf::from("/home/me")));
+        p.cwd = Some(PathBuf::from("/work"));
+        assert_eq!(p.start_dir(&sys), Some(PathBuf::from("/work")));
+        p.cwd = Some(PathBuf::from("/missing"));
+        assert_eq!(p.start_dir(&sys), Some(PathBuf::from("/home/me")));
+        assert_eq!(p.start_dir(&FakeSystem::default()), None);
+    }
+
+    #[test]
+    fn command_builder_applies_args_env_and_cwd() {
+        let mut p = Profile::detected("x", PathBuf::from("pwsh.exe"));
+        p.args = vec!["-NoLogo".to_owned()];
+        p.env
+            .insert("RUST_LOG".to_owned(), Some("debug".to_owned()));
+        p.env.insert("PATH".to_owned(), None);
+        let cmd = p.command_builder(Some(Path::new("/work")));
+        assert_eq!(cmd.get_argv(), &["pwsh.exe", "-NoLogo"]);
+        assert_eq!(cmd.get_env("RUST_LOG"), Some("debug".as_ref()));
+        assert_eq!(cmd.get_env("PATH"), None);
+        assert_eq!(
+            cmd.get_cwd().map(PathBuf::from),
+            Some(PathBuf::from("/work"))
+        );
+        assert_eq!(p.command_line(), "pwsh.exe -NoLogo");
+    }
+
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+
+        fn sys() -> FakeSystem {
+            FakeSystem::default()
+                .var("SystemRoot", r"C:\Windows")
+                .var("ProgramFiles", r"C:\Program Files")
+                .home(r"C:\Users\me")
+                .file(r"C:\Windows\System32\cmd.exe")
+                .file(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+                .file(r"C:\Program Files\PowerShell\7\pwsh.exe")
+                .file(r"C:\Program Files\Git\bin\bash.exe")
+        }
+
+        fn resolve(
+            sys: &FakeSystem,
+            requested: Option<&str>,
+            config: &Config,
+        ) -> (String, Vec<ConfigWarning>) {
+            let mut warnings = Vec::new();
+            let p = resolve_with(sys, requested, config, &mut warnings);
+            (p.name, warnings)
+        }
+
+        #[test]
+        fn platform_rule() {
+            let config = Config::default();
+            assert_eq!(resolve(&sys(), None, &config).0, "PowerShell");
+            let mut no_pwsh = sys();
+            no_pwsh
+                .files
+                .remove(Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+            assert_eq!(resolve(&no_pwsh, None, &config).0, "Windows PowerShell");
+            let bare = FakeSystem::default();
+            let mut warnings = Vec::new();
+            let p = resolve_with(&bare, None, &config, &mut warnings);
+            assert_eq!(p.command, PathBuf::from("cmd.exe"));
+        }
+
+        #[test]
+        fn requested_beats_default_profile() {
+            let config = Config {
+                default_profile: Some("git bash".to_owned()),
+                ..Config::default()
+            };
+            assert_eq!(resolve(&sys(), None, &config).0, "Git Bash");
+            assert_eq!(
+                resolve(&sys(), Some("Command Prompt"), &config).0,
+                "Command Prompt"
+            );
+        }
+
+        #[test]
+        fn unknown_name_warns_and_uses_the_rule() {
+            let (name, warnings) = resolve(&sys(), Some("No existe"), &Config::default());
+            assert_eq!(name, "PowerShell");
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].path, "--profile");
+            let config = Config {
+                default_profile: Some("Nope".to_owned()),
+                ..Config::default()
+            };
+            let (_, warnings) = resolve(&sys(), None, &config);
+            assert_eq!(warnings[0].path, "default_profile");
+        }
+
+        #[test]
+        fn hidden_profiles_are_skipped() {
+            let mut hide = user("PowerShell", None);
+            hide.hidden = true;
+            let config = Config {
+                profiles: vec![hide],
+                ..Config::default()
+            };
+            assert_eq!(resolve(&sys(), None, &config).0, "Windows PowerShell");
+            let (name, warnings) = resolve(&sys(), Some("PowerShell"), &config);
+            assert_eq!(name, "Windows PowerShell");
+            assert_eq!(warnings.len(), 1);
+        }
+
+        #[test]
+        fn user_profile_named_like_a_detected_one_is_launched() {
+            let mut own = user("PowerShell", Some("pwsh.exe"));
+            own.cwd = Some("~/dev".to_owned());
+            let config = Config {
+                profiles: vec![own],
+                ..Config::default()
+            };
+            let mut warnings = Vec::new();
+            let p = resolve_with(&sys(), None, &config, &mut warnings);
+            assert!(!p.detected);
+            assert_eq!(p.cwd, Some(PathBuf::from(r"C:\Users\me\dev")));
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod unix {
+        use super::*;
+
+        fn sys() -> FakeSystem {
+            FakeSystem::default()
+                .var("SHELL", "/usr/bin/zsh")
+                .text("/etc/shells", "/bin/bash\n/usr/bin/zsh\n")
+                .file("/bin/bash")
+                .file("/usr/bin/zsh")
+                .home("/home/me")
+        }
+
+        #[test]
+        fn platform_rule_uses_shell() {
+            let mut warnings = Vec::new();
+            let p = resolve_with(&sys(), None, &Config::default(), &mut warnings);
+            assert_eq!(p.name, "zsh");
+            let bare = FakeSystem::default();
+            let p = resolve_with(&bare, None, &Config::default(), &mut warnings);
+            assert_eq!(p.command, PathBuf::from("/bin/sh"));
+            // $SHELL pointing at a file that is gone still launches it.
+            let gone = FakeSystem::default().var("SHELL", "/opt/ksh");
+            let p = resolve_with(&gone, None, &Config::default(), &mut warnings);
+            assert_eq!(p.command, PathBuf::from("/opt/ksh"));
+            assert!(warnings.is_empty());
+        }
+
+        #[test]
+        fn default_profile_and_unknown_name() {
+            let config = Config {
+                default_profile: Some("BASH".to_owned()),
+                ..Config::default()
+            };
+            let mut warnings = Vec::new();
+            let p = resolve_with(&sys(), None, &config, &mut warnings);
+            assert_eq!(p.name, "bash");
+            let p = resolve_with(&sys(), Some("No existe"), &config, &mut warnings);
+            assert_eq!(p.name, "zsh");
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].path, "--profile");
+        }
+    }
+}
