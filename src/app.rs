@@ -35,9 +35,7 @@ use crate::editor::highlight::CommandIndex;
 use crate::editor::render::{
     EditorRenderContext, compute_editor_height_px, hit_test_line_col, render_editor,
 };
-use crate::editor::{
-    CompletionProvider, NullCompletionProvider, format_for_pty, session_history, should_submit,
-};
+use crate::editor::{format_for_pty, session_history, should_submit};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
 use crate::history::stats::{ActiveTimer, Stats};
@@ -57,6 +55,7 @@ use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::shell::record::{AbsLine, CommandState};
+use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::icons::Icon;
@@ -150,16 +149,14 @@ pub struct App {
     themes_dir: Option<PathBuf>,
     /// Async `PATH` executable index for input editor syntax highlighting.
     command_index: CommandIndex,
-    /// Completion provider extension point (SPEC 09; `NullCompletionProvider` in SPEC 08).
-    completion_provider: Box<dyn CompletionProvider>,
+    /// Suggestions (SPEC 09): owns the UI thread's persistent history.
+    suggest: SuggestionEngine,
     /// True while dragging a mouse selection inside the built-in input editor.
     editor_dragging: bool,
     /// Last click in the input editor for double/triple click selection.
     editor_last_click: Option<(Instant, (usize, usize), u8)>,
     /// Brief visual check feedback on a block copy button.
     copied_feedback: Option<(WidgetId, Instant)>,
-    /// Persistent command history (SPEC 09); empty until `HistoryLoaded`.
-    history: History,
     /// Usage statistics (SPEC 09); empty until `HistoryLoaded`.
     stats: Stats,
     /// Background writer of `history.json`/`stats.json` (mirror of
@@ -279,11 +276,10 @@ impl App {
             data_dir,
             themes_dir,
             command_index: CommandIndex::spawn(),
-            completion_provider: Box::new(NullCompletionProvider),
+            suggest: SuggestionEngine::new(History::new(max_entries)),
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
-            history: History::new(max_entries),
             stats: Stats::default(),
             history_store,
             history_loaded: false,
@@ -972,7 +968,26 @@ impl App {
     /// Whether finished commands and focused time are being recorded:
     /// `history.enabled` and not paused from the palette (SPEC 09).
     fn recording_history(&self) -> bool {
-        self.settings.config.history.enabled && !self.history.is_paused() && self.bench.is_none()
+        self.settings.config.history.enabled
+            && !self.suggest.history().is_paused()
+            && self.bench.is_none()
+    }
+
+    /// Ghost text the active editor shows now: `InputMode::Editor`, the
+    /// suggestion engine's conditions (single line, cursor at the end, no
+    /// selection) and the tab's project.
+    fn active_ghost(&self) -> Option<String> {
+        if self.active_input_mode() != InputMode::Editor {
+            return None;
+        }
+        let tab = self.tabs.active()?;
+        self.suggest.ghost_for(
+            tab.editor.text(),
+            tab.editor.cursor(),
+            tab.editor.has_selection(),
+            tab.project_root.as_deref(),
+            unix_secs(std::time::SystemTime::now()),
+        )
     }
 
     /// Records finished commands in the history and statistics and mirrors
@@ -982,7 +997,7 @@ impl App {
             return;
         }
         for cmd in cmds {
-            self.history.record(&cmd);
+            self.suggest.history_mut().record(&cmd);
             self.stats.record(&cmd);
             if !self.history_loaded {
                 self.preload_records.push(cmd.clone());
@@ -1023,7 +1038,8 @@ impl App {
     fn apply_history_config(&mut self, old: &crate::config::HistoryConfig) {
         let new = self.settings.config.history.clone();
         if new.max_entries != old.max_entries {
-            self.history
+            self.suggest
+                .history_mut()
                 .set_max_entries(new.max_entries, unix_secs(std::time::SystemTime::now()));
             if let Some(store) = &self.history_store {
                 store.send(StoreEvent::SetMaxEntries(new.max_entries));
@@ -1235,6 +1251,22 @@ impl App {
                 }
             }
             Key::Named(NamedKey::ArrowRight) => {
+                // With ghost text visible, `→` accepts it all and
+                // `Ctrl+→` (`Option+→` on macOS) its next word.
+                if !mods.shift()
+                    && let Some(ghost) = self.active_ghost()
+                {
+                    let accept = if word_mod {
+                        ghost_next_word(&ghost)
+                    } else {
+                        &ghost
+                    };
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.editor.insert_str(accept);
+                        self.schedule_redraw();
+                    }
+                    return;
+                }
                 if let Some(tab) = self.tabs.active_mut() {
                     if word_mod {
                         tab.editor.move_word_right(mods.shift());
@@ -1246,30 +1278,52 @@ impl App {
             }
             Key::Named(NamedKey::ArrowUp) => {
                 if let Some(tab) = self.tabs.active_mut() {
-                    let history = {
-                        let log = tab
-                            .session
-                            .command_log()
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        session_history(log.records().iter().filter_map(|r| r.command.as_deref()))
-                    };
-                    if tab.editor.move_up_or_history(mods.shift(), &history) {
+                    // Built once per walk: session commands, then the
+                    // persistent history by most recent use.
+                    if !tab.editor.is_navigating_history() {
+                        let session = {
+                            let log = tab
+                                .session
+                                .command_log()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            session_history(
+                                log.records().iter().filter_map(|r| r.command.as_deref()),
+                            )
+                        };
+                        tab.history_nav =
+                            navigation_history(&session, self.suggest.history().by_recency());
+                    }
+                    let history = std::mem::take(&mut tab.history_nav);
+                    let moved = tab.editor.move_up_or_history(mods.shift(), &history);
+                    tab.history_nav = history;
+                    if moved {
                         self.schedule_redraw();
                     }
                 }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 if let Some(tab) = self.tabs.active_mut() {
-                    let history = {
-                        let log = tab
-                            .session
-                            .command_log()
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        session_history(log.records().iter().filter_map(|r| r.command.as_deref()))
-                    };
-                    if tab.editor.move_down_or_history(mods.shift(), &history) {
+                    // Built once per walk: session commands, then the
+                    // persistent history by most recent use.
+                    if !tab.editor.is_navigating_history() {
+                        let session = {
+                            let log = tab
+                                .session
+                                .command_log()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            session_history(
+                                log.records().iter().filter_map(|r| r.command.as_deref()),
+                            )
+                        };
+                        tab.history_nav =
+                            navigation_history(&session, self.suggest.history().by_recency());
+                    }
+                    let history = std::mem::take(&mut tab.history_nav);
+                    let moved = tab.editor.move_down_or_history(mods.shift(), &history);
+                    tab.history_nav = history;
+                    if moved {
                         self.schedule_redraw();
                     }
                 }
@@ -1281,6 +1335,16 @@ impl App {
                 }
             }
             Key::Named(NamedKey::End) => {
+                if !mods.shift()
+                    && !word_mod
+                    && let Some(ghost) = self.active_ghost()
+                {
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.editor.insert_str(&ghost);
+                        self.schedule_redraw();
+                    }
+                    return;
+                }
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.editor.move_end(mods.shift());
                     self.schedule_redraw();
@@ -3316,16 +3380,16 @@ impl ApplicationHandler<UserEvent> for App {
                 stats,
                 warnings,
             } => {
-                let paused = self.history.is_paused();
-                self.history = *history;
-                self.history.set_paused(paused);
+                let paused = self.suggest.history().is_paused();
+                *self.suggest.history_mut() = *history;
+                self.suggest.history_mut().set_paused(paused);
                 self.stats = *stats;
                 // Commands recorded before the load were already sent to the
                 // store (which applies them after loading): replay them here.
                 if !self.history_loaded {
                     self.history_loaded = true;
                     for cmd in std::mem::take(&mut self.preload_records) {
-                        self.history.record(&cmd);
+                        self.suggest.history_mut().record(&cmd);
                         self.stats.record(&cmd);
                     }
                 }
@@ -3757,7 +3821,9 @@ impl ApplicationHandler<UserEvent> for App {
                             scale: ui_scale,
                             theme: &self.settings.theme,
                             command_index: &self.command_index,
-                            completion_provider: self.completion_provider.as_ref(),
+                            completion_provider: &self.suggest,
+                            project: tab.project_root.as_deref(),
+                            ghost_enabled: mode == InputMode::Editor,
                             dimmed_direct: mode == InputMode::DirectCommand,
                             running_elapsed: elapsed_str.as_deref(),
                             hovered: hovered_widget,

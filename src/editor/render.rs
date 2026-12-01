@@ -53,6 +53,10 @@ pub struct EditorRenderContext<'a> {
     pub theme: &'a Theme,
     pub command_index: &'a CommandIndex,
     pub completion_provider: &'a dyn CompletionProvider,
+    /// Git root of the tab (project bonus of the ghost text).
+    pub project: Option<&'a Path>,
+    /// Ghost text allowed: `InputMode::Editor` and no popup open (SPEC 09).
+    pub ghost_enabled: bool,
     pub dimmed_direct: bool,
     pub running_elapsed: Option<&'a str>,
     pub hovered: Option<WidgetId>,
@@ -271,8 +275,16 @@ pub fn render_editor(
     let scroll_line = editor.scroll_line();
 
     let spans = highlight_command(editor.text(), ctx.command_index, ctx.shell, ctx.cwd);
-    let snapshot = editor.snapshot(ctx.cwd.map(Path::to_path_buf), ctx.shell);
-    let ghost_text = ctx.completion_provider.ghost_text(&snapshot);
+    let ghost_text = if ctx.ghost_enabled {
+        let snapshot = editor.snapshot(
+            ctx.cwd.map(Path::to_path_buf),
+            ctx.project.map(Path::to_path_buf),
+            ctx.shell,
+        );
+        ctx.completion_provider.ghost_text(&snapshot)
+    } else {
+        None
+    };
     let selection = editor.selection_range();
     let (cursor_line, cursor_col) = editor.cursor_line_col();
     let cursor_byte = editor.cursor();
@@ -717,7 +729,7 @@ mod tests {
         ed.insert_str("git st");
 
         let provider = GhostMock;
-        let snap = ed.snapshot(None, ShellKind::Bash);
+        let snap = ed.snapshot(None, None, ShellKind::Bash);
         let ghost = provider.ghost_text(&snap);
         assert_eq!(ghost.as_deref(), Some("atus --short"));
 

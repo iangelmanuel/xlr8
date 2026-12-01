@@ -26,6 +26,9 @@ pub struct EditorSnapshot {
     pub cursor_byte: usize,
     pub cwd: Option<PathBuf>,
     pub shell: ShellKind,
+    /// Git root of the tab's `cwd` (frecency project bonus, SPEC 09).
+    pub project: Option<PathBuf>,
+    pub has_selection: bool,
 }
 
 /// One completion candidate returned by a [`CompletionProvider`].
@@ -161,13 +164,25 @@ impl InputEditor {
     }
 
     /// Creates a snapshot for completion providers.
-    pub fn snapshot(&self, cwd: Option<PathBuf>, shell: ShellKind) -> EditorSnapshot {
+    pub fn snapshot(
+        &self,
+        cwd: Option<PathBuf>,
+        project: Option<PathBuf>,
+        shell: ShellKind,
+    ) -> EditorSnapshot {
         EditorSnapshot {
             text: self.text.clone(),
             cursor_byte: self.cursor,
             cwd,
             shell,
+            project,
+            has_selection: self.has_selection(),
         }
+    }
+
+    /// Whether `↑`/`↓` is currently walking the history (the draft is saved).
+    pub fn is_navigating_history(&self) -> bool {
+        self.history_cursor.is_some()
     }
 
     /// Total number of logical lines (always >= 1).
@@ -1079,7 +1094,7 @@ mod tests {
         ed.set_cursor_pixel_rect(rect);
         assert_eq!(ed.cursor_pixel_rect(), rect);
 
-        let snap = ed.snapshot(Some(PathBuf::from("/repo")), ShellKind::Bash);
+        let snap = ed.snapshot(Some(PathBuf::from("/repo")), None, ShellKind::Bash);
         let null = NullCompletionProvider;
         assert_eq!(null.ghost_text(&snap), None);
         assert!(null.completions(&snap).is_empty());

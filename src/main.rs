@@ -28,6 +28,7 @@ mod scroll;
 mod search;
 mod session;
 mod shell;
+mod suggest;
 mod tabs;
 mod ui;
 

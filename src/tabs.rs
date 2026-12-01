@@ -53,6 +53,9 @@ pub struct Tab<S = TermSession> {
     pub private_cmd_id: Option<u64>,
     /// Highest record id already handed to the history and statistics.
     pub last_recorded_cmd_id: u64,
+    /// `↑`/`↓` list (session + persistent history), built when the walk
+    /// starts and reused while it lasts.
+    pub history_nav: Vec<String>,
 }
 
 impl<S> Tab<S> {
@@ -77,6 +80,7 @@ impl<S> Tab<S> {
             project_root: None,
             private_cmd_id: None,
             last_recorded_cmd_id: 0,
+            history_nav: Vec::new(),
         }
     }
 
