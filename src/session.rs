@@ -35,11 +35,12 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 
 use crate::clipboard::ClipboardKind;
 use crate::config::{self as settings, CursorShapeConfig};
-use crate::event::UserEvent;
+use crate::event::{TabId, UserEvent};
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::{CellMetrics, ViewportInsets};
 use crate::shell::SessionNotifier;
 use crate::shell::marks::{Mark, MarkScanner, local_hostname};
+use crate::shell::profiles::Profile;
 use crate::shell::record::{AbsLine, CommandLog};
 use crate::shell::tracker::{LineCounter, LineTracker};
 
@@ -158,6 +159,7 @@ impl<N: SessionNotifier> ErasedNotifier for N {
 /// is ignored.
 #[derive(Clone)]
 pub struct EventProxy {
+    tab_id: TabId,
     writer: SharedWriter,
     notifier: Notifier,
 }
@@ -170,15 +172,15 @@ impl EventListener for EventProxy {
                 return;
             }
             Event::Title(title) if is_bench_done(&title) => UserEvent::BenchDone,
-            Event::Title(title) => UserEvent::Title(title),
-            Event::ResetTitle => UserEvent::ResetTitle,
-            Event::Bell => UserEvent::Bell,
+            Event::Title(title) => UserEvent::Title(self.tab_id, title),
+            Event::ResetTitle => UserEvent::ResetTitle(self.tab_id),
+            Event::Bell => UserEvent::Bell(self.tab_id),
             Event::ClipboardStore(kind, text) => {
                 let kind = match kind {
                     ClipboardType::Clipboard => ClipboardKind::Clipboard,
                     ClipboardType::Selection => ClipboardKind::Primary,
                 };
-                UserEvent::ClipboardStore(kind, text)
+                UserEvent::ClipboardStore(self.tab_id, kind, text)
             }
             Event::ClipboardLoad(kind, _) => {
                 log::debug!("OSC 52 clipboard read ({kind:?}) ignored");
@@ -261,8 +263,10 @@ pub fn term_config(settings: &settings::Config) -> Config {
 
 impl TermSession {
     /// Opens a PTY of `size`, spawns the launch command in it and starts
-    /// the reader and waiter threads, which report through `notifier`.
+    /// the reader and waiter threads, which report through `notifier` tagged
+    /// with `tab_id`.
     pub fn spawn<N: SessionNotifier>(
+        tab_id: TabId,
         launch: Launch,
         size: TermSize,
         notifier: N,
@@ -282,6 +286,7 @@ impl TermSession {
             term_config(settings),
             &size,
             EventProxy {
+                tab_id,
                 writer: Arc::clone(&writer),
                 notifier: notifier.clone(),
             },
@@ -293,6 +298,7 @@ impl TermSession {
 
         {
             let shared = ReaderShared {
+                tab_id,
                 term: Arc::clone(&term),
                 command_log: Arc::clone(&command_log),
                 output_pending: Arc::clone(&output_pending),
@@ -315,11 +321,16 @@ impl TermSession {
                         Err(err) => log::warn!("waiting for shell failed: {err}"),
                     }
                     lock(&command_log).shell_exited();
-                    notifier.notify(UserEvent::PtyExited);
+                    notifier.notify(UserEvent::PtyExited(tab_id));
                 })?;
         }
 
-        log::info!("session started: {}x{}", size.cols, size.rows);
+        log::info!(
+            "session started (tab {}): {}x{}",
+            tab_id.0,
+            size.cols,
+            size.rows
+        );
         Ok(Self {
             term,
             command_log,
@@ -331,6 +342,56 @@ impl TermSession {
             win32_input,
             size,
         })
+    }
+
+    /// Spawns a new session on a dedicated background thread (`tab-spawn`) so
+    /// slow shell startups never block the UI thread. Delivers
+    /// [`UserEvent::TabSpawned`] or [`UserEvent::TabSpawnFailed`] via
+    /// `notifier`.
+    #[allow(dead_code)]
+    pub fn spawn_async<N: SessionNotifier + 'static>(
+        tab_id: TabId,
+        profile: Profile,
+        launch: Launch,
+        size: TermSize,
+        notifier: N,
+        settings: settings::Config,
+    ) {
+        let profile_name = profile.name.clone();
+        let initial_cwd = launch.cwd.clone();
+        let fallback_notifier = notifier.clone();
+        let fallback_name = profile_name.clone();
+        let spawned = thread::Builder::new()
+            .name("tab-spawn".into())
+            .spawn(move || {
+                let event =
+                    match TermSession::spawn(tab_id, launch, size, notifier.clone(), &settings) {
+                        Ok(session) => UserEvent::TabSpawned {
+                            id: tab_id,
+                            profile,
+                            session: Box::new(session),
+                            initial_cwd,
+                        },
+                        Err(err) => UserEvent::TabSpawnFailed {
+                            id: tab_id,
+                            profile_name,
+                            error: err.to_string(),
+                        },
+                    };
+                if !notifier.notify(event) {
+                    log::debug!(
+                        "event loop closed before tab {} finished spawning",
+                        tab_id.0
+                    );
+                }
+            });
+        if let Err(err) = spawned {
+            let _ = fallback_notifier.notify(UserEvent::TabSpawnFailed {
+                id: tab_id,
+                profile_name: fallback_name,
+                error: format!("failed to start tab-spawn thread: {err}"),
+            });
+        }
     }
 
     /// The emulator state shared with the reader thread.
@@ -438,6 +499,7 @@ impl TermSession {
 
 /// What the reader thread shares with [`TermSession`].
 struct ReaderShared {
+    tab_id: TabId,
     term: Arc<FairMutex<Term<EventProxy>>>,
     command_log: Arc<Mutex<CommandLog>>,
     /// A `PtyOutput` wakeup is in flight.
@@ -549,12 +611,14 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: &ReaderShared, scanner: M
         let log_changed = state.process(&buf[..n], shared);
         if log_changed
             && !shared.log_pending.swap(true, Ordering::AcqRel)
-            && !shared.notifier.notify(UserEvent::CommandLogChanged)
+            && !shared
+                .notifier
+                .notify(UserEvent::CommandLogChanged(shared.tab_id))
         {
             return;
         }
         if !shared.output_pending.swap(true, Ordering::AcqRel)
-            && !shared.notifier.notify(UserEvent::PtyOutput)
+            && !shared.notifier.notify(UserEvent::PtyOutput(shared.tab_id))
         {
             // Event loop is gone; nobody is listening.
             return;
@@ -562,7 +626,7 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: &ReaderShared, scanner: M
     }
     log::info!("PTY reader reached EOF");
     lock(&shared.command_log).shell_exited();
-    shared.notifier.notify(UserEvent::PtyExited);
+    shared.notifier.notify(UserEvent::PtyExited(shared.tab_id));
 }
 
 /// `CSI ?9001h`: ConPTY asks for keys as win32 `INPUT_RECORD` sequences.
@@ -831,24 +895,29 @@ mod tests {
         assert!(!is_bench_done(""));
     }
 
-    /// Waits up to 10 s for `wanted` on `rx`, skipping other events.
-    fn wait_for(rx: &std::sync::mpsc::Receiver<UserEvent>, wanted: &UserEvent) -> bool {
+    /// Waits up to 10 s for an event matching `pred` on `rx`.
+    fn wait_for(
+        rx: &std::sync::mpsc::Receiver<UserEvent>,
+        mut pred: impl FnMut(&UserEvent) -> bool,
+    ) -> Option<UserEvent> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
             match rx.recv_timeout(left) {
-                Ok(event) if event == *wanted => return true,
+                Ok(event) if pred(&event) => return Some(event),
                 Ok(_) => {}
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
-        false
+        None
     }
 
     #[test]
     fn session_runs_without_a_window_and_reports_exit() {
         let (tx, rx) = std::sync::mpsc::channel();
         let size = TermSize { cols: 80, rows: 24 };
+        let tab_id = TabId(1);
         let mut session = TermSession::spawn(
+            tab_id,
             Launch::classic(
                 crate::shell::profiles::resolve_startup(
                     None,
@@ -863,9 +932,49 @@ mod tests {
         )
         .expect("default shell starts");
         session.write(b"exit\r");
-        let exited = wait_for(&rx, &UserEvent::PtyExited);
+        let exited = wait_for(
+            &rx,
+            |e| matches!(e, UserEvent::PtyExited(id) if *id == tab_id),
+        );
         session.kill();
-        assert!(exited, "no PtyExited within 10 s");
+        assert!(exited.is_some(), "no PtyExited within 10 s");
+    }
+
+    #[test]
+    fn spawn_async_reports_failure_for_missing_command() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tab_id = TabId(42);
+        let profile = Profile {
+            name: "Broken".to_owned(),
+            command: PathBuf::from("xlr8-nonexistent-shell-binary-xyz"),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+            icon: None,
+            integration: settings::IntegrationMode::Off,
+            detected: false,
+            hidden: false,
+        };
+        let launch = Launch::classic(profile.command_builder(None));
+        TermSession::spawn_async(
+            tab_id,
+            profile,
+            launch,
+            TermSize { cols: 80, rows: 24 },
+            tx,
+            settings::Config::default(),
+        );
+        let event = wait_for(&rx, |e| {
+            matches!(
+                e,
+                UserEvent::TabSpawnFailed {
+                    id,
+                    profile_name,
+                    ..
+                } if *id == tab_id && profile_name == "Broken"
+            )
+        });
+        assert!(event.is_some(), "expected TabSpawnFailed event");
     }
 
     const REPLAY_NONCE: &str = "6f1c0de2a9b84e57";
@@ -960,15 +1069,18 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let notifier = Notifier::new(tx);
         let writer: SharedWriter = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let tab_id = TabId(1);
         let term = Term::new(
             term_config(&settings::Config::default()),
             &TermSize { cols: 80, rows: 24 },
             EventProxy {
+                tab_id,
                 writer,
                 notifier: notifier.clone(),
             },
         );
         let shared = ReaderShared {
+            tab_id,
             term: Arc::new(FairMutex::new(term)),
             command_log: Arc::new(Mutex::new(CommandLog::new(Some(local_path("/start"))))),
             output_pending: Arc::new(AtomicBool::new(false)),
@@ -1040,10 +1152,13 @@ mod tests {
         // Coalesced: never acknowledged, so a single wakeup.
         let changes = events
             .iter()
-            .filter(|e| **e == UserEvent::CommandLogChanged)
+            .filter(|e| matches!(e, UserEvent::CommandLogChanged(TabId(1))))
             .count();
         assert_eq!(changes, 1);
-        assert_eq!(events.last(), Some(&UserEvent::PtyExited));
+        assert!(matches!(
+            events.last(),
+            Some(UserEvent::PtyExited(TabId(1)))
+        ));
 
         // The same bytes split into small reads give the same records.
         for size in [1, 7, 64] {

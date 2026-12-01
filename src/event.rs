@@ -1,33 +1,39 @@
 //! Events sent from background threads (PTY reader, clipboard, config
-//! watcher) to the event loop.
+//! watcher, git worker, tab spawner) to the event loop.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::{ConfigWarning, Settings};
 use crate::git::GitStatus;
+use crate::session::TermSession;
+use crate::shell::profiles::Profile;
+
+/// Monotonically increasing identifier of a tab within the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
 
 /// Custom winit user event.
-#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
-    /// New PTY bytes were processed into the terminal; request a redraw.
-    PtyOutput,
-    /// The child process exited; close the window.
-    PtyExited,
+    /// New PTY bytes were processed into the terminal; request a redraw if active.
+    PtyOutput(TabId),
+    /// The child process exited; close the tab (or window if it was the last).
+    PtyExited(TabId),
     /// The session's command log changed (record created or closed, new
     /// cwd). Coalesced like `PtyOutput`.
-    CommandLogChanged,
+    CommandLogChanged(TabId),
     /// The child printed the bench end sentinel title (`xlr8 --bench`).
     BenchDone,
     /// Window title set by the child (OSC 0/2).
-    Title(String),
+    Title(TabId, String),
     /// The child reset the window title.
-    ResetTitle,
+    ResetTitle(TabId),
     /// BEL.
-    Bell,
+    Bell(TabId),
     /// OSC 52 copy request from the child.
-    ClipboardStore(ClipboardKind, String),
+    ClipboardStore(TabId, ClipboardKind, String),
     /// Clipboard text read by the clipboard thread for a paste.
     Paste(PasteTarget, String),
     /// config.json or a theme changed: the settings read and resolved by the
@@ -46,4 +52,85 @@ pub enum UserEvent {
         cwd: PathBuf,
         status: Option<GitStatus>,
     },
+    /// A new tab's PTY and shell started in the background `tab-spawn` thread.
+    #[allow(dead_code)]
+    TabSpawned {
+        id: TabId,
+        profile: Profile,
+        session: Box<TermSession>,
+        initial_cwd: Option<PathBuf>,
+    },
+    /// Spawning a new tab's PTY or shell failed in the background thread.
+    #[allow(dead_code)]
+    TabSpawnFailed {
+        id: TabId,
+        profile_name: String,
+        error: String,
+    },
+}
+
+impl fmt::Debug for UserEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PtyOutput(id) => f.debug_tuple("PtyOutput").field(id).finish(),
+            Self::PtyExited(id) => f.debug_tuple("PtyExited").field(id).finish(),
+            Self::CommandLogChanged(id) => f.debug_tuple("CommandLogChanged").field(id).finish(),
+            Self::BenchDone => f.write_str("BenchDone"),
+            Self::Title(id, title) => f.debug_tuple("Title").field(id).field(title).finish(),
+            Self::ResetTitle(id) => f.debug_tuple("ResetTitle").field(id).finish(),
+            Self::Bell(id) => f.debug_tuple("Bell").field(id).finish(),
+            Self::ClipboardStore(id, kind, text) => f
+                .debug_tuple("ClipboardStore")
+                .field(id)
+                .field(kind)
+                .field(&text.len())
+                .finish(),
+            Self::Paste(target, text) => f
+                .debug_tuple("Paste")
+                .field(target)
+                .field(&text.len())
+                .finish(),
+            Self::SettingsReloaded {
+                warnings,
+                changed_at,
+                ..
+            } => f
+                .debug_struct("SettingsReloaded")
+                .field("warnings", &warnings.len())
+                .field("changed_at", changed_at)
+                .finish_non_exhaustive(),
+            Self::SettingsError(err) => f.debug_tuple("SettingsError").field(err).finish(),
+            Self::GitStatusUpdated {
+                generation,
+                cwd,
+                status,
+            } => f
+                .debug_struct("GitStatusUpdated")
+                .field("generation", generation)
+                .field("cwd", cwd)
+                .field("status", status)
+                .finish(),
+            Self::TabSpawned {
+                id,
+                profile,
+                initial_cwd,
+                ..
+            } => f
+                .debug_struct("TabSpawned")
+                .field("id", id)
+                .field("profile", &profile.name)
+                .field("initial_cwd", initial_cwd)
+                .finish_non_exhaustive(),
+            Self::TabSpawnFailed {
+                id,
+                profile_name,
+                error,
+            } => f
+                .debug_struct("TabSpawnFailed")
+                .field("id", id)
+                .field("profile_name", profile_name)
+                .field("error", error)
+                .finish(),
+        }
+    }
 }

@@ -25,7 +25,7 @@ use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
 use crate::config::{ConfigWarning, Settings};
-use crate::event::UserEvent;
+use crate::event::{TabId, UserEvent};
 use crate::git::{GitStatus, GitWorker};
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
@@ -1289,7 +1289,13 @@ impl ApplicationHandler<UserEvent> for App {
                 (launch, notice)
             }
         };
-        match TermSession::spawn(launch, size, self.proxy.clone(), &self.settings.config) {
+        match TermSession::spawn(
+            TabId(1),
+            launch,
+            size,
+            self.proxy.clone(),
+            &self.settings.config,
+        ) {
             Ok(session) => self.session = Some(session),
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
@@ -1320,7 +1326,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::PtyOutput => {
+            UserEvent::PtyOutput(_tab_id) => {
                 let Some(session) = &self.session else {
                     return;
                 };
@@ -1333,7 +1339,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.schedule_redraw();
                 }
             }
-            UserEvent::CommandLogChanged => {
+            UserEvent::CommandLogChanged(_tab_id) => {
                 if let Some(session) = &self.session {
                     session.ack_command_log();
                     log_command_log(session);
@@ -1363,23 +1369,23 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // In `--bench` the dump command may exit while its last bytes
             // are still being read; the sentinel title marks the real end.
-            UserEvent::PtyExited if self.bench.is_some() => {
+            UserEvent::PtyExited(_tab_id) if self.bench.is_some() => {
                 log::info!("bench: dump command exited, waiting for the sentinel");
             }
-            UserEvent::PtyExited => event_loop.exit(),
+            UserEvent::PtyExited(_tab_id) => event_loop.exit(),
             UserEvent::BenchDone if self.bench.is_some() => self.finish_bench(event_loop),
             UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
-            UserEvent::Title(title) => {
+            UserEvent::Title(_tab_id, title) => {
                 self.osc_title = (!title.trim().is_empty()).then_some(title.clone());
                 self.set_title(window_title(&title));
                 self.schedule_redraw();
             }
-            UserEvent::ResetTitle => {
+            UserEvent::ResetTitle(_tab_id) => {
                 self.osc_title = None;
                 self.set_title(APP_NAME);
                 self.schedule_redraw();
             }
-            UserEvent::Bell => {
+            UserEvent::Bell(_tab_id) => {
                 // A bell during the flash restarts it.
                 self.bell.show(Instant::now());
                 self.schedule_redraw();
@@ -1394,7 +1400,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             // OSC 52 copy from the app (write-only: reads are ignored).
-            UserEvent::ClipboardStore(kind, text) => self.clipboard.store(kind, text),
+            UserEvent::ClipboardStore(_tab_id, kind, text) => self.clipboard.store(kind, text),
             UserEvent::SettingsReloaded {
                 settings,
                 warnings,
@@ -1425,6 +1431,20 @@ impl ApplicationHandler<UserEvent> for App {
                         self.schedule_redraw();
                     }
                 }
+            }
+            UserEvent::TabSpawned { id, .. } => {
+                log::debug!("unexpected TabSpawned({}) before TabManager is wired", id.0);
+            }
+            UserEvent::TabSpawnFailed {
+                profile_name,
+                error,
+                ..
+            } => {
+                log::error!("failed to spawn tab ({profile_name}): {error}");
+                self.push_toast(
+                    ToastKind::Error,
+                    format!("Could not start {profile_name}: {error}"),
+                );
             }
         }
     }

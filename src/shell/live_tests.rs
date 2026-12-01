@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::event::UserEvent;
+use crate::event::{TabId, UserEvent};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::{self, RealSystem};
 use crate::shell::integration::{build_command, new_nonce};
@@ -101,6 +101,7 @@ impl Live {
         assert_eq!(integrated, integrate, "{} integration", profile.name);
         let (tx, rx) = channel();
         let session = TermSession::spawn(
+            TabId(1),
             Launch {
                 command,
                 nonce,
@@ -158,7 +159,7 @@ impl Live {
             // Wakes on output; the timeout only bounds the poll.
             let first = self.rx.recv_timeout(Duration::from_millis(50)).ok();
             for event in first.into_iter().chain(self.rx.try_iter()) {
-                if event == UserEvent::PtyExited {
+                if matches!(event, UserEvent::PtyExited(_)) {
                     self.exited.set(true);
                 }
             }
