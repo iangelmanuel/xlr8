@@ -262,6 +262,7 @@ impl TermSession {
     ) -> Result<Self, Box<dyn Error>> {
         let notifier = Notifier::new(notifier);
         let pair = native_pty_system().openpty(size.pty_size())?;
+        allow_ctrl_c_in_children();
         let mut child = pair.slave.spawn_command(launch.command)?;
         // The slave end belongs to the child now; holding it would delay EOF.
         drop(pair.slave);
@@ -634,6 +635,20 @@ fn scroll_term<T: EventListener>(term: &mut Term<T>, scroll: Scroll) -> bool {
     let before = term.grid().display_offset();
     term.scroll_display(scroll);
     term.grid().display_offset() != before
+}
+
+/// Windows: a process that ignores Ctrl+C (`SetConsoleCtrlHandler(NULL,
+/// TRUE)`, inherited from whatever launched xlr8) passes that to the
+/// processes it creates, and then ConPTY's `CTRL_C_EVENT` never stops a
+/// command in the shell. Clear it before spawning so the shell gets normal
+/// Ctrl+C handling. No-op elsewhere.
+fn allow_ctrl_c_in_children() {
+    #[cfg(windows)]
+    // SAFETY: with a null handler this only changes this process's
+    // ignore-Ctrl+C flag, which new processes inherit.
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0);
+    }
 }
 
 /// Locks `mutex`, recovering the data if a thread panicked holding it.

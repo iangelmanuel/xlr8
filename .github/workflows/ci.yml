@@ -27,6 +27,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+      # Shells for the shell integration tests (pwsh is preinstalled on every
+      # runner, Git Bash on Windows, zsh on macOS).
+      - name: Install zsh and fish (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y zsh fish
+      - name: Install fish (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fish
+      - name: Shells the tests must not skip
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Windows) shells="PowerShell,Windows PowerShell,Git Bash" ;;
+            *) shells="pwsh,bash,zsh,fish" ;;
+          esac
+          echo "XLR8_REQUIRE_SHELLS=$shells" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo build --release

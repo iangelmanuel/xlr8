@@ -67,6 +67,8 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
 pub(crate) struct Live {
     pub session: TermSession,
     rx: Receiver<UserEvent>,
+    /// `PtyExited` arrived.
+    exited: std::cell::Cell<bool>,
     /// Holds the data directory with the scripts.
     _data: TempDir,
 }
@@ -103,6 +105,7 @@ impl Live {
         let live = Self {
             session,
             rx,
+            exited: std::cell::Cell::new(false),
             _data: data,
         };
         live.wait("the first prompt", START_TIMEOUT, |live| {
@@ -140,8 +143,12 @@ impl Live {
                 );
             }
             // Wakes on output; the timeout only bounds the poll.
-            let _ = self.rx.recv_timeout(Duration::from_millis(50));
-            while self.rx.try_recv().is_ok() {}
+            let first = self.rx.recv_timeout(Duration::from_millis(50)).ok();
+            for event in first.into_iter().chain(self.rx.try_iter()) {
+                if event == UserEvent::PtyExited {
+                    self.exited.set(true);
+                }
+            }
             self.session.ack_output();
             self.session.ack_command_log();
         }
@@ -199,9 +206,20 @@ pub(crate) fn detected(name: &str) -> Option<Profile> {
         .into_iter()
         .find(|p| p.name == name);
     if found.is_none() {
-        eprintln!("skipped: shell profile {name:?} not installed");
+        skip(name);
     }
     found
+}
+
+/// A test whose shell is missing passes with a message, unless CI lists
+/// the shell in `XLR8_REQUIRE_SHELLS` (comma-separated): then it fails, so
+/// the CI cannot skip it silently.
+fn skip(name: &str) {
+    let required = std::env::var("XLR8_REQUIRE_SHELLS").unwrap_or_default();
+    if required.split(',').any(|shell| shell.trim() == name) {
+        panic!("{name} is required (XLR8_REQUIRE_SHELLS) but not installed");
+    }
+    eprintln!("skipped: shell profile {name:?} not installed");
 }
 
 /// `pwsh` on any OS.
@@ -212,7 +230,7 @@ fn pwsh() -> Option<Profile> {
     let found =
         detect::find_in_path(&RealSystem, "pwsh").map(|path| Profile::detected("pwsh", path));
     if found.is_none() {
-        eprintln!("skipped: pwsh not installed");
+        skip("pwsh");
     }
     found
 }
@@ -541,4 +559,194 @@ fn pwsh_profile_untouched() {
         &[("XDG_CONFIG_HOME", "{home}/.config")],
         &all_checks,
     );
+}
+
+// --- PTY behavior ----------------------------------------------------------
+
+/// The shells the PTY tests use: pwsh everywhere, plus bash (Git Bash on
+/// Windows).
+fn pty_shells() -> Vec<Profile> {
+    pwsh().into_iter().chain(bash()).collect()
+}
+
+fn is_pwsh(profile: &Profile) -> bool {
+    use crate::shell::profiles::ShellKind;
+    matches!(profile.kind(), ShellKind::Pwsh | ShellKind::PowerShell)
+}
+
+#[test]
+fn pty_resize_reaches_the_shell() {
+    for profile in pty_shells() {
+        let home = TempDir::new("resize");
+        let mut live = Live::start(&profile, &[], &home.0);
+        live.session.resize(TermSize {
+            cols: 100,
+            rows: 40,
+        });
+        // Git Bash can drop a key typed while it handles the resize: one
+        // throwaway command lets it settle (its result does not matter).
+        live.run("true");
+        let check = if is_pwsh(&profile) {
+            "$s = $Host.UI.RawUI.WindowSize; if ($s.Width -ne 100 -or $s.Height -ne 40) { throw \"size $($s.Width)x$($s.Height)\" }"
+        } else {
+            r#"[ "$(stty size)" = "40 100" ]"#
+        };
+        let record = live.run(check);
+        assert_eq!(
+            record.exit_code,
+            Some(0),
+            "{}: resize not seen\nscreen:\n{}",
+            profile.name,
+            live.screen()
+        );
+    }
+}
+
+/// A native command that waits ~30 s.
+fn long_command(profile: &Profile, seconds: u32) -> String {
+    if is_pwsh(profile) && cfg!(windows) {
+        // `sleep` is Start-Sleep in pwsh: a cmdlet stopped by Ctrl+C
+        // leaves no exit code. ping is a native process.
+        format!("ping -n {seconds} 127.0.0.1")
+    } else {
+        format!("sleep {seconds}")
+    }
+}
+
+#[test]
+fn pty_ctrl_c_interrupts_the_command() {
+    for profile in pty_shells() {
+        let home = TempDir::new("ctrlc");
+        let live = Live::start(&profile, &[], &home.0);
+        let command = long_command(&profile, 30);
+        live.type_line(&command);
+        live.wait("the command to start", COMMAND_TIMEOUT, |live| {
+            live.with_log(|log| log.current().is_some())
+        });
+        // C comes just before the process starts: let it install its
+        // signal handling, or Ctrl+C may reach only the shell.
+        std::thread::sleep(Duration::from_millis(500));
+        press_ctrl_c(&live.session);
+        live.wait("the command to stop", COMMAND_TIMEOUT, |live| {
+            live.with_log(|log| log.current().is_none())
+        });
+        let record = live.records().pop().expect("a record");
+        assert_eq!(record.command.as_deref(), Some(command.as_str()));
+        assert_eq!(
+            record.state,
+            CommandState::Interrupted,
+            "{}: exit {:?}\nscreen:\n{}",
+            profile.name,
+            record.exit_code,
+            live.screen()
+        );
+    }
+}
+
+/// Ctrl+C as the keyboard sends it: `0x03`, or under ConPTY's
+/// win32-input-mode the key records (Ctrl down, C down/up, Ctrl up) that
+/// ConPTY turns into `CTRL_C_EVENT`.
+fn press_ctrl_c(session: &TermSession) {
+    #[cfg(windows)]
+    if session.keyboard_mode().win32_input {
+        use crate::input::win32::{LEFT_CTRL_PRESSED, Win32Key, encode_win32};
+        let key = |vk, scan, unicode, down, ctrl_state| Win32Key {
+            vk,
+            scan,
+            unicode,
+            down,
+            ctrl_state,
+            repeat: 1,
+        };
+        for record in [
+            key(0x11, 0x1d, 0, true, LEFT_CTRL_PRESSED),
+            key(0x43, 0x2e, 3, true, LEFT_CTRL_PRESSED),
+            key(0x43, 0x2e, 3, false, LEFT_CTRL_PRESSED),
+            key(0x11, 0x1d, 0, false, 0),
+        ] {
+            session.write(&encode_win32(&record));
+        }
+        return;
+    }
+    session.write(&[0x03]);
+}
+
+#[test]
+fn pty_exit_reports_pty_exited() {
+    for profile in pty_shells() {
+        let home = TempDir::new("exit");
+        let live = Live::start(&profile, &[], &home.0);
+        live.type_line("exit 3");
+        live.wait("PtyExited", COMMAND_TIMEOUT, |live| live.exited.get());
+    }
+}
+
+/// Whether process `pid` is still running.
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Signal 0 only checks; ESRCH means gone.
+        // SAFETY: kill with signal 0 sends nothing.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+#[test]
+fn pty_close_leaves_no_orphans() {
+    let profile = if cfg!(windows) { pwsh() } else { bash() };
+    let Some(profile) = profile else {
+        return;
+    };
+    let home = TempDir::new("orphans");
+    let shell_pid = home.0.join("shell.pid");
+    let child_pid = home.0.join("child.pid");
+    let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
+    let (save_shell, run_child) = if cfg!(windows) {
+        (
+            format!("$PID | Set-Content '{}'", quote(&shell_pid)),
+            format!(
+                "$p = Start-Process ping.exe -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -PassThru; $p.Id | Set-Content '{}'; $p.WaitForExit()",
+                quote(&child_pid)
+            ),
+        )
+    } else {
+        (
+            format!("echo $$ > '{}'", shell_path(&shell_pid)),
+            format!(
+                r#"sh -c 'echo $$ > "{}"; exec sleep 60'"#,
+                shell_path(&child_pid)
+            ),
+        )
+    };
+    let (shell, child) = {
+        let live = Live::start(&profile, &[], &home.0);
+        live.run(&save_shell);
+        live.type_line(&run_child);
+        live.wait("the child to start", COMMAND_TIMEOUT, |_| {
+            read_pid(&child_pid).is_some()
+        });
+        let shell = read_pid(&shell_pid).expect("shell pid");
+        let child = read_pid(&child_pid).expect("child pid");
+        assert!(alive(shell) && alive(child));
+        (shell, child)
+        // Dropping `live` closes the session: kill + PTY closed.
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while (alive(shell) || alive(child)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(shell), "the shell ({shell}) is still running");
+    assert!(!alive(child), "the child ({child}) is still running");
 }
