@@ -43,6 +43,10 @@ pub enum Action {
     RenameTab,
     ToggleSidebar,
     OpenPalette,
+    /// Navigate to the previous command block (SPEC 08).
+    PrevBlock,
+    /// Navigate to the next command block (SPEC 08).
+    NextBlock,
     /// Reserved for SPEC 11.
     ToggleFiles,
     /// Reserved for SPEC 12.
@@ -53,7 +57,7 @@ pub enum Action {
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 28;
+    pub const COUNT: usize = 30;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -82,6 +86,8 @@ impl Action {
         Action::RenameTab,
         Action::ToggleSidebar,
         Action::OpenPalette,
+        Action::PrevBlock,
+        Action::NextBlock,
         Action::ToggleFiles,
         Action::OpenBrowser,
         Action::OpenInEditor,
@@ -115,6 +121,8 @@ impl Action {
             Action::RenameTab => "rename_tab",
             Action::ToggleSidebar => "toggle_sidebar",
             Action::OpenPalette => "open_palette",
+            Action::PrevBlock => "prev_block",
+            Action::NextBlock => "next_block",
             Action::ToggleFiles => "toggle_files",
             Action::OpenBrowser => "open_browser",
             Action::OpenInEditor => "open_in_editor",
@@ -150,6 +158,8 @@ impl Action {
             Action::RenameTab => "Rename Tab",
             Action::ToggleSidebar => "Toggle Sidebar",
             Action::OpenPalette => "Command Palette",
+            Action::PrevBlock => "Previous Block",
+            Action::NextBlock => "Next Block",
             Action::ToggleFiles => "Toggle Files Panel",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
@@ -435,6 +445,9 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some(rename_combo),
         Some((ch('s'), secondary)),
         Some((ch('p'), secondary)),
+        // SPEC 08: block navigation
+        Some((named(NamedKey::ArrowUp), tab_num_mod)),
+        Some((named(NamedKey::ArrowDown), tab_num_mod)),
         // Reserved for SPEC 11 & 12
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),
@@ -989,5 +1002,71 @@ mod tests {
             Some(Action::NewTab)
         );
         assert_eq!(map.combo_label(Action::CloseTab, Platform::Windows), None);
+    }
+
+    #[test]
+    fn spec_08_block_navigation_defaults_pc_and_macos() {
+        let ctrl = mods(false, true, false, false);
+        let cmd = mods(false, false, false, true);
+
+        for platform in [Platform::Windows, Platform::Linux] {
+            let map = Keymap::defaults(platform);
+            assert_eq!(
+                map.lookup(&Key::Named(NamedKey::ArrowUp), ctrl),
+                Some(Action::PrevBlock)
+            );
+            assert_eq!(
+                map.lookup(&Key::Named(NamedKey::ArrowDown), ctrl),
+                Some(Action::NextBlock)
+            );
+            assert_eq!(
+                map.combo_label(Action::PrevBlock, platform).as_deref(),
+                Some("Ctrl+Up")
+            );
+            assert_eq!(
+                map.combo_label(Action::NextBlock, platform).as_deref(),
+                Some("Ctrl+Down")
+            );
+        }
+
+        let mac = Keymap::defaults(Platform::Macos);
+        assert_eq!(
+            mac.lookup(&Key::Named(NamedKey::ArrowUp), cmd),
+            Some(Action::PrevBlock)
+        );
+        assert_eq!(
+            mac.lookup(&Key::Named(NamedKey::ArrowDown), cmd),
+            Some(Action::NextBlock)
+        );
+        // Ctrl+Up/Down do not trigger block navigation on macOS (Mission Control).
+        assert_eq!(mac.lookup(&Key::Named(NamedKey::ArrowUp), ctrl), None);
+        assert_eq!(mac.lookup(&Key::Named(NamedKey::ArrowDown), ctrl), None);
+        assert_eq!(
+            mac.combo_label(Action::PrevBlock, Platform::Macos)
+                .as_deref(),
+            Some("⌘Up")
+        );
+        assert_eq!(
+            mac.combo_label(Action::NextBlock, Platform::Macos)
+                .as_deref(),
+            Some("⌘Down")
+        );
+
+        let (overridden, warnings) = keymap(
+            r#"{ "keybindings": { "prev_block": "alt+up", "next_block": null } }"#,
+            Platform::Windows,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            overridden.lookup(
+                &Key::Named(NamedKey::ArrowUp),
+                mods(false, false, true, false)
+            ),
+            Some(Action::PrevBlock)
+        );
+        assert_eq!(
+            overridden.lookup(&Key::Named(NamedKey::ArrowDown), ctrl),
+            None
+        );
     }
 }

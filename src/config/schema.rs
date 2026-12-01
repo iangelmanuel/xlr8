@@ -167,6 +167,14 @@ mod tests {
             schema["definitions"]["LayoutMode"]["enum"],
             json!(["tabs", "sidebar", "both"])
         );
+        let blocks = &schema["definitions"]["BlocksConfig"];
+        assert_eq!(blocks["additionalProperties"], false);
+        assert_eq!(blocks["properties"]["enabled"]["type"], "boolean");
+        let editor = &schema["definitions"]["EditorConfig"];
+        assert_eq!(editor["additionalProperties"], false);
+        assert_eq!(editor["properties"]["submit_on_enter"]["type"], "boolean");
+        assert_eq!(editor["properties"]["max_height_lines"]["minimum"], 2);
+        assert_eq!(editor["properties"]["max_height_lines"]["maximum"], 32);
     }
 
     #[test]

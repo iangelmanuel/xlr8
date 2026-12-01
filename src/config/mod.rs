@@ -47,6 +47,8 @@ const CONFIG_KEYS: &[&str] = &[
     "profiles",
     "behavior",
     "layout",
+    "blocks",
+    "editor",
     "keybindings",
 ];
 
@@ -57,6 +59,7 @@ pub const UI_SCALE_RANGE: (f32, f32) = (0.5, 3.0);
 pub const PADDING_RANGE: (f32, f32) = (0.0, 64.0);
 pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
 pub const SIDEBAR_WIDTH_RANGE: (f32, f32) = (160.0, 480.0);
+pub const EDITOR_MAX_HEIGHT_RANGE: (u64, u64) = (2, 32);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -95,6 +98,10 @@ pub struct Config {
     pub behavior: BehaviorConfig,
     /// Tabs and sidebar layout.
     pub layout: LayoutConfig,
+    /// Command blocks view preferences.
+    pub blocks: BlocksConfig,
+    /// Built-in multiline input editor preferences.
+    pub editor: EditorConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -115,6 +122,8 @@ impl Default for Config {
             profiles: Vec::new(),
             behavior: BehaviorConfig::default(),
             layout: LayoutConfig::default(),
+            blocks: BlocksConfig::default(),
+            editor: EditorConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -283,6 +292,42 @@ impl Default for LayoutConfig {
             mode: LayoutMode::Both,
             sidebar_width: 240.0,
             sidebar_open: true,
+        }
+    }
+}
+
+/// Command blocks view preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct BlocksConfig {
+    /// Enable command blocks and the built-in input editor for integrated shells.
+    pub enabled: bool,
+}
+
+impl Default for BlocksConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Built-in multiline input editor preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct EditorConfig {
+    /// When true, Enter submits and Shift+Enter inserts a newline; false inverts both.
+    pub submit_on_enter: bool,
+    /// Maximum visible lines before the editor scrolls internally (clamped to 2..=32).
+    #[schemars(range(min = 2, max = 32))]
+    pub max_height_lines: usize,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            submit_on_enter: true,
+            max_height_lines: 8,
         }
     }
 }
@@ -604,6 +649,35 @@ pub fn parse_config(
         None => d.layout.clone(),
     };
 
+    let blocks = match r.section(root, "blocks", "") {
+        Some(obj) => {
+            let p = "blocks";
+            r.unknown_keys(obj, p, &["enabled"]);
+            BlocksConfig {
+                enabled: r.boolean(obj, "enabled", p, d.blocks.enabled),
+            }
+        }
+        None => d.blocks.clone(),
+    };
+
+    let editor = match r.section(root, "editor", "") {
+        Some(obj) => {
+            let p = "editor";
+            r.unknown_keys(obj, p, &["submit_on_enter", "max_height_lines"]);
+            EditorConfig {
+                submit_on_enter: r.boolean(obj, "submit_on_enter", p, d.editor.submit_on_enter),
+                max_height_lines: r.int(
+                    obj,
+                    "max_height_lines",
+                    p,
+                    d.editor.max_height_lines as u64,
+                    EDITOR_MAX_HEIGHT_RANGE,
+                ) as usize,
+            }
+        }
+        None => d.editor.clone(),
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -632,6 +706,8 @@ pub fn parse_config(
         profiles,
         behavior,
         layout,
+        blocks,
+        editor,
         keybindings,
     })
 }
@@ -1636,6 +1712,82 @@ mod tests {
         assert_eq!(second.config.layout.mode, LayoutMode::Sidebar);
         assert_eq!(second.config.layout.sidebar_width, 300.0);
         assert!(second.config.layout.sidebar_open);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn blocks_and_editor_defaults_and_valid_values() {
+        let d = Config::default();
+        assert!(d.blocks.enabled);
+        assert!(d.editor.submit_on_enter);
+        assert_eq!(d.editor.max_height_lines, 8);
+
+        let (cfg, warnings) = parse(
+            r#"{"blocks": {"enabled": false}, "editor": {"submit_on_enter": false, "max_height_lines": 16}}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.blocks.enabled);
+        assert!(!cfg.editor.submit_on_enter);
+        assert_eq!(cfg.editor.max_height_lines, 16);
+    }
+
+    #[test]
+    fn blocks_and_editor_clamps_and_handles_invalid_values() {
+        let (cfg, warnings) = parse(r#"{"editor": {"max_height_lines": 1}}"#);
+        assert_eq!(cfg.editor.max_height_lines, 2);
+        assert!(warned(&warnings, "editor.max_height_lines"));
+
+        let (cfg, warnings) = parse(r#"{"editor": {"max_height_lines": 64}}"#);
+        assert_eq!(cfg.editor.max_height_lines, 32);
+        assert!(warned(&warnings, "editor.max_height_lines"));
+
+        let (cfg, warnings) = parse(
+            r#"{"blocks": {"enabled": "yes", "extra": 1}, "editor": {"submit_on_enter": 0, "max_height_lines": "tall", "extra": true}}"#,
+        );
+        assert_eq!(cfg.blocks, BlocksConfig::default());
+        assert_eq!(cfg.editor, EditorConfig::default());
+        for path in [
+            "blocks.enabled",
+            "blocks.extra",
+            "editor.submit_on_enter",
+            "editor.max_height_lines",
+            "editor.extra",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, warnings) = parse(r#"{"blocks": true, "editor": 8}"#);
+        assert_eq!(cfg.blocks, BlocksConfig::default());
+        assert_eq!(cfg.editor, EditorConfig::default());
+        assert!(warned(&warnings, "blocks"));
+        assert!(warned(&warnings, "editor"));
+    }
+
+    #[test]
+    fn load_reloads_blocks_and_editor_changes() {
+        let paths = temp_paths("blocks-editor-reload");
+        std::fs::create_dir_all(&paths.config_dir).expect("create dirs");
+        std::fs::write(
+            paths.config_file(),
+            r#"{"blocks": {"enabled": false}, "editor": {"submit_on_enter": false, "max_height_lines": 12}}"#,
+        )
+        .expect("write config");
+        let (first, warnings) = load(&paths).expect("load");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!first.config.blocks.enabled);
+        assert!(!first.config.editor.submit_on_enter);
+        assert_eq!(first.config.editor.max_height_lines, 12);
+
+        std::fs::write(
+            paths.config_file(),
+            r#"{"blocks": {"enabled": true}, "editor": {"submit_on_enter": true, "max_height_lines": 6}}"#,
+        )
+        .expect("rewrite config");
+        let (second, warnings) = load(&paths).expect("reload");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(second.config.blocks.enabled);
+        assert!(second.config.editor.submit_on_enter);
+        assert_eq!(second.config.editor.max_height_lines, 6);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
     }
 }

@@ -2027,6 +2027,7 @@ impl App {
                 self.open_palette();
                 true
             }
+            Action::PrevBlock | Action::NextBlock => false,
         }
     }
 }

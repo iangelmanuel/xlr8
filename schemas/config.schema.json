@@ -33,6 +33,18 @@
       },
       "type": "object"
     },
+    "BlocksConfig": {
+      "additionalProperties": false,
+      "description": "Command blocks view preferences.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Enable command blocks and the built-in input editor for integrated shells.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "CursorConfig": {
       "additionalProperties": false,
       "description": "Default cursor style.",
@@ -61,6 +73,26 @@
         "underline"
       ],
       "type": "string"
+    },
+    "EditorConfig": {
+      "additionalProperties": false,
+      "description": "Built-in multiline input editor preferences.",
+      "properties": {
+        "max_height_lines": {
+          "default": 8,
+          "description": "Maximum visible lines before the editor scrolls internally (clamped to 2..=32).",
+          "format": "uint",
+          "maximum": 32,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "submit_on_enter": {
+          "default": true,
+          "description": "When true, Enter submits and Shift+Enter inserts a newline; false inverts both.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "FontConfig": {
       "additionalProperties": false,
@@ -299,6 +331,17 @@
       },
       "description": "Clipboard, paste and keyboard behavior."
     },
+    "blocks": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BlocksConfig"
+        }
+      ],
+      "default": {
+        "enabled": true
+      },
+      "description": "Command blocks view preferences."
+    },
     "cursor": {
       "allOf": [
         {
@@ -318,6 +361,18 @@
         "string",
         "null"
       ]
+    },
+    "editor": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EditorConfig"
+        }
+      ],
+      "default": {
+        "max_height_lines": 8,
+        "submit_on_enter": true
+      },
+      "description": "Built-in multiline input editor preferences."
     },
     "font": {
       "allOf": [
