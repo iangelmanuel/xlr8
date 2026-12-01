@@ -47,6 +47,9 @@ pub enum Action {
     PrevBlock,
     /// Navigate to the next command block (SPEC 08).
     NextBlock,
+    /// Fuzzy search of the persistent history (SPEC 09); only in the input
+    /// editor, elsewhere the key goes to the PTY.
+    HistorySearch,
     /// Reserved for SPEC 11.
     ToggleFiles,
     /// Reserved for SPEC 12.
@@ -57,7 +60,7 @@ pub enum Action {
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 30;
+    pub const COUNT: usize = 31;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -88,6 +91,7 @@ impl Action {
         Action::OpenPalette,
         Action::PrevBlock,
         Action::NextBlock,
+        Action::HistorySearch,
         Action::ToggleFiles,
         Action::OpenBrowser,
         Action::OpenInEditor,
@@ -123,6 +127,7 @@ impl Action {
             Action::OpenPalette => "open_palette",
             Action::PrevBlock => "prev_block",
             Action::NextBlock => "next_block",
+            Action::HistorySearch => "history_search",
             Action::ToggleFiles => "toggle_files",
             Action::OpenBrowser => "open_browser",
             Action::OpenInEditor => "open_in_editor",
@@ -160,6 +165,7 @@ impl Action {
             Action::OpenPalette => "Command Palette",
             Action::PrevBlock => "Previous Block",
             Action::NextBlock => "Next Block",
+            Action::HistorySearch => "Search History",
             Action::ToggleFiles => "Toggle Files Panel",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
@@ -448,6 +454,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         // SPEC 08: block navigation
         Some((named(NamedKey::ArrowUp), tab_num_mod)),
         Some((named(NamedKey::ArrowDown), tab_num_mod)),
+        // SPEC 09: history search (Ctrl+R on every platform)
+        Some((ch('r'), ctrl)),
         // Reserved for SPEC 11 & 12
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),

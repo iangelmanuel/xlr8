@@ -63,6 +63,7 @@ use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
+use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
@@ -158,6 +159,8 @@ pub struct App {
     suggest: SuggestionEngine,
     /// Open `Tab` completion popup (SPEC 09).
     completion: Option<CompletionPopup>,
+    /// Input editor area of the last frame (anchor of the `Ctrl+R` search).
+    editor_area: Rect,
     /// True while dragging a mouse selection inside the built-in input editor.
     editor_dragging: bool,
     /// Last click in the input editor for double/triple click selection.
@@ -304,6 +307,7 @@ impl App {
                 suggest_worker,
             ),
             completion: None,
+            editor_area: Rect::default(),
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
@@ -1034,6 +1038,19 @@ impl App {
                 store.send(StoreEvent::Record(cmd));
             }
         }
+        self.reset_history_search();
+    }
+
+    /// The history changed: an open `Ctrl+R` search searches again (its
+    /// results are indices into the history).
+    fn reset_history_search(&mut self) {
+        if let Prompt::HistorySearch(state) = &mut self.prompt {
+            state.reset(
+                self.suggest.history(),
+                unix_secs(std::time::SystemTime::now()),
+            );
+            self.schedule_redraw();
+        }
     }
 
     /// An input event: credits focused time, saved every 30 s of use.
@@ -1139,6 +1156,7 @@ impl App {
                 // A shortcut's release is swallowed with it, unless the
                 // press went to the PTY.
                 action != Action::CopyOrInterrupt
+                    && !(action == Action::HistorySearch && mode != InputMode::Editor)
             } else {
                 self.perform(action, event_loop)
             };
@@ -1923,6 +1941,31 @@ impl App {
                 self.schedule_redraw();
             }
         }
+        if pressed && let Prompt::HistorySearch(state) = &self.prompt {
+            let hit_id = self
+                .ui_state
+                .hit_test(pos[0], pos[1])
+                .filter(|h| h.enabled)
+                .map(|h| h.id);
+            if let Some(WidgetId::HistorySearchItem(row)) = hit_id {
+                if button == MouseButton::Left {
+                    let command = state
+                        .result(self.suggest.history(), state.index_of_row(row))
+                        .map(|e| e.command.clone());
+                    let tab_id = state.tab;
+                    self.prompt = Prompt::None;
+                    if let Some(command) = command {
+                        self.set_editor_text(tab_id, &command);
+                    }
+                }
+                return;
+            }
+            if !state.rect.contains(pos[0], pos[1]) {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            return;
+        }
         if pressed && matches!(self.prompt, Prompt::Palette(_)) {
             let hit_id = self
                 .ui_state
@@ -2550,6 +2593,10 @@ impl App {
             self.palette_key(event, event_loop);
             return;
         }
+        if matches!(self.prompt, Prompt::HistorySearch(_)) {
+            self.history_search_key(event);
+            return;
+        }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
             match &event.logical_key {
                 Key::Named(NamedKey::ArrowUp) => {
@@ -2599,6 +2646,80 @@ impl App {
     }
 
     /// Keys while the command palette modal is open.
+    /// Opens the `Ctrl+R` search with the editor text as its query.
+    fn open_history_search(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        self.completion = None;
+        let state = HistorySearchState::new(
+            tab.id,
+            tab.editor.text().to_owned(),
+            self.suggest.history(),
+            unix_secs(std::time::SystemTime::now()),
+        );
+        self.prompt = Prompt::HistorySearch(Box::new(state));
+        self.schedule_redraw();
+    }
+
+    /// Keys of the `Ctrl+R` search: `↑`/`↓` (and `Ctrl+R`) move, `Enter`
+    /// inserts the command in the editor without running it, `Esc` closes
+    /// and restores the draft, the rest edits the query.
+    fn history_search_key(&mut self, event: &KeyEvent) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let now = unix_secs(std::time::SystemTime::now());
+        let Prompt::HistorySearch(state) = &mut self.prompt else {
+            return;
+        };
+        let history = self.suggest.history();
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowDown) => state.next(),
+            Key::Named(NamedKey::ArrowUp) => state.prev(),
+            Key::Named(NamedKey::Backspace) => state.backspace(history, now),
+            Key::Named(NamedKey::Enter) => {
+                let command = state.selected_command(history).map(str::to_owned);
+                let tab_id = state.tab;
+                self.prompt = Prompt::None;
+                if let Some(command) = command {
+                    self.set_editor_text(tab_id, &command);
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                let (tab_id, draft) = (state.tab, state.draft.clone());
+                self.prompt = Prompt::None;
+                self.set_editor_text(tab_id, &draft);
+            }
+            _ => {
+                let base = event.key_without_modifiers();
+                if mods.ctrl()
+                    && !mods.alt()
+                    && matches!(&base, Key::Character(c) if c.eq_ignore_ascii_case("r"))
+                {
+                    state.next();
+                } else if let Some(text) = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                    && (!mods.ctrl() || mods.alt())
+                    && !mods.super_key()
+                {
+                    state.push_str(text, history, now);
+                }
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Replaces the whole text of `tab_id`'s editor (cursor at the end),
+    /// without running it.
+    fn set_editor_text(&mut self, tab_id: TabId, text: &str) {
+        if let Some(tab) = self.tabs.get_mut(tab_id) {
+            let len = tab.editor.text().len();
+            tab.editor.replace_range(0..len, text);
+        }
+        self.schedule_redraw();
+    }
+
     fn palette_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
@@ -3024,6 +3145,15 @@ impl App {
                 }
                 true
             }
+            // Only the input editor has a history search; elsewhere (classic
+            // mode, TUIs, a running command) `Ctrl+R` goes to the PTY.
+            Action::HistorySearch => {
+                if self.active_input_mode() != InputMode::Editor {
+                    return false;
+                }
+                self.open_history_search();
+                true
+            }
         }
     }
 }
@@ -3157,6 +3287,8 @@ enum Prompt {
     ProfileMenu(ProfileMenuState),
     /// Centered fuzzy command palette modal.
     Palette(PaletteState),
+    /// `Ctrl+R` fuzzy history search above the input editor (SPEC 09).
+    HistorySearch(Box<HistorySearchState>),
 }
 
 /// What a key in the search bar asks for.
@@ -3562,6 +3694,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.stats.record(&cmd);
                     }
                 }
+                self.reset_history_search();
                 for warning in warnings {
                     self.push_toast(ToastKind::Warning, warning);
                 }
@@ -4004,6 +4137,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let ed_font_px = (self.settings.config.font.size * win_scale)
                             .round()
                             .max(10.0);
+                        self.editor_area = editor_rect;
                         let ed_ctx = EditorRenderContext {
                             area: editor_rect,
                             profile: Some(&tab.profile),
@@ -4234,6 +4368,28 @@ impl ApplicationHandler<UserEvent> for App {
                         &self.ui_state,
                         &self.settings.theme,
                         viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
+                if let Prompt::HistorySearch(state) = &mut self.prompt {
+                    let bounds = Rect::new(
+                        insets.left,
+                        insets.top,
+                        (viewport.w - insets.left).max(0.0),
+                        (self.editor_area.y - insets.top).max(0.0),
+                    );
+                    render_history_search(
+                        state,
+                        self.suggest.history(),
+                        unix_secs(std::time::SystemTime::now()),
+                        self.editor_area,
+                        bounds,
+                        &self.ui_state,
+                        &self.settings.theme,
                         ui_scale,
                         renderer,
                         &mut self.text_cache,

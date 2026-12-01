@@ -64,6 +64,8 @@ pub enum WidgetId {
     DirectCancel,
     /// Visible row of the `Tab` completion popup (SPEC 09).
     CompletionItem(usize),
+    /// Visible row of the `Ctrl+R` history search (SPEC 09).
+    HistorySearchItem(usize),
 }
 
 /// Hit-testable rectangle registered during UI layout.

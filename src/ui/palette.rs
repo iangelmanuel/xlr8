@@ -43,71 +43,119 @@ pub struct PaletteEntry {
 /// Rewards consecutive matches, word-boundary starts, and prefix matches while
 /// mildly penalizing gaps and extra length so tighter matches rank first.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let q: Vec<char> = query
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if q.is_empty() {
-        return Some(0);
-    }
-    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-    if q.len() > t.len() {
-        return None;
-    }
+    FuzzyQuery::new(query).score(text, &mut Vec::new())
+}
 
-    let is_boundary = |idx: usize| -> bool {
-        idx == 0 || matches!(t[idx - 1], ' ' | '-' | '_' | '/' | '\\' | ':' | '.')
-    };
-    let mut best_sub: Option<i32> = None;
-    for start in 0..=t.len() - q.len() {
-        if t[start..start + q.len()] == q[..] {
-            let mut s: i32 = if start == 0 {
-                (q.len() as i32) * 24 + 65
-            } else if is_boundary(start) {
-                (q.len() as i32) * 24 + 45
-            } else {
-                (q.len() as i32) * 12 + 8
-            };
-            s -= (start as i32).min(16);
-            s -= (t.len() as i32) / 8;
-            best_sub = Some(best_sub.map_or(s, |cur| cur.max(s)));
+/// A query prepared once for scoring many texts ([`fuzzy_score`] without
+/// per-text allocations: the caller lends a reusable buffer). Texts that are
+/// not even a subsequence are rejected before any work.
+#[derive(Debug, Clone)]
+pub struct FuzzyQuery {
+    q: Vec<char>,
+}
+
+impl FuzzyQuery {
+    pub fn new(query: &str) -> Self {
+        Self {
+            q: query
+                .trim()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .flat_map(char::to_lowercase)
+                .collect(),
         }
     }
 
-    let mut score: i32 = 0;
-    let mut qi = 0;
-    let mut streak: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-
-    for (ti, &tc) in t.iter().enumerate() {
-        if qi < q.len() && tc == q[qi] {
-            score += 10;
-            if ti == 0 {
-                score += 24;
-            } else if is_boundary(ti) {
-                score += 20;
+    /// Same score as [`fuzzy_score`]; `buf` is scratch space.
+    pub fn score(&self, text: &str, buf: &mut Vec<char>) -> Option<i32> {
+        let q = &self.q;
+        if q.is_empty() {
+            return Some(0);
+        }
+        // Cheap rejection: a match (subsequence or substring) needs every
+        // query char in order.
+        // ASCII text (the common case for commands) lowercases byte by byte,
+        // with the same result as `char::to_lowercase`.
+        let ascii = text.is_ascii();
+        let mut qi = 0;
+        let mut step = |c: char| {
+            if c == q[qi] {
+                qi += 1;
             }
-            if prev_match.is_some_and(|p| p + 1 == ti) {
-                streak += 1;
-                score += 10 + streak * 2;
-            } else {
-                if let Some(p) = prev_match {
-                    score -= ((ti - p - 1) as i32).min(8);
+            qi == q.len()
+        };
+        let found = if ascii {
+            text.bytes()
+                .any(|b| step(char::from(b.to_ascii_lowercase())))
+        } else {
+            text.chars().flat_map(char::to_lowercase).any(step)
+        };
+        if !found {
+            return None;
+        }
+        buf.clear();
+        if ascii {
+            buf.extend(text.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+        } else {
+            buf.extend(text.chars().flat_map(char::to_lowercase));
+        }
+        let t: &[char] = buf;
+        if q.len() > t.len() {
+            return None;
+        }
+
+        let is_boundary = |idx: usize| -> bool {
+            idx == 0 || matches!(t[idx - 1], ' ' | '-' | '_' | '/' | '\\' | ':' | '.')
+        };
+        let mut best_sub: Option<i32> = None;
+        for start in 0..=t.len() - q.len() {
+            if t[start] == q[0] && t[start..start + q.len()] == q[..] {
+                let mut s: i32 = if start == 0 {
+                    (q.len() as i32) * 24 + 65
+                } else if is_boundary(start) {
+                    (q.len() as i32) * 24 + 45
+                } else {
+                    (q.len() as i32) * 12 + 8
+                };
+                s -= (start as i32).min(16);
+                s -= (t.len() as i32) / 8;
+                best_sub = Some(best_sub.map_or(s, |cur| cur.max(s)));
+            }
+        }
+
+        let mut score: i32 = 0;
+        let mut qi = 0;
+        let mut streak: i32 = 0;
+        let mut prev_match: Option<usize> = None;
+
+        for (ti, &tc) in t.iter().enumerate() {
+            if qi < q.len() && tc == q[qi] {
+                score += 10;
+                if ti == 0 {
+                    score += 24;
+                } else if is_boundary(ti) {
+                    score += 20;
                 }
-                streak = 0;
+                if prev_match.is_some_and(|p| p + 1 == ti) {
+                    streak += 1;
+                    score += 10 + streak * 2;
+                } else {
+                    if let Some(p) = prev_match {
+                        score -= ((ti - p - 1) as i32).min(8);
+                    }
+                    streak = 0;
+                }
+                prev_match = Some(ti);
+                qi += 1;
             }
-            prev_match = Some(ti);
-            qi += 1;
         }
-    }
 
-    if qi != q.len() {
-        return best_sub;
+        if qi != q.len() {
+            return best_sub;
+        }
+        score -= (t.len() as i32) / 8;
+        Some(best_sub.map_or(score, |sub| sub.max(score)))
     }
-    score -= (t.len() as i32) / 8;
-    Some(best_sub.map_or(score, |sub| sub.max(score)))
 }
 
 /// Interactive state of the open command palette.
