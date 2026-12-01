@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use winit::dpi::PhysicalPosition;
 
+use crate::blocks::{BlockMetrics, BlockViewport, abs_line_to_grid_line};
 use crate::input::mouse::MouseButton;
 use crate::renderer::GridLayout;
 use crate::session::TermSize;
@@ -45,6 +46,43 @@ pub fn pixel_to_cell(
     };
     let line = Line(row as i32 - display_offset as i32);
     (Point::new(line, Column(col)), side)
+}
+
+/// Maps a physical pixel position inside the block viewport to the
+/// corresponding `alacritty_terminal` grid `(Point, Side)` for mouse selection
+/// and link detection over projected block rows.
+#[allow(clippy::too_many_arguments)]
+pub fn pixel_to_block_cell(
+    pos: PhysicalPosition<f64>,
+    output_x: f32,
+    viewport_top: f32,
+    viewport_h: f32,
+    cell_w: f32,
+    cols: usize,
+    viewport: &BlockViewport,
+    metrics: BlockMetrics,
+    lines_to_history: u64,
+    history_size: usize,
+    screen_lines: usize,
+) -> Option<(Point, Side)> {
+    let (_, abs_line) =
+        viewport.screen_y_to_abs_line(pos.y as f32, viewport_top, viewport_h, metrics)?;
+    let grid_line = abs_line_to_grid_line(abs_line, lines_to_history, history_size, screen_lines)?;
+    let cell_w = f64::from(cell_w).max(1.0);
+    let x = pos.x - f64::from(output_x);
+    let max_col = cols.saturating_sub(1);
+    let raw_col = (x / cell_w).floor();
+    let col = clamp_index(raw_col, max_col);
+    let side = if raw_col < 0.0 {
+        Side::Left
+    } else if raw_col > max_col as f64 {
+        Side::Right
+    } else if x - col as f64 * cell_w < cell_w / 2.0 {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    Some((Point::new(grid_line, Column(col)), side))
 }
 
 fn clamp_index(value: f64, max: usize) -> usize {

@@ -21,17 +21,29 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{Action, Platform};
+use crate::blocks::render::{BlocksRenderContext, block_output_x, format_duration, render_blocks};
+use crate::blocks::{
+    BlockId, BlockMetrics, InputMode, abs_line_to_grid_line, compute_input_mode,
+    detect_banner_lines, extract_record_output,
+};
 use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
 use crate::config::theme;
 use crate::config::{ConfigWarning, LayoutMode, Settings};
+use crate::editor::highlight::CommandIndex;
+use crate::editor::render::{
+    EditorRenderContext, compute_editor_height_px, hit_test_line_col, render_editor,
+};
+use crate::editor::{
+    CompletionProvider, NullCompletionProvider, format_for_pty, session_history, should_submit,
+};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
-use crate::pointer::{MULTI_CLICK_MS, PointerState, pixel_to_cell};
+use crate::pointer::{MULTI_CLICK_MS, PointerState, pixel_to_block_cell, pixel_to_cell};
 use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, ViewportInsets, has_damage,
 };
@@ -41,7 +53,7 @@ use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
-use crate::shell::record::CommandState;
+use crate::shell::record::{AbsLine, CommandState};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::icons::Icon;
@@ -133,6 +145,16 @@ pub struct App {
     /// User themes directory (`themes/*.json`), for live theme switching from
     /// the command palette.
     themes_dir: Option<PathBuf>,
+    /// Async `PATH` executable index for input editor syntax highlighting.
+    command_index: CommandIndex,
+    /// Completion provider extension point (SPEC 09; `NullCompletionProvider` in SPEC 08).
+    completion_provider: Box<dyn CompletionProvider>,
+    /// True while dragging a mouse selection inside the built-in input editor.
+    editor_dragging: bool,
+    /// Last click in the input editor for double/triple click selection.
+    editor_last_click: Option<(Instant, (usize, usize), u8)>,
+    /// Brief visual check feedback on a block copy button.
+    copied_feedback: Option<(WidgetId, Instant)>,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -238,6 +260,11 @@ impl App {
             requested_profile,
             data_dir,
             themes_dir,
+            command_index: CommandIndex::spawn(),
+            completion_provider: Box::new(NullCompletionProvider),
+            editor_dragging: false,
+            editor_last_click: None,
+            copied_feedback: None,
         }
     }
 
@@ -647,18 +674,20 @@ impl App {
         (launch, notice, profile)
     }
 
-    /// Physical pixel insets reserved for chrome bars and sidebar, clamped so
-    /// the terminal viewport keeps at least 1×1 px.
+    /// Physical pixel insets reserved for chrome bars, sidebar, and the
+    /// built-in input editor, clamped so the terminal viewport keeps at least
+    /// 1×1 px.
     fn chrome_insets(
         ui_scale: f32,
         window_scale: f32,
         surface_w: u32,
         surface_h: u32,
         sidebar_width_px: f32,
+        editor_height_px: f32,
     ) -> ViewportInsets {
         let eff = ui_scale * window_scale;
         let top = topbar::height_px(eff);
-        let bottom = statusbar::height_px(eff);
+        let bottom = statusbar::height_px(eff) + editor_height_px.max(0.0);
         let max_h = (surface_h as f32 - 1.0).max(0.0);
         let top_clamped = top.min(max_h);
         let bottom_clamped = bottom.min((max_h - top_clamped).max(0.0));
@@ -669,6 +698,81 @@ impl App {
             top: top_clamped,
             bottom: bottom_clamped,
         }
+    }
+
+    /// Computes and stores the active tab's [`InputMode`].
+    fn sync_active_input_mode(&mut self) -> InputMode {
+        if self.bench.is_some() {
+            if let Some(tab) = self.tabs.active_mut() {
+                tab.input_mode = InputMode::Classic;
+            }
+            return InputMode::Classic;
+        }
+        let blocks_enabled = self.settings.config.blocks.enabled;
+        let Some(tab) = self.tabs.active_mut() else {
+            return InputMode::Classic;
+        };
+        let (integrated, has_running) = {
+            let log = tab
+                .session
+                .command_log()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (log.is_integrated(), log.current().is_some())
+        };
+        let term_mode = tab.session.mode();
+        let mode = compute_input_mode(integrated, blocks_enabled, has_running, term_mode);
+        tab.input_mode = mode;
+        mode
+    }
+
+    /// Active tab's current [`InputMode`] (without mutating).
+    fn active_input_mode(&self) -> InputMode {
+        self.tabs
+            .active()
+            .map_or(InputMode::Classic, |t| t.input_mode)
+    }
+
+    /// True when the active tab is rendering in blocks view (`Editor` or `DirectCommand`).
+    fn blocks_view_active(&self) -> bool {
+        matches!(
+            self.active_input_mode(),
+            InputMode::Editor | InputMode::DirectCommand
+        )
+    }
+
+    /// Dynamic physical pixel height of the input editor panel for `mode` (`0` in
+    /// `DirectTui` and `Classic`).
+    fn active_editor_height_px(&self, mode: InputMode, cell_h: f32, ui_scale: f32) -> f32 {
+        match mode {
+            InputMode::Editor => {
+                let lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
+                compute_editor_height_px(
+                    lines,
+                    self.settings.config.editor.max_height_lines,
+                    cell_h,
+                    ui_scale,
+                    false,
+                )
+            }
+            InputMode::DirectCommand => compute_editor_height_px(1, 1, cell_h, ui_scale, true),
+            InputMode::DirectTui | InputMode::Classic => 0.0,
+        }
+    }
+
+    /// Physical pixel rectangle of the block viewport area.
+    fn block_viewport_rect(&self) -> Rect {
+        let Some(renderer) = &self.renderer else {
+            return Rect::default();
+        };
+        let [w, h] = renderer.surface_size();
+        let insets = renderer.insets();
+        Rect::new(
+            insets.left,
+            insets.top,
+            (w as f32 - insets.left).max(0.0),
+            (h as f32 - insets.top - insets.bottom).max(0.0),
+        )
     }
 
     /// Whether physical coordinate `(x, y)` lies inside the chrome bars or
@@ -755,6 +859,8 @@ impl App {
             return false;
         }
         self.settings = settings;
+        let active_mode = self.active_input_mode();
+        let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
         let config = &self.settings.config;
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
@@ -778,7 +884,21 @@ impl App {
                         * eff)
                         .round()
                         .max(0.0);
-                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, sb_w);
+                let ed_h = match active_mode {
+                    InputMode::Editor => compute_editor_height_px(
+                        active_editor_lines,
+                        config.editor.max_height_lines,
+                        renderer.cell().height,
+                        eff,
+                        false,
+                    ),
+                    InputMode::DirectCommand => {
+                        compute_editor_height_px(1, 1, renderer.cell().height, eff, true)
+                    }
+                    InputMode::DirectTui | InputMode::Classic => 0.0,
+                };
+                let insets =
+                    Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, sb_w, ed_h);
                 resized |= renderer.set_insets(insets);
                 self.text_cache.clear();
             }
@@ -866,7 +986,8 @@ impl App {
         }
     }
 
-    /// Keyboard input: shortcuts first, then the key goes to the PTY.
+    /// Keyboard input: shortcuts first, then routed to the built-in input
+    /// editor in [`InputMode::Editor`] or directly to the PTY otherwise.
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
@@ -875,6 +996,7 @@ impl App {
             self.prompt_key(event, event_loop);
             return;
         }
+        let mode = self.sync_active_input_mode();
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
         if let Some(action) = self.settings.keymap.lookup(&base, mods) {
@@ -888,6 +1010,12 @@ impl App {
             if consumed {
                 return;
             }
+        }
+        if mode == InputMode::Editor {
+            if event.state == ElementState::Pressed {
+                self.handle_editor_key(event, mods);
+            }
+            return;
         }
         let Some(session) = self.active_session() else {
             return;
@@ -905,6 +1033,217 @@ impl App {
             }
             self.scroll_viewport(Scroll::Bottom);
         }
+    }
+
+    /// Routes a key press to the active tab's [`InputEditor`] in `InputMode::Editor`.
+    fn handle_editor_key(&mut self, event: &KeyEvent, mods: Mods) {
+        let is_mac = cfg!(target_os = "macos");
+        let cmd_mod = if is_mac {
+            mods.super_key() && !mods.ctrl() && !mods.alt()
+        } else {
+            mods.ctrl() && !mods.alt() && !mods.super_key()
+        };
+        let word_mod = if is_mac {
+            mods.alt() && !mods.ctrl() && !mods.super_key()
+        } else {
+            mods.ctrl() && !mods.alt() && !mods.super_key()
+        };
+        let base = event.key_without_modifiers();
+
+        // Standard editor shortcuts (Ctrl+A/X/V/Z/Y on Win/Linux, Cmd+A/X/V/Z on macOS).
+        if cmd_mod {
+            if let Key::Character(c) = &base {
+                match c.to_ascii_lowercase().as_str() {
+                    "a" => {
+                        if let Some(tab) = self.tabs.active_mut() {
+                            tab.editor.select_all();
+                            self.schedule_redraw();
+                        }
+                        return;
+                    }
+                    "x" => {
+                        if let Some(text) = self.tabs.active_mut().and_then(|t| t.editor.cut()) {
+                            self.clipboard.store(ClipboardKind::Clipboard, text);
+                            self.schedule_redraw();
+                        }
+                        return;
+                    }
+                    "v" => {
+                        self.clipboard
+                            .load(ClipboardKind::Clipboard, PasteTarget::InputEditor);
+                        return;
+                    }
+                    "z" => {
+                        if let Some(tab) = self.tabs.active_mut() {
+                            let changed = if mods.shift() {
+                                tab.editor.redo()
+                            } else {
+                                tab.editor.undo()
+                            };
+                            if changed {
+                                self.schedule_redraw();
+                            }
+                        }
+                        return;
+                    }
+                    "y" if !is_mac => {
+                        if let Some(tab) = self.tabs.active_mut()
+                            && tab.editor.redo()
+                        {
+                            self.schedule_redraw();
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let submit_on_enter = self.settings.config.editor.submit_on_enter;
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                if should_submit(submit_on_enter, mods.shift()) {
+                    self.submit_editor_command();
+                } else if let Some(tab) = self.tabs.active_mut() {
+                    tab.editor.insert_newline();
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    let changed = if word_mod {
+                        tab.editor.delete_word_backward()
+                    } else {
+                        tab.editor.backspace()
+                    };
+                    if changed {
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    let changed = if word_mod {
+                        tab.editor.delete_word_forward()
+                    } else {
+                        tab.editor.delete_forward()
+                    };
+                    if changed {
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    if word_mod {
+                        tab.editor.move_word_left(mods.shift());
+                    } else {
+                        tab.editor.move_left(mods.shift());
+                    }
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    if word_mod {
+                        tab.editor.move_word_right(mods.shift());
+                    } else {
+                        tab.editor.move_right(mods.shift());
+                    }
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    let history = {
+                        let log = tab
+                            .session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        session_history(log.records().iter().filter_map(|r| r.command.as_deref()))
+                    };
+                    if tab.editor.move_up_or_history(mods.shift(), &history) {
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    let history = {
+                        let log = tab
+                            .session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        session_history(log.records().iter().filter_map(|r| r.command.as_deref()))
+                    };
+                    if tab.editor.move_down_or_history(mods.shift(), &history) {
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Named(NamedKey::Home) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.editor.move_home(mods.shift());
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::End) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.editor.move_end(mods.shift());
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    if tab.editor.has_selection() {
+                        tab.editor.clear_selection();
+                        self.schedule_redraw();
+                    } else if tab.blocks.selected.take().is_some() {
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Named(NamedKey::Tab) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.editor.insert_str("  ");
+                    self.schedule_redraw();
+                }
+            }
+            _ => {
+                // Printable text (allow AltGr on Windows/Linux, ignore Ctrl+key / Cmd+key).
+                let text = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+                if let Some(text) = text
+                    && (!mods.ctrl() || mods.alt())
+                    && !mods.super_key()
+                    && let Some(tab) = self.tabs.active_mut()
+                {
+                    tab.editor.insert_str(text);
+                    self.schedule_redraw();
+                }
+            }
+        }
+    }
+
+    /// Submits the current editor text to the active tab's PTY, clears the
+    /// editor, and scrolls the block viewport to the bottom.
+    fn submit_editor_command(&mut self) {
+        let vh = self.block_viewport_rect().h;
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let text = tab.editor.text().to_owned();
+        let bracketed = tab.session.mode().contains(TermMode::BRACKETED_PASTE);
+        let shell = tab.profile.kind();
+        let bytes = format_for_pty(&text, bracketed, shell);
+        tab.session.write(&bytes);
+        tab.editor.clear();
+        tab.blocks.scroll_to_bottom(vh);
+        self.schedule_redraw();
     }
 
     /// Sets the window title, skipping the call when it is unchanged
@@ -1011,6 +1350,9 @@ impl App {
                 .anims
                 .set_immediate(AnimKey::SidebarWidth, clamped, now);
             let sb_w_px = (clamped * eff_scale).round();
+            let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
+                self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff_scale)
+            });
             if let Some(renderer) = &mut self.renderer {
                 let insets = Self::chrome_insets(
                     self.settings.config.ui_scale,
@@ -1018,6 +1360,7 @@ impl App {
                     surface_w,
                     surface_h,
                     sb_w_px,
+                    ed_h,
                 );
                 renderer.set_insets(insets);
             }
@@ -1060,6 +1403,16 @@ impl App {
                 }
                 return;
             }
+        }
+        if self.editor_dragging {
+            let px = position.x as f32;
+            let py = position.y as f32;
+            if let Some(tab) = self.tabs.active_mut() {
+                let (line, col) = hit_test_line_col(&tab.editor_layout, px, py);
+                tab.editor.set_cursor_at_line_col(line, col, true);
+                self.schedule_redraw();
+            }
+            return;
         }
         let ui_out = self
             .ui_state
@@ -1109,11 +1462,57 @@ impl App {
                 });
             }
         }
-        let (Some(session), Some(renderer)) = (self.active_session(), &self.renderer) else {
+        let cell = if self.blocks_view_active() {
+            let area = self.block_viewport_rect();
+            let ui_scale = self.effective_ui_scale();
+            let (Some(tab), Some(renderer)) = (self.tabs.active(), &self.renderer) else {
+                return;
+            };
+            let cell_m = renderer.cell();
+            let metrics = BlockMetrics::scaled(cell_m.height, ui_scale);
+            let output_x = block_output_x(area, ui_scale);
+            let lines_to_history = tab
+                .session
+                .command_log()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lines_to_history();
+            let term = tab.session.term().lock();
+            let history_size = term.grid().history_size();
+            let screen_lines = term.screen_lines();
+            let cols = term.columns();
+            drop(term);
+            match pixel_to_block_cell(
+                position,
+                output_x,
+                area.y,
+                area.h,
+                cell_m.width,
+                cols,
+                &tab.blocks,
+                metrics,
+                lines_to_history,
+                history_size,
+                screen_lines,
+            ) {
+                Some(c) => c,
+                None => {
+                    self.pointer.cell = None;
+                    self.update_hover_link();
+                    return;
+                }
+            }
+        } else {
+            let (Some(session), Some(renderer)) = (self.active_session(), &self.renderer) else {
+                return;
+            };
+            let offset = session.term().lock().grid().display_offset();
+            pixel_to_cell(position, renderer.layout(), session.size(), offset)
+        };
+        let Some(session) = self.active_session() else {
             return;
         };
         let offset = session.term().lock().grid().display_offset();
-        let cell = pixel_to_cell(position, renderer.layout(), session.size(), offset);
         // Motion is only handled when the cell changes.
         if self.pointer.cell == Some(cell) {
             return;
@@ -1309,6 +1708,30 @@ impl App {
                                 active: false,
                             });
                         }
+                        Some(WidgetId::InputEditor) => {
+                            if let Some(tab) = self.tabs.active_mut() {
+                                let (line, col) =
+                                    hit_test_line_col(&tab.editor_layout, pos[0], pos[1]);
+                                let clicks = match self.editor_last_click {
+                                    Some((t, prev_pos, count))
+                                        if prev_pos == (line, col)
+                                            && now.saturating_duration_since(t)
+                                                < Duration::from_millis(MULTI_CLICK_MS) =>
+                                    {
+                                        count % 3 + 1
+                                    }
+                                    _ => 1,
+                                };
+                                self.editor_last_click = Some((now, (line, col), clicks));
+                                let extend = Mods::from_winit(&self.modifiers).shift();
+                                match clicks {
+                                    2 => tab.editor.select_word_at_line_col(line, col),
+                                    3 => tab.editor.select_line_at(line),
+                                    _ => tab.editor.set_cursor_at_line_col(line, col, extend),
+                                }
+                                self.editor_dragging = clicks == 1;
+                            }
+                        }
                         _ => {}
                     }
                     self.schedule_redraw();
@@ -1325,6 +1748,12 @@ impl App {
                     return;
                 }
             } else {
+                if self.editor_dragging {
+                    self.editor_dragging = false;
+                    self.ui_state.pressed = None;
+                    self.schedule_redraw();
+                    return;
+                }
                 if self.sidebar_resizing {
                     self.sidebar_resizing = false;
                     self.ui_state.pressed = None;
@@ -1359,6 +1788,94 @@ impl App {
                             WidgetId::NewTabMenu => {
                                 let anchor = self.ui_state.rect_of(WidgetId::NewTabMenu);
                                 self.open_profile_menu(anchor);
+                            }
+                            WidgetId::DirectCancel => {
+                                if let Some(session) = self.active_session() {
+                                    session.write(&[0x03]);
+                                }
+                            }
+                            WidgetId::BlockHeader(id) => {
+                                if let Some(tab) = self.tabs.active_mut() {
+                                    tab.blocks.select(Some(BlockId(id)));
+                                }
+                            }
+                            WidgetId::BlockToggleCollapse(id) => {
+                                if let Some(tab) = self.tabs.active_mut() {
+                                    tab.blocks.toggle_collapsed(BlockId(id));
+                                }
+                            }
+                            WidgetId::BlockCopyCmd(id) => {
+                                let cmd = self.tabs.active().and_then(|tab| {
+                                    let log = tab
+                                        .session
+                                        .command_log()
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    log.records()
+                                        .iter()
+                                        .find(|r| r.id == id)
+                                        .and_then(|r| r.command.clone())
+                                });
+                                if let Some(cmd) = cmd {
+                                    self.clipboard.store(ClipboardKind::Clipboard, cmd);
+                                    self.copied_feedback =
+                                        Some((WidgetId::BlockCopyCmd(id), Instant::now()));
+                                }
+                            }
+                            WidgetId::BlockCopyOut(id) => {
+                                let out_text = self.tabs.active().and_then(|tab| {
+                                    let log = tab
+                                        .session
+                                        .command_log()
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    let rec = log.records().iter().find(|r| r.id == id)?.clone();
+                                    let lth = log.lines_to_history();
+                                    drop(log);
+                                    let term = tab.session.term().lock();
+                                    let cur_abs = AbsLine(
+                                        lth + term.grid().cursor.point.line.0.max(0) as u64,
+                                    );
+                                    Some(extract_record_output(&term, &rec, cur_abs, lth))
+                                });
+                                if let Some(text) = out_text {
+                                    self.clipboard.store(ClipboardKind::Clipboard, text);
+                                    self.copied_feedback =
+                                        Some((WidgetId::BlockCopyOut(id), Instant::now()));
+                                }
+                            }
+                            WidgetId::BlockRerun(id) => {
+                                let mode = self.sync_active_input_mode();
+                                if mode == InputMode::DirectCommand {
+                                    self.push_toast(
+                                        ToastKind::Info,
+                                        "A command is already running".to_owned(),
+                                    );
+                                } else {
+                                    let vh = self.block_viewport_rect().h;
+                                    if let Some(tab) = self.tabs.active_mut() {
+                                        let cmd = {
+                                            let log =
+                                                tab.session.command_log().lock().unwrap_or_else(
+                                                    std::sync::PoisonError::into_inner,
+                                                );
+                                            log.records()
+                                                .iter()
+                                                .find(|r| r.id == id)
+                                                .and_then(|r| r.command.clone())
+                                        };
+                                        if let Some(cmd) = cmd {
+                                            let bracketed = tab
+                                                .session
+                                                .mode()
+                                                .contains(TermMode::BRACKETED_PASTE);
+                                            let bytes =
+                                                format_for_pty(&cmd, bracketed, tab.profile.kind());
+                                            tab.session.write(&bytes);
+                                            tab.blocks.scroll_to_bottom(vh);
+                                        }
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -1525,6 +2042,59 @@ impl App {
                 MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
             };
             if self.sidebar.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if self.active_input_mode() == InputMode::Editor
+            && self
+                .tabs
+                .active()
+                .is_some_and(|t| t.editor_layout.text_rect.contains(px, py))
+        {
+            let delta_lines: isize = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    if y > 0.0 {
+                        -1
+                    } else if y < 0.0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                MouseScrollDelta::PixelDelta(p) => {
+                    if p.y > 0.0 {
+                        -1
+                    } else if p.y < 0.0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            if delta_lines != 0
+                && let Some(tab) = self.tabs.active_mut()
+            {
+                let max_vis = self.settings.config.editor.max_height_lines.max(1);
+                let max_scroll = tab.editor.line_count().saturating_sub(max_vis);
+                let next = (tab.editor.scroll_line() as isize + delta_lines)
+                    .clamp(0, max_scroll as isize) as usize;
+                tab.editor.set_scroll_line(next);
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if self.blocks_view_active() && !self.app_has_mouse() {
+            let area = self.block_viewport_rect();
+            let cell_h = self.renderer.as_ref().map_or(20.0, |r| r.cell().height);
+            let delta_y = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * cell_h * 3.0,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            if delta_y.abs() > 0.0
+                && let Some(tab) = self.tabs.active_mut()
+            {
+                tab.blocks.scroll_by(delta_y, area.h);
                 self.schedule_redraw();
             }
             return;
@@ -1886,8 +2456,39 @@ impl App {
             scroll_delta(m, term.grid().display_offset(), visible_rows)
         });
         let bar = search_bar(&tab.search);
+        let current_match_line = tab.search.current.as_ref().map(|m| m.start().line.0);
         drop(term);
-        if delta != 0 {
+        if self.blocks_view_active() {
+            if let Some(match_line) = current_match_line {
+                let area = self.block_viewport_rect();
+                let ui_scale = self.effective_ui_scale();
+                let cell_h = self.renderer.as_ref().map_or(20.0, |r| r.cell().height);
+                let metrics = BlockMetrics::scaled(cell_h, ui_scale);
+                if let Some(tab) = self.tabs.active_mut() {
+                    let lines_to_history = tab
+                        .session
+                        .command_log()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .lines_to_history();
+                    let target_abs =
+                        AbsLine((lines_to_history as i64 + i64::from(match_line)).max(0) as u64);
+                    if let Some(entry) = tab.blocks.entries.iter().find(|e| {
+                        e.first_visible_line.is_some_and(|first| {
+                            target_abs.0 >= first.0
+                                && target_abs.0 < first.0.saturating_add(e.visible_line_count)
+                        })
+                    }) {
+                        let first = entry.first_visible_line.unwrap_or(target_abs);
+                        let row_y = entry.output_y_start(metrics)
+                            + (target_abs.0 - first.0) as f32 * metrics.cell_height_px;
+                        tab.blocks.scroll_y = (row_y - area.h * 0.5).max(0.0);
+                        tab.blocks.pinned_to_bottom = false;
+                        tab.blocks.clamp_scroll(area.h);
+                    }
+                }
+            }
+        } else if delta != 0 {
             self.scroll_viewport(Scroll::Delta(delta));
         }
         self.show_bar(Some(bar));
@@ -1916,9 +2517,37 @@ impl App {
     /// after all.
     fn perform(&mut self, action: Action, event_loop: &ActiveEventLoop) -> bool {
         match action {
-            // Ctrl+C copies and clears a selection; without one it is ^C.
-            Action::CopyOrInterrupt => self.copy_selection(true),
+            // Ctrl+C copies and clears a selection; without one it is ^C (or clears editor).
+            Action::CopyOrInterrupt => {
+                if self.active_input_mode() == InputMode::Editor {
+                    if let Some(text) = self.tabs.active().and_then(|t| t.editor.copy()) {
+                        self.clipboard.store(ClipboardKind::Clipboard, text);
+                        if let Some(tab) = self.tabs.active_mut() {
+                            tab.editor.clear_selection();
+                        }
+                        self.schedule_redraw();
+                        return true;
+                    }
+                    if self.copy_selection(true) {
+                        return true;
+                    }
+                    if let Some(tab) = self.tabs.active_mut()
+                        && !tab.editor.is_empty()
+                    {
+                        tab.editor.clear();
+                        self.schedule_redraw();
+                        return true;
+                    }
+                }
+                self.copy_selection(true)
+            }
             Action::Copy => {
+                if self.active_input_mode() == InputMode::Editor
+                    && let Some(text) = self.tabs.active().and_then(|t| t.editor.copy())
+                {
+                    self.clipboard.store(ClipboardKind::Clipboard, text);
+                    return true;
+                }
                 self.copy_selection(false);
                 true
             }
@@ -1926,6 +2555,19 @@ impl App {
             | Action::ScrollPageDown
             | Action::ScrollTop
             | Action::ScrollBottom => {
+                if self.blocks_view_active() {
+                    let vh = self.block_viewport_rect().h;
+                    if let Some(tab) = self.tabs.active_mut() {
+                        match action {
+                            Action::ScrollPageUp => tab.blocks.scroll_by(-vh * 0.85, vh),
+                            Action::ScrollPageDown => tab.blocks.scroll_by(vh * 0.85, vh),
+                            Action::ScrollTop => tab.blocks.scroll_to_top(),
+                            _ => tab.blocks.scroll_to_bottom(vh),
+                        }
+                        self.schedule_redraw();
+                    }
+                    return true;
+                }
                 let Some(session) = self.active_session() else {
                     return true;
                 };
@@ -1944,8 +2586,12 @@ impl App {
                 true
             }
             Action::Paste => {
-                self.clipboard
-                    .load(ClipboardKind::Clipboard, PasteTarget::Pty);
+                let target = if self.active_input_mode() == InputMode::Editor {
+                    PasteTarget::InputEditor
+                } else {
+                    PasteTarget::Pty
+                };
+                self.clipboard.load(ClipboardKind::Clipboard, target);
                 true
             }
             Action::OpenSearch => {
@@ -2028,7 +2674,30 @@ impl App {
                 self.open_palette();
                 true
             }
-            Action::PrevBlock | Action::NextBlock => false,
+            Action::PrevBlock => {
+                if !self.blocks_view_active() {
+                    return false;
+                }
+                let vh = self.block_viewport_rect().h;
+                if let Some(tab) = self.tabs.active_mut()
+                    && tab.blocks.select_prev(vh).is_some()
+                {
+                    self.schedule_redraw();
+                }
+                true
+            }
+            Action::NextBlock => {
+                if !self.blocks_view_active() {
+                    return false;
+                }
+                let vh = self.block_viewport_rect().h;
+                if let Some(tab) = self.tabs.active_mut()
+                    && tab.blocks.select_next(vh).is_some()
+                {
+                    self.schedule_redraw();
+                }
+                true
+            }
         }
     }
 }
@@ -2067,6 +2736,7 @@ struct SettingsDiff {
     /// `ui_scale`: chrome insets, UI text cache, resize.
     ui_scale: bool,
     layout: bool,
+    blocks_or_editor: bool,
     theme: bool,
     /// Cursor style, scrollback or word separators: `Term::set_options`.
     term: bool,
@@ -2082,6 +2752,7 @@ impl SettingsDiff {
         let font = a.font != b.font || a.padding != b.padding;
         let ui_scale = a.ui_scale != b.ui_scale;
         let layout = a.layout != b.layout;
+        let blocks_or_editor = a.blocks != b.blocks || a.editor != b.editor;
         let theme = old.theme != new.theme;
         let term = a.cursor != b.cursor
             || a.scrollback_lines != b.scrollback_lines
@@ -2091,10 +2762,18 @@ impl SettingsDiff {
             font,
             ui_scale,
             layout,
+            blocks_or_editor,
             theme,
             term,
             option_as_meta,
-            other: old != new && !(font || ui_scale || layout || theme || term || option_as_meta),
+            other: old != new
+                && !(font
+                    || ui_scale
+                    || layout
+                    || blocks_or_editor
+                    || theme
+                    || term
+                    || option_as_meta),
         }
     }
 
@@ -2104,7 +2783,12 @@ impl SettingsDiff {
 
     /// Whether the window content changes: a frame is needed.
     fn visible(self) -> bool {
-        self.font || self.ui_scale || self.layout || self.theme || self.term
+        self.font
+            || self.ui_scale
+            || self.layout
+            || self.blocks_or_editor
+            || self.theme
+            || self.term
     }
 }
 
@@ -2265,6 +2949,7 @@ impl ApplicationHandler<UserEvent> for App {
             px.width,
             px.height,
             sb_w,
+            0.0,
         );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
@@ -2461,6 +3146,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
+            UserEvent::Paste(PasteTarget::InputEditor, text) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.editor.paste(&text);
+                    self.schedule_redraw();
+                }
+            }
             UserEvent::Paste(PasteTarget::SearchQuery, text) => {
                 let first_line = text.lines().next().unwrap_or_default();
                 match &mut self.prompt {
@@ -2553,6 +3244,10 @@ impl ApplicationHandler<UserEvent> for App {
                 .anims
                 .is_key_active(AnimKey::SidebarWidth, now)
         {
+            let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
+                let eff = self.settings.config.ui_scale * r.scale();
+                self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
+            });
             if let Some(renderer) = &mut self.renderer {
                 let [w, h] = renderer.surface_size();
                 let eff = self.settings.config.ui_scale * renderer.scale();
@@ -2568,6 +3263,7 @@ impl ApplicationHandler<UserEvent> for App {
                     w,
                     h,
                     sb_w,
+                    ed_h,
                 );
                 renderer.set_insets(insets);
             }
@@ -2668,6 +3364,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
                 let eff = ui_scale * win_scale;
                 let sb_w = self.sidebar_width_px(size.width, eff, now);
+                let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
+                    self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
+                });
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
                     let insets = Self::chrome_insets(
@@ -2676,6 +3375,7 @@ impl ApplicationHandler<UserEvent> for App {
                         size.width,
                         size.height,
                         sb_w,
+                        ed_h,
                     );
                     renderer.set_insets(insets);
                 }
@@ -2693,8 +3393,15 @@ impl ApplicationHandler<UserEvent> for App {
                     (w, h, r.scale())
                 });
                 let sb_w = self.sidebar_width_px(w, ui_scale * win_scale, now);
+                let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
+                    self.active_editor_height_px(
+                        self.active_input_mode(),
+                        r.cell().height,
+                        ui_scale * win_scale,
+                    )
+                });
                 if let Some(renderer) = &mut self.renderer {
-                    let insets = Self::chrome_insets(ui_scale, win_scale, w, h, sb_w);
+                    let insets = Self::chrome_insets(ui_scale, win_scale, w, h, sb_w, ed_h);
                     renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.
@@ -2708,38 +3415,211 @@ impl ApplicationHandler<UserEvent> for App {
                 self.last_frame = Some(Instant::now());
                 self.redraw_at = None;
                 let now = Instant::now();
-                // Keep ViewportInsets.left synced with the animated sidebar width
-                // on every frame (PTY resize itself is deferred until settled).
-                let (surface_w, surface_h, win_scale) = match &self.renderer {
+                if let Some((_, at)) = self.copied_feedback
+                    && now.saturating_duration_since(at) > Duration::from_millis(1_500)
+                {
+                    self.copied_feedback = None;
+                }
+                let mode = self.sync_active_input_mode();
+                let blocks_active = matches!(mode, InputMode::Editor | InputMode::DirectCommand);
+                let (surface_w, surface_h, win_scale, cell_metrics) = match &self.renderer {
                     Some(r) => {
                         let [w, h] = r.surface_size();
-                        (w, h, r.scale())
+                        (w, h, r.scale(), r.cell())
                     }
                     None => return,
                 };
                 let ui_scale = self.settings.config.ui_scale * win_scale;
                 let sb_w_px = self.sidebar_width_px(surface_w, ui_scale, now);
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
+                let editor_h_px = self.active_editor_height_px(mode, cell_metrics.height, ui_scale);
+                let statusbar_h_px = statusbar::height_px(ui_scale);
                 let insets = Self::chrome_insets(
                     self.settings.config.ui_scale,
                     win_scale,
                     surface_w,
                     surface_h,
                     sb_w_px,
+                    editor_h_px,
                 );
-                renderer.set_insets(insets);
+                let insets_changed = self.renderer.as_mut().is_some_and(|r| r.set_insets(insets));
+                if insets_changed && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                    self.resize_session(size);
+                }
+                let Some(renderer) = &mut self.renderer else {
+                    return;
+                };
+                renderer.set_suppress_native_grid(blocks_active);
                 let (scrollbar_visible, bell_visible) =
                     self.tabs.active().map_or((false, false), |tab| {
                         (tab.scrollbar.visible(now), tab.bell.visible(now))
                     });
-                renderer.set_scrollbar_visible(scrollbar_visible);
+                renderer.set_scrollbar_visible(!blocks_active && scrollbar_visible);
                 renderer.set_bell(bell_visible);
-                if let Some(tab) = self.tabs.active_mut() {
+                self.ui_draw.clear();
+                let [w, h] = renderer.surface_size();
+                let viewport = Rect::new(0.0, 0.0, w as f32, h as f32);
+                let ui_scale = self.settings.config.ui_scale * renderer.scale();
+                let insets = renderer.insets();
+                self.text_cache.set_scale(ui_scale);
+                let mut hits = Vec::new();
+                let hovered_widget = self.ui_state.hovered;
+                let copied_widget = self.copied_feedback.map(|(id, _)| id);
+
+                if blocks_active {
+                    let block_area = Rect::new(
+                        insets.left,
+                        insets.top,
+                        (viewport.w - insets.left).max(0.0),
+                        (viewport.h - insets.top - insets.bottom).max(0.0),
+                    );
+                    let metrics = BlockMetrics::scaled(cell_metrics.height, ui_scale);
+                    if let Some(tab) = self.tabs.active_mut() {
+                        let git_branch = tab.git_status.as_ref().map(|g| g.branch.clone());
+                        let mut term = tab.session.term().lock();
+                        let log = tab
+                            .session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let lines_to_history = log.lines_to_history();
+                        let oldest_available = log.oldest_available_line();
+                        let running_elapsed = log.running_elapsed();
+                        let cur_abs = AbsLine(
+                            lines_to_history + term.grid().cursor.point.line.0.max(0) as u64,
+                        );
+                        let banner =
+                            detect_banner_lines(&term, log.first_prompt_line(), lines_to_history);
+                        tab.blocks.rebuild(
+                            log.records(),
+                            cur_abs,
+                            oldest_available,
+                            banner,
+                            git_branch.as_deref(),
+                            metrics,
+                            block_area.h,
+                        );
+                        let (matches, current_match) = match self.prompt {
+                            Prompt::Search => {
+                                let vis_range = tab.blocks.visible_range(block_area.h);
+                                let history_size = term.grid().history_size();
+                                let screen_lines = term.screen_lines();
+                                let mut min_g: Option<alacritty_terminal::index::Line> = None;
+                                let mut max_g: Option<alacritty_terminal::index::Line> = None;
+                                for idx in vis_range {
+                                    let entry = &tab.blocks.entries[idx];
+                                    if let Some(first) = entry.first_visible_line
+                                        && entry.visible_line_count > 0
+                                    {
+                                        let last = AbsLine(
+                                            first.0.saturating_add(entry.visible_line_count - 1),
+                                        );
+                                        if let Some(g0) = abs_line_to_grid_line(
+                                            first,
+                                            lines_to_history,
+                                            history_size,
+                                            screen_lines,
+                                        ) {
+                                            min_g = Some(min_g.map_or(g0, |m| m.min(g0)));
+                                        }
+                                        if let Some(g1) = abs_line_to_grid_line(
+                                            last,
+                                            lines_to_history,
+                                            history_size,
+                                            screen_lines,
+                                        ) {
+                                            max_g = Some(max_g.map_or(g1, |m| m.max(g1)));
+                                        }
+                                    }
+                                }
+                                if let (Some(t), Some(b)) = (min_g, max_g) {
+                                    tab.search.update_visible_range(&term, t, b);
+                                } else {
+                                    tab.search.visible.clear();
+                                }
+                                (tab.search.visible.clone(), tab.search.current.clone())
+                            }
+                            _ => (Vec::new(), None),
+                        };
+                        let highlights = Highlights {
+                            selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
+                            matches,
+                            current_match,
+                            hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
+                        };
+                        let blocks_ctx = BlocksRenderContext {
+                            area: block_area,
+                            records: log.records(),
+                            lines_to_history,
+                            running_elapsed,
+                            home: self.home_dir.as_deref(),
+                            highlights: &highlights,
+                            metrics,
+                            scale: ui_scale,
+                            theme: &self.settings.theme,
+                            hovered: hovered_widget,
+                            copied_widget,
+                        };
+                        render_blocks(
+                            &tab.blocks,
+                            &term,
+                            &blocks_ctx,
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &mut hits,
+                        );
+                        // Still call update_grid if search bar is open so bar_slots updates.
+                        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+                            renderer.update_grid(&mut term, &highlights);
+                        } else {
+                            term.reset_damage();
+                        }
+                        let elapsed_str = running_elapsed.map(format_duration);
+                        drop(log);
+                        drop(term);
+
+                        self.ui_draw.finish_layer();
+                        let editor_rect = Rect::new(
+                            insets.left,
+                            (viewport.h - statusbar_h_px - editor_h_px).max(insets.top),
+                            (viewport.w - insets.left).max(0.0),
+                            editor_h_px,
+                        );
+                        let ed_font_px = (self.settings.config.font.size * win_scale)
+                            .round()
+                            .max(10.0);
+                        let ed_ctx = EditorRenderContext {
+                            area: editor_rect,
+                            profile: Some(&tab.profile),
+                            cwd: tab.cwd.as_deref(),
+                            home: self.home_dir.as_deref(),
+                            git_branch: git_branch.as_deref(),
+                            shell: tab.profile.kind(),
+                            max_height_lines: self.settings.config.editor.max_height_lines,
+                            font_size_px: ed_font_px,
+                            line_height_px: cell_metrics.height,
+                            cell_width_px: cell_metrics.width,
+                            scale: ui_scale,
+                            theme: &self.settings.theme,
+                            command_index: &self.command_index,
+                            completion_provider: self.completion_provider.as_ref(),
+                            dimmed_direct: mode == InputMode::DirectCommand,
+                            running_elapsed: elapsed_str.as_deref(),
+                            hovered: hovered_widget,
+                            cursor_visible: true,
+                        };
+                        tab.editor_layout = render_editor(
+                            &mut tab.editor,
+                            &ed_ctx,
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &mut hits,
+                        );
+                        self.ui_draw.finish_layer();
+                    }
+                } else if let Some(tab) = self.tabs.active_mut() {
                     let mut term = tab.session.term().lock();
-                    // Matches are recomputed per frame only while the search
-                    // bar is open (the viewport or the output may move).
                     let (matches, current_match) = match self.prompt {
                         Prompt::Search => {
                             tab.search.update_visible(&term);
@@ -2755,13 +3635,6 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     renderer.update_grid(&mut term, &highlights);
                 }
-                self.ui_draw.clear();
-                let [w, h] = renderer.surface_size();
-                let viewport = Rect::new(0.0, 0.0, w as f32, h as f32);
-                let ui_scale = self.settings.config.ui_scale * renderer.scale();
-                let insets = renderer.insets();
-                self.text_cache.set_scale(ui_scale);
-                let mut hits = Vec::new();
                 let active_tab = self.tabs.active();
                 let cwd_path = active_tab.and_then(|t| t.cwd.as_deref());
                 let active_profile = if self.bench.is_some() {
@@ -2861,7 +3734,7 @@ impl ApplicationHandler<UserEvent> for App {
                     tabs: &sidebar_items,
                     width_px: insets.left,
                     top_y: insets.top,
-                    bottom_y: viewport.h - insets.bottom,
+                    bottom_y: viewport.h - statusbar_h_px,
                     resizing: self.sidebar_resizing,
                     dragging_tab: self
                         .sidebar_tab_drag
@@ -2889,7 +3762,7 @@ impl ApplicationHandler<UserEvent> for App {
                     git_status,
                     &self.settings.theme,
                     viewport,
-                    insets.bottom,
+                    statusbar_h_px,
                     ui_scale,
                     renderer,
                     &mut self.text_cache,

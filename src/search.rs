@@ -97,13 +97,23 @@ impl SearchState {
 
     /// Recomputes the matches in the viewport.
     pub fn update_visible<T>(&mut self, term: &Term<T>) {
+        let top = Line(-(term.grid().display_offset() as i32));
+        let bottom = top + (term.screen_lines() as i32 - 1);
+        self.update_visible_range(term, top, bottom);
+    }
+
+    /// Recomputes the matches within `[top..=bottom]` grid lines (used in blocks view).
+    pub fn update_visible_range<T>(&mut self, term: &Term<T>, top: Line, bottom: Line) {
         self.visible.clear();
         let Some(regex) = self.compiled.as_mut() else {
             return;
         };
-        let top = Line(-(term.grid().display_offset() as i32));
-        let start = Point::new(top, Column(0));
-        let end = Point::new(top + (term.screen_lines() as i32 - 1), term.last_column());
+        let min_line = Line(-(term.grid().history_size() as i32));
+        let max_line = Line(term.screen_lines() as i32 - 1);
+        let clamped_top = top.max(min_line).min(max_line);
+        let clamped_bottom = bottom.max(clamped_top).min(max_line);
+        let start = Point::new(clamped_top, Column(0));
+        let end = Point::new(clamped_bottom, term.last_column());
         self.visible
             .extend(RegexIter::new(start, end, Direction::Right, term, regex));
     }

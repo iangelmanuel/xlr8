@@ -31,6 +31,8 @@ pub enum PasteTarget {
     Pty,
     /// The search bar query.
     SearchQuery,
+    /// The built-in multiline input editor (SPEC 08).
+    InputEditor,
 }
 
 enum ClipboardRequest {

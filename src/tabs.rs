@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::blocks::{BlockViewport, InputMode};
+use crate::editor::InputEditor;
+use crate::editor::render::EditorLayout;
 use crate::event::TabId;
 use crate::git::GitStatus;
 use crate::scroll::{BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed};
@@ -38,6 +41,10 @@ pub struct Tab<S = TermSession> {
     pub search: SearchState,
     pub scrollbar: ScrollbarState,
     pub bell: Timed,
+    pub editor: InputEditor,
+    pub blocks: BlockViewport,
+    pub editor_layout: EditorLayout,
+    pub input_mode: InputMode,
 }
 
 impl<S> Tab<S> {
@@ -55,6 +62,10 @@ impl<S> Tab<S> {
             search: SearchState::default(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
+            editor: InputEditor::new(),
+            blocks: BlockViewport::new(),
+            editor_layout: EditorLayout::default(),
+            input_mode: InputMode::Classic,
         }
     }
 
