@@ -13,6 +13,7 @@ mod bindings;
 mod clipboard;
 mod config;
 mod event;
+mod git;
 mod input;
 mod links;
 mod pointer;

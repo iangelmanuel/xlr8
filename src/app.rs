@@ -26,6 +26,7 @@ use crate::clipboard::{
 };
 use crate::config::{ConfigWarning, Settings};
 use crate::event::UserEvent;
+use crate::git::GitStatus;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
@@ -44,6 +45,7 @@ use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::ui::layout::Rect;
 use crate::ui::primitives::UiDrawList;
 use crate::ui::state::{UiState, WidgetId};
+use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
 use crate::ui::topbar;
@@ -80,6 +82,10 @@ pub struct App {
     ui_draw: UiDrawList,
     /// Active shell profile launched for this session (None in `--bench`).
     active_profile: Option<Profile>,
+    /// User home directory cached at startup for `~` abbreviation.
+    home_dir: Option<PathBuf>,
+    /// Latest git status snapshot for the status bar (`None` outside repos).
+    git_status: Option<GitStatus>,
     /// Title set by the child shell via OSC 0/2 (`None` when unset/reset).
     osc_title: Option<String>,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
@@ -152,6 +158,8 @@ impl App {
             toasts: ToastManager::new(),
             ui_draw: UiDrawList::default(),
             active_profile: None,
+            home_dir: dirs::home_dir(),
+            git_status: None,
             osc_title: None,
             pointer_over_chrome: false,
             title: APP_NAME.to_owned(),
@@ -212,10 +220,13 @@ impl App {
     fn chrome_insets(ui_scale: f32, window_scale: f32, surface_h: u32) -> ViewportInsets {
         let eff = ui_scale * window_scale;
         let top = topbar::height_px(eff);
+        let bottom = statusbar::height_px(eff);
         let max_total = (surface_h as f32 - 1.0).max(0.0);
+        let top_clamped = top.min(max_total);
+        let bottom_clamped = bottom.min((max_total - top_clamped).max(0.0));
         ViewportInsets {
-            top: top.min(max_total),
-            bottom: 0.0,
+            top: top_clamped,
+            bottom: bottom_clamped,
         }
     }
 
@@ -1257,6 +1268,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(session) = &self.session {
                     session.ack_command_log();
                     log_command_log(session);
+                    self.schedule_redraw();
                 }
             }
             // In `--bench` the dump command may exit while its last bytes
@@ -1451,18 +1463,17 @@ impl ApplicationHandler<UserEvent> for App {
                 let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
-                let cwd_str = self
-                    .session
-                    .as_ref()
-                    .and_then(TermSession::cwd)
-                    .map(|p| p.to_string_lossy().into_owned());
+                let cwd_path = self.session.as_ref().and_then(TermSession::cwd);
+                let cwd_short = cwd_path
+                    .as_deref()
+                    .map(|p| statusbar::abbreviate_cwd(p, self.home_dir.as_deref(), 48));
                 let profile_name = self
                     .active_profile
                     .as_ref()
                     .map_or(APP_NAME, |p| p.name.as_str());
                 let bar_title = topbar::resolve_title(
                     self.osc_title.as_deref(),
-                    cwd_str.as_deref(),
+                    cwd_short.as_deref(),
                     profile_name,
                 );
                 topbar::render_topbar(
@@ -1471,6 +1482,21 @@ impl ApplicationHandler<UserEvent> for App {
                     &self.settings.theme,
                     viewport.w,
                     insets.top,
+                    ui_scale,
+                    renderer,
+                    &mut self.text_cache,
+                    &mut self.ui_draw,
+                    &mut hits,
+                );
+                statusbar::render_statusbar(
+                    self.active_profile.as_ref(),
+                    profile_name,
+                    cwd_path.as_deref(),
+                    self.home_dir.as_deref(),
+                    self.git_status.as_ref(),
+                    &self.settings.theme,
+                    viewport,
+                    insets.bottom,
                     ui_scale,
                     renderer,
                     &mut self.text_cache,
