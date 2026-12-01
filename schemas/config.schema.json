@@ -159,6 +159,44 @@
       },
       "type": "object"
     },
+    "LayoutConfig": {
+      "additionalProperties": false,
+      "description": "Tabs and sidebar layout preferences.",
+      "properties": {
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LayoutMode"
+            }
+          ],
+          "default": "both",
+          "description": "\"both\" (default), \"tabs\", or \"sidebar\"."
+        },
+        "sidebar_open": {
+          "default": true,
+          "description": "Whether the sidebar starts open (used in \"both\" and \"sidebar\" modes).",
+          "type": "boolean"
+        },
+        "sidebar_width": {
+          "default": 240.0,
+          "description": "Initial sidebar width in logical pixels (clamped to 160.0..=480.0).",
+          "format": "float",
+          "maximum": 480.0,
+          "minimum": 160.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "LayoutMode": {
+      "description": "Session navigation layout mode.",
+      "enum": [
+        "tabs",
+        "sidebar",
+        "both"
+      ],
+      "type": "string"
+    },
     "OptionAsMeta": {
       "enum": [
         "none",
@@ -304,6 +342,19 @@
       ],
       "default": {},
       "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS."
+    },
+    "layout": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/LayoutConfig"
+        }
+      ],
+      "default": {
+        "mode": "both",
+        "sidebar_open": true,
+        "sidebar_width": 240.0
+      },
+      "description": "Tabs and sidebar layout."
     },
     "padding": {
       "default": 4.0,

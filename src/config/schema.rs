@@ -160,6 +160,13 @@ mod tests {
             schema["definitions"]["IntegrationMode"]["enum"],
             json!(["auto", "off"])
         );
+        let layout = &schema["definitions"]["LayoutConfig"]["properties"];
+        assert_eq!(layout["sidebar_width"]["minimum"], 160.0);
+        assert_eq!(layout["sidebar_width"]["maximum"], 480.0);
+        assert_eq!(
+            schema["definitions"]["LayoutMode"]["enum"],
+            json!(["tabs", "sidebar", "both"])
+        );
     }
 
     #[test]

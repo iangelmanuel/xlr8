@@ -46,6 +46,7 @@ const CONFIG_KEYS: &[&str] = &[
     "default_profile",
     "profiles",
     "behavior",
+    "layout",
     "keybindings",
 ];
 
@@ -55,6 +56,7 @@ pub const WEIGHT_RANGE: (u64, u64) = (100, 900);
 pub const UI_SCALE_RANGE: (f32, f32) = (0.5, 3.0);
 pub const PADDING_RANGE: (f32, f32) = (0.0, 64.0);
 pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
+pub const SIDEBAR_WIDTH_RANGE: (f32, f32) = (160.0, 480.0);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -91,6 +93,8 @@ pub struct Config {
     pub profiles: Vec<ProfileConfig>,
     /// Clipboard, paste and keyboard behavior.
     pub behavior: BehaviorConfig,
+    /// Tabs and sidebar layout.
+    pub layout: LayoutConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -110,6 +114,7 @@ impl Default for Config {
             default_profile: None,
             profiles: Vec::new(),
             behavior: BehaviorConfig::default(),
+            layout: LayoutConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -246,6 +251,40 @@ pub enum OptionAsMeta {
     Both,
     Left,
     Right,
+}
+
+/// Session navigation layout mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutMode {
+    Tabs,
+    Sidebar,
+    #[default]
+    Both,
+}
+
+/// Tabs and sidebar layout preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct LayoutConfig {
+    /// "both" (default), "tabs", or "sidebar".
+    pub mode: LayoutMode,
+    /// Initial sidebar width in logical pixels (clamped to 160.0..=480.0).
+    #[schemars(range(min = 160.0, max = 480.0))]
+    pub sidebar_width: f32,
+    /// Whether the sidebar starts open (used in "both" and "sidebar" modes).
+    pub sidebar_open: bool,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            mode: LayoutMode::Both,
+            sidebar_width: 240.0,
+            sidebar_open: true,
+        }
+    }
 }
 
 /// `"keybindings": { "copy": "ctrl+shift+c", "open_search": null,
@@ -536,6 +575,35 @@ pub fn parse_config(
         None => d.behavior.clone(),
     };
 
+    let layout = match r.section(root, "layout", "") {
+        Some(obj) => {
+            let p = "layout";
+            r.unknown_keys(obj, p, &["mode", "sidebar_width", "sidebar_open"]);
+            LayoutConfig {
+                mode: r.choice(
+                    obj,
+                    "mode",
+                    p,
+                    d.layout.mode,
+                    &[
+                        ("both", LayoutMode::Both),
+                        ("tabs", LayoutMode::Tabs),
+                        ("sidebar", LayoutMode::Sidebar),
+                    ],
+                ),
+                sidebar_width: r.float(
+                    obj,
+                    "sidebar_width",
+                    p,
+                    d.layout.sidebar_width,
+                    SIDEBAR_WIDTH_RANGE,
+                ),
+                sidebar_open: r.boolean(obj, "sidebar_open", p, d.layout.sidebar_open),
+            }
+        }
+        None => d.layout.clone(),
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -563,6 +631,7 @@ pub fn parse_config(
         default_profile: r.opt_string(root, "default_profile", "", d.default_profile.clone()),
         profiles,
         behavior,
+        layout,
         keybindings,
     })
 }
@@ -1489,6 +1558,84 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("line 1"), "{}", warnings[0]);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn layout_defaults_and_valid_modes() {
+        let d = Config::default();
+        assert_eq!(d.layout.mode, LayoutMode::Both);
+        assert_eq!(d.layout.sidebar_width, 240.0);
+        assert!(d.layout.sidebar_open);
+
+        for (name, expected) in [
+            ("both", LayoutMode::Both),
+            ("tabs", LayoutMode::Tabs),
+            ("sidebar", LayoutMode::Sidebar),
+        ] {
+            let (cfg, warnings) = parse(&format!(
+                r#"{{"layout": {{"mode": "{name}", "sidebar_width": 320, "sidebar_open": false}}}}"#
+            ));
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            assert_eq!(cfg.layout.mode, expected);
+            assert_eq!(cfg.layout.sidebar_width, 320.0);
+            assert!(!cfg.layout.sidebar_open);
+        }
+    }
+
+    #[test]
+    fn layout_clamps_width_and_handles_invalid_values() {
+        let (cfg, warnings) = parse(r#"{"layout": {"sidebar_width": 80}}"#);
+        assert_eq!(cfg.layout.sidebar_width, 160.0);
+        assert!(warned(&warnings, "layout.sidebar_width"));
+
+        let (cfg, warnings) = parse(r#"{"layout": {"sidebar_width": 900}}"#);
+        assert_eq!(cfg.layout.sidebar_width, 480.0);
+        assert!(warned(&warnings, "layout.sidebar_width"));
+
+        let (cfg, warnings) = parse(
+            r#"{"layout": {"mode": "floating", "sidebar_width": "wide", "sidebar_open": 1, "extra": true}}"#,
+        );
+        assert_eq!(cfg.layout, LayoutConfig::default());
+        for path in [
+            "layout.mode",
+            "layout.sidebar_width",
+            "layout.sidebar_open",
+            "layout.extra",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, warnings) = parse(r#"{"layout": "tabs"}"#);
+        assert_eq!(cfg.layout, LayoutConfig::default());
+        assert!(warned(&warnings, "layout"));
+    }
+
+    #[test]
+    fn load_reloads_layout_changes() {
+        let paths = temp_paths("layout-reload");
+        std::fs::create_dir_all(&paths.config_dir).expect("create dirs");
+        std::fs::write(
+            paths.config_file(),
+            r#"{"layout": {"mode": "tabs", "sidebar_width": 200, "sidebar_open": false}}"#,
+        )
+        .expect("write config");
+        let (first, warnings) = load(&paths).expect("load");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(first.config.layout.mode, LayoutMode::Tabs);
+        assert_eq!(first.config.layout.sidebar_width, 200.0);
+        assert!(!first.config.layout.sidebar_open);
+
+        std::fs::write(
+            paths.config_file(),
+            r#"{"layout": {"mode": "sidebar", "sidebar_width": 300, "sidebar_open": true}}"#,
+        )
+        .expect("rewrite config");
+        let (second, warnings) = load(&paths).expect("reload");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(second.config.layout.mode, LayoutMode::Sidebar);
+        assert_eq!(second.config.layout.sidebar_width, 300.0);
+        assert!(second.config.layout.sidebar_open);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
     }
 }
