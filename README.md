@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.6.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.7.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,10 +14,23 @@
 
 ## Status
 
-`v0.6.0`: a single-tab terminal with shell integration and automatic/custom shell
-profiles on xlr8's own GPU cell renderer, with everything you need to use it every
-day:
+`v0.7.0`: a single-tab terminal with xlr8's own GPU UI toolkit, window chrome
+(top bar, status bar with live git info, toast notifications), shell integration
+and automatic/custom shell profiles:
 
+- **Window chrome & UI toolkit:** custom `wgpu` SDF rounded rectangles, shadows,
+  cached proportional/mono UI text, embedded Lucide icon subset, hover/tooltip
+  states and hot-reloaded `theme` / `ui_scale` (with integrated transparent
+  titlebar on macOS).
+- **Top bar:** shows shell title (`OSC 0/2`), abbreviated working directory or
+  active profile, with placeholder slots for Files, Browser and Settings.
+- **Status bar & git:** active profile with icon, abbreviated `cwd` (`~` + full
+  path tooltip), and live git status (branch or `@oid`, ahead/behind `↑N ↓M`,
+  dirty marker, `+N −M` vs HEAD) computed on a background thread with zero
+  polling and hidden outside repositories.
+- **Toasts:** stackable notifications in the bottom-right corner for config,
+  theme and profile warnings/errors, with 5 s auto-dismiss (paused on hover)
+  and manual close.
 - 10,000 lines of scrollback (configurable) with an accelerated mouse wheel and a scrollbar indicator.
 - Selection (drag, word, line, block, extend), clipboard, safe paste (bracketed paste,
   a warning before multi-line pastes) and OSC 52 copy.

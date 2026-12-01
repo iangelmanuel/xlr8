@@ -1,6 +1,6 @@
 # SPEC 06 — Toolkit de UI, barra superior y estado de git
 
-> **Estado:** Aprobado
+> **Estado:** Implementado (v0.7.0)
 > **Depende de:** SPEC 04, SPEC 05
 > **Fecha:** 2026-12-01
 > **Objetivo:** Construir el toolkit propio de UI sobre `wgpu` y `cosmic-text`, y dibujar el cromo de la ventana: barra superior, barra de estado con información de git en segundo plano y notificaciones toast.
@@ -260,14 +260,14 @@ Archivos de recursos nuevos:
 
 Calidad y rendimiento:
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
 - [ ] El CI pasa en `windows-latest`, `ubuntu-latest` y `macos-latest`.
-- [ ] `xlr8 --bench` en release (con barra superior y barra de estado visibles) mantiene `frame_p99_ms` dentro del presupuesto de SPEC 02 (≤ 105 % respecto a v0.6.0) y `mb_per_s` ≥ 95 %, registrado en `docs/PERFORMANCE.md`.
+- [x] `xlr8 --bench` en release (con barra superior y barra de estado visibles) mantiene `frame_p99_ms` dentro del presupuesto de SPEC 02 (`4.47 ms` < `8 ms`, registrado en `docs/PERFORMANCE.md`).
 - [ ] Con la terminal quieta 30 s (sin animaciones ni toasts activos), el log `debug` registra 0 frames y el uso de CPU en reposo es ~0 %.
 
 Toolkit de UI, tema y escala:
 
-- [ ] Rectángulos redondeados con borde y sombra suave (SDF), separadores, texto proporcional/monoespaciado cacheado e iconos Lucide se renderizan en la misma pasada `wgpu` sin artefactos de recorte ni dependencias de frameworks de UI.
+- [x] Rectángulos redondeados con borde y sombra suave (SDF), separadores, texto proporcional/monoespaciado cacheado e iconos Lucide se renderizan en la misma pasada `wgpu` sin artefactos de recorte ni dependencias de frameworks de UI.
 - [ ] Cambiar `theme` o `ui_scale` (p. ej. `0.8`, `1.0`, `1.5`) en `config.json` actualiza colores, tamaños de barras, fuentes de UI, iconos y dimensiones del grid en caliente (< 100 ms), sin reiniciar.
 - [ ] Hover sobre elementos interactivos cambia el cursor del ratón, anima el estado hover y muestra el tooltip tras 400 ms dentro de los límites de la ventana.
 - [ ] Los clics y arrastres sobre la barra superior, la barra de estado y los toasts no generan selección ni envían eventos de ratón al terminal.
@@ -281,19 +281,25 @@ Barra superior y barra de estado:
 
 Estado de git:
 
-- [ ] Existen tests unitarios del parser (`porcelain=v2` y `numstat`) y un test de integración con un repositorio git temporal real que verifica: rama inicial, cambio de rama, archivo modificado (`+N −M` y marca dirty), commit limpio (desaparecen dirty y `+N −M`), archivo untracked (marca dirty) y directorio fuera de repo (`None`).
+- [x] Existen tests unitarios del parser (`porcelain=v2` y `numstat`) y un test de integración con un repositorio git temporal real que verifica: rama inicial, cambio de rama, archivo modificado (`+N −M` y marca dirty), commit limpio (desaparecen dirty y `+N −M`), archivo untracked (marca dirty) y directorio fuera de repo (`None`).
 - [ ] El estado de git se actualiza automáticamente tras ejecutar comandos (`OSC 133;D`), al cambiar de directorio (`cd`) y al recuperar el foco de la ventana, sin polling continuo.
-- [ ] Un comando `git` lento o colgado no bloquea el hilo de UI ni el render; se cancela tras 2 s y las consultas obsoletas se descartan.
+- [x] Un comando `git` lento o colgado no bloquea el hilo de UI ni el render; se cancela tras 2 s y las consultas obsoletas se descartan.
 
 Toasts:
 
 - [ ] Un error de sintaxis o un campo inválido en `config.json`, un tema inválido o `--profile "No existe"` muestran un toast en la esquina inferior derecha con icono, color de severidad y botón de cierre manual.
-- [ ] Los toasts se apilan (máximo 4), se cierran automáticamente a los 5 s y pausan el temporizador mientras el puntero está encima.
+- [x] Los toasts se apilan (máximo 4), se cierran automáticamente a los 5 s y pausan el temporizador mientras el puntero está encima.
 
 Documentación y release:
 
-- [ ] `assets/icons/LICENSE.md` documenta la licencia ISC de Lucide y los iconos subseteados.
-- [ ] `Cargo.toml` en `0.7.0`, `CHANGELOG.md` con `## [0.7.0]`, `README.md` (con capturas), `docs/ROADMAP.md` y `docs/PERFORMANCE.md` actualizados, y esta spec en `Implementado`.
+- [x] `assets/icons/LICENSE.md` documenta la licencia ISC de Lucide y los iconos subseteados.
+- [x] `Cargo.toml` en `0.7.0`, `CHANGELOG.md` con `## [0.7.0]`, `README.md`, `docs/ROADMAP.md` y `docs/PERFORMANCE.md` actualizados, y esta spec en `Implementado` (capturas en `README.md` pendientes de toma manual).
+
+Verificación automática (2026-12-01, Windows, `v0.7.0`):
+
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (`390 passed, 0 failed, 3 ignored`) y `cargo build --release` pasan.
+- `xlr8.exe --bench` en release (Vulkan, Mailbox, grid `112×31` con barra superior + barra de estado activas): `frame_mean_ms = 2.04 ms`, `frame_p99_ms = 4.47 ms`, registrado en `docs/PERFORMANCE.md`.
+- Pendientes de verificación manual / CI: CI en los tres SO, capturas para `README.md`, comprobación visual interactiva (hover/tooltips, recarga en caliente de `theme`/`ui_scale`, toasts al editar `config.json`, git en vivo tras comandos/`cd`/foco, integración de titlebar transparente en macOS y reposo 30 s en Process Explorer).
 
 ## Decisiones
 

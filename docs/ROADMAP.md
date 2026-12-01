@@ -11,7 +11,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Implementado |
 | 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Implementado |
 | 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Implementado |
-| 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Pendiente |
+| 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Implementado |
 | 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Pendiente |
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Pendiente |
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Pendiente |
@@ -42,5 +42,8 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Integración en WSL, script propio para `nu` e integración en `cmd.exe` vía `PROMPT` | Fuera de SPEC 05; hoy funcionan en modo clásico (`nu` emite sus propias marcas OSC 133/7). |
 | `TERM_PROGRAM` y otras variables de identificación de la terminal | Fuera de SPEC 05. |
 | Integración por `ssh` en hosts remotos | Fuera de SPEC 05; hoy `OSC 7` de hosts remotos se ignora. |
+| Decoraciones de ventana personalizadas (`decorations(false)`) en Windows y Linux | SPEC 06 integra la barra transparente en macOS y mantiene barra nativa en Windows/Linux. |
+| Opciones en `config.json` para ocultar barra superior o barra de estado | Fuera de SPEC 06. |
+| Primitiva de imágenes RGBA pequeñas en el toolkit de UI | Fuera de SPEC 06; se añadirá cuando una spec la requiera. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |
 | winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |

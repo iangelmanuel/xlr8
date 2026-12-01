@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- SPEC 06 — custom `wgpu` UI toolkit, window chrome and background git status:
+  - Instanced UI primitives (`src/ui/primitives.rs`, `ui_rect.wgsl`, `ui_glyph.wgsl`) rendered in the same `wgpu` render pass: SDF rounded rectangles with per-corner radii, border, soft drop shadow and clip rect, plus free-positioned UI glyphs sharing the `GlyphAtlas`.
+  - Cached single-line UI text shaping (`src/ui/text.rs`) on `cosmic-text` + `swash` (`Family::SansSerif`, user monospace, and icon font) with ellipsis truncation and scale invalidation.
+  - Embedded Lucide icon font subset (`assets/icons/lucide-subset.ttf`, 7.6 KiB, 24 icons, ISC license documented in `assets/icons/LICENSE.md`).
+  - Immediate-mode layout helpers (`Row`, `Column`, `Padding`, `Align`), hit-testing (`HitRegion`, `Hovered`/`Pressed`/`Disabled`), automatic cursor icon switching, 400 ms tooltips clamped to the viewport, and demand-driven animations (`next_frame_at() == None` at rest).
+  - Top bar (`src/ui/topbar.rs`): displays `OSC 0/2 title → abbreviated cwd → active profile`, plus disabled placeholder buttons (Files, Browser, Settings) with tooltips; on macOS integrates with a transparent titlebar (`titlebar_transparent` + `fullsize_content_view`), reserving space for traffic lights and supporting window dragging.
+  - Status bar (`src/ui/statusbar.rs`): active shell profile with icon, abbreviated cwd (`~` + middle-segment shortening + full-path tooltip), and right-aligned git status block (branch or `@short-oid` detached HEAD, ahead/behind `↑N ↓M`, dirty dot, and `+N −M` diff lines vs HEAD) hidden outside git repos.
+  - Background `git-worker` thread (`src/git.rs`) running the `git` CLI (`git status --porcelain=v2 --branch` + `git diff --numstat HEAD`, fallback `--cached` on initial repos) with `GIT_OPTIONAL_LOCKS=0`, `CREATE_NO_WINDOW` on Windows, 150 ms debounce, generation-based cancellation, and 2 s timeout. Triggered on startup, command end (`OSC 133;D`), cwd change (`OSC 7`) and window focus — zero polling.
+  - Stackable toast notifications (`src/ui/toast.rs`, up to 4 in the bottom-right corner above the status bar) with `Info`/`Warning`/`Error` styles, 5 s auto-dismiss paused on hover, manual `×` close and entrance fade.
+
+### Changed
+
+- Terminal viewport now subtracts `ViewportInsets { top, bottom }` for the top bar and status bar in `TermSize::from_pixels`, `GridLayout`, `Globals` (64-byte aligned), cursor, scrollbar, bell flash and pointer hit-testing.
+- Hot-reloading `ui_scale` or `theme` in `config.json` now updates chrome heights, UI fonts, icons, colors, terminal grid size and PTY in place.
+- Configuration, theme and unknown `--profile` warnings/errors are now shown as toast notifications instead of `Prompt::Notice` in the overlay row (the overlay row is now dedicated to search and multi-line paste confirmation).
+
+### Performance
+
+- `xlr8 --bench` (with full top bar + status bar chrome active, `112×31` grid): `frame_mean_ms = 2.04 ms`, `frame_p99_ms = 4.47 ms` — well within SPEC 02's 8 ms budget and a single 165 Hz refresh interval (6.06 ms). Details in `docs/PERFORMANCE.md`.
+- No new runtime dependencies added (reuses `wgpu`, `cosmic-text`, `swash`, `etagere`, and the system `git` CLI).
+
 ## [0.6.0] - 2026-11-30
 
 ### Added
@@ -157,7 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...v0.4.0
