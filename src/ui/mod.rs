@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod icons;
 pub mod layout;
+pub mod palette;
 pub mod primitives;
 pub mod profile_menu;
 pub mod sidebar;

@@ -20,10 +20,11 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
-use crate::bindings::Action;
+use crate::bindings::{Action, Platform};
 use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
+use crate::config::theme;
 use crate::config::{ConfigWarning, LayoutMode, Settings};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
@@ -43,7 +44,9 @@ use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::shell::record::CommandState;
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
+use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
+use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
@@ -127,6 +130,9 @@ pub struct App {
     /// Where the shell integration scripts are written; `None` runs every
     /// shell in classic mode.
     data_dir: Option<PathBuf>,
+    /// User themes directory (`themes/*.json`), for live theme switching from
+    /// the command palette.
+    themes_dir: Option<PathBuf>,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -167,6 +173,7 @@ impl App {
         settings: Settings,
         requested_profile: Option<String>,
         data_dir: Option<PathBuf>,
+        themes_dir: Option<PathBuf>,
     ) -> Self {
         let profiles = spawn_profile_detection(&settings.config);
         let layout_mode = settings.config.layout.mode;
@@ -230,6 +237,7 @@ impl App {
             profiles,
             requested_profile,
             data_dir,
+            themes_dir,
         }
     }
 
@@ -444,6 +452,123 @@ impl App {
             .set_target(AnimKey::OverlayFade, 1.0, FADE_ANIM_DURATION, now);
         self.prompt = Prompt::ProfileMenu(ProfileMenuState::new(profiles, anchor));
         self.schedule_redraw();
+    }
+
+    /// Opens the centered command palette modal over actions, open tabs,
+    /// profiles, and themes.
+    fn open_palette(&mut self) {
+        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+            self.show_bar(None);
+        }
+        let platform = Platform::current();
+        let mut entries = Vec::new();
+
+        // 1. Actions (showing their current formatted shortcut).
+        for action in Action::ALL {
+            if action == Action::OpenPalette {
+                continue;
+            }
+            let icon = match action {
+                Action::NewTab | Action::NewTabWithProfile => Icon::Plus,
+                Action::CloseTab => Icon::Close,
+                Action::OpenSearch => Icon::Search,
+                Action::ToggleSidebar => Icon::PanelLeft,
+                Action::ToggleFiles => Icon::Folder,
+                Action::OpenBrowser => Icon::Globe,
+                Action::OpenInEditor => Icon::FileCode,
+                Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
+                _ => Icon::Terminal,
+            };
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Action(action),
+                category: "Action",
+                title: action.label().to_owned(),
+                shortcut: self.settings.keymap.combo_label(action, platform),
+                icon,
+            });
+        }
+
+        // 2. Open tabs.
+        let active_id = self.tabs.active_id();
+        for (i, tab) in self.tabs.tabs().iter().enumerate() {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Tab(tab.id),
+                category: "Tab",
+                title: format!("{}: {}", i + 1, tab.display_title(self.home_dir.as_deref())),
+                shortcut: (Some(tab.id) == active_id).then(|| "Active".to_owned()),
+                icon: statusbar::profile_icon(Some(&tab.profile)),
+            });
+        }
+
+        // 3. Visible shell profiles.
+        for profile in self.visible_profiles() {
+            let icon = statusbar::profile_icon(Some(&profile));
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Profile(profile.name.clone()),
+                category: "Profile",
+                title: format!("New Tab: {}", profile.name),
+                shortcut: None,
+                icon,
+            });
+        }
+
+        // 4. Themes (bundled + user `themes/*.json`).
+        let current_theme = self.settings.theme.name.clone();
+        for name in theme::list_available(self.themes_dir.as_deref()) {
+            let active = name.eq_ignore_ascii_case(&current_theme);
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Theme(name.clone()),
+                category: "Theme",
+                title: name,
+                shortcut: active.then(|| "Active".to_owned()),
+                icon: Icon::Settings,
+            });
+        }
+
+        let now = Instant::now();
+        self.ui_state
+            .anims
+            .set_immediate(AnimKey::OverlayFade, 0.0, now);
+        self.ui_state
+            .anims
+            .set_target(AnimKey::OverlayFade, 1.0, FADE_ANIM_DURATION, now);
+        self.prompt = Prompt::Palette(PaletteState::new(entries));
+        self.schedule_redraw();
+    }
+
+    /// Executes an item selected from the command palette.
+    fn execute_palette_kind(&mut self, kind: PaletteKind, event_loop: &ActiveEventLoop) {
+        match kind {
+            PaletteKind::Action(action) => {
+                self.perform(action, event_loop);
+            }
+            PaletteKind::Tab(id) => {
+                if self.tabs.activate_id(id) {
+                    self.on_active_tab_changed();
+                }
+            }
+            PaletteKind::Profile(name) => {
+                if let Some(profile) = self
+                    .visible_profiles()
+                    .into_iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(&name))
+                {
+                    self.spawn_tab(profile);
+                }
+            }
+            PaletteKind::Theme(name) => {
+                let mut warnings = Vec::new();
+                let resolved = theme::resolve(&name, self.themes_dir.as_deref(), &mut warnings);
+                for w in &warnings {
+                    log::warn!("theme: {w}");
+                }
+                self.settings.theme = resolved;
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_theme(&self.settings.theme);
+                }
+                self.schedule_redraw();
+            }
+        }
     }
 
     /// Synchronizes the OS window title with the active tab's OSC title.
@@ -746,7 +871,7 @@ impl App {
             renderer.note_activity(Instant::now());
         }
         if !matches!(self.prompt, Prompt::None) {
-            self.prompt_key(event);
+            self.prompt_key(event, event_loop);
             return;
         }
         let mods = Mods::from_winit(&self.modifiers);
@@ -946,6 +1071,14 @@ impl App {
             menu.selected = idx;
             self.schedule_redraw();
         }
+        if let Prompt::Palette(palette) = &mut self.prompt
+            && let Some(WidgetId::PaletteItem(idx)) = self.ui_state.hovered
+            && idx < palette.filtered.len()
+            && palette.selected != idx
+        {
+            palette.selected = idx;
+            self.schedule_redraw();
+        }
         let hovered_toast = match self.ui_state.hovered {
             Some(WidgetId::ToastBody(id) | WidgetId::ToastClose(id)) => Some(id),
             _ => None,
@@ -1058,6 +1191,36 @@ impl App {
             }
             // Any click outside the menu closes it.
             let inside = matches!(&self.prompt, Prompt::ProfileMenu(m) if m.menu_rect.contains(pos[0], pos[1]));
+            if !inside {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if pressed && matches!(self.prompt, Prompt::Palette(_)) {
+            let hit_id = self
+                .ui_state
+                .hit_test(pos[0], pos[1])
+                .filter(|h| h.enabled)
+                .map(|h| h.id);
+            if button == MouseButton::Left
+                && let Some(WidgetId::PaletteItem(idx)) = hit_id
+            {
+                let kind = if let Prompt::Palette(palette) =
+                    std::mem::replace(&mut self.prompt, Prompt::None)
+                {
+                    palette.entry_at_filtered(idx).map(|e| e.kind.clone())
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    self.execute_palette_kind(kind, event_loop);
+                }
+                self.schedule_redraw();
+                return;
+            }
+            let inside =
+                matches!(&self.prompt, Prompt::Palette(p) if p.modal_rect.contains(pos[0], pos[1]));
             if !inside {
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
@@ -1306,9 +1469,37 @@ impl App {
     /// per line); otherwise scrolls the scrollback, or sends arrow keys in
     /// the alternate screen when the app asked for `ALTERNATE_SCROLL`.
     fn handle_wheel(&mut self, delta: MouseScrollDelta) {
-        // Horizontal scroll over the tab strip when tabs overflow.
         let px = self.pointer.position.x as f32;
         let py = self.pointer.position.y as f32;
+        if let Prompt::Palette(palette) = &mut self.prompt {
+            if palette.list_rect.contains(px, py) {
+                let rows = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        if y > 0.0 {
+                            -1
+                        } else if y < 0.0 {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        if p.y > 0.0 {
+                            -1
+                        } else if p.y < 0.0 {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                };
+                if rows != 0 && palette.scroll_by(rows) {
+                    self.schedule_redraw();
+                }
+            }
+            return;
+        }
+        // Horizontal scroll over the tab strip when tabs overflow.
         if self.show_tabs() && self.tab_bar.strip_rect.contains(px, py) {
             let scale = self.effective_ui_scale();
             let shift_px = match delta {
@@ -1446,7 +1637,7 @@ impl App {
     }
 
     /// Keys while a prompt owns the keyboard: nothing reaches the PTY.
-    fn prompt_key(&mut self, event: &KeyEvent) {
+    fn prompt_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if event.state != ElementState::Pressed {
             return;
         }
@@ -1456,6 +1647,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.rename_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::Palette(_)) {
+            self.palette_key(event, event_loop);
             return;
         }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
@@ -1503,6 +1698,67 @@ impl App {
                 self.show_bar(None);
             }
             _ => {}
+        }
+    }
+
+    /// Keys while the command palette modal is open.
+    fn palette_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let base = event.key_without_modifiers();
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Prompt::Palette(p) = &mut self.prompt {
+                    p.move_up();
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Prompt::Palette(p) = &mut self.prompt {
+                    p.move_down();
+                    self.schedule_redraw();
+                }
+            }
+            Key::Named(NamedKey::Enter) => {
+                let kind =
+                    if let Prompt::Palette(p) = std::mem::replace(&mut self.prompt, Prompt::None) {
+                        p.selected_entry().map(|e| e.kind.clone())
+                    } else {
+                        None
+                    };
+                if let Some(kind) = kind {
+                    self.execute_palette_kind(kind, event_loop);
+                }
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Prompt::Palette(p) = &mut self.prompt {
+                    p.query.pop();
+                    p.refilter();
+                    self.schedule_redraw();
+                }
+            }
+            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
+            }
+            _ => {
+                let input = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+                if let Some(s) = input
+                    && (!mods.ctrl() || mods.alt())
+                    && let Prompt::Palette(p) = &mut self.prompt
+                {
+                    p.query.push_str(s);
+                    p.refilter();
+                    self.schedule_redraw();
+                }
+            }
         }
     }
 
@@ -1767,7 +2023,10 @@ impl App {
                 self.open_profile_menu(anchor);
                 true
             }
-            Action::OpenPalette => true,
+            Action::OpenPalette => {
+                self.open_palette();
+                true
+            }
         }
     }
 }
@@ -1884,6 +2143,8 @@ enum Prompt {
     },
     /// Profile selector dropdown menu.
     ProfileMenu(ProfileMenuState),
+    /// Centered fuzzy command palette modal.
+    Palette(PaletteState),
 }
 
 /// What a key in the search bar asks for.
@@ -2209,6 +2470,11 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     Prompt::RenameTab { text: buf, .. } => {
                         buf.push_str(first_line);
+                        self.schedule_redraw();
+                    }
+                    Prompt::Palette(p) => {
+                        p.query.push_str(first_line);
+                        p.refilter();
                         self.schedule_redraw();
                     }
                     _ => {}
@@ -2645,6 +2911,21 @@ impl ApplicationHandler<UserEvent> for App {
                     let alpha = self.ui_state.anims.value(AnimKey::OverlayFade, 1.0, now);
                     profile_menu::render_profile_menu(
                         menu,
+                        alpha,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
+                if let Prompt::Palette(palette) = &mut self.prompt {
+                    let alpha = self.ui_state.anims.value(AnimKey::OverlayFade, 1.0, now);
+                    palette::render_palette(
+                        palette,
                         alpha,
                         &self.ui_state,
                         &self.settings.theme,

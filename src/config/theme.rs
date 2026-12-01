@@ -529,6 +529,42 @@ fn color(
     default
 }
 
+/// Lists all available theme names (bundled + user `themes/*.json`),
+/// deduplicated case-insensitively while preserving bundled order first.
+pub fn list_available(themes_dir: Option<&Path>) -> Vec<String> {
+    let mut names: Vec<String> = BUNDLED.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let Some(dir) = themes_dir else {
+        return names;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return names;
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(name) = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
 /// The theme called `name` (case-insensitive): first in `themes_dir` (user
 /// themes win over bundled ones), then in [`BUNDLED`]. Unknown names fall back
 /// to xlr8 Dark with a warning.

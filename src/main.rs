@@ -74,6 +74,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         config::init::spawn(paths.clone());
     }
     let data_dir = paths.as_ref().map(|paths| paths.data_dir.clone());
+    let themes_dir = paths.as_ref().map(|paths| paths.themes_dir());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
@@ -85,6 +86,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         settings,
         profile,
         data_dir,
+        themes_dir,
     );
     event_loop.run_app(&mut app)
 }
