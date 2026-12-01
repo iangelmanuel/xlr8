@@ -1,0 +1,475 @@
+//! Registry of every `config.json` option shown in the settings screen
+//! (SPEC 10). It drives the pages and the settings search; a test checks it
+//! against `config_schema()` so a new `Config` key cannot ship without its
+//! control.
+
+use crate::config::{
+    EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,
+    PADDING_RANGE, SCROLLBACK_RANGE, SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE, WEIGHT_RANGE,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsPage {
+    Appearance,
+    Themes,
+    Terminal,
+    Profiles,
+    Layout,
+    Keybindings,
+    History,
+    ConfigJson,
+    Advanced,
+}
+
+impl SettingsPage {
+    /// Pages in the order of the category column.
+    pub const ALL: [SettingsPage; 9] = [
+        SettingsPage::Appearance,
+        SettingsPage::Themes,
+        SettingsPage::Terminal,
+        SettingsPage::Profiles,
+        SettingsPage::Layout,
+        SettingsPage::Keybindings,
+        SettingsPage::History,
+        SettingsPage::ConfigJson,
+        SettingsPage::Advanced,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::Appearance => "Appearance",
+            SettingsPage::Themes => "Themes",
+            SettingsPage::Terminal => "Terminal",
+            SettingsPage::Profiles => "Profiles",
+            SettingsPage::Layout => "Layout",
+            SettingsPage::Keybindings => "Keybindings",
+            SettingsPage::History => "History",
+            SettingsPage::ConfigJson => "config.json",
+            SettingsPage::Advanced => "Advanced",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FieldKind {
+    Bool,
+    Int {
+        min: i64,
+        max: i64,
+        step: i64,
+    },
+    Float {
+        min: f64,
+        max: f64,
+        step: f64,
+        slider: bool,
+    },
+    Choice(&'static [&'static str]),
+    Text,
+    OptText, // empty = null
+    FontFamily,
+    Theme,
+    Profile,   // default_profile
+    ReadOnly,  // version
+    Composite, // profiles, keybindings: handled by their own page
+}
+
+pub struct FieldDesc {
+    pub path: &'static str, // "font.size"
+    pub page: SettingsPage,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub kind: FieldKind,
+}
+
+const fn int(range: (u64, u64), step: i64) -> FieldKind {
+    FieldKind::Int {
+        min: range.0 as i64,
+        max: range.1 as i64,
+        step,
+    }
+}
+
+const fn float(range: (f32, f32), step: f64, slider: bool) -> FieldKind {
+    FieldKind::Float {
+        min: range.0 as f64,
+        max: range.1 as f64,
+        step,
+        slider,
+    }
+}
+
+use FieldKind::*;
+use SettingsPage::*;
+
+/// One entry per leaf key of `config.json`, in page order. `help` is the
+/// key's doc-comment (checked by a test against the schema).
+pub static FIELDS: &[FieldDesc] = &[
+    // Appearance
+    FieldDesc {
+        path: "theme",
+        page: Appearance,
+        label: "Theme",
+        help: "Name of the active theme (bundled or in `themes/`), case-insensitive.",
+        kind: Theme,
+    },
+    FieldDesc {
+        path: "font.family",
+        page: Appearance,
+        label: "Font family",
+        help: "Installed font family; `null` uses the platform default (Cascadia Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).",
+        kind: FontFamily,
+    },
+    FieldDesc {
+        path: "font.size",
+        page: Appearance,
+        label: "Font size",
+        help: "Size in logical pixels.",
+        kind: float(FONT_SIZE_RANGE, 0.5, false),
+    },
+    FieldDesc {
+        path: "font.line_height",
+        page: Appearance,
+        label: "Line height",
+        help: "Line height as a multiple of the font size.",
+        kind: float(LINE_HEIGHT_RANGE, 0.05, true),
+    },
+    FieldDesc {
+        path: "font.weight",
+        page: Appearance,
+        label: "Font weight",
+        help: "Weight of regular text.",
+        kind: int(WEIGHT_RANGE, 100),
+    },
+    FieldDesc {
+        path: "font.bold_weight",
+        page: Appearance,
+        label: "Bold font weight",
+        help: "Weight of bold text.",
+        kind: int(WEIGHT_RANGE, 100),
+    },
+    FieldDesc {
+        path: "ui_scale",
+        page: Appearance,
+        label: "Interface scale",
+        help: "Interface scale (validated and stored; used from xlr8 0.7).",
+        kind: float(UI_SCALE_RANGE, 0.05, true),
+    },
+    FieldDesc {
+        path: "padding",
+        page: Appearance,
+        label: "Padding",
+        help: "Space between the window edge and the grid, in logical pixels.",
+        kind: float(PADDING_RANGE, 1.0, true),
+    },
+    FieldDesc {
+        path: "cursor.shape",
+        page: Appearance,
+        label: "Cursor shape",
+        help: "Cursor shape.",
+        kind: Choice(&["block", "beam", "underline"]),
+    },
+    FieldDesc {
+        path: "cursor.blink",
+        page: Appearance,
+        label: "Blinking cursor",
+        help: "Whether the cursor blinks.",
+        kind: Bool,
+    },
+    // Terminal
+    FieldDesc {
+        path: "scrollback_lines",
+        page: Terminal,
+        label: "Scrollback lines",
+        help: "Lines of history kept above the screen.",
+        kind: int(SCROLLBACK_RANGE, 1000),
+    },
+    FieldDesc {
+        path: "default_profile",
+        page: Terminal,
+        label: "Default profile",
+        help: "Name of the shell profile launched at startup (case-insensitive); `null` uses the platform default. `--profile` overrides it.",
+        kind: Profile,
+    },
+    FieldDesc {
+        path: "behavior.copy_on_select",
+        page: Terminal,
+        label: "Copy on select",
+        help: "Copy the selection to the clipboard when the mouse button is released.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "behavior.paste_warn_multiline",
+        page: Terminal,
+        label: "Warn on multiline paste",
+        help: "Ask before pasting text with several lines.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "behavior.word_separators",
+        page: Terminal,
+        label: "Word separators",
+        help: "Characters that end a word on double-click selection.",
+        kind: Text,
+    },
+    FieldDesc {
+        path: "behavior.option_as_meta",
+        page: Terminal,
+        label: "Option as Meta (macOS only)",
+        help: "Which Option keys act as Meta/Alt (macOS only; ignored elsewhere).",
+        kind: Choice(&["none", "both", "left", "right"]),
+    },
+    FieldDesc {
+        path: "blocks.enabled",
+        page: Terminal,
+        label: "Command blocks",
+        help: "Enable command blocks and the built-in input editor for integrated shells.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "editor.submit_on_enter",
+        page: Terminal,
+        label: "Enter submits",
+        help: "When true, Enter submits and Shift+Enter inserts a newline; false inverts both.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "editor.max_height_lines",
+        page: Terminal,
+        label: "Editor max height (lines)",
+        help: "Maximum visible lines before the editor scrolls internally (clamped to 2..=32).",
+        kind: int(EDITOR_MAX_HEIGHT_RANGE, 1),
+    },
+    // Profiles
+    FieldDesc {
+        path: "profiles",
+        page: Profiles,
+        label: "Profiles",
+        help: "Shell profiles. One with the name of a detected profile replaces it; `\"hidden\": true` hides it.",
+        kind: Composite,
+    },
+    // Layout
+    FieldDesc {
+        path: "layout.mode",
+        page: Layout,
+        label: "Layout mode",
+        help: "\"both\" (default), \"tabs\", or \"sidebar\".",
+        kind: Choice(&["tabs", "sidebar", "both"]),
+    },
+    FieldDesc {
+        path: "layout.sidebar_width",
+        page: Layout,
+        label: "Sidebar width",
+        help: "Initial sidebar width in logical pixels (clamped to 160.0..=480.0).",
+        kind: float(SIDEBAR_WIDTH_RANGE, 10.0, true),
+    },
+    FieldDesc {
+        path: "layout.sidebar_open",
+        page: Layout,
+        label: "Sidebar open at startup",
+        help: "Whether the sidebar starts open (used in \"both\" and \"sidebar\" modes).",
+        kind: Bool,
+    },
+    // Keybindings
+    FieldDesc {
+        path: "keybindings",
+        page: Keybindings,
+        label: "Keybindings",
+        help: "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS.",
+        kind: Composite,
+    },
+    // History
+    FieldDesc {
+        path: "history.enabled",
+        page: History,
+        label: "Record history",
+        help: "Record successful commands and usage statistics.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "history.max_entries",
+        page: History,
+        label: "Max history entries",
+        help: "Maximum stored history entries (clamped to 100..=100000).",
+        kind: int(HISTORY_MAX_ENTRIES_RANGE, 100),
+    },
+    // Advanced
+    FieldDesc {
+        path: "version",
+        page: Advanced,
+        label: "Config version",
+        help: "Format version of this file.",
+        kind: ReadOnly,
+    },
+];
+
+/// Indices into [`FIELDS`] whose label, help or JSON key contains `query`,
+/// case-insensitively. An empty (or blank) query matches nothing.
+pub fn search(query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    FIELDS
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.label.to_lowercase().contains(&query)
+                || f.help.to_lowercase().contains(&query)
+                || f.path.to_lowercase().contains(&query)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Fields shown on `page`, in registry order.
+pub fn fields_of(page: SettingsPage) -> impl Iterator<Item = (usize, &'static FieldDesc)> {
+    FIELDS
+        .iter()
+        .enumerate()
+        .filter(move |(_, f)| f.page == page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::schema::config_schema;
+    use serde_json::{Map, Value};
+    use std::collections::BTreeMap;
+
+    /// Leaf keys of the schema with their description and enum, `profiles`
+    /// and `keybindings` treated as leaves.
+    fn schema_leaves() -> BTreeMap<String, (Option<String>, Option<Vec<String>>)> {
+        let schema: Value = serde_json::from_str(&config_schema()).unwrap();
+        let defs = schema["definitions"].as_object().unwrap().clone();
+        let mut out = BTreeMap::new();
+        walk(
+            &defs,
+            schema["properties"].as_object().unwrap(),
+            "",
+            &mut out,
+        );
+        out
+    }
+
+    fn resolve<'v>(defs: &'v Map<String, Value>, prop: &'v Value) -> &'v Value {
+        if let Some(Value::String(r)) = prop.get("$ref") {
+            return &defs[r.rsplit('/').next().unwrap()];
+        }
+        if let Some(Value::Array(all)) = prop.get("allOf") {
+            return resolve(defs, &all[0]);
+        }
+        prop
+    }
+
+    fn walk(
+        defs: &Map<String, Value>,
+        props: &Map<String, Value>,
+        prefix: &str,
+        out: &mut BTreeMap<String, (Option<String>, Option<Vec<String>>)>,
+    ) {
+        for (key, prop) in props {
+            if key == "$schema" {
+                continue;
+            }
+            let path = format!("{prefix}{key}");
+            let resolved = resolve(defs, prop);
+            let composite = prefix.is_empty() && (key == "profiles" || key == "keybindings");
+            match resolved.get("properties").and_then(Value::as_object) {
+                Some(children) if !composite => walk(defs, children, &format!("{path}."), out),
+                _ => {
+                    let help = prop
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let variants = resolved.get("enum").and_then(Value::as_array).map(|v| {
+                        v.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                    out.insert(path, (help, variants));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_config_leaf_has_exactly_one_field() {
+        let leaves = schema_leaves();
+        for path in leaves.keys() {
+            let n = FIELDS.iter().filter(|f| f.path == path).count();
+            assert_eq!(n, 1, "config key `{path}` needs exactly one FieldDesc");
+        }
+        for f in FIELDS {
+            assert!(
+                leaves.contains_key(f.path),
+                "FieldDesc `{}` is not a config key",
+                f.path
+            );
+        }
+        for key in ["profiles", "keybindings"] {
+            let f = FIELDS.iter().find(|f| f.path == key).unwrap();
+            assert!(matches!(f.kind, FieldKind::Composite), "{key}");
+        }
+    }
+
+    #[test]
+    fn help_is_the_doc_comment_and_choices_match_the_schema() {
+        let leaves = schema_leaves();
+        for f in FIELDS {
+            let (help, variants) = &leaves[f.path];
+            assert_eq!(Some(f.help), help.as_deref(), "help of `{}`", f.path);
+            if let FieldKind::Choice(options) = f.kind {
+                let mut ours: Vec<_> = options.iter().map(|s| s.to_string()).collect();
+                let mut theirs = variants.clone().unwrap_or_default();
+                ours.sort();
+                theirs.sort();
+                assert_eq!(ours, theirs, "choices of `{}`", f.path);
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_ranges_are_sane() {
+        for f in FIELDS {
+            match f.kind {
+                FieldKind::Int { min, max, step } => assert!(min < max && step > 0, "{}", f.path),
+                FieldKind::Float { min, max, step, .. } => {
+                    assert!(min < max && step > 0.0, "{}", f.path)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn fields_are_grouped_by_page_in_order() {
+        let order = |p: SettingsPage| SettingsPage::ALL.iter().position(|&q| q == p).unwrap();
+        assert!(
+            FIELDS
+                .windows(2)
+                .all(|w| order(w[0].page) <= order(w[1].page))
+        );
+        assert_eq!(fields_of(Layout).count(), 3);
+        assert!(fields_of(Themes).next().is_none());
+    }
+
+    #[test]
+    fn search_matches_label_help_and_key_case_insensitively() {
+        let paths = |q: &str| -> Vec<&str> { search(q).iter().map(|&i| FIELDS[i].path).collect() };
+        let size = paths("size");
+        assert!(size.contains(&"font.size"), "{size:?}");
+        // "size" appears in help text too ("multiple of the font size").
+        assert!(size.contains(&"font.line_height"), "{size:?}");
+        assert!(!size.contains(&"cursor.blink"));
+        assert_eq!(paths("SCROLLBACK"), ["scrollback_lines"]);
+        // By JSON key only.
+        assert_eq!(paths("max_height"), ["editor.max_height_lines"]);
+        // By label only.
+        assert!(paths("blinking").contains(&"cursor.blink"));
+        assert!(paths("").is_empty());
+        assert!(paths("   ").is_empty());
+        assert!(paths("no such option").is_empty());
+    }
+}

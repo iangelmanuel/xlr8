@@ -8,6 +8,7 @@ pub mod layout;
 pub mod palette;
 pub mod primitives;
 pub mod profile_menu;
+pub mod settings;
 pub mod sidebar;
 pub mod state;
 pub mod stats_panel;
