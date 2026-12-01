@@ -8,6 +8,8 @@ use std::time::Instant;
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::{ConfigWarning, Settings};
 use crate::git::GitStatus;
+use crate::history::History;
+use crate::history::stats::Stats;
 use crate::session::TermSession;
 use crate::shell::profiles::Profile;
 
@@ -66,6 +68,14 @@ pub enum UserEvent {
         id: TabId,
         profile_name: String,
         error: String,
+    },
+    /// The `history-store` thread loaded `history.json` and `stats.json`
+    /// (or adopted a copy changed outside xlr8). `warnings` are user-facing
+    /// problems such as a quarantined corrupt file.
+    HistoryLoaded {
+        history: Box<History>,
+        stats: Box<Stats>,
+        warnings: Vec<String>,
     },
 }
 
@@ -130,6 +140,16 @@ impl fmt::Debug for UserEvent {
                 .field("id", id)
                 .field("profile_name", profile_name)
                 .field("error", error)
+                .finish(),
+            Self::HistoryLoaded {
+                history,
+                stats,
+                warnings,
+            } => f
+                .debug_struct("HistoryLoaded")
+                .field("entries", &history.len())
+                .field("executed", &stats.totals.executed)
+                .field("warnings", warnings)
                 .finish(),
         }
     }

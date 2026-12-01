@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::shell::record::CommandState;
 
 pub mod stats;
+pub mod store;
 
 /// Current `history.json` format version.
 pub const HISTORY_VERSION: u32 = 1;

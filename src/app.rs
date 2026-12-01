@@ -40,6 +40,9 @@ use crate::editor::{
 };
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
+use crate::history::History;
+use crate::history::stats::Stats;
+use crate::history::store::HistoryStore;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
@@ -155,6 +158,13 @@ pub struct App {
     editor_last_click: Option<(Instant, (usize, usize), u8)>,
     /// Brief visual check feedback on a block copy button.
     copied_feedback: Option<(WidgetId, Instant)>,
+    /// Persistent command history (SPEC 09); empty until `HistoryLoaded`.
+    history: History,
+    /// Usage statistics (SPEC 09); empty until `HistoryLoaded`.
+    stats: Stats,
+    /// Background writer of `history.json`/`stats.json` (mirror of
+    /// `history` and `stats`); `None` without a data directory or in bench.
+    history_store: Option<HistoryStore>,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -196,7 +206,9 @@ impl App {
         requested_profile: Option<String>,
         data_dir: Option<PathBuf>,
         themes_dir: Option<PathBuf>,
+        history_store: Option<HistoryStore>,
     ) -> Self {
+        let max_entries = settings.config.history.max_entries;
         let profiles = spawn_profile_detection(&settings.config);
         let layout_mode = settings.config.layout.mode;
         let sidebar_open = settings.config.layout.sidebar_open;
@@ -265,6 +277,9 @@ impl App {
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
+            history: History::new(max_entries),
+            stats: Stats::default(),
+            history_store,
         }
     }
 
@@ -2900,6 +2915,14 @@ fn frame_deadline(
 }
 
 impl ApplicationHandler<UserEvent> for App {
+    /// Every exit path ends here: flush the history and statistics, waiting
+    /// at most 1 s (SPEC 09).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(store) = &mut self.history_store {
+            store.shutdown(Duration::from_secs(1));
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -3187,6 +3210,19 @@ impl ApplicationHandler<UserEvent> for App {
                     && let Some(text) = notice_text(&warnings)
                 {
                     self.push_toast(ToastKind::Warning, text);
+                }
+            }
+            UserEvent::HistoryLoaded {
+                history,
+                stats,
+                warnings,
+            } => {
+                let paused = self.history.is_paused();
+                self.history = *history;
+                self.history.set_paused(paused);
+                self.stats = *stats;
+                for warning in warnings {
+                    self.push_toast(ToastKind::Warning, warning);
                 }
             }
             UserEvent::SettingsError(err) => {

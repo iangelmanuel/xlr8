@@ -16,12 +16,12 @@ mod config;
 mod editor;
 mod event;
 mod git;
-#[allow(dead_code)] // Wired into the tabs and the store from SPEC 09 steps 4-5.
+#[allow(dead_code)] // Recording from the tabs is wired in SPEC 09 step 5.
 mod history;
 mod input;
 mod links;
-#[allow(dead_code)] // Used by the usage statistics from SPEC 09 step 3.
 mod localtime;
+mod persist;
 mod pointer;
 mod renderer;
 mod scroll;
@@ -82,6 +82,14 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     let data_dir = paths.as_ref().map(|paths| paths.data_dir.clone());
     let themes_dir = paths.as_ref().map(|paths| paths.themes_dir());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    // History and statistics load on their own thread: startup never waits.
+    let history_store = paths.as_ref().filter(|_| bench.is_none()).map(|paths| {
+        spawn_history_store(
+            paths,
+            settings.config.history.max_entries,
+            event_loop.create_proxy(),
+        )
+    });
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
@@ -93,8 +101,27 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         profile,
         data_dir,
         themes_dir,
+        history_store,
     );
     event_loop.run_app(&mut app)
+}
+
+/// Starts the `history-store` thread; its data reaches the UI thread as
+/// `UserEvent::HistoryLoaded`.
+fn spawn_history_store(
+    paths: &Paths,
+    max_entries: usize,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+) -> history::store::HistoryStore {
+    let config =
+        history::store::StoreConfig::new(paths.history_file(), paths.stats_file(), max_entries);
+    history::store::HistoryStore::spawn(config, move |loaded| {
+        let _ = proxy.send_event(UserEvent::HistoryLoaded {
+            history: Box::new(loaded.history),
+            stats: Box::new(loaded.stats),
+            warnings: loaded.warnings,
+        });
+    })
 }
 
 /// Reads config.json and the active theme before the first frame; problems

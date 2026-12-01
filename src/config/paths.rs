@@ -106,13 +106,11 @@ impl Paths {
     }
 
     /// `data_dir/history.json` (SPEC 09).
-    #[allow(dead_code)] // Used by the history store from SPEC 09 step 4.
     pub fn history_file(&self) -> PathBuf {
         self.data_dir.join("history.json")
     }
 
     /// `data_dir/stats.json` (SPEC 09).
-    #[allow(dead_code)] // Used by the history store from SPEC 09 step 4.
     pub fn stats_file(&self) -> PathBuf {
         self.data_dir.join("stats.json")
     }
