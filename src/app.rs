@@ -82,6 +82,8 @@ pub struct App {
     /// `None` until it finishes.
     #[allow(dead_code)] // Read by the profile menu (SPEC 07).
     profiles: Arc<Mutex<Option<Vec<Profile>>>>,
+    /// `--profile <name>`.
+    requested_profile: Option<String>,
 }
 
 /// State of an `xlr8 --bench` run.
@@ -106,6 +108,7 @@ impl App {
         proxy: EventLoopProxy<UserEvent>,
         bench: Option<BenchRun>,
         settings: Settings,
+        requested_profile: Option<String>,
     ) -> Self {
         let profiles = spawn_profile_detection(&settings.config);
         Self {
@@ -129,17 +132,24 @@ impl App {
             bench,
             settings,
             profiles,
+            requested_profile,
         }
     }
 
-    /// The shell to launch: the profile resolved from `config.json`,
-    /// started in its directory (home by default).
-    fn startup_launch(&self) -> Launch {
+    /// The shell to launch: the profile resolved from `--profile` and
+    /// `config.json`, started in its directory (home by default). Also the
+    /// overlay notice when the requested profile does not exist.
+    fn startup_launch(&self) -> (Launch, Option<String>) {
         let mut warnings = Vec::new();
-        let profile = resolve_startup(None, &self.settings.config, &mut warnings);
+        let profile = resolve_startup(
+            self.requested_profile.as_deref(),
+            &self.settings.config,
+            &mut warnings,
+        );
         for warning in &warnings {
             log::warn!("profile: {warning}");
         }
+        let notice = warnings.first().map(ToString::to_string);
         let start_dir = profile.start_dir(&RealSystem);
         log::info!(
             "profile: {:?} ({}) in {:?}, integration {}",
@@ -152,11 +162,12 @@ impl App {
                 "off"
             }
         );
-        Launch {
+        let launch = Launch {
             command: profile.command_builder(start_dir.as_deref()),
             nonce: String::new(),
             cwd: start_dir,
-        }
+        };
+        (launch, notice)
     }
 
     /// Ends `--bench`: writes the report, logs it and exits.
@@ -1064,8 +1075,8 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let px = window.inner_size();
         let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
-        let launch = match &self.bench {
-            Some(run) => Launch::classic(bench::command(&run.file)),
+        let (launch, notice) = match &self.bench {
+            Some(run) => (Launch::classic(bench::command(&run.file)), None),
             None => self.startup_launch(),
         };
         match TermSession::spawn(launch, size, self.proxy.clone(), &self.settings.config) {
@@ -1092,6 +1103,9 @@ impl ApplicationHandler<UserEvent> for App {
         );
         window.request_redraw();
         self.window = Some(window);
+        if let Some(text) = notice {
+            self.show_notice(text);
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {

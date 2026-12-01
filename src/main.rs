@@ -35,8 +35,13 @@ use crate::event::UserEvent;
 fn main() -> Result<(), winit::error::EventLoopError> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,xlr8=info"))
         .init();
-    let bench = match parse_args(std::env::args().skip(1)) {
-        Ok(Command::Run { bench }) => bench,
+    let (bench, profile) = match parse_args(std::env::args().skip(1)) {
+        Ok(Command::Run { bench, profile }) => (bench, profile),
+        Ok(Command::ListProfiles { profile }) => {
+            attach_parent_console();
+            list_profiles(profile.as_deref());
+            std::process::exit(0)
+        }
         Ok(Command::Export(out)) => {
             std::process::exit(run_cli(|paths| export_settings(paths, &out)))
         }
@@ -70,7 +75,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(event_loop.create_proxy(), bench, settings);
+    let mut app = App::new(event_loop.create_proxy(), bench, settings, profile);
     event_loop.run_app(&mut app)
 }
 
@@ -95,8 +100,15 @@ fn load_settings() -> (Option<Paths>, Settings) {
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    /// Open the window (`--bench`: run the throughput bench).
-    Run { bench: bool },
+    /// Open the window (`--bench`: run the throughput bench; `--profile`:
+    /// launch that profile).
+    Run {
+        bench: bool,
+        profile: Option<String>,
+    },
+    /// `--list-profiles`: print the profiles, no window. `--profile` marks
+    /// which one would launch.
+    ListProfiles { profile: Option<String> },
     /// `--export-settings <path>`: write the settings bundle, no window.
     Export(PathBuf),
     /// `--import-settings <path>`: import a settings bundle, no window.
@@ -104,16 +116,32 @@ enum Command {
 }
 
 /// Parses the arguments (without the program name). `--export-settings`,
-/// `--import-settings` and `--bench` exclude each other; other unknown
-/// arguments are logged and ignored.
+/// `--import-settings`, `--list-profiles` and `--bench` exclude each other;
+/// `--profile <name>` goes with a normal run, `--bench` or
+/// `--list-profiles`. Other unknown arguments are logged and ignored.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut bench = false;
+    let mut list = false;
+    let mut profile: Option<String> = None;
     let mut transfer: Option<Command> = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         let flag = match arg.as_str() {
             "--bench" => {
                 bench = true;
+                continue;
+            }
+            "--list-profiles" => {
+                list = true;
+                continue;
+            }
+            "--profile" => {
+                let Some(name) = args.next().filter(|n| !n.starts_with("--")) else {
+                    return Err("--profile needs a profile name".to_owned());
+                };
+                if profile.replace(name).is_some() {
+                    return Err("--profile can only be given once".to_owned());
+                }
                 continue;
             }
             "--export-settings" | "--import-settings" => arg,
@@ -141,9 +169,57 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         Some(_) if bench => {
             Err("--bench cannot be combined with --export-settings or --import-settings".to_owned())
         }
+        Some(_) if list => Err(
+            "--list-profiles cannot be combined with --export-settings or --import-settings"
+                .to_owned(),
+        ),
+        Some(_) if profile.is_some() => Err(
+            "--profile cannot be combined with --export-settings or --import-settings".to_owned(),
+        ),
         Some(command) => Ok(command),
-        None => Ok(Command::Run { bench }),
+        None if list && bench => Err("--list-profiles cannot be combined with --bench".to_owned()),
+        None if list => Ok(Command::ListProfiles { profile }),
+        None => Ok(Command::Run { bench, profile }),
     }
+}
+
+/// `--list-profiles`: one line per profile with its command, effective
+/// integration and `(default)` on the one that would launch. Detects WSL
+/// too, so it can take up to the `wsl.exe` timeout.
+fn list_profiles(requested: Option<&str>) {
+    let (_, settings) = load_settings();
+    let mut warnings = Vec::new();
+    let launched = shell::profiles::resolve_startup(requested, &settings.config, &mut warnings);
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    let profiles = shell::profiles::list_all(&settings.config);
+    print!("{}", profile_table(&profiles, &launched.name));
+}
+
+/// The `--list-profiles` text: aligned name, integration and command
+/// columns.
+fn profile_table(profiles: &[shell::profiles::Profile], launched: &str) -> String {
+    let width = profiles
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut text = String::new();
+    for profile in profiles {
+        let integration = if profile.integrates() { "auto" } else { "off" };
+        let default = if profile.name.eq_ignore_ascii_case(launched) {
+            "  (default)"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "{:width$}  {integration:4}  {}{default}\n",
+            profile.name,
+            profile.command_line(),
+        ));
+    }
+    text
 }
 
 /// Runs a settings transfer without a window: the result goes to stdout,
@@ -218,7 +294,12 @@ mod tests {
 
     #[test]
     fn bench_flag_is_detected() {
-        let run = |bench| Ok(Command::Run { bench });
+        let run = |bench| {
+            Ok(Command::Run {
+                bench,
+                profile: None,
+            })
+        };
         assert_eq!(parse_args(args(&["--bench"])), run(true));
         assert_eq!(parse_args(args(&["--foo", "--bench"])), run(true));
         assert_eq!(parse_args(args(&[])), run(false));
@@ -237,6 +318,63 @@ mod tests {
         );
         assert!(parse_args(args(&["--export-settings"])).is_err());
         assert!(parse_args(args(&["--import-settings", "--bench"])).is_err());
+    }
+
+    #[test]
+    fn profile_flag_takes_a_name() {
+        let run = |bench, name: &str| {
+            Ok(Command::Run {
+                bench,
+                profile: Some(name.to_owned()),
+            })
+        };
+        assert_eq!(
+            parse_args(args(&["--profile", "Command Prompt"])),
+            run(false, "Command Prompt")
+        );
+        assert_eq!(
+            parse_args(args(&["--bench", "--profile", "Git Bash"])),
+            run(true, "Git Bash")
+        );
+        assert!(parse_args(args(&["--profile"])).is_err());
+        assert!(parse_args(args(&["--profile", "--bench"])).is_err());
+        assert!(parse_args(args(&["--profile", "a", "--profile", "b"])).is_err());
+        assert!(parse_args(args(&["--profile", "a", "--export-settings", "x"])).is_err());
+    }
+
+    #[test]
+    fn list_profiles_flag() {
+        assert_eq!(
+            parse_args(args(&["--list-profiles"])),
+            Ok(Command::ListProfiles { profile: None })
+        );
+        assert_eq!(
+            parse_args(args(&["--profile", "zsh", "--list-profiles"])),
+            Ok(Command::ListProfiles {
+                profile: Some("zsh".to_owned())
+            })
+        );
+        assert!(parse_args(args(&["--list-profiles", "--bench"])).is_err());
+        assert!(parse_args(args(&["--list-profiles", "--export-settings", "a"])).is_err());
+        assert!(parse_args(args(&["--import-settings", "a", "--list-profiles"])).is_err());
+    }
+
+    #[test]
+    fn profile_table_marks_the_default() {
+        use shell::profiles::Profile;
+        let mut wsl = Profile::detected("WSL: Ubuntu", PathBuf::from("wsl.exe"));
+        wsl.args = vec!["-d".to_owned(), "Ubuntu".to_owned()];
+        let profiles = [
+            Profile::detected("PowerShell", PathBuf::from("pwsh.exe")),
+            Profile::detected("Command Prompt", PathBuf::from("cmd.exe")),
+            wsl,
+        ];
+        assert_eq!(
+            profile_table(&profiles, "powershell"),
+            "PowerShell      auto  pwsh.exe  (default)\n\
+             Command Prompt  off   cmd.exe\n\
+             WSL: Ubuntu     off   wsl.exe -d Ubuntu\n"
+        );
     }
 
     #[test]
