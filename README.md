@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.7.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.8.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,20 +14,31 @@
 
 ## Status
 
-`v0.7.0`: a single-tab terminal with xlr8's own GPU UI toolkit, window chrome
-(top bar, status bar with live git info, toast notifications), shell integration
-and automatic/custom shell profiles:
+`v0.8.0`: a multi-session terminal with horizontal tabs, a resizable collapsible
+sidebar (default `"both"` layout mode), configurable shortcuts, a fuzzy command
+palette, xlr8's own GPU UI toolkit, live git status, shell integration and
+automatic/custom shell profiles:
 
+- **Multi-session tabs & sidebar:** open multiple shell sessions in one window
+  with non-blocking async spawning (`tab-spawn`) and active-`cwd` inheritance
+  (`OSC 7`). Background tabs keep processing PTY output and shell marks without
+  triggering grid redraws.
+- **Unified top bar & layout modes:** `"both"` (default: tabs appear in the top
+  bar when the sidebar is closed), `"tabs"` and `"sidebar"` configured in
+  `config.json` (`layout`). Supports inline tab renaming (double-click / `F2`),
+  background activity/exit dots, drag-and-drop reordering, middle-click close,
+  overflow scroll and a split `+` / `▾` profile menu button.
+- **Command palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):** fuzzy search across
+  actions (with live shortcut badges), open tabs, visible profiles and themes
+  (switched live in memory).
 - **Window chrome & UI toolkit:** custom `wgpu` SDF rounded rectangles, shadows,
   cached proportional/mono UI text, embedded Lucide icon subset, hover/tooltip
-  states and hot-reloaded `theme` / `ui_scale` (with integrated transparent
-  titlebar on macOS).
-- **Top bar:** shows shell title (`OSC 0/2`), abbreviated working directory or
-  active profile, with placeholder slots for Files, Browser and Settings.
+  states and hot-reloaded `theme` / `ui_scale` / `layout` (with integrated
+  transparent titlebar on macOS).
 - **Status bar & git:** active profile with icon, abbreviated `cwd` (`~` + full
   path tooltip), and live git status (branch or `@oid`, ahead/behind `↑N ↓M`,
-  dirty marker, `+N −M` vs HEAD) computed on a background thread with zero
-  polling and hidden outside repositories.
+  dirty marker, `+N −M` vs HEAD) cached and deduplicated per `cwd` on a
+  background thread with zero polling.
 - **Toasts:** stackable notifications in the bottom-right corner for config,
   theme and profile warnings/errors, with 5 s auto-dismiss (paused on hover)
   and manual close.
@@ -74,6 +85,7 @@ Configuration and profiles:
   settings and themes as one file.
 
 See [`docs/configuration.md`](docs/configuration.md),
+[`docs/shortcuts.md`](docs/shortcuts.md),
 [`docs/shell-integration.md`](docs/shell-integration.md) and
 [`docs/themes.md`](docs/themes.md).
 
@@ -83,6 +95,13 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 
 | Action | Windows / Linux | macOS |
 | ------ | --------------- | ----- |
+| New tab / with profile | Ctrl+Shift+T / Ctrl+Shift+N | Cmd+T / Cmd+Shift+N |
+| Close tab | Ctrl+Shift+W (or middle click) | Cmd+W (or middle click) |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Go to tab 1–9 | Ctrl+1 .. Ctrl+9 | Cmd+1 .. Cmd+9 |
+| Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
+| Toggle sidebar | Ctrl+Shift+S | Cmd+Shift+S |
+| Command palette | Ctrl+Shift+P | Cmd+Shift+P |
 | Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
 | Paste | Ctrl+Shift+V | Cmd+V |
 | Copy selection / paste | Right click | Right click |

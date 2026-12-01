@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+### Added
+
+- SPEC 07 — multi-session tabs, resizable sidebar, configurable shortcuts and fuzzy command palette:
+  - Multi-session management (`src/tabs.rs`, `src/event.rs`, `src/session.rs`): `TabId`-tagged session events, `Tab` and `TabManager` (per-tab `TermSession`, search state, scrollbar, bell, OSC/custom titles, `cwd`, `git_status`, background activity indicator and `Profile`), and non-blocking `TermSession::spawn_async` on a dedicated `tab-spawn` thread. New tabs inherit the active tab's `cwd` (via `OSC 7`) unless the profile specifies an explicit `cwd`. Closing a tab kills its child process immediately; closing the last tab exits the window cleanly.
+  - Unified top bar with horizontal tab strip (`src/ui/topbar.rs`): sidebar toggle button (`Icon::PanelLeft`), horizontal tabs with profile icon, title (`custom_title → osc_title → cwd → profile`), background activity/finished dot (`Running`, `Finished { ok }`), close `×` button, middle-click close, double-click / `F2` inline rename, horizontal drag-and-drop reorder, overflow wheel scrolling, and split `+` / `▾` new-tab button.
+  - Resizable and collapsible left sidebar (`src/ui/sidebar.rs`): extensible `SidebarSection` contract (`Sessions` in SPEC 07), two-line vertical session rows (icon, title, abbreviated `cwd`, git branch + dirty marker, activity dot, `×`, middle-click, double-click rename, vertical drag-and-drop, scroll, split `+` / `▾`), right-edge resize handle (`160..=480` px logical, capped at 45 % of window width), and 150 ms animated collapse/expand (`AnimKey::SidebarWidth`) with deferred PTY resize once settled.
+  - Layout modes in `config.json` (`layout: { mode, sidebar_width, sidebar_open }` with `"both"` default, `"tabs"`, and `"sidebar"`), JSON Schema updated (`schemas/config.schema.json`), hot-reloaded on save, with interactive toggles/resizes kept in memory.
+  - Profile dropdown menu (`src/ui/profile_menu.rs`): lists visible SPEC 05 profiles with icon and name, anchored to `▾` / right-click on `+` or `new_tab_with_profile`, navigable with keyboard and mouse.
+  - Expanded configurable shortcuts (`src/bindings.rs`): 28 actions with Windows/Linux and macOS defaults (`new_tab`, `new_tab_with_profile`, `close_tab`, `next_tab`, `prev_tab`, `select_tab_1`–`select_tab_9`, `rename_tab`, `toggle_sidebar`, `open_palette`, and reserved `toggle_files`, `open_browser`, `open_in_editor`), `Keymap::combo_label` formatting, conflict detection and unit tests.
+  - Command palette (`src/ui/palette.rs`, `Ctrl+Shift+P` / `Cmd+Shift+P`): centered modal with `fuzzy_score` matching across actions (with current shortcut badge), open tabs, visible profiles, and themes (bundled + user `themes/*.json`, applied live in memory without modifying `config.json`).
+  - Per-`cwd` caching and deduplication in `GitWorker` (`src/git.rs`), refreshing git branches for both active and background tabs on `cwd` change, command end (`OSC 133;D`) and window focus with zero polling.
+  - `docs/shortcuts.md` and updated `docs/configuration.md`.
+
+### Changed
+
+- `ViewportInsets` now includes `left` for the sidebar, subtracted in `TermSize::from_pixels`, `GridLayout`, `Globals.origin[0]`, overlay bar, bell flash, scrollbar and `pixel_to_cell`.
+- Background tabs keep reading PTY bytes and `OSC 133`/`7` marks on their own threads without triggering grid rebuilds or redraws on `PtyOutput`.
+
+### Performance
+
+- `xlr8 --bench` (with sidebar, unified top bar and status bar active, `115×37` grid, NVIDIA RTX 4050 Vulkan/Mailbox): `0.884 MB/s`, `frame_mean_ms = 1.22 ms`, `frame_p99_ms = 1.82 ms` — no regression against v0.7.0 and well within SPEC 02's 8 ms budget.
+- No new runtime dependencies added.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added
@@ -182,7 +207,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...v0.5.0

@@ -1,0 +1,80 @@
+# Keyboard Shortcuts
+
+All keyboard shortcuts in xlr8 have platform-specific defaults (designed to avoid
+collisions with shell and TUI bindings) and can be customized or disabled (`null`)
+in `config.json`.
+
+## Default shortcuts
+
+### Tabs & navigation
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `new_tab` | `Ctrl+Shift+T` | `Cmd+T` | Open a new tab with the default profile in the active tab's `cwd` |
+| `new_tab_with_profile` | `Ctrl+Shift+N` | `Cmd+Shift+N` | Open the profile selector menu |
+| `close_tab` | `Ctrl+Shift+W` | `Cmd+W` | Close the active tab (closes the window if it is the last tab) |
+| `next_tab` | `Ctrl+Tab` | `Ctrl+Tab` | Switch to the next tab (wraps around) |
+| `prev_tab` | `Ctrl+Shift+Tab` | `Ctrl+Shift+Tab` | Switch to the previous tab (wraps around) |
+| `select_tab_1` .. `select_tab_8` | `Ctrl+1` .. `Ctrl+8` | `Cmd+1` .. `Cmd+8` | Jump directly to tab 1–8 |
+| `select_tab_9` | `Ctrl+9` | `Cmd+9` | Jump to the last tab (when 9 or more tabs are open) |
+| `rename_tab` | `F2` | `Cmd+Shift+R` | Rename the active tab inline (`Enter` saves, `Esc` cancels, empty restores automatic title) |
+| `toggle_sidebar` | `Ctrl+Shift+S` | `Cmd+Shift+S` | Show or hide the left sidebar (in `"both"` and `"sidebar"` layout modes) |
+| `open_palette` | `Ctrl+Shift+P` | `Cmd+Shift+P` | Open the fuzzy command palette (actions, tabs, profiles, themes) |
+
+### Terminal & search
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `copy` | `Ctrl+Shift+C` | `Cmd+C` | Copy selection to clipboard |
+| `paste` | `Ctrl+Shift+V` | `Cmd+V` | Paste from clipboard |
+| `copy_or_interrupt` | `Ctrl+C` | *(disabled)* | Copy if there is a selection, otherwise send `^C` to the shell |
+| `open_search` | `Ctrl+Shift+F` | `Cmd+F` | Open incremental search over the grid and scrollback |
+| `scroll_page_up` | `Shift+PgUp` | `Shift+PgUp` | Scroll up one page (outside alternate screen) |
+| `scroll_page_down` | `Shift+PgDn` | `Shift+PgDn` | Scroll down one page (outside alternate screen) |
+| `scroll_top` | `Shift+Home` | `Shift+Home` | Jump to top of scrollback |
+| `scroll_bottom` | `Shift+End` | `Shift+End` | Jump to bottom of scrollback |
+
+### Reserved actions (upcoming specs)
+
+| Action (`config.json`) | Windows / Linux | macOS | Target |
+| --- | --- | --- | --- |
+| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | File explorer panel (SPEC 11) |
+| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open detected `localhost` port in browser (SPEC 12) |
+| `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | Open current folder/file in external editor (SPEC 11) |
+
+## Modal & mouse interactions
+
+- **Command palette:** type to fuzzy-filter actions (with their current shortcut badge),
+  open tabs, shell profiles and themes; `↑`/`↓` to navigate, `Enter` to run, `Esc` or
+  click outside to close, mouse wheel to scroll.
+- **Tab bar & sidebar:**
+  - Left click activates a tab; middle click or `×` closes it immediately.
+  - Double click on a tab renames it inline (`Enter` commits, `Esc` cancels).
+  - Drag horizontally in the tab bar or vertically in the sidebar to reorder tabs.
+  - Scroll with the mouse wheel over an overflowing tab bar or sidebar list.
+  - Click `+` to open a default-profile tab; click `▾` or right-click `+` to pick a profile.
+  - Drag the right edge of the sidebar to resize (`160..=480` px logical, up to 45 % of window width).
+- **Search bar:** `Enter` / `Shift+Enter` for older/newer match, `Alt+C` / `Option+C`
+  for case sensitivity, `Alt+R` / `Option+R` for regex, `Esc` to close.
+
+## Customizing shortcuts
+
+Edit `"keybindings"` in `config.json` (changes apply on save). Use `null` to disable
+an action, and `windows`, `linux`, or `macos` sections for OS-specific overrides:
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "keybindings": {
+    "new_tab": "ctrl+t",
+    "copy_or_interrupt": null,
+    "macos": {
+      "new_tab": "cmd+t"
+    }
+  }
+}
+```
+
+If two actions are bound to the same combination, the higher-priority action keeps the
+binding and xlr8 reports a warning toast and log entry.

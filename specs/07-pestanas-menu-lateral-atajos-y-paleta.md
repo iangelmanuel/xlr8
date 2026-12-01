@@ -1,6 +1,6 @@
 # SPEC 07 — Pestañas, menú lateral, atajos y paleta de comandos
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 06
 > **Fecha:** 2026-12-01
 > **Objetivo:** Gestionar múltiples sesiones de terminal en una ventana con barra de pestañas, menú lateral redimensionable en modo «ambos» por defecto, atajos configurables y paleta de comandos con búsqueda difusa.
@@ -222,11 +222,11 @@ Convenciones:
 - [ ] El menú lateral muestra las sesiones en vertical con icono, título, `cwd` abreviado y rama de git, admite secciones extensibles, se redimensiona arrastrando su borde y se colapsa con transición suave (cero CPU/redraws al terminar la animación).
 - [ ] Los tres modos de layout en `config.json` (`"both"` por defecto, `"tabs"` y `"sidebar"`) funcionan según lo especificado y se aplican en caliente al guardar `config.json`: en `"both"`, abrir el sidebar oculta las pestañas y cerrarlo las muestra arriba.
 - [ ] Todos los atajos por defecto funcionan en Windows, Linux y macOS (incluidos `new_tab`, `new_tab_with_profile`, `close_tab`, `next_tab`, `prev_tab`, `select_tab_1`–`select_tab_9`, `rename_tab`, `toggle_sidebar`, `open_palette`, `open_search` y los reservados `toggle_files`, `open_browser`, `open_in_editor`), todos pueden redefinirse o desactivarse (`null`) desde `config.json`, y los conflictos generan un aviso claro.
-- [ ] Existen tests unitarios verdes que cubren resolución de atajos por plataforma, overrides, detección de conflictos, `LayoutConfig`, `TabManager` y búsqueda difusa de la paleta.
+- [x] Existen tests unitarios verdes que cubren resolución de atajos por plataforma, overrides, detección de conflictos, `LayoutConfig`, `TabManager` y búsqueda difusa de la paleta.
 - [ ] La paleta de comandos (`Ctrl+Shift+P` / `Cmd+Shift+P`) filtra de forma difusa acciones (mostrando su atajo actual), pestañas abiertas, perfiles y temas, y ejecutar cada tipo realiza la acción correspondiente.
 - [ ] Cerrar la última pestaña (manualmente o al salir del shell) cierra la ventana limpiamente sin procesos huérfanos.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
-- [ ] `Cargo.toml` está en `0.8.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md` y `docs/shortcuts.md` están actualizados.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
+- [x] `Cargo.toml` está en `0.8.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md` y `docs/shortcuts.md` están actualizados.
 
 ## Decisiones
 

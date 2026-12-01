@@ -68,7 +68,10 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `behavior.paste_warn_multiline` | boolean | `true` | | Ask before pasting several lines into an app without bracketed paste. |
 | `behavior.option_as_meta` | string | `"none"` | `"none"`, `"both"`, `"left"`, `"right"` | Which Option keys act as Alt/Meta. macOS only; ignored elsewhere. |
 | `behavior.word_separators` | string | see below | any characters | Characters that end a word on double-click selection. `" "` selects `a/b.c` whole. |
-| `keybindings` | object | `{}` | see below | Shortcut overrides. |
+| `layout.mode` | string | `"both"` | `"both"`, `"tabs"`, `"sidebar"` | Session navigation layout: `"both"` hides horizontal tabs while the sidebar is open and shows them when closed; `"tabs"` always shows top tabs without a sidebar; `"sidebar"` never shows top tabs. |
+| `layout.sidebar_width` | number | `240` | 160–480 | Initial sidebar width in logical pixels (capped at 45 % of window width). |
+| `layout.sidebar_open` | boolean | `true` | | Whether the sidebar starts open (used in `"both"` and `"sidebar"` modes). |
+| `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,
 double and single quote, space, tab and the brackets `()[]{}<>`. In JSON:
@@ -184,6 +187,20 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `scroll_page_down` | `shift+pagedown` | `shift+pagedown` |
 | `scroll_top` | `shift+home` | `shift+home` |
 | `scroll_bottom` | `shift+end` | `shift+end` |
+| `new_tab` | `ctrl+shift+t` | `cmd+t` |
+| `new_tab_with_profile` | `ctrl+shift+n` | `cmd+shift+n` |
+| `close_tab` | `ctrl+shift+w` | `cmd+w` |
+| `next_tab` | `ctrl+tab` | `ctrl+tab` |
+| `prev_tab` | `ctrl+shift+tab` | `ctrl+shift+tab` |
+| `select_tab_1` .. `select_tab_9` | `ctrl+1` .. `ctrl+9` | `cmd+1` .. `cmd+9` |
+| `rename_tab` | `f2` | `cmd+shift+r` |
+| `toggle_sidebar` | `ctrl+shift+s` | `cmd+shift+s` |
+| `open_palette` | `ctrl+shift+p` | `cmd+shift+p` |
+| `toggle_files` | `ctrl+shift+e` | `cmd+shift+e` |
+| `open_browser` | `ctrl+shift+b` | `cmd+shift+b` |
+| `open_in_editor` | `ctrl+shift+o` | `cmd+shift+o` |
+
+See [`docs/shortcuts.md`](shortcuts.md) for the complete shortcuts reference.
 
 Sections `windows`, `linux` and `macos` override the general map on their OS, so
 one file works everywhere:
