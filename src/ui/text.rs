@@ -1,0 +1,323 @@
+//! Cached UI text shaping on top of `cosmic-text`, sharing the terminal's
+//! `FontSystem` and `GlyphAtlas`.
+
+use std::collections::HashMap;
+
+use cosmic_text::fontdb::{self, Family, Weight};
+use cosmic_text::{Attrs, Buffer, Metrics, Shaping, Wrap};
+
+use crate::renderer::FontSet;
+use crate::ui::icons::ICON_FAMILY;
+
+/// Maximum cached shaped strings before the cache clears to bound memory.
+const MAX_CACHE_ENTRIES: usize = 512;
+
+/// Font family category for UI text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // Variants used across topbar, statusbar, tooltips and toasts.
+pub enum UiFont {
+    /// System sans-serif font (`Family::SansSerif`).
+    Sans,
+    /// User's configured terminal monospace font.
+    Mono,
+    /// Embedded Lucide icon font (`assets/icons/lucide-subset.ttf`).
+    Icon,
+}
+
+/// One shaped glyph positioned relative to the text run's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionedGlyph {
+    pub font_id: fontdb::ID,
+    pub glyph_id: u16,
+    /// Pen X offset from the text origin, in physical pixels.
+    pub x: f32,
+    /// Baseline Y offset from the text origin, in physical pixels.
+    pub y: f32,
+    /// Font size in physical pixels.
+    pub size_px: f32,
+}
+
+/// Result of shaping one line of UI text.
+#[derive(Debug, Clone)]
+pub struct ShapedText {
+    pub width: f32,
+    #[allow(dead_code)] // Used by UI vertical centering in Steps 5–7.
+    pub height: f32,
+    pub glyphs: Vec<PositionedGlyph>,
+    #[allow(dead_code)] // Used by tests and tooltip truncation checks.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TextKey {
+    text: String,
+    font: UiFont,
+    size_bits: u32,
+    weight: u16,
+    max_width_bits: Option<u32>,
+}
+
+/// Cache of shaped single-line UI strings, invalidated on scale/DPI or font
+/// changes.
+#[derive(Debug, Default)]
+pub struct TextCache {
+    entries: HashMap<TextKey, ShapedText>,
+    scale_bits: u32,
+    #[cfg(test)]
+    shape_calls: usize,
+}
+
+impl TextCache {
+    #[allow(dead_code)] // Used by App/UI in subsequent steps.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Updates the active UI scale (`ui_scale * window_scale`). Clears the
+    /// cache when the scale changes.
+    #[allow(dead_code)] // Used on scale/config changes.
+    pub fn set_scale(&mut self, effective_scale: f32) {
+        let bits = effective_scale.to_bits();
+        if self.scale_bits != bits {
+            self.scale_bits = bits;
+            self.entries.clear();
+        }
+    }
+
+    /// Drops all cached shaped runs (e.g. when the monospace font changes).
+    #[allow(dead_code)] // Used on config reload.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Shapes `text` (or returns the cached [`ShapedText`]). When `max_width`
+    /// is `Some(w)` and the text overflows `w`, truncates at character
+    /// boundaries with an ellipsis (`…`).
+    #[allow(dead_code)] // Used by UI widgets in Steps 4–7.
+    pub fn shape(
+        &mut self,
+        fonts: &mut FontSet,
+        text: &str,
+        font: UiFont,
+        size_px: f32,
+        weight: u16,
+        max_width: Option<f32>,
+    ) -> &ShapedText {
+        let key = TextKey {
+            text: text.to_owned(),
+            font,
+            size_bits: size_px.to_bits(),
+            weight,
+            max_width_bits: max_width.map(f32::to_bits),
+        };
+        if !self.entries.contains_key(&key) {
+            if self.entries.len() >= MAX_CACHE_ENTRIES {
+                self.entries.clear();
+            }
+            #[cfg(test)]
+            {
+                self.shape_calls += 1;
+            }
+            let shaped = shape_line(fonts, text, font, size_px, weight, max_width);
+            self.entries.insert(key.clone(), shaped);
+        }
+        &self.entries[&key]
+    }
+}
+
+fn shape_line(
+    fonts: &mut FontSet,
+    text: &str,
+    font: UiFont,
+    size_px: f32,
+    weight: u16,
+    max_width: Option<f32>,
+) -> ShapedText {
+    let size_px = size_px.max(1.0);
+    let line_height = match font {
+        UiFont::Icon => size_px.round().max(1.0),
+        UiFont::Sans | UiFont::Mono => (size_px * 1.3).round().max(size_px),
+    };
+    let mono_family = fonts.primary_family().to_owned();
+    let family = match font {
+        UiFont::Sans => Family::SansSerif,
+        UiFont::Mono => Family::Name(&mono_family),
+        UiFont::Icon => Family::Name(ICON_FAMILY),
+    };
+    let attrs = Attrs::new().family(family).weight(Weight(weight));
+    let full = shape_raw(fonts, text, &attrs, size_px, line_height);
+
+    let Some(max_w) = max_width else {
+        return full;
+    };
+    if full.width <= max_w || text.is_empty() {
+        return full;
+    }
+
+    // Truncate with an ellipsis using binary search over char boundaries.
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    let mut best: Option<ShapedText> = None;
+
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let byte_end = if mid < chars.len() {
+            chars[mid].0
+        } else {
+            text.len()
+        };
+        let mut candidate = String::with_capacity(byte_end + 3);
+        candidate.push_str(&text[..byte_end]);
+        candidate.push('…');
+        let shaped = shape_raw(fonts, &candidate, &attrs, size_px, line_height);
+        if shaped.width <= max_w {
+            best = Some(shaped);
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    let mut out = best.unwrap_or_else(|| {
+        let ellipsis = shape_raw(fonts, "…", &attrs, size_px, line_height);
+        if ellipsis.width <= max_w {
+            ellipsis
+        } else {
+            ShapedText {
+                width: 0.0,
+                height: line_height,
+                glyphs: Vec::new(),
+                truncated: true,
+            }
+        }
+    });
+    out.truncated = true;
+    out
+}
+
+fn shape_raw(
+    fonts: &mut FontSet,
+    text: &str,
+    attrs: &Attrs<'_>,
+    size_px: f32,
+    line_height: f32,
+) -> ShapedText {
+    if text.is_empty() {
+        return ShapedText {
+            width: 0.0,
+            height: line_height,
+            glyphs: Vec::new(),
+            truncated: false,
+        };
+    }
+    let system = fonts.font_system_mut();
+    let mut buffer = Buffer::new(system, Metrics::new(size_px, line_height));
+    buffer.set_wrap(system, Wrap::None);
+    buffer.set_size(system, None, None);
+    buffer.set_text(system, text, attrs, Shaping::Advanced);
+    buffer.shape_until_scroll(system, false);
+
+    let mut width = 0.0_f32;
+    let mut glyphs = Vec::new();
+    for run in buffer.layout_runs() {
+        width = width.max(run.line_w);
+        for g in run.glyphs {
+            glyphs.push(PositionedGlyph {
+                font_id: g.font_id,
+                glyph_id: g.glyph_id,
+                x: g.x,
+                y: run.line_y + g.y,
+                size_px,
+            });
+        }
+    }
+    ShapedText {
+        width,
+        height: line_height,
+        glyphs,
+        truncated: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::FontParams;
+    use crate::ui::icons::Icon;
+
+    fn test_fonts() -> FontSet {
+        FontSet::new(1.0, &FontParams::default())
+    }
+
+    #[test]
+    fn cache_hits_avoid_reshaping() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        cache.set_scale(1.0);
+
+        let w1 = cache
+            .shape(&mut fonts, "hello world", UiFont::Sans, 13.0, 400, None)
+            .width;
+        assert!(w1 > 0.0);
+        assert_eq!(cache.shape_calls, 1);
+
+        let w2 = cache
+            .shape(&mut fonts, "hello world", UiFont::Sans, 13.0, 400, None)
+            .width;
+        assert_eq!(w1, w2);
+        assert_eq!(cache.shape_calls, 1);
+    }
+
+    #[test]
+    fn truncates_with_ellipsis_when_exceeding_max_width() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        let full_w = cache
+            .shape(
+                &mut fonts,
+                "a very long directory path name",
+                UiFont::Sans,
+                13.0,
+                400,
+                None,
+            )
+            .width;
+        let limit = (full_w * 0.4).max(20.0);
+        let truncated = cache.shape(
+            &mut fonts,
+            "a very long directory path name",
+            UiFont::Sans,
+            13.0,
+            400,
+            Some(limit),
+        );
+        assert!(truncated.truncated);
+        assert!(truncated.width <= limit + 0.5);
+        assert!(!truncated.glyphs.is_empty());
+    }
+
+    #[test]
+    fn scale_change_invalidates_cache() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        cache.set_scale(1.0);
+        cache.shape(&mut fonts, "main", UiFont::Sans, 13.0, 400, None);
+        assert_eq!(cache.shape_calls, 1);
+
+        cache.set_scale(1.5);
+        cache.shape(&mut fonts, "main", UiFont::Sans, 13.0, 400, None);
+        assert_eq!(cache.shape_calls, 2);
+    }
+
+    #[test]
+    fn embedded_lucide_icon_shapes_to_a_glyph() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        let mut buf = [0u8; 4];
+        let s = Icon::GitBranch.codepoint().encode_utf8(&mut buf);
+        let shaped = cache.shape(&mut fonts, s, UiFont::Icon, 14.0, 400, None);
+        assert_eq!(shaped.glyphs.len(), 1);
+        assert!(shaped.width > 0.0);
+    }
+}

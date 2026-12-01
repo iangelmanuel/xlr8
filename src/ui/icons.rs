@@ -1,0 +1,123 @@
+//! Embedded Lucide icon font subset (`assets/icons/lucide-subset.ttf`).
+
+/// Embedded TTF bytes of the subsetted Lucide icon font (ISC license, see
+/// `assets/icons/LICENSE.md`).
+pub const LUCIDE_TTF: &[u8] = include_bytes!("../../assets/icons/lucide-subset.ttf");
+
+/// Font family name registered inside `lucide-subset.ttf`.
+pub const ICON_FAMILY: &str = "lucide";
+
+/// Icons available in the embedded Lucide subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // Some icons are reserved for SPEC 07/08/10/11.
+pub enum Icon {
+    Terminal,
+    SquareTerminal,
+    Folder,
+    FolderOpen,
+    Globe,
+    Settings,
+    GitBranch,
+    ArrowUp,
+    ArrowDown,
+    Close,
+    Info,
+    Warning,
+    AlertCircle,
+    Error,
+    Success,
+    Plus,
+    Search,
+    PanelLeft,
+    ChevronRight,
+    ChevronDown,
+    File,
+    FileCode,
+    Copy,
+    Check,
+}
+
+impl Icon {
+    /// Unicode PUA codepoint of this icon in `lucide-subset.ttf`.
+    #[allow(dead_code)] // Used by UI widgets in Steps 5–7.
+    pub const fn codepoint(self) -> char {
+        match self {
+            Self::Terminal => '\u{E181}',
+            Self::SquareTerminal => '\u{E20A}',
+            Self::Folder => '\u{E0D7}',
+            Self::FolderOpen => '\u{E247}',
+            Self::Globe => '\u{E0E8}',
+            Self::Settings => '\u{E154}',
+            Self::GitBranch => '\u{E0E2}',
+            Self::ArrowUp => '\u{E04A}',
+            Self::ArrowDown => '\u{E042}',
+            Self::Close => '\u{E1B2}',
+            Self::Info => '\u{E0F9}',
+            Self::Warning => '\u{E193}',
+            Self::AlertCircle => '\u{E077}',
+            Self::Error => '\u{E084}',
+            Self::Success => '\u{E226}',
+            Self::Plus => '\u{E13D}',
+            Self::Search => '\u{E151}',
+            Self::PanelLeft => '\u{E12A}',
+            Self::ChevronRight => '\u{E06F}',
+            Self::ChevronDown => '\u{E06D}',
+            Self::File => '\u{E0C0}',
+            Self::FileCode => '\u{E0C3}',
+            Self::Copy => '\u{E09E}',
+            Self::Check => '\u{E06C}',
+        }
+    }
+
+    /// Maps a user-configured icon name (e.g. `profile.icon` in `config.json`)
+    /// to a known Lucide icon.
+    #[allow(dead_code)] // Used by status bar in Step 7.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "terminal" | "shell" => Some(Self::Terminal),
+            "square-terminal" | "pwsh" | "powershell" | "cmd" => Some(Self::SquareTerminal),
+            "folder" => Some(Self::Folder),
+            "folder-open" => Some(Self::FolderOpen),
+            "globe" | "browser" => Some(Self::Globe),
+            "settings" => Some(Self::Settings),
+            "git-branch" | "git" => Some(Self::GitBranch),
+            "arrow-up" => Some(Self::ArrowUp),
+            "arrow-down" => Some(Self::ArrowDown),
+            "x" | "close" => Some(Self::Close),
+            "info" => Some(Self::Info),
+            "warning" | "triangle-alert" => Some(Self::Warning),
+            "alert-circle" | "circle-alert" => Some(Self::AlertCircle),
+            "error" | "circle-x" => Some(Self::Error),
+            "success" | "circle-check" => Some(Self::Success),
+            "plus" => Some(Self::Plus),
+            "search" => Some(Self::Search),
+            "panel-left" | "sidebar" => Some(Self::PanelLeft),
+            "chevron-right" => Some(Self::ChevronRight),
+            "chevron-down" => Some(Self::ChevronDown),
+            "file" => Some(Self::File),
+            "file-code" | "code" => Some(Self::FileCode),
+            "copy" => Some(Self::Copy),
+            "check" => Some(Self::Check),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_font_is_valid_truetype() {
+        // TrueType sfnt header starts with 0x00010000 ("true" or 0x00010000).
+        assert!(LUCIDE_TTF.len() > 1000);
+        assert_eq!(&LUCIDE_TTF[..4], &[0x00, 0x01, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn icon_names_resolve_case_insensitively() {
+        assert_eq!(Icon::from_name("Terminal"), Some(Icon::Terminal));
+        assert_eq!(Icon::from_name("git-branch"), Some(Icon::GitBranch));
+        assert_eq!(Icon::from_name("unknown-icon"), None);
+    }
+}

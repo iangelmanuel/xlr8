@@ -1,0 +1,102 @@
+# Lucide Icon Font Subset
+
+`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~7.6 KiB, family name `"lucide"`).
+
+## Included glyphs
+
+| Icon | Lucide name | Codepoint |
+| --- | --- | --- |
+| Terminal | `terminal` | `U+E181` |
+| Square terminal | `square-terminal` | `U+E20A` |
+| Folder | `folder` | `U+E0D7` |
+| Folder open | `folder-open` | `U+E247` |
+| Globe (browser) | `globe` | `U+E0E8` |
+| Settings | `settings` | `U+E154` |
+| Git branch | `git-branch` | `U+E0E2` |
+| Arrow up (ahead) | `arrow-up` | `U+E04A` |
+| Arrow down (behind) | `arrow-down` | `U+E042` |
+| Close | `x` | `U+E1B2` |
+| Info | `info` | `U+E0F9` |
+| Warning | `triangle-alert` | `U+E193` |
+| Alert circle | `circle-alert` | `U+E077` |
+| Error | `circle-x` | `U+E084` |
+| Success | `circle-check` | `U+E226` |
+| Plus | `plus` | `U+E13D` |
+| Search | `search` | `U+E151` |
+| Sidebar | `panel-left` | `U+E12A` |
+| Chevron right | `chevron-right` | `U+E06F` |
+| Chevron down | `chevron-down` | `U+E06D` |
+| File | `file` | `U+E0C0` |
+| Code file | `file-code` | `U+E0C3` |
+| Copy | `copy` | `U+E09E` |
+| Check | `check` | `U+E06C` |
+
+## Regenerating the subset
+
+1. Download `font/lucide.ttf` and `font/info.json` from [`lucide-static`](https://unpkg.com/lucide-static@latest/).
+2. Strip the `GSUB`/`GPOS`/`GDEF` tables and subset the codepoints above with `fonttools`:
+
+```python
+from fontTools.ttLib import TTFont
+from fontTools.subset import Subsetter, Options
+
+font = TTFont("lucide.ttf")
+for tbl in ("GSUB", "GPOS", "GDEF"):
+    if tbl in font:
+        del font[tbl]
+
+subsetter = Subsetter(options=Options())
+subsetter.populate(unicodes=[
+    0xE181, 0xE20A, 0xE0D7, 0xE247, 0xE0E8, 0xE154,
+    0xE0E2, 0xE04A, 0xE042, 0xE1B2, 0xE0F9, 0xE193,
+    0xE077, 0xE084, 0xE226, 0xE13D, 0xE151, 0xE12A,
+    0xE06F, 0xE06D, 0xE0C0, 0xE0C3, 0xE09E, 0xE06C,
+])
+subsetter.subset(font)
+font.save("assets/icons/lucide-subset.ttf")
+```
+
+## License
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+Icons derived from the Feather project (`arrow-down`, `arrow-up`, `check`,
+`chevron-down`, `chevron-right`, `copy`, `file`, `folder`, `globe`, `info`,
+`plus`, `search`, `settings`, `terminal`, `x`, and related circle/alert variants)
+are additionally licensed under the MIT License:
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

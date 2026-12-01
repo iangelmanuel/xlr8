@@ -221,7 +221,10 @@ impl FontSet {
     /// Loads the system fonts and resolves the primary family. Blocking
     /// (font scan); call at startup only.
     pub fn new(scale: f32, params: &FontParams) -> Self {
-        let system = FontSystem::new();
+        let mut system = FontSystem::new();
+        system
+            .db_mut()
+            .load_font_data(crate::ui::icons::LUCIDE_TTF.to_vec());
         let family = resolve_family(system.db(), params.family.as_deref());
         log::info!("font: {family}");
         Self {
@@ -247,6 +250,61 @@ impl FontSet {
     /// Font settings in use.
     pub fn params(&self) -> &FontParams {
         &self.params
+    }
+
+    /// Resolved primary monospace family name.
+    pub fn primary_family(&self) -> &str {
+        &self.family
+    }
+
+    /// Mutable access to the underlying `cosmic-text` [`FontSystem`] for UI
+    /// text shaping.
+    pub fn font_system_mut(&mut self) -> &mut FontSystem {
+        &mut self.system
+    }
+
+    /// Looks up or rasterizes one UI/icon glyph into `atlas` at `size_px`.
+    #[allow(dead_code)] // Called by Renderer::emit_ui_text in Steps 5–7.
+    pub fn ui_glyph(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        font_id: fontdb::ID,
+        glyph_id: u16,
+        size_px: f32,
+    ) -> Option<AtlasEntry> {
+        let key = GlyphKey {
+            font_id,
+            glyph_id,
+            style: FontStyle::Regular,
+            synthetic: false,
+            size_bits: size_px.to_bits(),
+        };
+        if let Some(entry) = atlas.get(&key) {
+            return Some(entry);
+        }
+        let (cache_key, _, _) = CacheKey::new(
+            font_id,
+            glyph_id,
+            size_px,
+            (0.0, 0.0),
+            CacheKeyFlags::empty(),
+        );
+        let image = self.swash.get_image_uncached(&mut self.system, cache_key)?;
+        let alpha = alpha_mask(image.content, &image.data);
+        atlas.insert(
+            device,
+            queue,
+            key,
+            &GlyphBitmap {
+                width: image.placement.width,
+                height: image.placement.height,
+                left: image.placement.left,
+                top: image.placement.top,
+                alpha: &alpha,
+            },
+        )
     }
 
     /// Switches to new font settings without scanning the installed fonts

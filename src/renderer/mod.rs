@@ -23,8 +23,8 @@ use winit::window::Window;
 
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
-pub use self::fonts::FontParams;
-use self::fonts::{FontSet, FontStyle};
+use self::fonts::FontStyle;
+pub use self::fonts::{FontParams, FontSet};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
 use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
 pub use self::overlay::{BarStyle, OverlayBar};
@@ -301,6 +301,61 @@ impl Renderer {
             insets: ViewportInsets::default(),
             full_damage: true,
         })
+    }
+
+    /// Mutable access to the font set for UI text shaping.
+    #[allow(dead_code)] // Used by UI builders in Steps 5–7.
+    pub fn fonts_mut(&mut self) -> &mut FontSet {
+        &mut self.fonts
+    }
+
+    /// Rasterizes every glyph of `shaped` into the shared atlas and pushes its
+    /// [`UiGlyphInstance`]s into `out` at top-left `pos` (physical pixels).
+    #[allow(dead_code)] // Used by UI builders in Steps 5–7.
+    pub fn emit_ui_text(
+        &mut self,
+        shaped: &crate::ui::text::ShapedText,
+        pos: [f32; 2],
+        color: [f32; 4],
+        clip: [f32; 4],
+        out: &mut UiDrawList,
+    ) {
+        for g in &shaped.glyphs {
+            let Some(entry) = self.fonts.ui_glyph(
+                &mut self.atlas,
+                &self.device,
+                &self.queue,
+                g.font_id,
+                g.glyph_id,
+                g.size_px,
+            ) else {
+                continue;
+            };
+            if entry.size[0] == 0 || entry.size[1] == 0 {
+                continue;
+            }
+            let x = (pos[0] + g.x + f32::from(entry.offset[0])).round();
+            let y = (pos[1] + g.y - f32::from(entry.offset[1])).round();
+            let w = f32::from(entry.size[0]);
+            let h = f32::from(entry.size[1]);
+            let u0 = f32::from(entry.uv[0]);
+            let v0 = f32::from(entry.uv[1]);
+            out.push_glyph(UiGlyphInstance {
+                pos: [x, y],
+                size: [w, h],
+                uv_min: [u0, v0],
+                uv_max: [u0 + w, v0 + h],
+                color,
+                clip,
+            });
+        }
+        let events = self.atlas.take_events();
+        if events.texture_changed {
+            self.pipelines.rebind_atlas(&self.device, &self.atlas);
+        }
+        if events.reset {
+            self.full_damage = true;
+        }
     }
 
     /// Size of one terminal cell, in physical pixels.
