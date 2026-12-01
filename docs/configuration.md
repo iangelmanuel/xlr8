@@ -6,7 +6,7 @@ JSON Schema so editors such as VS Code autocomplete and validate them.
 
 ## Where the files are
 
-| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (session, history, stats — future versions) |
+| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts; session, history, stats in future versions) |
 | ------- | ------------------------------------------------- | ------------------------------------------------ |
 | Windows | `%APPDATA%\xlr8`                                  | `%LOCALAPPDATA%\xlr8`                            |
 | Linux   | `$XDG_CONFIG_HOME/xlr8`, or `~/.config/xlr8`      | `$XDG_DATA_HOME/xlr8`, or `~/.local/share/xlr8`  |
@@ -62,7 +62,8 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `cursor.blink` | boolean | `false` | | Default blinking. Blinking stops after 5 s without activity. |
 | `scrollback_lines` | integer | `10000` | 0–100000 | Lines of history kept above the screen. Lowering it drops the oldest lines at once. |
 | `theme` | string | `"xlr8 Dark"` | a theme `name` | Active theme, case-insensitive. An unknown name falls back to xlr8 Dark with a warning. See [themes](themes.md). |
-| `default_profile` | string or `null` | `null` | | Shell profile to open. Validated and stored; used from xlr8 0.6. |
+| `default_profile` | string or `null` | `null` | a profile `name` | Shell profile launched at startup, case-insensitive; `null` uses the platform default. `--profile` overrides it. See [profiles](#profiles). |
+| `profiles` | array of objects | `[]` | see below | Custom shell profiles, overrides for detected profiles, or hidden profiles. See [profiles](#profiles). |
 | `behavior.copy_on_select` | boolean | `false` | | Copy the selection to the clipboard when you release the mouse button (every OS; on Linux PRIMARY is set as always). |
 | `behavior.paste_warn_multiline` | boolean | `true` | | Ask before pasting several lines into an app without bracketed paste. |
 | `behavior.option_as_meta` | string | `"none"` | `"none"`, `"both"`, `"left"`, `"right"` | Which Option keys act as Alt/Meta. macOS only; ignored elsewhere. |
@@ -72,6 +73,101 @@ Every key is optional. Numbers outside their range are clamped to it.
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,
 double and single quote, space, tab and the brackets `()[]{}<>`. In JSON:
 `` ",│`|:\"' ()[]{}<>\t" ``.
+
+## Profiles
+
+xlr8 detects installed shells automatically and merges them with the list in
+`config.json` → `profiles`.
+
+### Detected profiles
+
+**Windows:**
+
+| Name | Where xlr8 looks |
+| --- | --- |
+| `PowerShell` | `pwsh.exe` in `PATH`, or `%ProgramFiles%\PowerShell\7\pwsh.exe`. |
+| `Windows PowerShell` | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. |
+| `Command Prompt` | `%SystemRoot%\System32\cmd.exe`. |
+| `Git Bash` | `%ProgramFiles%\Git\bin\bash.exe`, or `bin\bash.exe` next to `git.exe` in `PATH`. |
+| `WSL: <distro>` | One per distribution from `wsl.exe -l -q` (excluding `docker-desktop*`), launched with `wsl.exe -d <distro>`. |
+
+WSL distributions are detected on a background thread (with a 2 s timeout) so
+startup never waits for `wsl.exe`.
+
+**Linux and macOS:**
+
+`bash`, `zsh`, `fish` and `nu` looked up in `$SHELL`, `/etc/shells` and `PATH`. If
+`$SHELL` points to another shell (`tcsh`…), xlr8 adds a profile named after its
+file name. On macOS, integrated shells launch as login shells.
+
+### Custom profiles
+
+Profiles are matched by `name` (case-insensitive). An entry with the same `name` as
+a detected profile replaces it completely; `"hidden": true` hides it without
+deleting it.
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique profile name (case-insensitive). |
+| `command` | string or `null` | `null` | Executable name in `PATH` or full path. Required, except when hiding a detected profile (`"hidden": true`). |
+| `args` | array of strings | `[]` | Arguments passed to the executable. Any non-empty `args` disables shell integration (classic mode). |
+| `env` | object | `{}` | Environment variables to set; `null` removes an inherited variable. |
+| `cwd` | string or `null` | `null` | Start directory; `null` uses your home directory. `~`, `~/…` and `~\…` expand to home. Falls back to home with a warning if the directory does not exist. |
+| `icon` | string or `null` | `null` | Icon name (validated and stored; drawn from xlr8 0.8). |
+| `integration` | string | `"auto"` | `"auto"` injects the [shell integration](shell-integration.md) script into `pwsh`, `powershell`, `bash`, `zsh` and `fish` (when `args` is empty); `"off"` launches the shell as is. |
+| `hidden` | boolean | `false` | Hide the profile from `--list-profiles` and startup selection. |
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "default_profile": "Git Bash",
+  "profiles": [
+    { "name": "Command Prompt", "hidden": true },
+    {
+      "name": "Dev pwsh",
+      "command": "pwsh.exe",
+      "cwd": "~/dev",
+      "env": { "RUST_LOG": "debug" },
+      "icon": "terminal"
+    },
+    {
+      "name": "Ubuntu zsh",
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "--", "zsh"],
+      "integration": "off"
+    }
+  ]
+}
+```
+
+### Startup resolution and CLI
+
+At startup xlr8 resolves the profile to launch in this order:
+
+1. `--profile <name>` on the command line.
+2. `default_profile` in `config.json`.
+3. Platform default: `PowerShell` → `Windows PowerShell` → `Command Prompt` on
+   Windows; `$SHELL` → `/bin/sh` on Unix.
+
+On Windows, asking for `WSL: <distro>` launches `wsl.exe -d <distro>` directly
+without running `wsl.exe -l -q`. If a requested or default profile does not exist
+(or is hidden), xlr8 logs a warning, shows a 5 s notice in the bottom row, and
+opens the platform default.
+
+```sh
+xlr8 --list-profiles              # list visible profiles, integration and default
+xlr8 --profile "Command Prompt"   # launch a specific profile
+```
+
+`--list-profiles` runs without a window and exits with code 0. It cannot be
+combined with `--bench`, `--export-settings` or `--import-settings` (on Windows
+release builds, pipe through `Out-Default` as shown in
+[export and import](#export-and-import)). `--profile` can be combined with
+`--bench` or `--list-profiles` (to see which profile would launch).
+
+Editing `profiles` or `default_profile` in `config.json` does not restart the
+running shell and triggers no redraw; changes take effect in new sessions.
 
 ## Keyboard shortcuts
 
@@ -136,7 +232,9 @@ xlr8 watches the configuration directory and `themes/`. When you save:
   paste warning is open, they only go to the log.
 - Saving without effective changes costs nothing (no redraw).
 
-Fonts installed while xlr8 is running need a restart to be found.
+Fonts installed while xlr8 is running need a restart to be found. Changes to
+`profiles` or `default_profile` do not restart the running shell (they apply to new
+sessions).
 
 ## Export and import
 
@@ -162,7 +260,7 @@ xlr8 --import-settings C:\tmp\xlr8-settings.json
 - If xlr8 is open, the imported settings apply at once.
 - Both commands run without a window, print the result (stdout) or the error (stderr)
   and exit with code 0 or 1. They cannot be combined with each other or with
-  `--bench`.
+  `--bench`, `--list-profiles` or `--profile`.
 
 On Windows the release build is a GUI program: PowerShell does not wait for it, so
 pipe it to see the output and the exit code in order:
