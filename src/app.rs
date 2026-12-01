@@ -26,7 +26,7 @@ use crate::clipboard::{
 };
 use crate::config::{ConfigWarning, Settings};
 use crate::event::{TabId, UserEvent};
-use crate::git::{GitStatus, GitWorker};
+use crate::git::GitWorker;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
@@ -34,14 +34,14 @@ use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, ViewportInsets, has_damage,
 };
-use crate::scroll::{
-    BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
-};
+use crate::scroll::{WheelAccel, alternate_scroll_bytes};
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
+use crate::shell::record::CommandState;
+use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::layout::Rect;
 use crate::ui::primitives::UiDrawList;
 use crate::ui::state::{UiState, WidgetId};
@@ -59,7 +59,7 @@ const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
 pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    session: Option<TermSession>,
+    tabs: TabManager,
     proxy: EventLoopProxy<UserEvent>,
     modifiers: Modifiers,
     wheel: WheelAccel,
@@ -69,9 +69,6 @@ pub struct App {
     prompt: Prompt,
     /// Link under the pointer while Ctrl/Cmd is held.
     hover_link: Option<Link>,
-    scrollbar: ScrollbarState,
-    /// Visual bell flash.
-    bell: Timed,
     /// UI interaction state (hit-testing, hover, tooltips, animations).
     ui_state: UiState,
     /// Cached shaped UI text runs.
@@ -80,22 +77,14 @@ pub struct App {
     toasts: ToastManager,
     /// Reusable UI draw list for the current frame.
     ui_draw: UiDrawList,
-    /// Active shell profile launched for this session (None in `--bench`).
-    active_profile: Option<Profile>,
     /// User home directory cached at startup for `~` abbreviation.
     home_dir: Option<PathBuf>,
-    /// Latest git status snapshot for the status bar (`None` outside repos).
-    git_status: Option<GitStatus>,
     /// Background git status worker.
     git_worker: GitWorker,
     /// Latest git query generation accepted by the UI thread.
     git_generation: u64,
     /// Last cwd sent to `git_worker`, to detect cwd changes.
     last_git_cwd: Option<PathBuf>,
-    /// Id of the most recently finished command record, to detect `OSC 133;D`.
-    last_finished_cmd_id: Option<u64>,
-    /// Title set by the child shell via OSC 0/2 (`None` when unset/reset).
-    osc_title: Option<String>,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
     /// it restores the terminal cursor.
     pointer_over_chrome: bool,
@@ -151,31 +140,25 @@ impl App {
         Self {
             window: None,
             renderer: None,
-            session: None,
+            tabs: TabManager::new(),
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             git_worker: GitWorker::spawn(proxy.clone()),
             git_generation: 0,
             last_git_cwd: None,
-            last_finished_cmd_id: None,
             proxy,
             prompt: Prompt::None,
             hover_link: None,
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
-            scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
-            bell: Timed::new(BELL_FLASH_MS),
             ui_state: UiState::new(),
             text_cache: TextCache::new(),
             toasts: ToastManager::new(),
             ui_draw: UiDrawList::default(),
-            active_profile: None,
             home_dir: std::env::var_os("USERPROFILE")
                 .or_else(|| std::env::var_os("HOME"))
                 .map(PathBuf::from)
                 .or_else(dirs::home_dir),
-            git_status: None,
-            osc_title: None,
             pointer_over_chrome: false,
             title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
@@ -186,6 +169,139 @@ impl App {
             profiles,
             requested_profile,
             data_dir,
+        }
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.active()
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.active_mut()
+    }
+
+    fn active_session(&self) -> Option<&TermSession> {
+        self.tabs.active().map(|t| &t.session)
+    }
+
+    /// Current terminal grid dimensions for the window, or 80×24 before layout.
+    fn current_term_size(&self) -> TermSize {
+        if let (Some(window), Some(renderer)) = (&self.window, &self.renderer) {
+            let px = window.inner_size();
+            if px.width > 0 && px.height > 0 {
+                return TermSize::from_pixels(
+                    px.width,
+                    px.height,
+                    renderer.cell(),
+                    renderer.padding(),
+                    renderer.insets(),
+                );
+            }
+        }
+        TermSize { cols: 80, rows: 24 }
+    }
+
+    /// Builds a [`Launch`] for `profile`. If `profile` does not specify an
+    /// explicit `cwd`, inherits `inherited_cwd` (the active tab's OSC 7 cwd)
+    /// when available, falling back to home.
+    fn build_launch(&self, profile: &Profile, inherited_cwd: Option<&PathBuf>) -> Launch {
+        let start_dir = if profile.cwd.is_some() {
+            profile.start_dir(&RealSystem)
+        } else {
+            inherited_cwd
+                .cloned()
+                .or_else(|| profile.start_dir(&RealSystem))
+        };
+        log::info!(
+            "profile: {:?} ({}) in {:?}",
+            profile.name,
+            profile.command_line(),
+            start_dir,
+        );
+        let nonce = new_nonce();
+        let (command, integrated) = build_command(
+            profile,
+            self.data_dir.as_deref(),
+            &nonce,
+            start_dir.as_deref(),
+        );
+        log::info!(
+            "shell integration: {}",
+            if integrated { "on" } else { "off" }
+        );
+        Launch {
+            command,
+            nonce: if integrated { nonce } else { String::new() },
+            cwd: start_dir,
+        }
+    }
+
+    /// Spawns a new tab asynchronously on the `tab-spawn` thread, inheriting
+    /// the active tab's cwd when `profile` does not define one.
+    fn spawn_tab(&mut self, profile: Profile) {
+        let id = self.tabs.allocate_id();
+        let inherited_cwd = self.active_tab().and_then(|t| t.cwd.clone());
+        let launch = self.build_launch(&profile, inherited_cwd.as_ref());
+        let size = self.current_term_size();
+        TermSession::spawn_async(
+            id,
+            profile,
+            launch,
+            size,
+            self.proxy.clone(),
+            self.settings.config.clone(),
+        );
+    }
+
+    /// Resolves the default profile from `config.json`.
+    fn default_profile(&self) -> Profile {
+        resolve_startup(None, &self.settings.config, &mut Vec::new())
+    }
+
+    /// Synchronizes the OS window title with the active tab's OSC title.
+    fn sync_window_title(&mut self) {
+        let title = self
+            .active_tab()
+            .and_then(|t| t.osc_title.as_deref())
+            .map_or(APP_NAME, window_title)
+            .to_owned();
+        self.set_title(&title);
+    }
+
+    /// Updates renderer, overlay, title and git state after switching tabs.
+    fn on_active_tab_changed(&mut self) {
+        self.hover_link = None;
+        if !matches!(self.prompt, Prompt::None) {
+            self.prompt = Prompt::None;
+            self.show_bar(None);
+        }
+        let size = self.current_term_size();
+        if let Some(tab) = self.active_tab_mut() {
+            tab.session.resize(size);
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.damage_all();
+        }
+        self.sync_window_title();
+        self.request_git_refresh();
+        self.schedule_redraw();
+    }
+
+    /// Closes `id`, kills its child process immediately, and exits the event
+    /// loop if it was the last tab.
+    fn close_tab(&mut self, id: TabId, event_loop: &ActiveEventLoop) {
+        let Some((mut tab, active_changed)) = self.tabs.close(id) else {
+            return;
+        };
+        tab.session.kill();
+        if self.tabs.is_empty() {
+            event_loop.exit();
+            return;
+        }
+        if active_changed {
+            self.on_active_tab_changed();
+        } else {
+            self.schedule_redraw();
         }
     }
 
@@ -204,29 +320,7 @@ impl App {
             log::warn!("profile: {warning}");
         }
         let notice = warnings.first().map(ToString::to_string);
-        let start_dir = profile.start_dir(&RealSystem);
-        log::info!(
-            "profile: {:?} ({}) in {:?}",
-            profile.name,
-            profile.command_line(),
-            start_dir,
-        );
-        let nonce = new_nonce();
-        let (command, integrated) = build_command(
-            &profile,
-            self.data_dir.as_deref(),
-            &nonce,
-            start_dir.as_deref(),
-        );
-        log::info!(
-            "shell integration: {}",
-            if integrated { "on" } else { "off" }
-        );
-        let launch = Launch {
-            command,
-            nonce: if integrated { nonce } else { String::new() },
-            cwd: start_dir,
-        };
+        let launch = self.build_launch(&profile, None);
         (launch, notice, profile)
     }
 
@@ -258,8 +352,8 @@ impl App {
 
     /// Ends `--bench`: writes the report, logs it and exits.
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(run), Some(renderer), Some(session)) =
-            (&self.bench, &self.renderer, &mut self.session)
+        let (Some(run), Some(renderer), Some(tab)) =
+            (&self.bench, &self.renderer, self.tabs.active_mut())
         else {
             return;
         };
@@ -267,7 +361,7 @@ impl App {
         let empty = FrameStats::default();
         let stats = renderer.stats().unwrap_or(&empty);
         let (adapter, backend) = renderer.adapter();
-        let size = session.size();
+        let size = tab.session.size();
         let report = BenchReport {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
@@ -295,24 +389,27 @@ impl App {
             Ok(json) => log::info!("bench: {json}"),
             Err(err) => log::error!("failed to serialize bench report: {err}"),
         }
-        session.kill();
+        tab.session.kill();
         event_loop.exit();
     }
 
-    /// Resizes the terminal grid and PTY to fit `size` physical pixels with
-    /// the current cell metrics. Zero sizes (minimized window) are ignored.
+    /// Resizes every tab's terminal grid and PTY to fit `size` physical pixels
+    /// with the current cell metrics. Zero sizes (minimized window) are ignored.
     fn resize_session(&mut self, size: PhysicalSize<u32>) {
-        let (Some(renderer), Some(session)) = (&self.renderer, &mut self.session) else {
+        let Some(renderer) = &self.renderer else {
             return;
         };
         if size.width > 0 && size.height > 0 {
-            session.resize(TermSize::from_pixels(
+            let term_size = TermSize::from_pixels(
                 size.width,
                 size.height,
                 renderer.cell(),
                 renderer.padding(),
                 renderer.insets(),
-            ));
+            );
+            for tab in self.tabs.tabs_mut() {
+                tab.session.resize(term_size);
+            }
         }
     }
 
@@ -344,8 +441,8 @@ impl App {
             }
         }
         if diff.term {
-            if let Some(session) = &self.session {
-                session.set_options(config);
+            for tab in self.tabs.tabs_mut() {
+                tab.session.set_options(config);
             }
             if let Some(renderer) = &mut self.renderer {
                 renderer.damage_all();
@@ -380,13 +477,13 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Requests a debounced background git status refresh for the session's
+    /// Requests a debounced background git status refresh for the active tab's
     /// current working directory (skipped in `--bench`).
     fn request_git_refresh(&mut self) {
         if self.bench.is_some() {
             return;
         }
-        let Some(cwd) = self.session.as_ref().and_then(TermSession::cwd) else {
+        let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
             return;
         };
         self.last_git_cwd = Some(cwd.clone());
@@ -406,7 +503,7 @@ impl App {
     }
 
     /// Keyboard input: shortcuts first, then the key goes to the PTY.
-    fn handle_key(&mut self, event: &KeyEvent) {
+    fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
@@ -422,13 +519,13 @@ impl App {
                 // press went to the PTY.
                 action != Action::CopyOrInterrupt
             } else {
-                self.perform(action)
+                self.perform(action, event_loop)
             };
             if consumed {
                 return;
             }
         }
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return;
         };
         let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) else {
@@ -460,11 +557,11 @@ impl App {
 
     /// Scrolls the viewport; if it moved, shows the scrollbar and redraws.
     fn scroll_viewport(&mut self, scroll: Scroll) {
-        let Some(session) = &self.session else {
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        if session.scroll(scroll) {
-            self.scrollbar.show(Instant::now());
+        if tab.session.scroll(scroll) {
+            tab.scrollbar.show(Instant::now());
             self.schedule_redraw();
         }
     }
@@ -474,7 +571,7 @@ impl App {
     /// pointer cell or the modifiers change, so plain output costs nothing.
     fn update_hover_link(&mut self) {
         let mods = Mods::from_winit(&self.modifiers);
-        let link = match (&self.session, self.pointer.cell) {
+        let link = match (self.active_session(), self.pointer.cell) {
             (Some(session), Some((point, _))) if link_modifier(mods) => {
                 link_at(&session.term().lock(), point)
             }
@@ -499,7 +596,7 @@ impl App {
     /// (1000/1002/1003) and Shift is not held (Shift forces local selection
     /// and scrolling).
     fn app_has_mouse(&self) -> bool {
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return false;
         };
         session.mode().intersects(TermMode::MOUSE_MODE)
@@ -513,7 +610,7 @@ impl App {
         button: Option<MouseButton>,
         action: MouseAction,
     ) -> Option<(usize, usize)> {
-        let session = self.session.as_ref()?;
+        let session = self.active_session()?;
         let (point, _) = self.pointer.cell?;
         let offset = session.term().lock().grid().display_offset();
         let line = usize::try_from(point.line.0 + offset as i32).unwrap_or(0);
@@ -567,7 +664,7 @@ impl App {
                 });
             }
         }
-        let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
+        let (Some(session), Some(renderer)) = (self.active_session(), &self.renderer) else {
             return;
         };
         let offset = session.term().lock().grid().display_offset();
@@ -578,7 +675,7 @@ impl App {
         }
         self.pointer.cell = Some(cell);
         self.update_hover_link();
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return;
         };
 
@@ -716,11 +813,14 @@ impl App {
     /// selection. Double click selects a word, triple click a line and
     /// Alt+drag a block.
     fn start_selection(&mut self) {
-        let (Some(session), Some((point, side))) = (&self.session, self.pointer.cell) else {
+        let Some((point, side)) = self.pointer.cell else {
             return;
         };
         let mods = Mods::from_winit(&self.modifiers);
         let clicks = self.pointer.clicks.click(Instant::now(), point);
+        let Some(session) = self.active_session() else {
+            return;
+        };
         let mut term = session.term().lock();
         match &mut term.selection {
             // Shift+click extends the current selection to the clicked cell.
@@ -783,7 +883,7 @@ impl App {
         if lines == 0 {
             return;
         }
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return;
         };
         let mode = session.mode();
@@ -800,7 +900,7 @@ impl App {
     /// The selected text, if anything is selected.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn selection_text(&self) -> Option<String> {
-        let session = self.session.as_ref()?;
+        let session = self.active_session()?;
         let term = session.term().lock();
         term.selection_to_string().filter(|text| !text.is_empty())
     }
@@ -808,7 +908,7 @@ impl App {
     /// Copies the selected text to the clipboard; `clear` also removes the
     /// selection. Returns whether there was a selection to copy.
     fn copy_selection(&mut self, clear: bool) -> bool {
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return false;
         };
         let mut term = session.term().lock();
@@ -829,7 +929,7 @@ impl App {
     /// Pastes `text`, first asking in the overlay row when it has several
     /// lines and the app has no bracketed paste (each line would run).
     fn request_paste(&mut self, text: String) {
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return;
         };
         let bracketed = session.mode().contains(TermMode::BRACKETED_PASTE);
@@ -858,7 +958,7 @@ impl App {
         if event.state != ElementState::Pressed {
             return;
         }
-        if matches!(self.prompt, Prompt::Search(_)) {
+        if matches!(self.prompt, Prompt::Search) {
             self.search_key(event);
             return;
         }
@@ -885,9 +985,9 @@ impl App {
     /// line, Esc closes the bar and leaves the viewport where it is.
     fn search_key(&mut self, event: &KeyEvent) {
         let mods = Mods::from_winit(&self.modifiers);
-        let Prompt::Search(state) = &mut self.prompt else {
+        if !matches!(self.prompt, Prompt::Search) {
             return;
-        };
+        }
         // Alt+C / Alt+R by the unmodified key: on macOS Option composes
         // another character.
         let base = event.key_without_modifiers();
@@ -896,22 +996,27 @@ impl App {
                 && !mods.ctrl()
                 && matches!(&base, Key::Character(k) if k.eq_ignore_ascii_case(c))
         };
+        let is_paste = self.settings.keymap.lookup(&base, mods) == Some(Action::Paste);
+        if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
+            self.prompt = Prompt::None;
+            self.show_bar(None);
+            return;
+        }
+        if is_paste {
+            self.clipboard
+                .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
+            return;
+        }
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let state = &mut tab.search;
         let step = match &event.logical_key {
-            Key::Named(NamedKey::Escape) => {
-                self.prompt = Prompt::None;
-                self.show_bar(None);
-                return;
-            }
             Key::Named(NamedKey::Enter) if mods.shift() => SearchStep::Newer,
             Key::Named(NamedKey::Enter) => SearchStep::Older,
             Key::Named(NamedKey::Backspace) => {
                 state.query.pop();
                 SearchStep::Query
-            }
-            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
-                self.clipboard
-                    .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
-                return;
             }
             _ if alt_toggle("c") => {
                 state.case_sensitive = !state.case_sensitive;
@@ -942,21 +1047,24 @@ impl App {
     /// Searches after a query change or moves to the next match, scrolls
     /// the match into view and refreshes the bar.
     fn run_search(&mut self, step: SearchStep) {
-        let (Some(session), Prompt::Search(state)) = (&self.session, &mut self.prompt) else {
+        if !matches!(self.prompt, Prompt::Search) {
+            return;
+        }
+        let Some(tab) = self.tabs.active_mut() else {
             return;
         };
-        let term = session.term().lock();
+        let term = tab.session.term().lock();
         match step {
-            SearchStep::Query => state.update(&term),
-            SearchStep::Older => state.next_older(&term),
-            SearchStep::Newer => state.next_newer(&term),
+            SearchStep::Query => tab.search.update(&term),
+            SearchStep::Older => tab.search.next_older(&term),
+            SearchStep::Newer => tab.search.next_newer(&term),
         }
         // The last row is under the bar.
         let visible_rows = term.screen_lines().saturating_sub(1);
-        let delta = state.current.as_ref().map_or(0, |m| {
+        let delta = tab.search.current.as_ref().map_or(0, |m| {
             scroll_delta(m, term.grid().display_offset(), visible_rows)
         });
-        let bar = search_bar(state);
+        let bar = search_bar(&tab.search);
         drop(term);
         if delta != 0 {
             self.scroll_viewport(Scroll::Delta(delta));
@@ -967,7 +1075,7 @@ impl App {
     /// Writes pasted text to the PTY (bracketed if the app asked for it),
     /// returns to the bottom and clears the selection.
     fn paste(&mut self, text: &str) {
-        let Some(session) = &self.session else {
+        let Some(session) = self.active_session() else {
             return;
         };
         let bracketed = session.mode().contains(TermMode::BRACKETED_PASTE);
@@ -985,7 +1093,7 @@ impl App {
 
     /// Runs a shortcut. Returns `false` when the key should go to the PTY
     /// after all.
-    fn perform(&mut self, action: Action) -> bool {
+    fn perform(&mut self, action: Action, event_loop: &ActiveEventLoop) -> bool {
         match action {
             // Ctrl+C copies and clears a selection; without one it is ^C.
             Action::CopyOrInterrupt => self.copy_selection(true),
@@ -997,7 +1105,7 @@ impl App {
             | Action::ScrollPageDown
             | Action::ScrollTop
             | Action::ScrollBottom => {
-                let Some(session) = &self.session else {
+                let Some(session) = self.active_session() else {
                     return true;
                 };
                 // The alternate screen has no scrollback: the app gets the
@@ -1020,10 +1128,52 @@ impl App {
                 true
             }
             Action::OpenSearch => {
-                let state = SearchState::default();
-                let bar = search_bar(&state);
-                self.prompt = Prompt::Search(Box::new(state));
+                let Some(tab) = self.tabs.active_mut() else {
+                    return true;
+                };
+                tab.search = SearchState::default();
+                let bar = search_bar(&tab.search);
+                self.prompt = Prompt::Search;
                 self.show_bar(Some(bar));
+                true
+            }
+            Action::NewTab => {
+                let profile = self.default_profile();
+                self.spawn_tab(profile);
+                true
+            }
+            Action::CloseTab => {
+                if let Some(id) = self.tabs.active_id() {
+                    self.close_tab(id, event_loop);
+                }
+                true
+            }
+            Action::NextTab => {
+                if self.tabs.next_tab() {
+                    self.on_active_tab_changed();
+                }
+                true
+            }
+            Action::PrevTab => {
+                if self.tabs.prev_tab() {
+                    self.on_active_tab_changed();
+                }
+                true
+            }
+            Action::SelectTab1
+            | Action::SelectTab2
+            | Action::SelectTab3
+            | Action::SelectTab4
+            | Action::SelectTab5
+            | Action::SelectTab6
+            | Action::SelectTab7
+            | Action::SelectTab8
+            | Action::SelectTab9 => {
+                if let Some(slot) = action.select_tab_index()
+                    && self.tabs.select_shortcut_slot(slot)
+                {
+                    self.on_active_tab_changed();
+                }
                 true
             }
             Action::ToggleFiles => {
@@ -1038,20 +1188,7 @@ impl App {
                 self.push_toast(ToastKind::Info, "Open in editor — coming soon".to_owned());
                 true
             }
-            Action::NewTab
-            | Action::NewTabWithProfile
-            | Action::CloseTab
-            | Action::NextTab
-            | Action::PrevTab
-            | Action::SelectTab1
-            | Action::SelectTab2
-            | Action::SelectTab3
-            | Action::SelectTab4
-            | Action::SelectTab5
-            | Action::SelectTab6
-            | Action::SelectTab7
-            | Action::SelectTab8
-            | Action::SelectTab9
+            Action::NewTabWithProfile
             | Action::RenameTab
             | Action::ToggleSidebar
             | Action::OpenPalette => true,
@@ -1159,8 +1296,8 @@ enum Prompt {
     None,
     /// Waiting for Enter (paste) or Esc (cancel) on a multi-line paste.
     PasteConfirm(String),
-    /// The search bar (boxed: it holds the compiled regex DFAs).
-    Search(Box<SearchState>),
+    /// The search bar (state lives on the active [`Tab::search`]).
+    Search,
 }
 
 /// What a key in the search bar asks for.
@@ -1281,22 +1418,27 @@ impl ApplicationHandler<UserEvent> for App {
             renderer.padding(),
             renderer.insets(),
         );
-        let (launch, notice) = match &self.bench {
-            Some(run) => (Launch::classic(bench::command(&run.file)), None),
-            None => {
-                let (launch, notice, profile) = self.startup_launch();
-                self.active_profile = Some(profile);
-                (launch, notice)
-            }
+        let (launch, notice, profile) = match &self.bench {
+            Some(run) => (
+                Launch::classic(bench::command(&run.file)),
+                None,
+                Profile::detected(APP_NAME, PathBuf::from("bench")),
+            ),
+            None => self.startup_launch(),
         };
+        let initial_cwd = launch.cwd.clone();
+        let tab_id = self.tabs.allocate_id();
         match TermSession::spawn(
-            TabId(1),
+            tab_id,
             launch,
             size,
             self.proxy.clone(),
             &self.settings.config,
         ) {
-            Ok(session) => self.session = Some(session),
+            Ok(session) => {
+                self.tabs
+                    .push_and_activate(Tab::new(tab_id, session, profile, initial_cwd));
+            }
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
                 event_loop.exit();
@@ -1326,44 +1468,89 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::PtyOutput(_tab_id) => {
-                let Some(session) = &self.session else {
+            UserEvent::PtyOutput(tab_id) => {
+                let is_active = self.tabs.active_id() == Some(tab_id);
+                let Some(tab) = self.tabs.get_mut(tab_id) else {
                     return;
                 };
-                session.ack_output();
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.note_activity(Instant::now());
-                }
-                // Output that changed nothing visible costs no frame.
-                if has_damage(&mut session.term().lock()) {
-                    self.schedule_redraw();
+                tab.session.ack_output();
+                if is_active {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.note_activity(Instant::now());
+                    }
+                    // Output that changed nothing visible costs no frame.
+                    if has_damage(&mut tab.session.term().lock()) {
+                        self.schedule_redraw();
+                    }
+                } else {
+                    // Background tabs never trigger grid redraws. In classic mode
+                    // (without shell integration), mark Running on first output.
+                    let integrated = tab
+                        .session
+                        .command_log()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_integrated();
+                    if !integrated
+                        && self
+                            .tabs
+                            .set_background_activity(tab_id, TabActivity::Running)
+                    {
+                        self.schedule_redraw();
+                    }
                 }
             }
-            UserEvent::CommandLogChanged(_tab_id) => {
-                if let Some(session) = &self.session {
-                    session.ack_command_log();
-                    log_command_log(session);
-                    let cwd = session.cwd();
-                    let finished_id = {
-                        let log = session
-                            .command_log()
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        log.records()
-                            .iter()
-                            .rev()
-                            .find(|r| r.finished_at.is_some())
-                            .map(|r| r.id)
-                    };
-                    let cwd_changed = cwd.is_some() && cwd != self.last_git_cwd;
-                    let cmd_finished =
-                        finished_id.is_some() && finished_id != self.last_finished_cmd_id;
-                    if cmd_finished {
-                        self.last_finished_cmd_id = finished_id;
+            UserEvent::CommandLogChanged(tab_id) => {
+                let is_active = self.tabs.active_id() == Some(tab_id);
+                let Some(tab) = self.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                tab.session.ack_command_log();
+                log_command_log(&tab.session);
+                let cwd = tab.session.cwd();
+                let (running, finished) = {
+                    let log = tab
+                        .session
+                        .command_log()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let running = log
+                        .records()
+                        .back()
+                        .is_some_and(|r| r.state == CommandState::Running);
+                    let finished = log
+                        .records()
+                        .iter()
+                        .rev()
+                        .find(|r| r.finished_at.is_some())
+                        .map(|r| (r.id, r.exit_code == Some(0)));
+                    (running, finished)
+                };
+                let cwd_changed = cwd.is_some() && cwd != tab.cwd;
+                if cwd_changed {
+                    tab.cwd = cwd.clone();
+                }
+                let finished_id = finished.map(|(id, _)| id);
+                let cmd_finished = finished_id.is_some() && finished_id != tab.last_finished_cmd_id;
+                if cmd_finished {
+                    tab.last_finished_cmd_id = finished_id;
+                }
+                let mut chrome_changed = is_active || cwd_changed;
+                if !is_active {
+                    if let Some((_, ok)) = finished.filter(|_| cmd_finished) {
+                        chrome_changed |= self
+                            .tabs
+                            .set_background_activity(tab_id, TabActivity::Finished { ok });
+                    } else if running {
+                        chrome_changed |= self
+                            .tabs
+                            .set_background_activity(tab_id, TabActivity::Running);
                     }
-                    if cwd_changed || cmd_finished {
-                        self.request_git_refresh();
-                    }
+                }
+                if (cwd_changed || cmd_finished) && is_active {
+                    self.request_git_refresh();
+                }
+                if chrome_changed {
                     self.schedule_redraw();
                 }
             }
@@ -1372,28 +1559,55 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PtyExited(_tab_id) if self.bench.is_some() => {
                 log::info!("bench: dump command exited, waiting for the sentinel");
             }
-            UserEvent::PtyExited(_tab_id) => event_loop.exit(),
+            UserEvent::PtyExited(tab_id) => self.close_tab(tab_id, event_loop),
             UserEvent::BenchDone if self.bench.is_some() => self.finish_bench(event_loop),
             UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
-            UserEvent::Title(_tab_id, title) => {
-                self.osc_title = (!title.trim().is_empty()).then_some(title.clone());
-                self.set_title(window_title(&title));
+            UserEvent::Title(tab_id, title) => {
+                let is_active = self.tabs.active_id() == Some(tab_id);
+                let Some(tab) = self.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                let normalized = (!title.trim().is_empty()).then_some(title);
+                if tab.osc_title == normalized {
+                    return;
+                }
+                tab.osc_title = normalized;
+                if is_active {
+                    self.sync_window_title();
+                }
                 self.schedule_redraw();
             }
-            UserEvent::ResetTitle(_tab_id) => {
-                self.osc_title = None;
-                self.set_title(APP_NAME);
+            UserEvent::ResetTitle(tab_id) => {
+                let is_active = self.tabs.active_id() == Some(tab_id);
+                let Some(tab) = self.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                if tab.osc_title.is_none() {
+                    return;
+                }
+                tab.osc_title = None;
+                if is_active {
+                    self.sync_window_title();
+                }
                 self.schedule_redraw();
             }
-            UserEvent::Bell(_tab_id) => {
+            UserEvent::Bell(tab_id) => {
+                let is_active = self.tabs.active_id() == Some(tab_id);
+                let Some(tab) = self.tabs.get_mut(tab_id) else {
+                    return;
+                };
                 // A bell during the flash restarts it.
-                self.bell.show(Instant::now());
-                self.schedule_redraw();
+                tab.bell.show(Instant::now());
+                if is_active {
+                    self.schedule_redraw();
+                }
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
             UserEvent::Paste(PasteTarget::SearchQuery, text) => {
-                if let Prompt::Search(state) = &mut self.prompt {
-                    state
+                if matches!(self.prompt, Prompt::Search)
+                    && let Some(tab) = self.tabs.active_mut()
+                {
+                    tab.search
                         .query
                         .push_str(text.lines().next().unwrap_or_default());
                     self.run_search(SearchStep::Query);
@@ -1421,19 +1635,27 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::GitStatusUpdated {
                 generation,
-                cwd: _,
+                cwd,
                 status,
             } => {
                 if generation >= self.git_generation {
                     self.git_generation = generation;
-                    if self.git_status != status {
-                        self.git_status = status;
-                        self.schedule_redraw();
-                    }
+                }
+                if self.tabs.update_git_status_for_cwd(&cwd, status) {
+                    self.schedule_redraw();
                 }
             }
-            UserEvent::TabSpawned { id, .. } => {
-                log::debug!("unexpected TabSpawned({}) before TabManager is wired", id.0);
+            UserEvent::TabSpawned {
+                id,
+                profile,
+                mut session,
+                initial_cwd,
+            } => {
+                let size = self.current_term_size();
+                session.resize(size);
+                self.tabs
+                    .push_and_activate(Tab::new(id, *session, profile, initial_cwd));
+                self.on_active_tab_changed();
             }
             UserEvent::TabSpawnFailed {
                 profile_name,
@@ -1453,7 +1675,11 @@ impl ApplicationHandler<UserEvent> for App {
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
         let now = Instant::now();
-        if self.scrollbar.expire(now) | self.bell.expire(now) | self.toasts.expire(now) {
+        let tab_expired = self
+            .tabs
+            .active_mut()
+            .is_some_and(|tab| tab.scrollbar.expire(now) | tab.bell.expire(now));
+        if tab_expired | self.toasts.expire(now) {
             self.schedule_redraw();
         }
         // Wake for a deferred redraw, the next cursor blink phase, UI
@@ -1465,14 +1691,17 @@ impl ApplicationHandler<UserEvent> for App {
             .toasts
             .is_animating(now)
             .then_some(now + self.frame_interval);
+        let (scrollbar_at, bell_at) = self.tabs.active().map_or((None, None), |tab| {
+            (tab.scrollbar.hide_at(), tab.bell.hide_at())
+        });
         let next = [
             self.redraw_at,
             blink_at,
             ui_at,
             toast_anim_at,
             self.toasts.next_expiry(),
-            self.scrollbar.hide_at(),
-            self.bell.hide_at(),
+            scrollbar_at,
+            bell_at,
         ]
         .into_iter()
         .flatten()
@@ -1493,8 +1722,8 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(session) = &mut self.session {
-                    session.kill();
+                for tab in self.tabs.tabs_mut() {
+                    tab.session.kill();
                 }
                 event_loop.exit();
             }
@@ -1507,7 +1736,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
                 }
-                if let Some(session) = &self.session {
+                if let Some(session) = self.active_session() {
                     let focus_in_out = session.mode().contains(TermMode::FOCUS_IN_OUT);
                     if let Some(bytes) = focus_report(focused, focus_in_out) {
                         session.write(bytes);
@@ -1518,7 +1747,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.schedule_redraw();
             }
-            WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
+            WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event, event_loop),
             WindowEvent::MouseWheel { delta, .. } => self.handle_wheel(delta),
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position),
             WindowEvent::CursorLeft { .. } => {
@@ -1561,16 +1790,20 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 let now = Instant::now();
-                renderer.set_scrollbar_visible(self.scrollbar.visible(now));
-                renderer.set_bell(self.bell.visible(now));
-                if let Some(session) = &self.session {
-                    let mut term = session.term().lock();
+                let (scrollbar_visible, bell_visible) =
+                    self.tabs.active().map_or((false, false), |tab| {
+                        (tab.scrollbar.visible(now), tab.bell.visible(now))
+                    });
+                renderer.set_scrollbar_visible(scrollbar_visible);
+                renderer.set_bell(bell_visible);
+                if let Some(tab) = self.tabs.active_mut() {
+                    let mut term = tab.session.term().lock();
                     // Matches are recomputed per frame only while the search
                     // bar is open (the viewport or the output may move).
-                    let (matches, current_match) = match &mut self.prompt {
-                        Prompt::Search(state) => {
-                            state.update_visible(&term);
-                            (state.visible.clone(), state.current.clone())
+                    let (matches, current_match) = match self.prompt {
+                        Prompt::Search => {
+                            tab.search.update_visible(&term);
+                            (tab.search.visible.clone(), tab.search.current.clone())
                         }
                         _ => (Vec::new(), None),
                     };
@@ -1589,19 +1822,19 @@ impl ApplicationHandler<UserEvent> for App {
                 let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
-                let cwd_path = self.session.as_ref().and_then(TermSession::cwd);
-                let cwd_short = cwd_path
-                    .as_deref()
-                    .map(|p| statusbar::abbreviate_cwd(p, self.home_dir.as_deref(), 48));
-                let profile_name = self
-                    .active_profile
-                    .as_ref()
-                    .map_or(APP_NAME, |p| p.name.as_str());
-                let bar_title = topbar::resolve_title(
-                    self.osc_title.as_deref(),
-                    cwd_short.as_deref(),
-                    profile_name,
+                let active_tab = self.tabs.active();
+                let cwd_path = active_tab.and_then(|t| t.cwd.as_deref());
+                let active_profile = if self.bench.is_some() {
+                    None
+                } else {
+                    active_tab.map(|t| &t.profile)
+                };
+                let profile_name = active_profile.map_or(APP_NAME, |p| p.name.as_str());
+                let bar_title = active_tab.map_or_else(
+                    || APP_NAME.to_owned(),
+                    |t| t.display_title(self.home_dir.as_deref()),
                 );
+                let git_status = active_tab.and_then(|t| t.git_status.as_ref());
                 topbar::render_topbar(
                     &bar_title,
                     &self.ui_state,
@@ -1615,11 +1848,11 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut hits,
                 );
                 statusbar::render_statusbar(
-                    self.active_profile.as_ref(),
+                    active_profile,
                     profile_name,
-                    cwd_path.as_deref(),
+                    cwd_path,
                     self.home_dir.as_deref(),
-                    self.git_status.as_ref(),
+                    git_status,
                     &self.settings.theme,
                     viewport,
                     insets.bottom,

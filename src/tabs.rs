@@ -1,0 +1,476 @@
+//! Multi-session tab state and manager (SPEC 07).
+
+use std::path::{Path, PathBuf};
+
+use crate::event::TabId;
+use crate::git::GitStatus;
+use crate::scroll::{BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed};
+use crate::search::SearchState;
+use crate::session::TermSession;
+use crate::shell::profiles::Profile;
+use crate::ui::{statusbar, topbar};
+
+/// Background indicator shown on inactive tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabActivity {
+    #[default]
+    None,
+    /// A command is running (OSC 133;C without D) or output arrived in classic mode.
+    Running,
+    /// A command finished in the background (OSC 133;D).
+    Finished { ok: bool },
+}
+
+/// Per-session state owned by a single tab.
+///
+/// Generic over `S` (defaulting to [`TermSession`]) so unit tests can exercise
+/// [`TabManager`] without spawning real PTYs.
+pub struct Tab<S = TermSession> {
+    pub id: TabId,
+    pub session: S,
+    pub profile: Profile,
+    pub osc_title: Option<String>,
+    pub custom_title: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub git_status: Option<GitStatus>,
+    pub activity: TabActivity,
+    pub last_finished_cmd_id: Option<u64>,
+    pub search: SearchState,
+    pub scrollbar: ScrollbarState,
+    pub bell: Timed,
+}
+
+impl<S> Tab<S> {
+    pub fn new(id: TabId, session: S, profile: Profile, cwd: Option<PathBuf>) -> Self {
+        Self {
+            id,
+            session,
+            profile,
+            osc_title: None,
+            custom_title: None,
+            cwd,
+            git_status: None,
+            activity: TabActivity::None,
+            last_finished_cmd_id: None,
+            search: SearchState::default(),
+            scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
+            bell: Timed::new(BELL_FLASH_MS),
+        }
+    }
+
+    /// Display title priority: `custom_title` -> `osc_title` -> abbreviated `cwd` -> profile name.
+    pub fn display_title(&self, home_dir: Option<&Path>) -> String {
+        if let Some(custom) = self
+            .custom_title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            return custom.to_owned();
+        }
+        let cwd_short = self
+            .cwd
+            .as_deref()
+            .map(|p| statusbar::abbreviate_cwd(p, home_dir, 48));
+        topbar::resolve_title(
+            self.osc_title.as_deref(),
+            cwd_short.as_deref(),
+            &self.profile.name,
+        )
+    }
+}
+
+/// Ordered collection of open tabs within a window.
+pub struct TabManager<S = TermSession> {
+    tabs: Vec<Tab<S>>,
+    active: usize,
+    next_id: u64,
+}
+
+impl<S> Default for TabManager<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S> TabManager<S> {
+    pub fn new() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+        }
+    }
+
+    /// Allocates the next monotonically increasing [`TabId`].
+    pub fn allocate_id(&mut self) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn active_index(&self) -> Option<usize> {
+        (!self.tabs.is_empty()).then_some(self.active)
+    }
+
+    pub fn active_id(&self) -> Option<TabId> {
+        self.active().map(|t| t.id)
+    }
+
+    pub fn active(&self) -> Option<&Tab<S>> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Tab<S>> {
+        self.tabs.get_mut(self.active)
+    }
+
+    #[allow(dead_code)]
+    pub fn tabs(&self) -> &[Tab<S>] {
+        &self.tabs
+    }
+
+    pub fn tabs_mut(&mut self) -> &mut [Tab<S>] {
+        &mut self.tabs
+    }
+
+    #[allow(dead_code)]
+    pub fn index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    #[allow(dead_code)]
+    pub fn get(&self, id: TabId) -> Option<&Tab<S>> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab<S>> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Appends `tab` and makes it the active tab.
+    pub fn push_and_activate(&mut self, mut tab: Tab<S>) {
+        tab.activity = TabActivity::None;
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+    }
+
+    /// Activates the tab at `index`. Clears its background activity indicator.
+    /// Returns `true` if the active tab changed.
+    pub fn activate_index(&mut self, index: usize) -> bool {
+        if index >= self.tabs.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        self.tabs[self.active].activity = TabActivity::None;
+        true
+    }
+
+    /// Activates the tab with `id`. Returns `true` if the active tab changed.
+    #[allow(dead_code)]
+    pub fn activate_id(&mut self, id: TabId) -> bool {
+        let Some(index) = self.index_of(id) else {
+            return false;
+        };
+        self.activate_index(index)
+    }
+
+    /// Cycles to the next tab (wrapping around). Returns `true` if active changed.
+    pub fn next_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let next = (self.active + 1) % self.tabs.len();
+        self.activate_index(next)
+    }
+
+    /// Cycles to the previous tab (wrapping around). Returns `true` if active changed.
+    pub fn prev_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let prev = if self.active == 0 {
+            self.tabs.len() - 1
+        } else {
+            self.active - 1
+        };
+        self.activate_index(prev)
+    }
+
+    /// Handles `select_tab_1`..`select_tab_9` (0-based `slot` 0..=8):
+    /// slots 0..=7 go to that exact tab if it exists; slot 8 (`select_tab_9`)
+    /// goes to the last tab if there are at least 9 tabs.
+    pub fn select_shortcut_slot(&mut self, slot: usize) -> bool {
+        let target = if slot == 8 {
+            if self.tabs.len() >= 9 {
+                self.tabs.len() - 1
+            } else {
+                return false;
+            }
+        } else if slot < self.tabs.len() {
+            slot
+        } else {
+            return false;
+        };
+        self.activate_index(target)
+    }
+
+    /// Removes the tab with `id`, returning it and whether the active tab changed.
+    pub fn close(&mut self, id: TabId) -> Option<(Tab<S>, bool)> {
+        let index = self.index_of(id)?;
+        let removed = self.tabs.remove(index);
+        let active_changed = if self.tabs.is_empty() {
+            self.active = 0;
+            true
+        } else if index < self.active {
+            self.active -= 1;
+            false
+        } else if index == self.active {
+            if self.active >= self.tabs.len() {
+                self.active = self.tabs.len() - 1;
+            }
+            self.tabs[self.active].activity = TabActivity::None;
+            true
+        } else {
+            false
+        };
+        Some((removed, active_changed))
+    }
+
+    /// Moves the tab at `from` to `to`, keeping the currently active tab active.
+    #[allow(dead_code)]
+    pub fn reorder(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
+        let active_id = self.active_id();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(id) = active_id
+            && let Some(idx) = self.index_of(id)
+        {
+            self.active = idx;
+        }
+        true
+    }
+
+    /// Sets or clears (`None` / blank string) the custom title of `id`.
+    /// Returns `true` if the stored custom title changed.
+    #[allow(dead_code)]
+    pub fn rename(&mut self, id: TabId, title: Option<String>) -> bool {
+        let Some(tab) = self.get_mut(id) else {
+            return false;
+        };
+        let normalized = title.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        if tab.custom_title == normalized {
+            return false;
+        }
+        tab.custom_title = normalized;
+        true
+    }
+
+    /// Updates the background activity indicator of `id` when it is not active.
+    /// Returns `true` if the indicator changed.
+    pub fn set_background_activity(&mut self, id: TabId, activity: TabActivity) -> bool {
+        if self.active_id() == Some(id) {
+            return false;
+        }
+        let Some(tab) = self.get_mut(id) else {
+            return false;
+        };
+        if tab.activity == activity {
+            return false;
+        }
+        tab.activity = activity;
+        true
+    }
+
+    /// Applies `status` to every tab whose `cwd` equals `cwd`.
+    /// Returns `true` if at least one tab's git status changed.
+    pub fn update_git_status_for_cwd(&mut self, cwd: &Path, status: Option<GitStatus>) -> bool {
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            if tab.cwd.as_deref() == Some(cwd) && tab.git_status != status {
+                tab.git_status = status.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(name: &str) -> Profile {
+        Profile::detected(name, PathBuf::from(name))
+    }
+
+    fn make_tab(mgr: &mut TabManager<()>, name: &str, cwd: Option<&str>) -> TabId {
+        let id = mgr.allocate_id();
+        mgr.push_and_activate(Tab::new(id, (), profile(name), cwd.map(PathBuf::from)));
+        id
+    }
+
+    #[test]
+    fn allocate_push_and_cycle_tabs() {
+        let mut mgr = TabManager::<()>::new();
+        assert!(mgr.is_empty());
+        assert_eq!(mgr.active_id(), None);
+
+        let a = make_tab(&mut mgr, "pwsh", None);
+        let b = make_tab(&mut mgr, "bash", None);
+        let c = make_tab(&mut mgr, "zsh", None);
+        assert_eq!((a, b, c), (TabId(1), TabId(2), TabId(3)));
+        assert_eq!(mgr.active_id(), Some(c));
+        assert_eq!(mgr.len(), 3);
+
+        assert!(mgr.next_tab());
+        assert_eq!(mgr.active_id(), Some(a));
+        assert!(mgr.prev_tab());
+        assert_eq!(mgr.active_id(), Some(c));
+        assert!(mgr.prev_tab());
+        assert_eq!(mgr.active_id(), Some(b));
+    }
+
+    #[test]
+    fn select_shortcut_slot_handles_1_to_9_and_last() {
+        let mut mgr = TabManager::<()>::new();
+        for i in 1..=11 {
+            make_tab(&mut mgr, &format!("t{i}"), None);
+        }
+        assert!(mgr.select_shortcut_slot(0));
+        assert_eq!(mgr.active_index(), Some(0));
+        assert!(mgr.select_shortcut_slot(4));
+        assert_eq!(mgr.active_index(), Some(4));
+        // Slot 8 (select_tab_9) jumps to the last tab when >= 9 tabs exist.
+        assert!(mgr.select_shortcut_slot(8));
+        assert_eq!(mgr.active_index(), Some(10));
+
+        // With fewer than 9 tabs, slot 8 does nothing.
+        let mut small = TabManager::<()>::new();
+        for i in 1..=3 {
+            make_tab(&mut small, &format!("t{i}"), None);
+        }
+        assert!(small.select_shortcut_slot(0));
+        assert!(!small.select_shortcut_slot(8));
+        assert_eq!(small.active_index(), Some(0));
+    }
+
+    #[test]
+    fn close_adjusts_active_index_cleanly() {
+        let mut mgr = TabManager::<()>::new();
+        let a = make_tab(&mut mgr, "a", None);
+        let b = make_tab(&mut mgr, "b", None);
+        let c = make_tab(&mut mgr, "c", None);
+        mgr.activate_id(b);
+
+        // Closing a tab before active shifts index down without changing active tab.
+        let (removed, active_changed) = mgr.close(a).expect("close a");
+        assert_eq!(removed.id, a);
+        assert!(!active_changed);
+        assert_eq!(mgr.active_id(), Some(b));
+
+        // Closing the active tab activates the neighbor and clears its activity.
+        mgr.set_background_activity(c, TabActivity::Finished { ok: true });
+        let (removed, active_changed) = mgr.close(b).expect("close b");
+        assert_eq!(removed.id, b);
+        assert!(active_changed);
+        assert_eq!(mgr.active_id(), Some(c));
+        assert_eq!(mgr.active().unwrap().activity, TabActivity::None);
+
+        // Closing the last tab leaves manager empty.
+        let (_, active_changed) = mgr.close(c).expect("close c");
+        assert!(active_changed);
+        assert!(mgr.is_empty());
+    }
+
+    #[test]
+    fn reorder_preserves_active_tab() {
+        let mut mgr = TabManager::<()>::new();
+        let a = make_tab(&mut mgr, "a", None);
+        let b = make_tab(&mut mgr, "b", None);
+        let c = make_tab(&mut mgr, "c", None);
+        mgr.activate_id(b);
+
+        assert!(mgr.reorder(0, 2));
+        let ids: Vec<_> = mgr.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ids, [b, c, a]);
+        assert_eq!(mgr.active_id(), Some(b));
+        assert_eq!(mgr.active_index(), Some(0));
+    }
+
+    #[test]
+    fn rename_and_display_title_priority() {
+        let mut mgr = TabManager::<()>::new();
+        let id = make_tab(&mut mgr, "PowerShell", Some("/work/xlr8"));
+        let tab = mgr.get(id).unwrap();
+        assert!(tab.display_title(None).contains("xlr8"));
+
+        mgr.get_mut(id).unwrap().osc_title = Some("cargo test".to_owned());
+        assert_eq!(mgr.get(id).unwrap().display_title(None), "cargo test");
+
+        assert!(mgr.rename(id, Some("  Agent  ".to_owned())));
+        assert_eq!(mgr.get(id).unwrap().display_title(None), "Agent");
+
+        // Blank title clears custom_title and falls back to osc_title.
+        assert!(mgr.rename(id, Some("   ".to_owned())));
+        assert_eq!(mgr.get(id).unwrap().display_title(None), "cargo test");
+    }
+
+    #[test]
+    fn background_activity_ignored_on_active_and_cleared_on_activate() {
+        let mut mgr = TabManager::<()>::new();
+        let a = make_tab(&mut mgr, "a", None);
+        let b = make_tab(&mut mgr, "b", None);
+        assert_eq!(mgr.active_id(), Some(b));
+
+        assert!(!mgr.set_background_activity(b, TabActivity::Running));
+        assert!(mgr.set_background_activity(a, TabActivity::Running));
+        assert!(!mgr.set_background_activity(a, TabActivity::Running));
+        assert!(mgr.set_background_activity(a, TabActivity::Finished { ok: false }));
+        assert_eq!(
+            mgr.get(a).unwrap().activity,
+            TabActivity::Finished { ok: false }
+        );
+
+        assert!(mgr.activate_id(a));
+        assert_eq!(mgr.get(a).unwrap().activity, TabActivity::None);
+    }
+
+    #[test]
+    fn update_git_status_propagates_to_matching_cwds() {
+        let mut mgr = TabManager::<()>::new();
+        let a = make_tab(&mut mgr, "a", Some("/repo"));
+        let b = make_tab(&mut mgr, "b", Some("/repo"));
+        let c = make_tab(&mut mgr, "c", Some("/other"));
+        let status = Some(GitStatus {
+            branch: "main".to_owned(),
+            detached: false,
+            ahead: 1,
+            behind: 0,
+            dirty: true,
+            added: 5,
+            deleted: 2,
+        });
+
+        assert!(mgr.update_git_status_for_cwd(Path::new("/repo"), status.clone()));
+        assert!(!mgr.update_git_status_for_cwd(Path::new("/repo"), status.clone()));
+        assert_eq!(mgr.get(a).unwrap().git_status, status);
+        assert_eq!(mgr.get(b).unwrap().git_status, status);
+        assert_eq!(mgr.get(c).unwrap().git_status, None);
+    }
+}

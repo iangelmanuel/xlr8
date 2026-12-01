@@ -22,6 +22,7 @@ mod scroll;
 mod search;
 mod session;
 mod shell;
+mod tabs;
 mod ui;
 
 use std::path::{Path, PathBuf};
