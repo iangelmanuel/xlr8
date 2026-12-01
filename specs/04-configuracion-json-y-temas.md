@@ -348,7 +348,7 @@ Calidad y rendimiento:
 - [x] `cargo test --release -- --ignored config_startup_perf` pasa: `load_startup` sin directorio de configuración tarda < 5 ms, registrado en `docs/PERFORMANCE.md`.
 - [x] Al guardar `config.json` cambiando `font.size`, el log `debug` muestra < 100 ms desde el evento del archivo hasta la config aplicada, registrado en `docs/PERFORMANCE.md`.
 - [x] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.4.0 en `docs/PERFORMANCE.md`.
-- [ ] Con el prompt quieto 30 s tras una recarga, Process Explorer muestra 0,00 % de CPU y el log `debug` no registra frames.
+- [x] Con el prompt quieto 30 s tras una recarga, Process Explorer muestra 0,00 % de CPU y el log `debug` no registra frames.
 - [x] `schemas_up_to_date` pasa: los esquemas del repo coinciden con los tipos.
 
 Rutas y primer arranque:
@@ -372,8 +372,8 @@ Config y temas:
 Recarga en caliente:
 
 - [ ] Cambiar `"theme"` y guardar repinta con el tema nuevo sin reiniciar, incluidos fondo, selección, búsqueda, overlay y scrollbar.
-- [ ] Cambiar `font.size`, `font.family`, `font.line_height` o `padding` y guardar recalcula la grid; `tput cols; tput lines` (WSL) o `$Host.UI.RawUI.WindowSize` (PowerShell) devuelve el tamaño nuevo.
-- [ ] Editar el tema activo en `themes/` y guardar lo aplica al momento.
+- [x] Cambiar `font.size`, `font.family`, `font.line_height` o `padding` y guardar recalcula la grid; `tput cols; tput lines` (WSL) o `$Host.UI.RawUI.WindowSize` (PowerShell) devuelve el tamaño nuevo.
+- [x] Editar el tema activo en `themes/` y guardar lo aplica al momento.
 - [ ] Guardar `config.json` con un error de sintaxis mantiene la config anterior, registra `warn` con línea y columna y muestra el aviso en la fila overlay durante 5 s.
 - [ ] Guardar `"theme": "No existe"` muestra el aviso y aplica xlr8 Dark.
 - [x] Guardar `config.json` sin cambios efectivos no produce ningún frame (log `debug`).
@@ -388,8 +388,8 @@ Atajos:
 Exportar/importar:
 
 - [x] Existen tests de ida y vuelta, de bundle inválido sin escrituras y de copias `.bak`, y pasan.
-- [ ] `xlr8 --export-settings C:\tmp\s.json` desde PowerShell imprime la ruta escrita y sale con código 0, sin abrir ventana.
-- [ ] `xlr8 --import-settings C:\tmp\s.json` con xlr8 abierto aplica la config y los temas importados en la ventana abierta y deja `config.json.bak`.
+- [x] `xlr8 --export-settings C:\tmp\s.json` desde PowerShell imprime la ruta escrita y sale con código 0, sin abrir ventana.
+- [x] `xlr8 --import-settings C:\tmp\s.json` con xlr8 abierto aplica la config y los temas importados en la ventana abierta y deja `config.json.bak`.
 - [x] `xlr8 --import-settings` con un archivo inválido imprime el error, sale con código 1 y no modifica ningún archivo.
 
 Documentación y release:
@@ -397,7 +397,19 @@ Documentación y release:
 - [x] `docs/configuration.md` y `docs/themes.md` existen con el formato, cada clave/token y ejemplos.
 - [x] `Cargo.toml` en `0.5.0`, `CHANGELOG.md` con `## [0.5.0]`, `README.md` y `docs/ROADMAP.md` actualizados, y esta spec en `Implementado`.
 
-Los criterios sin marcar requieren verificación manual en Windows (ventana, VS Code, Process Explorer) o el CI tras el push. La creación de archivos en el primer arranque, la latencia de recarga, el guardado sin cambios y el bench se verificaron con `APPDATA` apuntando a un directorio temporal.
+Verificación automática (2026-12-01, binario de release, `APPDATA` apuntando a un directorio temporal, sin teclado ni ratón):
+
+- Primer arranque, latencia de recarga, guardado sin cambios, bench, export/import desde PowerShell, import con xlr8 abierto (aplica y deja `config.json.bak`) e import inválido (código 1, ningún archivo cambia).
+- Reposo tras una recarga: 0 ms de CPU del proceso en 30 s y ningún frame en el log `debug` durante 32 s.
+- Cambio de `font.family`, `line_height` y `padding`: nuevas métricas de celda y resize del `Term` y del PTY en el log.
+- Cambio del tema activo en `themes/`: se aplica.
+- Con evidencia en el log pero sin comprobar en pantalla:
+  - Cambio de `"theme"`: se aplica.
+  - Error de sintaxis: `warn` con `line 1, column 37: trailing comma` y se mantiene la config. Falta ver la fila overlay.
+  - `"theme": "No existe"`: `warn` y se aplica xlr8 Dark. Falta ver la fila overlay.
+  - `scrollback_lines: 100`: se aplica. Falta contar el historial.
+
+Quedan sin marcar el CI y lo que necesita mirar la ventana o usar teclado y ratón: VS Code, imagen, comportamiento, atajos, overlay e historial.
 
 ## Desviaciones aprobadas
 
