@@ -2,6 +2,8 @@
 //! through which a terminal session reports to whoever owns it.
 
 pub mod marks;
+pub mod record;
+pub mod tracker;
 
 use std::sync::mpsc;
 
