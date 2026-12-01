@@ -8,7 +8,7 @@ mod grid;
 mod overlay;
 mod palette;
 
-pub use self::grid::{GridLayout, Highlights, has_damage};
+pub use self::grid::{GridLayout, Highlights, ViewportInsets, has_damage};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -72,14 +72,15 @@ struct Globals {
     screen: [f32; 2],
     /// Cell size in physical pixels.
     cell: [f32; 2],
-    /// Grid offset from the top-left corner, physical pixels.
-    padding: f32,
-    /// Grid columns, to map an instance slot back to its cell.
-    cols: u32,
+    /// Grid top-left offset in physical pixels (`[padding, insets.top + padding]`).
+    origin: [f32; 2],
     /// Block cursor cell (col, row), or `[-1, -1]` without one.
     cursor: [i32; 2],
     /// Glyph color under the block cursor (normalized sRGB).
     cursor_text: [f32; 4],
+    /// Grid columns, to map an instance slot back to its cell.
+    cols: u32,
+    _pad: [u32; 3],
 }
 
 /// Render pipelines of the cell passes, with their bind groups and uniforms.
@@ -126,6 +127,9 @@ pub struct Renderer {
     scale: f32,
     /// Inner padding on all four sides, in logical pixels (config).
     padding: f32,
+    /// Space reserved for chrome bars outside the terminal viewport, in
+    /// physical pixels.
+    insets: ViewportInsets,
     /// Rebuild every line on the next update (DPI change, atlas reset).
     full_damage: bool,
     cursor: CursorState,
@@ -278,6 +282,7 @@ impl Renderer {
             frame_start: None,
             scale,
             padding,
+            insets: ViewportInsets::default(),
             full_damage: true,
         })
     }
@@ -293,11 +298,29 @@ impl Renderer {
         padding_px(self.padding, self.scale)
     }
 
+    /// Space reserved for chrome bars, in physical pixels.
+    pub fn insets(&self) -> ViewportInsets {
+        self.insets
+    }
+
+    /// Updates the space reserved for chrome bars. Returns whether the insets
+    /// changed (the caller then resizes the terminal and PTY).
+    #[allow(dead_code)] // Used by top bar / status bar in subsequent steps.
+    pub fn set_insets(&mut self, insets: ViewportInsets) -> bool {
+        if insets == self.insets {
+            return false;
+        }
+        self.insets = insets;
+        self.full_damage = true;
+        true
+    }
+
     /// Cell size and grid offset, for pixel ↔ cell conversion.
     pub fn layout(&self) -> GridLayout {
+        let padding = padding_px(self.padding, self.scale);
         GridLayout {
             cell: self.cell,
-            padding: padding_px(self.padding, self.scale),
+            origin: [padding, self.insets.top + padding],
         }
     }
 
@@ -439,19 +462,18 @@ impl Renderer {
         self.cursor.update(term);
         let geom = self.scrollbar_visible.then(|| {
             let grid = term.grid();
+            let track_height =
+                (self.config.height as f32 - self.insets.top - self.insets.bottom).max(0.0);
             scrollbar_geom(
                 grid.display_offset(),
                 grid.history_size(),
                 grid.screen_lines(),
-                self.config.height as f32,
+                track_height,
                 overlay::min_thumb(self.cell.height),
             )
         });
         self.overlay.set_scrollbar(geom);
-        let layout = GridLayout {
-            cell: self.cell,
-            padding: padding_px(self.padding, self.scale),
-        };
+        let layout = self.layout();
         let mut glyphs = AtlasGlyphs {
             fonts: &mut self.fonts,
             atlas: &mut self.atlas,
@@ -557,10 +579,7 @@ impl Renderer {
             self.grid.last_rebuilt_lines(),
             self.grid.last_uploaded_bytes()
         );
-        let layout = GridLayout {
-            cell: self.cell,
-            padding: padding_px(self.padding, self.scale),
-        };
+        let layout = self.layout();
         self.next_blink = self.cursor.tick(Instant::now());
         let cursor = self.cursor.instances(layout, self.palette.cursor);
         if let Some(bg) = &cursor.bg {
@@ -570,6 +589,7 @@ impl Renderer {
         let overlay_deco = self.overlay.deco(
             self.config.width as f32,
             self.config.height as f32,
+            self.insets,
             self.scale,
             &self.palette,
         );
@@ -592,7 +612,7 @@ impl Renderer {
         let globals = globals(
             [self.config.width, self.config.height],
             self.cell,
-            padding_px(self.padding, self.scale),
+            layout.origin,
             self.grid.cols(),
             block_cell,
             self.palette.cursor_text,
@@ -828,7 +848,7 @@ fn cell_pipeline(
 fn globals(
     screen: [u32; 2],
     cell: CellMetrics,
-    padding: f32,
+    origin: [f32; 2],
     cols: usize,
     block_cursor: Option<(usize, usize)>,
     cursor_text: [u8; 4],
@@ -837,10 +857,11 @@ fn globals(
     Globals {
         screen: [screen[0] as f32, screen[1] as f32],
         cell: [cell.width, cell.height],
-        padding,
-        cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
+        origin,
         cursor: block_cursor.map_or([-1, -1], |(col, row)| [to_i32(col), to_i32(row)]),
         cursor_text: cursor_text.map(|c| f32::from(c) / 255.0),
+        cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
+        _pad: [0; 3],
     }
 }
 
@@ -1029,14 +1050,15 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         };
-        let g = globals([800, 600], cell, 4.0, 80, Some((3, 2)), [0; 4]);
+        let g = globals([800, 600], cell, [4.0, 38.0], 80, Some((3, 2)), [0; 4]);
         assert_eq!(g.cursor, [3, 2]);
         assert_eq!(g.cols, 80);
         assert_eq!(g.cell, [9.0, 18.0]);
+        assert_eq!(g.origin, [4.0, 38.0]);
         assert_eq!(
-            globals([800, 600], cell, 4.0, 0, None, [0; 4]).cursor,
+            globals([800, 600], cell, [4.0, 4.0], 0, None, [0; 4]).cursor,
             [-1, -1]
         );
-        assert_eq!(std::mem::size_of::<Globals>(), 48);
+        assert_eq!(std::mem::size_of::<Globals>(), 64);
     }
 }

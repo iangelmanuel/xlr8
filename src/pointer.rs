@@ -25,9 +25,8 @@ pub fn pixel_to_cell(
 ) -> (Point, Side) {
     let cell_w = f64::from(layout.cell.width).max(1.0);
     let cell_h = f64::from(layout.cell.height).max(1.0);
-    let padding = f64::from(layout.padding);
-    let x = pos.x - padding;
-    let y = pos.y - padding;
+    let x = pos.x - f64::from(layout.origin[0]);
+    let y = pos.y - f64::from(layout.origin[1]);
 
     let max_col = size.cols.saturating_sub(1);
     let max_row = size.rows.saturating_sub(1);
@@ -111,8 +110,24 @@ mod tests {
     fn layout(padding: f32) -> GridLayout {
         GridLayout {
             cell: CELL,
-            padding,
+            origin: [padding, padding],
         }
+    }
+
+    #[test]
+    fn pixel_to_cell_subtracts_top_inset() {
+        let layout = GridLayout {
+            cell: CELL,
+            origin: [4.0, 38.0],
+        };
+        assert_eq!(
+            pixel_to_cell(PhysicalPosition::new(14.0, 58.0), layout, SIZE, 0),
+            (Point::new(Line(1), Column(1)), Side::Left)
+        );
+        assert_eq!(
+            pixel_to_cell(PhysicalPosition::new(4.0, 10.0), layout, SIZE, 0),
+            (Point::new(Line(0), Column(0)), Side::Left)
+        );
     }
 
     fn at(x: f64, y: f64, padding: f32, offset: usize) -> (Point, Side) {

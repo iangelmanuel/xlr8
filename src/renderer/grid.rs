@@ -120,11 +120,21 @@ pub trait GlyphSource {
     fn glyph(&mut self, cluster: &str, style: FontStyle) -> Option<AtlasEntry>;
 }
 
+/// Space reserved for chrome bars outside the terminal viewport, in physical
+/// pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ViewportInsets {
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// Where the grid sits on the surface, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridLayout {
     pub cell: CellMetrics,
-    pub padding: f32,
+    /// Top-left corner of cell `(0, 0)` in physical pixels
+    /// (`[padding, insets.top + padding]`).
+    pub origin: [f32; 2],
 }
 
 pub struct GridInstances {
@@ -561,9 +571,9 @@ fn decorations(
         return out;
     }
     let metrics = layout.cell;
-    let x = layout.padding + col as f32 * metrics.width;
+    let x = layout.origin[0] + col as f32 * metrics.width;
     let width = f32::from(span) * metrics.width;
-    let top = layout.padding + row as f32 * metrics.height;
+    let top = layout.origin[1] + row as f32 * metrics.height;
     let t = metrics.underline_thickness;
     let underline = if flags.contains(Flags::DOUBLE_UNDERLINE) {
         Some((DecoKind::Double, metrics.underline_pos, 3.0 * t))
@@ -614,8 +624,8 @@ pub fn glyph_instance(
     color: [u8; 4],
 ) -> GlyphInstance {
     let cell = layout.cell;
-    let pen_x = layout.padding + col as f32 * cell.width;
-    let baseline = layout.padding + row as f32 * cell.height + cell.baseline;
+    let pen_x = layout.origin[0] + col as f32 * cell.width;
+    let baseline = layout.origin[1] + row as f32 * cell.height + cell.baseline;
     GlyphInstance {
         pos: [
             pen_x + f32::from(entry.offset[0]),
@@ -645,7 +655,7 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         },
-        padding: 4.0,
+        origin: [4.0, 4.0],
     };
 
     /// Every non-space cluster maps to a 5×7 bitmap at uv (char, style), 1 px

@@ -6,7 +6,8 @@ use bytemuck::Zeroable;
 
 use super::fonts::FontStyle;
 use super::grid::{
-    BgInstance, DecoInstance, DecoKind, GlyphInstance, GlyphSource, GridLayout, glyph_instance,
+    BgInstance, DecoInstance, DecoKind, GlyphInstance, GlyphSource, GridLayout, ViewportInsets,
+    glyph_instance,
 };
 use super::palette::Palette;
 
@@ -145,11 +146,13 @@ impl Overlay {
     }
 
     /// Deco instances to draw this frame, for a `width_px`x`height_px`
-    /// surface at window scale `scale`, in the colors of `palette`.
+    /// surface at window scale `scale`, in the colors of `palette`, bounded by
+    /// `insets`.
     pub fn deco(
         &self,
         width_px: f32,
         height_px: f32,
+        insets: ViewportInsets,
         scale: f32,
         palette: &Palette,
     ) -> Vec<DecoInstance> {
@@ -158,14 +161,15 @@ impl Overlay {
         if let Some(geom) = self.scrollbar {
             let width = (SCROLLBAR_WIDTH * scale).round().max(1.0);
             out.push(DecoInstance {
-                rect: [width_px - width, geom.y, width, geom.height],
+                rect: [width_px - width, insets.top + geom.y, width, geom.height],
                 color: palette.scrollbar,
                 kind: DecoKind::Solid as u32,
             });
         }
         if self.bell {
+            let h = (height_px - insets.top - insets.bottom).max(0.0);
             out.push(DecoInstance {
-                rect: [0.0, 0.0, width_px, height_px],
+                rect: [0.0, insets.top, width_px, h],
                 color: palette.bell_flash,
                 kind: DecoKind::Solid as u32,
             });
@@ -240,16 +244,17 @@ mod tests {
     #[test]
     fn deco_is_a_thin_quad_on_the_right_edge() {
         let mut overlay = Overlay::default();
+        let insets = ViewportInsets::default();
         assert!(
             overlay
-                .deco(800.0, 600.0, 1.0, &Palette::default())
+                .deco(800.0, 600.0, insets, 1.0, &Palette::default())
                 .is_empty()
         );
         overlay.set_scrollbar(Some(ScrollbarGeom {
             y: 10.0,
             height: 50.0,
         }));
-        let deco = overlay.deco(800.0, 600.0, 2.0, &Palette::default());
+        let deco = overlay.deco(800.0, 600.0, insets, 2.0, &Palette::default());
         assert_eq!(deco.len(), 1);
         assert_eq!(deco[0].rect, [794.0, 10.0, 6.0, 50.0]);
         assert_eq!(deco[0].color, Palette::default().scrollbar);
@@ -263,9 +268,19 @@ mod tests {
             height: 10.0,
         }));
         overlay.set_bell(true);
-        let deco = overlay.deco(800.0, 600.0, 1.0, &Palette::default());
+        let deco = overlay.deco(
+            800.0,
+            600.0,
+            ViewportInsets {
+                top: 34.0,
+                bottom: 26.0,
+            },
+            1.0,
+            &Palette::default(),
+        );
         assert_eq!(deco.len(), 2);
-        assert_eq!(deco[1].rect, [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(deco[0].rect, [797.0, 34.0, 3.0, 10.0]);
+        assert_eq!(deco[1].rect, [0.0, 34.0, 800.0, 540.0]);
         assert_eq!(deco[1].color, Palette::default().bell_flash);
     }
 
@@ -295,7 +310,7 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         },
-        padding: 0.0,
+        origin: [0.0, 0.0],
     };
 
     #[test]

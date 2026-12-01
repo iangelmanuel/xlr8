@@ -177,8 +177,8 @@ fn instances(
     color: [u8; 4],
 ) -> CursorInstances {
     let cell = layout.cell;
-    let x = layout.padding + col as f32 * cell.width;
-    let y = layout.padding + row as f32 * cell.height;
+    let x = layout.origin[0] + col as f32 * cell.width;
+    let y = layout.origin[1] + row as f32 * cell.height;
     let w = width as f32 * cell.width;
     let h = cell.height;
     let rect = |rect: [f32; 4]| DecoInstance {
@@ -254,7 +254,7 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         },
-        padding: 4.0,
+        origin: [4.0, 4.0],
     };
 
     #[test]

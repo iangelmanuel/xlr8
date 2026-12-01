@@ -237,6 +237,7 @@ impl App {
                 size.height,
                 renderer.cell(),
                 renderer.padding(),
+                renderer.insets(),
             ));
         }
     }
@@ -1086,7 +1087,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
-        let size = TermSize::from_pixels(px.width, px.height, renderer.cell(), renderer.padding());
+        let size = TermSize::from_pixels(
+            px.width,
+            px.height,
+            renderer.cell(),
+            renderer.padding(),
+            renderer.insets(),
+        );
         let (launch, notice) = match &self.bench {
             Some(run) => (Launch::classic(bench::command(&run.file)), None),
             None => self.startup_launch(),

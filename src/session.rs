@@ -37,7 +37,7 @@ use crate::clipboard::ClipboardKind;
 use crate::config::{self as settings, CursorShapeConfig};
 use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
-use crate::renderer::CellMetrics;
+use crate::renderer::{CellMetrics, ViewportInsets};
 use crate::shell::SessionNotifier;
 use crate::shell::marks::{Mark, MarkScanner, local_hostname};
 use crate::shell::record::{AbsLine, CommandLog};
@@ -62,10 +62,15 @@ pub struct TermSize {
 
 impl TermSize {
     /// Cells that fit in `width`×`height` physical pixels after removing
-    /// `padding` px on each side, at least 1×1.
-    pub fn from_pixels(width: u32, height: u32, cell: CellMetrics, padding: f32) -> Self {
-        let fit = |px: u32, cell_px: f32| {
-            let inner = px as f32 - 2.0 * padding;
+    /// `insets` (chrome bars) and `padding` px on each side, at least 1×1.
+    pub fn from_pixels(
+        width: u32,
+        height: u32,
+        cell: CellMetrics,
+        padding: f32,
+        insets: ViewportInsets,
+    ) -> Self {
+        let fit = |inner: f32, cell_px: f32| {
             if cell_px > 0.0 && inner > 0.0 {
                 ((inner / cell_px).floor() as usize).max(1)
             } else {
@@ -73,8 +78,11 @@ impl TermSize {
             }
         };
         Self {
-            cols: fit(width, cell.width),
-            rows: fit(height, cell.height),
+            cols: fit(width as f32 - 2.0 * padding, cell.width),
+            rows: fit(
+                height as f32 - insets.top - insets.bottom - 2.0 * padding,
+                cell.height,
+            ),
         }
     }
 
@@ -1074,7 +1082,7 @@ mod tests {
     #[test]
     fn term_size_floors_to_whole_cells() {
         assert_eq!(
-            TermSize::from_pixels(1024, 640, CELL, 0.0),
+            TermSize::from_pixels(1024, 640, CELL, 0.0, ViewportInsets::default()),
             TermSize {
                 cols: 113,
                 rows: 35
@@ -1085,11 +1093,11 @@ mod tests {
     #[test]
     fn term_size_is_at_least_one_cell() {
         assert_eq!(
-            TermSize::from_pixels(0, 5, CELL, 0.0),
+            TermSize::from_pixels(0, 5, CELL, 0.0, ViewportInsets::default()),
             TermSize { cols: 1, rows: 1 }
         );
         assert_eq!(
-            TermSize::from_pixels(6, 6, CELL, 4.0),
+            TermSize::from_pixels(6, 6, CELL, 4.0, ViewportInsets::default()),
             TermSize { cols: 1, rows: 1 }
         );
     }
@@ -1098,7 +1106,7 @@ mod tests {
     fn term_size_subtracts_padding() {
         // 1024 - 8 = 1016 → 112 cols; 640 - 8 = 632 → 35 rows.
         assert_eq!(
-            TermSize::from_pixels(1024, 640, CELL, 4.0),
+            TermSize::from_pixels(1024, 640, CELL, 4.0, ViewportInsets::default()),
             TermSize {
                 cols: 112,
                 rows: 35
@@ -1106,11 +1114,32 @@ mod tests {
         );
         // 1.5x: 6 px padding; 1536 - 12 = 1524 / 9 → 169; 960 - 12 = 948 / 18 → 52.
         assert_eq!(
-            TermSize::from_pixels(1536, 960, CELL, 6.0),
+            TermSize::from_pixels(1536, 960, CELL, 6.0, ViewportInsets::default()),
             TermSize {
                 cols: 169,
                 rows: 52
             }
+        );
+    }
+
+    #[test]
+    fn term_size_subtracts_viewport_insets() {
+        let insets = ViewportInsets {
+            top: 34.0,
+            bottom: 26.0,
+        };
+        // 1024 - 8 = 1016 → 112 cols; 640 - 60 - 8 = 572 / 18 → 31 rows.
+        assert_eq!(
+            TermSize::from_pixels(1024, 640, CELL, 4.0, insets),
+            TermSize {
+                cols: 112,
+                rows: 31
+            }
+        );
+        // Insets exceeding window height clamp to at least 1 row.
+        assert_eq!(
+            TermSize::from_pixels(1024, 50, CELL, 4.0, insets),
+            TermSize { cols: 112, rows: 1 }
         );
     }
 }
