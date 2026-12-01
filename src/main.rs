@@ -16,6 +16,8 @@ mod config;
 mod editor;
 mod event;
 mod git;
+#[allow(dead_code)] // Wired into the tabs and the store from SPEC 09 steps 4-5.
+mod history;
 mod input;
 mod links;
 #[allow(dead_code)] // Used by the usage statistics from SPEC 09 step 3.
