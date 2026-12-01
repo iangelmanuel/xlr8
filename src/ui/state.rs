@@ -10,6 +10,7 @@ use crate::event::TabId;
 use super::anim::{AnimKey, AnimationMap};
 use super::layout::Rect;
 use super::settings::SettingsButton;
+use super::settings::controls::ControlPart;
 use super::settings::fields::SettingsPage;
 
 /// Delay before a hovered widget's tooltip appears.
@@ -78,6 +79,11 @@ pub enum WidgetId {
     SettingsButton(SettingsButton),
     /// Search box of the settings screen (SPEC 10).
     SettingsSearch,
+    /// Main area of a settings control (index in `FIELDS`, or a form id
+    /// from `controls::FORM_BASE`).
+    SettingsField(u16),
+    /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).
+    SettingsPart(u16, ControlPart),
 }
 
 /// Hit-testable rectangle registered during UI layout.

@@ -7,6 +7,7 @@
 //! for PTY output and no key or click reaches it. Closed, it costs nothing:
 //! `App` holds `Option<SettingsState>` and drops it on close.
 
+pub mod controls;
 pub mod fields;
 pub mod worker;
 
@@ -115,7 +116,6 @@ pub(crate) struct Painter<'a> {
     pub renderer: &'a mut Renderer,
     pub text_cache: &'a mut TextCache,
     pub out: &'a mut UiDrawList,
-    #[allow(dead_code)] // Read by the controls from SPEC 10 Step 5.
     pub theme: &'a Theme,
     pub scale: f32,
 }

@@ -37,6 +37,15 @@ pub enum Icon {
     Check,
     /// Statistics panel (SPEC 09).
     Chart,
+    /// Settings screen (SPEC 10): reset `↺`, number steppers, transfer and
+    /// theme card actions.
+    RotateCcw,
+    Minus,
+    ChevronUp,
+    Download,
+    Upload,
+    Trash,
+    Pencil,
 }
 
 impl Icon {
@@ -69,6 +78,13 @@ impl Icon {
             Self::Copy => '\u{E09E}',
             Self::Check => '\u{E06C}',
             Self::Chart => '\u{E2A3}',
+            Self::RotateCcw => '\u{E148}',
+            Self::Minus => '\u{E11C}',
+            Self::ChevronUp => '\u{E070}',
+            Self::Download => '\u{E0B2}',
+            Self::Upload => '\u{E19E}',
+            Self::Trash => '\u{E18E}',
+            Self::Pencil => '\u{E1F9}',
         }
     }
 
@@ -102,6 +118,13 @@ impl Icon {
             "copy" => Some(Self::Copy),
             "check" => Some(Self::Check),
             "chart" | "chart-column" => Some(Self::Chart),
+            "rotate-ccw" | "reset" => Some(Self::RotateCcw),
+            "minus" => Some(Self::Minus),
+            "chevron-up" => Some(Self::ChevronUp),
+            "download" => Some(Self::Download),
+            "upload" => Some(Self::Upload),
+            "trash" | "trash-2" => Some(Self::Trash),
+            "pencil" | "edit" => Some(Self::Pencil),
             _ => None,
         }
     }
