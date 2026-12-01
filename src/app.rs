@@ -34,14 +34,18 @@ use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, has_damage,
 };
 use crate::scroll::{
-    BELL_FLASH_MS, NOTICE_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel,
-    alternate_scroll_bytes,
+    BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
 };
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
+use crate::ui::layout::Rect;
+use crate::ui::primitives::UiDrawList;
+use crate::ui::state::{UiState, WidgetId};
+use crate::ui::text::TextCache;
+use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -65,8 +69,14 @@ pub struct App {
     scrollbar: ScrollbarState,
     /// Visual bell flash.
     bell: Timed,
-    /// Settings notice in the overlay row ([`Prompt::Notice`]).
-    notice: Timed,
+    /// UI interaction state (hit-testing, hover, tooltips, animations).
+    ui_state: UiState,
+    /// Cached shaped UI text runs.
+    text_cache: TextCache,
+    /// Active toast notifications.
+    toasts: ToastManager,
+    /// Reusable UI draw list for the current frame.
+    ui_draw: UiDrawList,
     /// Current window title.
     title: String,
     /// Minimum time between two frames: one monitor refresh interval.
@@ -129,7 +139,10 @@ impl App {
             pointer: PointerState::default(),
             scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
-            notice: Timed::new(NOTICE_MS),
+            ui_state: UiState::new(),
+            text_cache: TextCache::new(),
+            toasts: ToastManager::new(),
+            ui_draw: UiDrawList::default(),
             title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
             last_frame: None,
@@ -293,19 +306,10 @@ impl App {
         true
     }
 
-    /// Shows `text` in the overlay row for [`NOTICE_MS`], in the error color.
-    /// When the row is busy (search, paste warning) it only goes to the log,
-    /// where the caller already wrote it.
-    fn show_notice(&mut self, text: String) {
-        if !matches!(self.prompt, Prompt::None | Prompt::Notice) {
-            return;
-        }
-        self.prompt = Prompt::Notice;
-        self.notice.show(Instant::now());
-        self.show_bar(Some(OverlayBar {
-            text,
-            style: BarStyle::Error,
-        }));
+    /// Pushes a toast notification and schedules a redraw.
+    fn push_toast(&mut self, kind: ToastKind, text: String) {
+        self.toasts.push(kind, text, Instant::now());
+        self.schedule_redraw();
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -325,7 +329,7 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
-        if !matches!(self.prompt, Prompt::None | Prompt::Notice) {
+        if !matches!(self.prompt, Prompt::None) {
             self.prompt_key(event);
             return;
         }
@@ -449,6 +453,24 @@ impl App {
     /// motion to the app or extends a local selection.
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.pointer.position = position;
+        let now = Instant::now();
+        let ui_out = self
+            .ui_state
+            .on_cursor_move([position.x as f32, position.y as f32], now);
+        let hovered_toast = match self.ui_state.hovered {
+            Some(WidgetId::ToastBody(id) | WidgetId::ToastClose(id)) => Some(id),
+            _ => None,
+        };
+        self.toasts.set_hovered(hovered_toast, now);
+        if ui_out.redraw {
+            self.schedule_redraw();
+        }
+        if ui_out.over_ui {
+            if let Some(window) = &self.window {
+                window.set_cursor(ui_out.cursor);
+            }
+            return;
+        }
         let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
             return;
         };
@@ -501,6 +523,24 @@ impl App {
             _ => return,
         };
         let pressed = state == ElementState::Pressed;
+        if button == MouseButton::Left {
+            let pos = [
+                self.pointer.position.x as f32,
+                self.pointer.position.y as f32,
+            ];
+            if pressed {
+                if self.ui_state.on_mouse_down(pos, Instant::now()) {
+                    self.schedule_redraw();
+                    return;
+                }
+            } else if self.ui_state.pressed.is_some() {
+                if let Some(WidgetId::ToastClose(id)) = self.ui_state.on_mouse_up(pos) {
+                    self.toasts.dismiss(id);
+                }
+                self.schedule_redraw();
+                return;
+            }
+        }
         // Ctrl+click (Cmd+click) on a link opens it; the click is not
         // reported to the app and does not select.
         if pressed && button == MouseButton::Left {
@@ -978,9 +1018,6 @@ enum Prompt {
     PasteConfirm(String),
     /// The search bar (boxed: it holds the compiled regex DFAs).
     Search(Box<SearchState>),
-    /// A settings warning or error, shown for [`NOTICE_MS`]. It does not own
-    /// the keyboard, and search or a paste warning replace it.
-    Notice,
 }
 
 /// What a key in the search bar asks for.
@@ -1123,7 +1160,7 @@ impl ApplicationHandler<UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         if let Some(text) = notice {
-            self.show_notice(text);
+            self.push_toast(ToastKind::Warning, text);
         }
     }
 
@@ -1182,15 +1219,15 @@ impl ApplicationHandler<UserEvent> for App {
                 for warning in &warnings {
                     log::warn!("config: {warning}");
                 }
-                if self.apply_settings(*settings, changed_at) {
-                    if let Some(text) = notice_text(&warnings) {
-                        self.show_notice(text);
-                    }
+                if self.apply_settings(*settings, changed_at)
+                    && let Some(text) = notice_text(&warnings)
+                {
+                    self.push_toast(ToastKind::Warning, text);
                 }
             }
             UserEvent::SettingsError(err) => {
                 log::warn!("config: {err}; keeping the previous settings");
-                self.show_notice(err);
+                self.push_toast(ToastKind::Error, err);
             }
         }
     }
@@ -1199,23 +1236,26 @@ impl ApplicationHandler<UserEvent> for App {
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
         let now = Instant::now();
-        if self.scrollbar.expire(now) | self.bell.expire(now) {
+        if self.scrollbar.expire(now) | self.bell.expire(now) | self.toasts.expire(now) {
             self.schedule_redraw();
         }
-        if self.notice.expire(now) && matches!(self.prompt, Prompt::Notice) {
-            self.prompt = Prompt::None;
-            self.show_bar(None);
-        }
-        // Wake for a deferred redraw, the next cursor blink phase or the
-        // scrollbar hiding, whichever comes first; with none, sleep until
-        // the next event.
+        // Wake for a deferred redraw, the next cursor blink phase, UI
+        // animations/tooltips/toasts, or scrollbar hiding; with none, sleep
+        // until the next event.
         let blink_at = self.renderer.as_ref().and_then(Renderer::next_blink);
+        let ui_at = self.ui_state.next_frame_at(now, self.frame_interval);
+        let toast_anim_at = self
+            .toasts
+            .is_animating(now)
+            .then_some(now + self.frame_interval);
         let next = [
             self.redraw_at,
             blink_at,
+            ui_at,
+            toast_anim_at,
+            self.toasts.next_expiry(),
             self.scrollbar.hide_at(),
             self.bell.hide_at(),
-            self.notice.hide_at(),
         ]
         .into_iter()
         .flatten()
@@ -1261,6 +1301,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event),
             WindowEvent::MouseWheel { delta, .. } => self.handle_wheel(delta),
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position),
+            WindowEvent::CursorLeft { .. } => {
+                let now = Instant::now();
+                self.toasts.set_hovered(None, now);
+                if self.ui_state.on_cursor_leave(now) {
+                    self.schedule_redraw();
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button),
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
@@ -1308,8 +1355,37 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     renderer.update_grid(&mut term, &highlights);
                 }
-                let mut ui = crate::ui::primitives::UiDrawList::default();
-                if let Err(RenderError::OutOfMemory) = renderer.render(&mut ui) {
+                self.ui_draw.clear();
+                let [w, h] = renderer.surface_size();
+                let viewport = Rect::new(0.0, 0.0, w as f32, h as f32);
+                let ui_scale = self.settings.config.ui_scale * renderer.scale();
+                self.text_cache.set_scale(ui_scale);
+                let mut hits = Vec::new();
+                render_toasts(
+                    &self.toasts,
+                    &self.ui_state,
+                    &self.settings.theme,
+                    viewport,
+                    renderer.insets().bottom,
+                    ui_scale,
+                    now,
+                    renderer,
+                    &mut self.text_cache,
+                    &mut self.ui_draw,
+                    &mut hits,
+                );
+                self.ui_state.set_hits(hits);
+                crate::ui::render_tooltip(
+                    &mut self.ui_state,
+                    &self.settings.theme,
+                    viewport,
+                    ui_scale,
+                    now,
+                    renderer,
+                    &mut self.text_cache,
+                    &mut self.ui_draw,
+                );
+                if let Err(RenderError::OutOfMemory) = renderer.render(&mut self.ui_draw) {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
                 }

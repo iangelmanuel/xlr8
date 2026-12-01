@@ -369,6 +369,16 @@ impl Renderer {
         padding_px(self.padding, self.scale)
     }
 
+    /// Window scale factor.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Surface dimensions `(width, height)` in physical pixels.
+    pub fn surface_size(&self) -> [u32; 2] {
+        [self.config.width, self.config.height]
+    }
+
     /// Space reserved for chrome bars, in physical pixels.
     pub fn insets(&self) -> ViewportInsets {
         self.insets

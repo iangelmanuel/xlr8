@@ -18,9 +18,6 @@ pub const SCROLLBAR_HIDE_MS: u64 = 1000;
 /// How long the visual bell flash lasts.
 pub const BELL_FLASH_MS: u64 = 100;
 
-/// How long a settings notice stays in the overlay row.
-pub const NOTICE_MS: u64 = 5_000;
-
 /// Something shown for a fixed time after its last trigger (the scrollbar,
 /// the bell flash). A new trigger extends the deadline. Hiding costs a
 /// single redraw: there is no continuous redraw while it is shown.
