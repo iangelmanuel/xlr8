@@ -4,6 +4,8 @@
 
 pub mod detect;
 pub mod integration;
+#[cfg(test)]
+mod live_tests;
 pub mod marks;
 pub mod profiles;
 pub mod record;
