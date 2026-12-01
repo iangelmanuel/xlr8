@@ -1,1 +1,247 @@
-# xlr8 shell integration (SPEC 05). Script added in a later step.
+# xlr8 shell integration for bash >= 3.2 (macOS's bash and Git Bash included).
+#
+# xlr8 starts bash with `--rcfile <this file> -i`, so this file runs instead
+# of ~/.bashrc: it loads the user's own startup files first, then wraps
+# PROMPT_COMMAND, PS1 and the DEBUG trap (keeping the user's) to emit:
+#
+#   OSC 133;A / 133;B      prompt start / input start (inside PS1)
+#   OSC 633;E;<cmd>;<nonce> command text, before C
+#   OSC 133;C              command output starts (DEBUG trap)
+#   OSC 133;D;<exit>       command finished (PROMPT_COMMAND)
+#   OSC 7;file://host/path current directory, at every prompt
+#
+# Nothing here forks a process on the prompt path: on Git Bash every fork
+# costs tens of milliseconds. Output of builtins (`history 1`, `pwd -W`) is
+# read back through a small per-shell file next to this script instead of a
+# command substitution.
+#
+# To integrate by hand: source this file at the end of ~/.bashrc (without
+# XLR8_NONCE no command text is sent).
+
+if [ -n "${__xlr8_loaded-}" ]; then
+    return 0
+fi
+__xlr8_loaded=1
+
+# --- The user's startup files -------------------------------------------
+# `--login` would ignore `--rcfile`, so a login shell (macOS, Git Bash) is
+# emulated: /etc/profile and the first of the per-user login files.
+if [ "${XLR8_BASH_LOGIN-}" = 1 ]; then
+    unset XLR8_BASH_LOGIN
+    if [ -r /etc/profile ]; then . /etc/profile; fi
+    if [ -r ~/.bash_profile ]; then
+        . ~/.bash_profile
+    elif [ -r ~/.bash_login ]; then
+        . ~/.bash_login
+    elif [ -r ~/.profile ]; then
+        . ~/.profile
+    fi
+else
+    # What a plain interactive bash reads (Debian-style system bashrc first).
+    if [ -r /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi
+    if [ -r ~/.bashrc ]; then . ~/.bashrc; fi
+fi
+
+case $- in
+    *i*) ;;
+    *) return 0 ;;
+esac
+
+# --- State ----------------------------------------------------------------
+# The nonce moves to an unexported variable: child processes do not see it.
+__xlr8_nonce="${XLR8_NONCE-}"
+unset XLR8_NONCE
+__xlr8_tmp="${BASH_SOURCE[0]%/*}/bash-cmd-$$"
+__xlr8_at_prompt=0    # 1 between the prompt and the first command
+__xlr8_running=0      # 1 after C, until D
+__xlr8_histcmd=""     # HISTCMD at the last prompt
+__xlr8_last_hist=""   # history number of the last command text sent
+__xlr8_pwd=""         # $PWD of the cached __xlr8_url
+__xlr8_url=""
+
+__xlr8_status() {
+    return "$1"
+}
+
+# Builtin output into a variable without a fork: run the builtin with
+# stdout to the per-shell file and read it back. Sets __xlr8_out.
+__xlr8_capture() {
+    __xlr8_out=""
+    "$@" >"$__xlr8_tmp" 2>/dev/null || return 1
+    IFS= read -r -d '' __xlr8_out <"$__xlr8_tmp"
+    return 0
+}
+
+# The line just entered: `history 1` without its number, or $1
+# ($BASH_COMMAND) when the line did not reach the history (leading space
+# with HISTCONTROL=ignorespace, a duplicate, history off). Sets __xlr8_text.
+__xlr8_command_text() {
+    local line num
+    __xlr8_text=$1
+    HISTTIMEFORMAT='' __xlr8_capture builtin history 1 || return 0
+    line=$__xlr8_out
+    line="${line#"${line%%[![:space:]]*}"}"
+    num="${line%%[!0-9]*}"
+    if [ -z "$num" ] || [ "$num" = "$__xlr8_last_hist" ]; then
+        return 0
+    fi
+    __xlr8_last_hist=$num
+    line="${line#"$num"}"
+    line="${line:2}"
+    __xlr8_text="${line%$'\n'}"
+}
+
+# VS Code escaping: `\` -> `\\`, `;` and bytes below 0x20 -> `\xHH`.
+# Sets __xlr8_out.
+__xlr8_escape() {
+    local LC_ALL=C s="$1" out="" c i
+    case $s in
+        *['\;']* | *[[:cntrl:]]*) ;;
+        *)
+            __xlr8_out=$s
+            return 0
+            ;;
+    esac
+    for ((i = 0; i < ${#s}; i++)); do
+        c="${s:i:1}"
+        case $c in
+            '\') out+='\\' ;;
+            ';') out+='\x3b' ;;
+            [[:cntrl:]])
+                printf -v c '\\x%02x' "'$c"
+                out+=$c
+                ;;
+            *) out+=$c ;;
+        esac
+    done
+    __xlr8_out=$out
+}
+
+# Percent-encodes a path for OSC 7. Sets __xlr8_out.
+__xlr8_urlencode() {
+    local LC_ALL=C s="$1" out="" c i
+    case $s in
+        *[!A-Za-z0-9/._~:-]*) ;;
+        *)
+            __xlr8_out=$s
+            return 0
+            ;;
+    esac
+    for ((i = 0; i < ${#s}; i++)); do
+        c="${s:i:1}"
+        case $c in
+            [A-Za-z0-9/._~:-]) out+=$c ;;
+            *)
+                printf -v c '%%%02X' "'$c"
+                out+=$c
+                ;;
+        esac
+    done
+    __xlr8_out=$out
+}
+
+# OSC 7, computed again only when $PWD changes.
+__xlr8_cwd() {
+    if [ "$PWD" != "$__xlr8_pwd" ]; then
+        local path=$PWD
+        # Git Bash: the Windows path (`C:/Users/me`) from the MSYS builtin.
+        if [ -n "${MSYSTEM-}" ] && __xlr8_capture builtin pwd -W; then
+            path="${__xlr8_out%$'\n'}"
+        fi
+        case $path in
+            /*) ;;
+            *) path="/$path" ;;
+        esac
+        __xlr8_urlencode "$path"
+        __xlr8_url="file://${HOSTNAME-}$__xlr8_out"
+        __xlr8_pwd=$PWD
+    fi
+    printf '\033]7;%s\007' "$__xlr8_url"
+}
+
+# E (when the nonce is known) and C for the line being run.
+__xlr8_start_marks() {
+    __xlr8_command_text "$1"
+    if [ -n "$__xlr8_nonce" ] && [ -n "$__xlr8_text" ]; then
+        __xlr8_escape "$__xlr8_text"
+        printf '\033]633;E;%s;%s\007' "$__xlr8_out" "$__xlr8_nonce"
+    fi
+    printf '\033]133;C\007'
+}
+
+# DEBUG trap: the first command after the prompt starts the output.
+__xlr8_debug() {
+    local status=$?
+    if [ "$__xlr8_at_prompt" = 1 ]; then
+        case $BASH_COMMAND in
+            __xlr8_*) ;;
+            *)
+                __xlr8_at_prompt=0
+                __xlr8_start_marks "$BASH_COMMAND"
+                __xlr8_running=1
+                ;;
+        esac
+    fi
+    if [ -n "${__xlr8_user_debug-}" ]; then
+        __xlr8_status "$status"
+        eval "$__xlr8_user_debug"
+    fi
+}
+
+# First in PROMPT_COMMAND: D for the command that ended, then OSC 7.
+__xlr8_precmd() {
+    local status=$?
+    __xlr8_at_prompt=0
+    if [ "$__xlr8_running" = 1 ]; then
+        printf '\033]133;D;%s\007' "$status"
+        __xlr8_running=0
+    elif [ -n "$__xlr8_histcmd" ] && [ "${HISTCMD-}" != "$__xlr8_histcmd" ]; then
+        # A line reached the history without a DEBUG trap (`( … )` runs in
+        # a subshell): its marks, late.
+        __xlr8_start_marks ""
+        printf '\033]133;D;%s\007' "$status"
+    fi
+    __xlr8_histcmd=${HISTCMD-}
+    __xlr8_cwd
+    return "$status"
+}
+
+__xlr8_ps1_a='\[\033]133;A\007\]'
+__xlr8_ps1_b='\[\033]133;B\007\]'
+
+# Last in PROMPT_COMMAND: wrap PS1 again if the user's prompt code rebuilt it.
+__xlr8_postcmd() {
+    local status=$?
+    case $PS1 in
+        "$__xlr8_ps1_a"*) ;;
+        *) PS1="$__xlr8_ps1_a$PS1$__xlr8_ps1_b" ;;
+    esac
+    __xlr8_at_prompt=1
+    return "$status"
+}
+
+# --- Install --------------------------------------------------------------
+# Keep the user's DEBUG trap (bash-preexec, atuin…) and run it after ours.
+__xlr8_set_user_debug() {
+    __xlr8_user_debug=$2
+}
+__xlr8_user_debug=""
+if __xlr8_capture builtin trap -p DEBUG && [ -n "$__xlr8_out" ]; then
+    eval "__xlr8_set_user_debug ${__xlr8_out#trap }"
+fi
+trap '__xlr8_debug' DEBUG
+
+if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+    # bash 5.1+ array form.
+    PROMPT_COMMAND=(__xlr8_precmd "${PROMPT_COMMAND[@]}" __xlr8_postcmd)
+else
+    PROMPT_COMMAND="__xlr8_precmd"$'\n'"${PROMPT_COMMAND-}"$'\n'"__xlr8_postcmd"
+fi
+
+# The command text file goes away with the shell.
+__xlr8_exit() {
+    builtin command rm -f -- "$__xlr8_tmp" 2>/dev/null
+}
+if __xlr8_capture builtin trap -p EXIT && [ -z "$__xlr8_out" ]; then
+    trap '__xlr8_exit' EXIT
+fi

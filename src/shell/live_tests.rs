@@ -298,3 +298,74 @@ fn windows_powershell_integration() {
         check_powershell(&profile);
     }
 }
+
+/// `bash` on Unix; Git Bash on Windows.
+fn bash() -> Option<Profile> {
+    detected(if cfg!(windows) { "Git Bash" } else { "bash" })
+}
+
+/// A path as a POSIX shell on this OS takes it: `C:/Users/...` for Git
+/// Bash.
+pub(crate) fn shell_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// `true`, `false`, `(exit 7)`, `cd`, an empty line and a command whose
+/// text has `;`, `\` and quotes, in a POSIX-like shell.
+pub(crate) fn check_posix(profile: &Profile) {
+    let home = TempDir::new("home");
+    let target = TempDir::new("cd");
+    let live = Live::start(profile, &[], &home.0);
+
+    let ok = live.run("true");
+    assert_eq!(ok.command.as_deref(), Some("true"));
+    assert_eq!((ok.exit_code, ok.state), (Some(0), CommandState::Succeeded));
+
+    let failed = live.run("false");
+    assert_eq!(failed.command.as_deref(), Some("false"));
+    assert_eq!(
+        (failed.exit_code, failed.state),
+        (Some(1), CommandState::Failed)
+    );
+
+    let sub = live.run("(exit 7)");
+    assert_eq!(sub.command.as_deref(), Some("(exit 7)"));
+    assert_eq!((sub.exit_code, sub.state), (Some(7), CommandState::Failed));
+
+    let cd = format!("cd '{}'", shell_path(&target.0));
+    let moved = live.run(&cd);
+    assert_eq!(moved.command.as_deref(), Some(cd.as_str()));
+    assert_eq!(moved.exit_code, Some(0));
+    live.wait("the cwd to change", COMMAND_TIMEOUT, |live| {
+        live.session
+            .cwd()
+            .is_some_and(|cwd| same_dir(&cwd, &target.0))
+    });
+
+    // Git Bash reports the Windows path (`pwd -W`), not `/c/...`.
+    let cwd = live.session.cwd().expect("cwd");
+    if cfg!(windows) {
+        assert_eq!(cwd.to_string_lossy().chars().nth(1), Some(':'), "{cwd:?}");
+    }
+
+    live.type_line("");
+    let text = r#"echo 'a;b\c' "d"; true"#;
+    let last = live.run(text);
+    assert_eq!(last.command.as_deref(), Some(text));
+    assert_eq!(last.exit_code, Some(0));
+    assert!(same_dir(last.cwd.as_deref().expect("cwd"), &target.0));
+    let texts: Vec<_> = live
+        .records()
+        .iter()
+        .map(|r| r.command.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(texts, ["true", "false", "(exit 7)", cd.as_str(), text]);
+    assert!(ok.lines.output > ok.lines.prompt);
+}
+
+#[test]
+fn bash_integration() {
+    if let Some(profile) = bash() {
+        check_posix(&profile);
+    }
+}
