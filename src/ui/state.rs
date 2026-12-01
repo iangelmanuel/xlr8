@@ -55,6 +55,8 @@ pub enum WidgetId {
     StatusGit,
     ToastBody(u64),
     ToastClose(u64),
+    InputEditor,
+    DirectCancel,
 }
 
 /// Hit-testable rectangle registered during UI layout.

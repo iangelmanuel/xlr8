@@ -8,6 +8,7 @@
 //! [`CompletionProvider`] extension point.
 
 pub mod highlight;
+pub mod render;
 
 use std::path::PathBuf;
 

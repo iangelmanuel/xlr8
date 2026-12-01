@@ -1,0 +1,771 @@
+//! GPU rendering for the built-in multiline input editor and its dimmed
+//! `DirectCommand` bar (SPEC 08).
+
+use std::path::Path;
+
+use winit::window::CursorIcon;
+
+use crate::config::theme::Theme;
+use crate::renderer::Renderer;
+use crate::shell::profiles::{Profile, ShellKind};
+use crate::ui::icons::Icon;
+use crate::ui::layout::{Align, Padding, Rect, Row, rgba};
+use crate::ui::primitives::{RectInstance, UiDrawList};
+use crate::ui::state::{HitRegion, WidgetId};
+use crate::ui::statusbar::{abbreviate_cwd, profile_icon};
+use crate::ui::text::{TextCache, UiFont};
+
+use super::highlight::{CommandIndex, HighlightSpan, TokenKind, highlight_command};
+use super::{CompletionProvider, InputEditor};
+
+const PROMPT_ROW_H_LOGICAL: f32 = 20.0;
+const PAD_X_LOGICAL: f32 = 12.0;
+const PAD_Y_LOGICAL: f32 = 8.0;
+const PROMPT_GAP_LOGICAL: f32 = 4.0;
+const DIRECT_CMD_H_LOGICAL: f32 = 36.0;
+
+/// Computed geometry of the rendered input editor panel (physical pixels).
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(dead_code)]
+pub struct EditorLayout {
+    pub panel_rect: Rect,
+    pub text_rect: Rect,
+    pub line_height_px: f32,
+    pub cell_width_px: f32,
+    pub visible_lines: usize,
+    pub scroll_line: usize,
+}
+
+/// Inputs required to render the input editor panel for one frame.
+#[allow(dead_code)]
+pub struct EditorRenderContext<'a> {
+    pub area: Rect,
+    pub profile: Option<&'a Profile>,
+    pub cwd: Option<&'a Path>,
+    pub home: Option<&'a Path>,
+    pub git_branch: Option<&'a str>,
+    pub shell: ShellKind,
+    pub max_height_lines: usize,
+    pub font_size_px: f32,
+    pub line_height_px: f32,
+    pub cell_width_px: f32,
+    pub scale: f32,
+    pub theme: &'a Theme,
+    pub command_index: &'a CommandIndex,
+    pub completion_provider: &'a dyn CompletionProvider,
+    pub dimmed_direct: bool,
+    pub running_elapsed: Option<&'a str>,
+    pub hovered: Option<WidgetId>,
+    pub cursor_visible: bool,
+}
+
+/// Colored text segment produced for one rendered editor line.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub struct StyledSegment {
+    pub text: String,
+    pub color: [f32; 4],
+    pub is_ghost: bool,
+}
+
+/// Computes the physical pixel height of the input editor panel.
+#[allow(dead_code)]
+pub fn compute_editor_height_px(
+    line_count: usize,
+    max_height_lines: usize,
+    line_height_px: f32,
+    scale: f32,
+    dimmed_direct: bool,
+) -> f32 {
+    if dimmed_direct {
+        return (DIRECT_CMD_H_LOGICAL * scale).round().max(28.0);
+    }
+    let border_h = (1.0 * scale).round().max(1.0);
+    let pad_y = (PAD_Y_LOGICAL * scale).round();
+    let prompt_h = (PROMPT_ROW_H_LOGICAL * scale).round();
+    let prompt_gap = (PROMPT_GAP_LOGICAL * scale).round();
+    let visible = line_count.clamp(1, max_height_lines.max(1)) as f32;
+    (border_h + pad_y + prompt_h + prompt_gap + visible * line_height_px + pad_y).round()
+}
+
+/// Maps a physical pixel position `(px, py)` inside `layout.text_rect` to a
+/// 0-based `(logical_line, char_col)` pair for mouse click/drag selection.
+#[allow(dead_code)]
+pub fn hit_test_line_col(layout: &EditorLayout, px: f32, py: f32) -> (usize, usize) {
+    let rel_y = (py - layout.text_rect.y).max(0.0);
+    let row_offset = if layout.line_height_px > 0.0 {
+        (rel_y / layout.line_height_px).floor() as usize
+    } else {
+        0
+    };
+    let line = layout.scroll_line + row_offset.min(layout.visible_lines.saturating_sub(1));
+    let rel_x = (px - layout.text_rect.x).max(0.0);
+    let col = if layout.cell_width_px > 0.0 {
+        (rel_x / layout.cell_width_px).round() as usize
+    } else {
+        0
+    };
+    (line, col)
+}
+
+/// Resolves the theme RGBA color for a lexical [`TokenKind`].
+#[allow(dead_code)]
+pub fn token_color(kind: TokenKind, theme: &Theme) -> [f32; 4] {
+    match kind {
+        TokenKind::CommandValid => rgba(theme.ui.success, 1.0),
+        TokenKind::CommandInvalid => rgba(theme.ui.error, 1.0),
+        TokenKind::Flag => rgba(theme.ui.accent, 1.0),
+        TokenKind::StringLiteral => rgba(theme.ui.warning, 1.0),
+        TokenKind::Operator => rgba(theme.ui.text_muted, 1.0),
+        TokenKind::Plain => rgba(theme.foreground, 1.0),
+    }
+}
+
+/// Splits one logical line `[line_start..line_end)` into colored segments using
+/// `spans`, appending optional `ghost_text` in `theme.ui.text_muted` right after
+/// `cursor_byte` when the cursor lies at the end of this line.
+#[allow(dead_code)]
+pub fn build_line_segments(
+    full_text: &str,
+    line_start: usize,
+    line_end: usize,
+    spans: &[HighlightSpan],
+    cursor_byte: usize,
+    ghost_text: Option<&str>,
+    theme: &Theme,
+) -> Vec<StyledSegment> {
+    let mut segments = Vec::new();
+    let mut pos = line_start;
+    let plain = rgba(theme.foreground, 1.0);
+
+    for span in spans {
+        if span.byte_end <= line_start {
+            continue;
+        }
+        if span.byte_start >= line_end {
+            break;
+        }
+        let s_start = span.byte_start.max(line_start);
+        let s_end = span.byte_end.min(line_end);
+        if s_start > pos {
+            segments.push(StyledSegment {
+                text: full_text[pos..s_start].to_owned(),
+                color: plain,
+                is_ghost: false,
+            });
+        }
+        if s_end > s_start {
+            segments.push(StyledSegment {
+                text: full_text[s_start..s_end].to_owned(),
+                color: token_color(span.kind, theme),
+                is_ghost: false,
+            });
+        }
+        pos = s_end;
+    }
+
+    if pos < line_end {
+        segments.push(StyledSegment {
+            text: full_text[pos..line_end].to_owned(),
+            color: plain,
+            is_ghost: false,
+        });
+    }
+
+    if let Some(ghost) = ghost_text
+        && !ghost.is_empty()
+        && cursor_byte == line_end
+    {
+        let first_line = ghost.split('\n').next().unwrap_or("");
+        if !first_line.is_empty() {
+            segments.push(StyledSegment {
+                text: first_line.to_owned(),
+                color: rgba(theme.ui.text_muted, 1.0),
+                is_ghost: true,
+            });
+        }
+    }
+
+    segments
+}
+
+/// Renders either the active multiline input editor or its dimmed
+/// `DirectCommand` bar into `out`, appending hit regions to `hits`.
+#[allow(dead_code)]
+pub fn render_editor(
+    editor: &mut InputEditor,
+    ctx: &EditorRenderContext<'_>,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) -> EditorLayout {
+    let panel = ctx.area;
+    if panel.is_empty() {
+        return EditorLayout::default();
+    }
+
+    let border_h = (1.0 * ctx.scale).round().max(1.0);
+    let bg_alpha = if ctx.dimmed_direct { 0.88 } else { 1.0 };
+
+    // Panel surface + top border separator.
+    out.push_rect(RectInstance::solid(
+        [panel.x, panel.y],
+        [panel.w, panel.h],
+        rgba(ctx.theme.ui.surface, bg_alpha),
+    ));
+    out.push_rect(RectInstance::solid(
+        [panel.x, panel.y],
+        [panel.w, border_h],
+        rgba(ctx.theme.ui.border, 1.0),
+    ));
+
+    if ctx.dimmed_direct {
+        render_direct_command_bar(panel, border_h, ctx, renderer, text_cache, out, hits);
+        return EditorLayout {
+            panel_rect: panel,
+            text_rect: Rect::default(),
+            line_height_px: ctx.line_height_px,
+            cell_width_px: ctx.cell_width_px,
+            visible_lines: 0,
+            scroll_line: 0,
+        };
+    }
+
+    let pad_x = (PAD_X_LOGICAL * ctx.scale).round();
+    let pad_y = (PAD_Y_LOGICAL * ctx.scale).round();
+    let prompt_h = (PROMPT_ROW_H_LOGICAL * ctx.scale).round();
+    let prompt_gap = (PROMPT_GAP_LOGICAL * ctx.scale).round();
+
+    // 1. Compact prompt row (profile icon, abbreviated cwd, git branch).
+    let prompt_rect = Rect::new(
+        panel.x + pad_x,
+        panel.y + border_h + pad_y,
+        (panel.w - 2.0 * pad_x).max(0.0),
+        prompt_h,
+    );
+    render_prompt_row(prompt_rect, ctx, renderer, text_cache, out);
+
+    // 2. Text editing region.
+    let text_y = prompt_rect.bottom() + prompt_gap;
+    let text_h = (panel.bottom() - pad_y - text_y).max(ctx.line_height_px);
+    let text_rect = Rect::new(
+        panel.x + pad_x,
+        text_y,
+        (panel.w - 2.0 * pad_x).max(0.0),
+        text_h,
+    );
+
+    hits.push(HitRegion {
+        id: WidgetId::InputEditor,
+        rect: text_rect,
+        cursor: CursorIcon::Text,
+        tooltip: None,
+        enabled: true,
+    });
+
+    let max_vis = ctx.max_height_lines.max(1);
+    editor.ensure_cursor_visible(max_vis);
+    let total_lines = editor.line_count();
+    let visible_lines = total_lines.clamp(1, max_vis);
+    let scroll_line = editor.scroll_line();
+
+    let spans = highlight_command(editor.text(), ctx.command_index, ctx.shell, ctx.cwd);
+    let snapshot = editor.snapshot(ctx.cwd.map(Path::to_path_buf), ctx.shell);
+    let ghost_text = ctx.completion_provider.ghost_text(&snapshot);
+    let selection = editor.selection_range();
+    let (cursor_line, cursor_col) = editor.cursor_line_col();
+    let cursor_byte = editor.cursor();
+    let clip = text_rect.clip_array();
+
+    // Draw placeholder when completely empty and no ghost text.
+    if editor.is_empty() && ghost_text.as_deref().is_none_or(str::is_empty) {
+        let placeholder = "Type a command…";
+        let shaped = text_cache
+            .shape(
+                renderer.fonts_mut(),
+                placeholder,
+                UiFont::Mono,
+                ctx.font_size_px,
+                400,
+                Some(text_rect.w),
+            )
+            .clone();
+        let py = text_rect.y + ((ctx.line_height_px - shaped.height) * 0.5).max(0.0);
+        renderer.emit_ui_text(
+            &shaped,
+            [text_rect.x, py],
+            rgba(ctx.theme.ui.text_muted, 0.7),
+            clip,
+            out,
+        );
+    }
+
+    let mut cursor_pixel_x = text_rect.x;
+    let mut cursor_pixel_y = text_rect.y;
+
+    for vis_idx in 0..visible_lines {
+        let line_idx = scroll_line + vis_idx;
+        if line_idx >= total_lines {
+            break;
+        }
+        let row_y = text_rect.y + vis_idx as f32 * ctx.line_height_px;
+        let (line_start, line_end) = editor.line_byte_bounds(line_idx);
+        let line_str = &editor.text()[line_start..line_end];
+
+        // Selection highlight rectangle for this line.
+        if let Some((sel_start, sel_end)) = selection {
+            let ov_start = sel_start.max(line_start);
+            let ov_end = sel_end.min(line_end);
+            let includes_newline = sel_end > line_end && sel_start <= line_end;
+            if ov_start < ov_end || includes_newline {
+                let x0 = text_rect.x
+                    + measure_prefix_width(
+                        &editor.text()[line_start..ov_start],
+                        ctx.font_size_px,
+                        ctx.cell_width_px,
+                        renderer,
+                        text_cache,
+                    );
+                let mut x1 = text_rect.x
+                    + measure_prefix_width(
+                        &editor.text()[line_start..ov_end],
+                        ctx.font_size_px,
+                        ctx.cell_width_px,
+                        renderer,
+                        text_cache,
+                    );
+                if includes_newline {
+                    x1 += ctx.cell_width_px * 0.6;
+                }
+                let mut sel_rect = RectInstance::solid(
+                    [x0, row_y],
+                    [(x1 - x0).max(2.0), ctx.line_height_px],
+                    rgba(ctx.theme.selection_background, 0.55),
+                );
+                sel_rect.clip = clip;
+                out.push_rect(sel_rect);
+            }
+        }
+
+        // Colored text segments + optional ghost text.
+        let line_ghost = if line_idx == cursor_line {
+            ghost_text.as_deref()
+        } else {
+            None
+        };
+        let segments = build_line_segments(
+            editor.text(),
+            line_start,
+            line_end,
+            &spans,
+            cursor_byte,
+            line_ghost,
+            ctx.theme,
+        );
+
+        let mut pen_x = text_rect.x;
+        for seg in &segments {
+            if seg.text.is_empty() {
+                continue;
+            }
+            let shaped = text_cache
+                .shape(
+                    renderer.fonts_mut(),
+                    &seg.text,
+                    UiFont::Mono,
+                    ctx.font_size_px,
+                    400,
+                    None,
+                )
+                .clone();
+            let py = row_y + ((ctx.line_height_px - shaped.height) * 0.5).max(0.0);
+            renderer.emit_ui_text(&shaped, [pen_x, py], seg.color, clip, out);
+            pen_x += shaped.width;
+        }
+
+        // Track cursor physical position.
+        if line_idx == cursor_line {
+            let prefix_bytes = (cursor_byte - line_start).min(line_str.len());
+            let prefix = &line_str[..prefix_bytes];
+            cursor_pixel_x = text_rect.x
+                + if prefix.is_empty() {
+                    0.0
+                } else {
+                    measure_prefix_width(
+                        prefix,
+                        ctx.font_size_px,
+                        ctx.cell_width_px,
+                        renderer,
+                        text_cache,
+                    )
+                    .max(cursor_col as f32 * ctx.cell_width_px * 0.5)
+                };
+            cursor_pixel_y = row_y;
+        }
+    }
+
+    // Store cursor rect (used by SPEC 09 completion popup) and draw caret.
+    let caret_w = (2.0 * ctx.scale).round().max(1.5);
+    let cursor_rect = Rect::new(cursor_pixel_x, cursor_pixel_y, caret_w, ctx.line_height_px);
+    editor.set_cursor_pixel_rect(cursor_rect);
+
+    if ctx.cursor_visible && cursor_line >= scroll_line && cursor_line < scroll_line + visible_lines
+    {
+        let mut caret = RectInstance::solid(
+            [cursor_rect.x, cursor_rect.y + (1.0 * ctx.scale).round()],
+            [cursor_rect.w, (cursor_rect.h - 2.0 * ctx.scale).max(4.0)],
+            rgba(ctx.theme.ui.accent, 1.0),
+        );
+        caret.clip = clip;
+        out.push_rect(caret);
+    }
+
+    // Internal vertical scrollbar indicator when lines exceed max_height_lines.
+    if total_lines > visible_lines {
+        let bar_w = (3.0 * ctx.scale).round().max(2.0);
+        let track_h = text_rect.h;
+        let thumb_h = (track_h * (visible_lines as f32 / total_lines as f32))
+            .max((16.0 * ctx.scale).round())
+            .min(track_h);
+        let max_scroll = (total_lines - visible_lines).max(1) as f32;
+        let frac = (scroll_line as f32 / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = text_rect.y + frac * (track_h - thumb_h);
+        let mut thumb = RectInstance::solid(
+            [text_rect.right() - bar_w, thumb_y],
+            [bar_w, thumb_h],
+            rgba(ctx.theme.ui.border, 0.9),
+        );
+        thumb.radius = [bar_w * 0.5; 4];
+        out.push_rect(thumb);
+    }
+
+    EditorLayout {
+        panel_rect: panel,
+        text_rect,
+        line_height_px: ctx.line_height_px,
+        cell_width_px: ctx.cell_width_px,
+        visible_lines,
+        scroll_line,
+    }
+}
+
+fn render_prompt_row(
+    rect: Rect,
+    ctx: &EditorRenderContext<'_>,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let gap = (6.0 * ctx.scale).round();
+    let mut row = Row::new(rect, gap, Align::Center);
+    let font_size = (11.5 * ctx.scale).round().max(9.0);
+    let icon_size = (12.5 * ctx.scale).round().max(9.0);
+    let clip = rect.clip_array();
+
+    // Profile icon.
+    let mut icon_buf = [0u8; 4];
+    let prof_icon = profile_icon(ctx.profile)
+        .codepoint()
+        .encode_utf8(&mut icon_buf);
+    let shaped_icon = text_cache
+        .shape(
+            renderer.fonts_mut(),
+            prof_icon,
+            UiFont::Icon,
+            icon_size,
+            400,
+            None,
+        )
+        .clone();
+    let icon_slot = row.next(shaped_icon.width.ceil(), shaped_icon.height);
+    renderer.emit_ui_text(
+        &shaped_icon,
+        [icon_slot.x, icon_slot.y],
+        rgba(ctx.theme.ui.accent, 1.0),
+        clip,
+        out,
+    );
+
+    // Abbreviated CWD.
+    if let Some(cwd) = ctx.cwd {
+        let cwd_text = abbreviate_cwd(cwd, ctx.home, 48);
+        if !cwd_text.is_empty() {
+            let shaped_cwd = text_cache
+                .shape(
+                    renderer.fonts_mut(),
+                    &cwd_text,
+                    UiFont::Mono,
+                    font_size,
+                    500,
+                    Some((rect.w * 0.65).max(80.0)),
+                )
+                .clone();
+            let cwd_slot = row.next(shaped_cwd.width.ceil(), shaped_cwd.height);
+            renderer.emit_ui_text(
+                &shaped_cwd,
+                [cwd_slot.x, cwd_slot.y],
+                rgba(ctx.theme.foreground, 0.9),
+                clip,
+                out,
+            );
+        }
+    }
+
+    // Git branch (if in a repo).
+    if let Some(branch) = ctx.git_branch
+        && !branch.is_empty()
+    {
+        let mut gbuf = [0u8; 4];
+        let gicon = Icon::GitBranch.codepoint().encode_utf8(&mut gbuf);
+        let shaped_gicon = text_cache
+            .shape(
+                renderer.fonts_mut(),
+                gicon,
+                UiFont::Icon,
+                icon_size,
+                400,
+                None,
+            )
+            .clone();
+        let gicon_slot = row.next(shaped_gicon.width.ceil(), shaped_gicon.height);
+        renderer.emit_ui_text(
+            &shaped_gicon,
+            [gicon_slot.x, gicon_slot.y],
+            rgba(ctx.theme.ui.text_muted, 1.0),
+            clip,
+            out,
+        );
+
+        let shaped_branch = text_cache
+            .shape(
+                renderer.fonts_mut(),
+                branch,
+                UiFont::Mono,
+                font_size,
+                400,
+                Some((180.0 * ctx.scale).round()),
+            )
+            .clone();
+        let branch_slot = row.next(shaped_branch.width.ceil(), shaped_branch.height);
+        renderer.emit_ui_text(
+            &shaped_branch,
+            [branch_slot.x, branch_slot.y],
+            rgba(ctx.theme.ui.text_muted, 1.0),
+            clip,
+            out,
+        );
+    }
+}
+
+fn render_direct_command_bar(
+    panel: Rect,
+    border_h: f32,
+    ctx: &EditorRenderContext<'_>,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    let pad_x = (PAD_X_LOGICAL * ctx.scale).round();
+    let inner = panel.inset(Padding {
+        top: border_h,
+        right: pad_x,
+        bottom: 0.0,
+        left: pad_x,
+    });
+    let gap = (8.0 * ctx.scale).round();
+    let mut row = Row::new(inner, gap, Align::Center);
+    let clip = panel.clip_array();
+    let font_size = (12.0 * ctx.scale).round().max(9.0);
+
+    // Status indicator dot (warning/amber).
+    let dot_size = (7.0 * ctx.scale).round().max(5.0);
+    let dot_slot = row.next(dot_size, dot_size);
+    let mut dot = RectInstance::solid(
+        [dot_slot.x, dot_slot.y],
+        [dot_slot.w, dot_slot.h],
+        rgba(ctx.theme.ui.warning, 1.0),
+    );
+    dot.radius = [dot_size * 0.5; 4];
+    out.push_rect(dot);
+
+    // Label: "Running · Ctrl+C" (+ optional elapsed duration).
+    let label = match ctx.running_elapsed {
+        Some(elapsed) if !elapsed.is_empty() => format!("Running ({elapsed}) · Ctrl+C"),
+        _ => "Running · Ctrl+C".to_owned(),
+    };
+    let shaped_label = text_cache
+        .shape(
+            renderer.fonts_mut(),
+            &label,
+            UiFont::Sans,
+            font_size,
+            500,
+            Some((inner.w - 110.0 * ctx.scale).max(60.0)),
+        )
+        .clone();
+    let label_slot = row.next(shaped_label.width.ceil(), shaped_label.height);
+    renderer.emit_ui_text(
+        &shaped_label,
+        [label_slot.x, label_slot.y],
+        rgba(ctx.theme.ui.text_muted, 1.0),
+        clip,
+        out,
+    );
+
+    // Right-aligned quick interrupt button.
+    let btn_label = "Stop";
+    let shaped_btn = text_cache
+        .shape(
+            renderer.fonts_mut(),
+            btn_label,
+            UiFont::Sans,
+            (11.5 * ctx.scale).round().max(9.0),
+            500,
+            None,
+        )
+        .clone();
+    let btn_pad_x = (8.0 * ctx.scale).round();
+    let btn_w = shaped_btn.width.ceil() + 2.0 * btn_pad_x;
+    let btn_h = (22.0 * ctx.scale).round().min(inner.h - 4.0).max(16.0);
+    let btn_rect = row.next_right(btn_w, btn_h);
+
+    let is_hovered = ctx.hovered == Some(WidgetId::DirectCancel);
+    let mut pill = RectInstance::solid(
+        [btn_rect.x, btn_rect.y],
+        [btn_rect.w, btn_rect.h],
+        rgba(ctx.theme.ui.error, if is_hovered { 0.24 } else { 0.12 }),
+    );
+    pill.radius = [(4.0 * ctx.scale).round(); 4];
+    pill.border_width = (1.0 * ctx.scale).round().max(1.0);
+    pill.border_color = rgba(ctx.theme.ui.error, if is_hovered { 0.7 } else { 0.35 });
+    out.push_rect(pill);
+
+    let tx = btn_rect.x + (btn_rect.w - shaped_btn.width) * 0.5;
+    let ty = btn_rect.y + (btn_rect.h - shaped_btn.height) * 0.5;
+    renderer.emit_ui_text(
+        &shaped_btn,
+        [tx, ty],
+        rgba(ctx.theme.ui.error, 1.0),
+        clip,
+        out,
+    );
+
+    hits.push(HitRegion {
+        id: WidgetId::DirectCancel,
+        rect: btn_rect,
+        cursor: CursorIcon::Pointer,
+        tooltip: Some("Interrupt running command (Ctrl+C)".to_owned()),
+        enabled: true,
+    });
+}
+
+fn measure_prefix_width(
+    prefix: &str,
+    font_size_px: f32,
+    cell_width_px: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+) -> f32 {
+    if prefix.is_empty() {
+        return 0.0;
+    }
+    let shaped = text_cache.shape(
+        renderer.fonts_mut(),
+        prefix,
+        UiFont::Mono,
+        font_size_px,
+        400,
+        None,
+    );
+    if shaped.width > 0.0 {
+        shaped.width
+    } else {
+        prefix.chars().count() as f32 * cell_width_px
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::theme::{Theme, Variant};
+    use crate::editor::EditorSnapshot;
+
+    struct GhostMock;
+    impl CompletionProvider for GhostMock {
+        fn ghost_text(&self, snapshot: &EditorSnapshot) -> Option<String> {
+            snapshot
+                .text
+                .starts_with("git st")
+                .then(|| "atus --short".to_owned())
+        }
+
+        fn completions(&self, _snapshot: &EditorSnapshot) -> Vec<crate::editor::CompletionItem> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn ghost_text_renders_in_ui_text_muted_after_cursor() {
+        let theme = Theme::base(Variant::Dark);
+        let idx = CommandIndex::from_entries(["git"]);
+        let mut ed = InputEditor::new();
+        ed.insert_str("git st");
+
+        let provider = GhostMock;
+        let snap = ed.snapshot(None, ShellKind::Bash);
+        let ghost = provider.ghost_text(&snap);
+        assert_eq!(ghost.as_deref(), Some("atus --short"));
+
+        let spans = highlight_command(ed.text(), &idx, ShellKind::Bash, None);
+        let segments = build_line_segments(
+            ed.text(),
+            0,
+            ed.text().len(),
+            &spans,
+            ed.cursor(),
+            ghost.as_deref(),
+            &theme,
+        );
+
+        let ghost_seg = segments.iter().find(|s| s.is_ghost).expect("ghost segment");
+        assert_eq!(ghost_seg.text, "atus --short");
+        assert_eq!(ghost_seg.color, rgba(theme.ui.text_muted, 1.0));
+        // Command token "git" is colored with ui.success.
+        assert_eq!(segments[0].text, "git");
+        assert_eq!(segments[0].color, rgba(theme.ui.success, 1.0));
+    }
+
+    #[test]
+    fn compute_height_clamps_to_max_lines_and_handles_dimmed_mode() {
+        let h1 = compute_editor_height_px(1, 8, 20.0, 1.0, false);
+        let h4 = compute_editor_height_px(4, 8, 20.0, 1.0, false);
+        let h8 = compute_editor_height_px(8, 8, 20.0, 1.0, false);
+        let h20 = compute_editor_height_px(20, 8, 20.0, 1.0, false);
+        assert!(h4 > h1);
+        assert!(h8 > h4);
+        assert_eq!(h8, h20, "height must clamp at max_height_lines");
+
+        let dimmed = compute_editor_height_px(10, 8, 20.0, 1.0, true);
+        assert!(dimmed < h4, "DirectCommand bar should stay compact");
+    }
+
+    #[test]
+    fn hit_test_maps_pixels_to_line_and_column() {
+        let layout = EditorLayout {
+            panel_rect: Rect::new(0.0, 400.0, 800.0, 120.0),
+            text_rect: Rect::new(12.0, 430.0, 776.0, 80.0),
+            line_height_px: 20.0,
+            cell_width_px: 10.0,
+            visible_lines: 4,
+            scroll_line: 2,
+        };
+        assert_eq!(hit_test_line_col(&layout, 12.0, 430.0), (2, 0));
+        assert_eq!(hit_test_line_col(&layout, 62.0, 455.0), (3, 5));
+        assert_eq!(hit_test_line_col(&layout, 0.0, 0.0), (2, 0));
+    }
+}
