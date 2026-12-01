@@ -16,6 +16,7 @@ use super::controls::{
     parse_number, slider_value, step_float, step_int, text_value,
 };
 use super::fields::{FIELDS, FieldKind, SettingsPage};
+use super::font_picker;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
 };
@@ -161,6 +162,34 @@ impl SettingsState {
         let mut out = Outcome::default();
         let id = hit.map(|(id, _)| id);
 
+        // An open font picker takes the click: pick a family, keep the
+        // filter, or close.
+        if let Some(picker) = self.font_picker.take() {
+            match id {
+                Some(WidgetId::SettingsPart(owner, ControlPart::Option(i)))
+                    if owner == picker.field =>
+                {
+                    let families = self.fonts.clone().unwrap_or_default();
+                    let option = picker.options(&families).into_iter().nth(i as usize);
+                    if let Some(option) = option {
+                        self.emit_field(
+                            owner as usize,
+                            font_picker::option_value(option.as_deref()),
+                            &mut out,
+                        );
+                    }
+                }
+                Some(WidgetId::SettingsPart(owner, ControlPart::Filter))
+                    if owner == picker.field =>
+                {
+                    self.font_picker = Some(picker);
+                }
+                _ => {}
+            }
+            out.redraw = true;
+            return out;
+        }
+
         // An open dropdown takes the click: pick an option or close.
         if let Some((dropdown, values)) = self.dropdown.take() {
             if let Some(WidgetId::SettingsPart(owner, ControlPart::Option(i))) = id
@@ -264,7 +293,16 @@ impl SettingsState {
             FieldKind::Int { .. } | FieldKind::Float { .. } => {
                 self.start_edit(WidgetId::SettingsField(i), format_number(&current), out);
             }
-            FieldKind::Text | FieldKind::OptText | FieldKind::FontFamily => {
+            FieldKind::FontFamily => {
+                let mut picker = font_picker::FontPicker::new(i, rect, current.as_str());
+                match &self.fonts {
+                    Some(fonts) => picker.locate(fonts),
+                    None => out.actions.push(SettingsAction::NeedFonts),
+                }
+                self.font_picker = Some(picker);
+                out.redraw = true;
+            }
+            FieldKind::Text | FieldKind::OptText => {
                 let text = current.as_str().unwrap_or_default().to_owned();
                 self.start_edit(WidgetId::SettingsField(i), text, out);
             }
@@ -374,6 +412,39 @@ impl SettingsState {
     /// `None` when the screen itself should handle the key (navigation,
     /// `Esc` to close).
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: Mods) -> Option<Outcome> {
+        if let Some(picker) = &mut self.font_picker {
+            let families = self.fonts.clone().unwrap_or_default();
+            let n = picker.options(&families).len();
+            let mut out = Outcome::redraw();
+            match key {
+                Key::Named(NamedKey::ArrowDown) => picker.move_by(1, n),
+                Key::Named(NamedKey::ArrowUp) => picker.move_by(-1, n),
+                Key::Named(NamedKey::PageDown) => picker.move_by(10, n),
+                Key::Named(NamedKey::PageUp) => picker.move_by(-10, n),
+                Key::Named(NamedKey::Enter) => {
+                    let field = picker.field;
+                    let option = picker
+                        .options(&families)
+                        .into_iter()
+                        .nth(picker.highlighted);
+                    self.font_picker = None;
+                    if let Some(option) = option {
+                        self.emit_field(
+                            field as usize,
+                            font_picker::option_value(option.as_deref()),
+                            &mut out,
+                        );
+                    }
+                }
+                Key::Named(NamedKey::Escape | NamedKey::Tab) => self.font_picker = None,
+                _ => match picker.filter.handle_key(key, text, mods) {
+                    EditOutcome::Changed => picker.filter_changed(),
+                    EditOutcome::Moved => {}
+                    _ => out.redraw = false,
+                },
+            }
+            return Some(out);
+        }
         if let Some((dropdown, values)) = &mut self.dropdown {
             let mut out = Outcome::redraw();
             match key {
@@ -417,6 +488,27 @@ impl SettingsState {
             return Some(Outcome::redraw());
         }
         None
+    }
+
+    /// The font list arrived (`SettingsAction::NeedFonts`).
+    pub fn set_fonts(&mut self, fonts: std::sync::Arc<[String]>) {
+        if let Some(picker) = &mut self.font_picker {
+            picker.locate(&fonts);
+        }
+        self.fonts = Some(fonts);
+    }
+
+    /// Mouse wheel over the open font picker scrolls its list. Returns
+    /// `None` when the picker is closed or the pointer is elsewhere.
+    pub fn wheel_picker(&mut self, rows: isize, x: f32, y: f32) -> Option<bool> {
+        let picker = self.font_picker.as_mut()?;
+        if !picker.rect.contains(x, y) {
+            return None;
+        }
+        let n = picker
+            .options(self.fonts.as_deref().unwrap_or_default())
+            .len();
+        Some(picker.scroll(rows, n))
     }
 
     /// Refreshes the effective values after a reload. A slider being
@@ -692,6 +784,47 @@ mod tests {
                 SettingsAction::Close,
                 SettingsAction::Perform(Action::OpenStats)
             ]
+        );
+    }
+
+    #[test]
+    fn font_picker_asks_for_fonts_filters_and_picks() {
+        let mut s = state();
+        let family = field("font.family");
+        let out = press(&mut s, WidgetId::SettingsField(family));
+        assert_eq!(out.actions, [SettingsAction::NeedFonts]);
+        s.set_fonts(vec!["Cascadia Mono".to_owned(), "Iosevka".to_owned()].into());
+        // Second open: the list is cached, nothing asked.
+        s.font_picker = None;
+        assert!(
+            press(&mut s, WidgetId::SettingsField(family))
+                .actions
+                .is_empty()
+        );
+        let none = Mods::default();
+        for c in ["i", "o"] {
+            s.key(&Key::Character(c.into()), Some(c), none);
+        }
+        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("font.family"),
+                value: json!("Iosevka")
+            }]
+        );
+        assert!(s.font_picker.is_none());
+        // `System default` (first option) writes null = default: removed.
+        press(&mut s, WidgetId::SettingsField(family));
+        let out = press(
+            &mut s,
+            WidgetId::SettingsPart(family, ControlPart::Option(0)),
+        );
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Remove {
+                path: parse_path("font.family")
+            }]
         );
     }
 

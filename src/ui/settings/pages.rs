@@ -9,6 +9,7 @@ use crate::ui::text::UiFont;
 
 use super::controls::{self, ButtonStyle, ControlPart, part};
 use super::fields::{FieldDesc, FieldKind, SettingsPage, fields_of};
+use super::font_picker;
 use super::interact::{dropdown_label, is_modified, slider_fraction, slider_text, value_at};
 use super::{ConfirmTarget, PageContext, Painter, SettingsButton, SettingsState};
 
@@ -161,8 +162,20 @@ pub fn render_field(
             WidgetId::SettingsField(id),
             clip,
         ),
-        // `font.family` gets its own picker in SPEC 10 Step 7.
-        FieldKind::OptText | FieldKind::FontFamily => controls::draw_text_field(
+        FieldKind::FontFamily => {
+            let open = state.font_picker.as_ref().is_some_and(|f| f.field == id);
+            controls::draw_dropdown(
+                p,
+                ui,
+                hits,
+                rect,
+                value.as_str().unwrap_or(font_picker::SYSTEM_DEFAULT),
+                open,
+                id,
+                clip,
+            );
+        }
+        FieldKind::OptText => controls::draw_text_field(
             p,
             hits,
             rect,

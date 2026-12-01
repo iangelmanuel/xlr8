@@ -4,6 +4,7 @@
 use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use cosmic_text::fontdb::{self, Family, Query, Stretch, Style, Weight};
 use cosmic_text::{
@@ -75,6 +76,12 @@ pub struct FontSet {
     lookup: HashMap<ClusterKey, ClusterGlyphs>,
     /// swash scaler state for synthetic bold, which `SwashCache` cannot do.
     scale_ctx: ScaleContext,
+    /// Installed monospace families, listed the first time the font picker
+    /// opens and kept until the next start (SPEC 10).
+    monospace: Option<Arc<[String]>>,
+    /// Family of [`crate::ui::text::UiFont::Preview`] text (font picker
+    /// sample line); `None` uses the primary family.
+    preview_family: Option<String>,
 }
 
 /// A matched face at or above this weight (or `bold_weight`, if lower) counts
@@ -236,7 +243,35 @@ impl FontSet {
             params: params.clone(),
             lookup: HashMap::new(),
             scale_ctx: ScaleContext::new(),
+            monospace: None,
+            preview_family: None,
         }
+    }
+
+    /// Installed monospace families, sorted and without duplicates. Walks
+    /// the already-loaded font database once; later calls are free.
+    pub fn monospace_families(&mut self) -> Arc<[String]> {
+        let db = self.system.db();
+        Arc::clone(
+            self.monospace
+                .get_or_insert_with(|| monospace_families_in(db).into()),
+        )
+    }
+
+    /// Family used by `UiFont::Preview` text. Returns whether it changed
+    /// (the caller then forgets the cached preview text).
+    pub fn set_preview_family(&mut self, family: Option<&str>) -> bool {
+        if self.preview_family.as_deref() == family {
+            return false;
+        }
+        self.preview_family = family.map(str::to_owned);
+        true
+    }
+
+    /// Family of `UiFont::Preview` text: the preview family, else the
+    /// primary one.
+    pub fn preview_family(&self) -> &str {
+        self.preview_family.as_deref().unwrap_or(&self.family)
     }
 
     /// Switches to the font size of window scale `scale`. Cached glyph
@@ -660,6 +695,20 @@ fn alpha_mask(content: SwashContent, data: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+/// Families of `db` with a monospaced face (English name), sorted without
+/// regard to case and without duplicates. The embedded icon font is left out.
+pub fn monospace_families_in(db: &fontdb::Database) -> Vec<String> {
+    let mut names: Vec<String> = db
+        .faces()
+        .filter(|face| face.monospaced)
+        .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
+        .filter(|name| !name.is_empty() && name != crate::ui::icons::ICON_FAMILY)
+        .collect();
+    names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 /// Primary family: `requested` when installed (with its installed spelling),
 /// else the first installed [`PREFERRED_FAMILIES`] entry, else fontdb's
 /// monospace family.
@@ -728,6 +777,44 @@ fn cell_metrics(face: FaceMetrics, size_px: f32, line_height: f32) -> CellMetric
 
 #[cfg(test)]
 mod tests {
+    fn face(names: &[&str], monospaced: bool) -> fontdb::FaceInfo {
+        fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::Binary(std::sync::Arc::new(Vec::<u8>::new())),
+            index: 0,
+            families: names
+                .iter()
+                .map(|n| ((*n).to_owned(), fontdb::Language::English_UnitedStates))
+                .collect(),
+            post_script_name: String::new(),
+            style: Style::Normal,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced,
+        }
+    }
+
+    #[test]
+    fn monospace_families_are_sorted_and_deduplicated() {
+        let mut db = fontdb::Database::new();
+        for info in [
+            face(&["Iosevka"], true),
+            face(&["Iosevka"], true), // bold face of the same family
+            face(&["cascadia Mono"], true),
+            face(&["Arial"], false),
+            face(&["Cascadia Mono"], true),
+            face(&["Fira Code", "Fira Code Localized"], true),
+            face(&[crate::ui::icons::ICON_FAMILY], true),
+            face(&[], true),
+        ] {
+            db.push_face_info(info);
+        }
+        let names = monospace_families_in(&db);
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names[0].eq_ignore_ascii_case("cascadia mono"));
+        assert_eq!(&names[1..], ["Fira Code", "Iosevka"]);
+    }
+
     use super::*;
 
     #[test]

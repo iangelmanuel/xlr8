@@ -22,6 +22,10 @@ pub enum UiFont {
     Mono,
     /// Embedded Lucide icon font (`assets/icons/lucide-subset.ttf`).
     Icon,
+    /// The font picker's preview family (`FontSet::set_preview_family`,
+    /// SPEC 10). The cache key does not hold the family: changing it calls
+    /// [`TextCache::forget_font`] for this variant.
+    Preview,
 }
 
 /// One shaped glyph positioned relative to the text run's top-left corner.
@@ -68,6 +72,12 @@ pub struct TextCache {
 }
 
 impl TextCache {
+    /// Drops every cached string shaped with `font` (the preview family
+    /// changed).
+    pub fn forget_font(&mut self, font: UiFont) {
+        self.entries.retain(|key, _| key.font != font);
+    }
+
     #[allow(dead_code)] // Used by App/UI in subsequent steps.
     pub fn new() -> Self {
         Self::default()
@@ -136,12 +146,15 @@ fn shape_line(
     let size_px = size_px.max(1.0);
     let line_height = match font {
         UiFont::Icon => size_px.round().max(1.0),
-        UiFont::Sans | UiFont::Mono => (size_px * 1.3).round().max(size_px),
+        UiFont::Sans | UiFont::Mono | UiFont::Preview => (size_px * 1.3).round().max(size_px),
     };
-    let mono_family = fonts.primary_family().to_owned();
+    let mono_family = match font {
+        UiFont::Preview => fonts.preview_family().to_owned(),
+        _ => fonts.primary_family().to_owned(),
+    };
     let family = match font {
         UiFont::Sans => Family::SansSerif,
-        UiFont::Mono => Family::Name(&mono_family),
+        UiFont::Mono | UiFont::Preview => Family::Name(&mono_family),
         UiFont::Icon => Family::Name(ICON_FAMILY),
     };
     let attrs = Attrs::new().family(family).weight(Weight(weight));

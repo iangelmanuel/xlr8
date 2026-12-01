@@ -834,6 +834,18 @@ impl App {
                     self.schedule_redraw();
                 }
                 SettingsAction::Close => self.close_settings(),
+                SettingsAction::NeedFonts => {
+                    // The font database is already in memory; listing it
+                    // happens once per run, when the picker first opens.
+                    let fonts = self
+                        .renderer
+                        .as_mut()
+                        .map(|r| r.fonts_mut().monospace_families());
+                    if let (Some(state), Some(fonts)) = (&mut self.settings_ui, fonts) {
+                        state.set_fonts(fonts);
+                        self.schedule_redraw();
+                    }
+                }
             }
         }
     }
@@ -2592,6 +2604,18 @@ impl App {
         let py = self.pointer.position.y as f32;
         let line = (40.0 * self.effective_ui_scale()).round();
         if let Some(state) = &mut self.settings_ui {
+            let rows = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y.signum() as isize * 3,
+                MouseScrollDelta::PixelDelta(p) => {
+                    -(p.y / f64::from(line.max(1.0))).round() as isize
+                }
+            };
+            if let Some(moved) = state.wheel_picker(rows, px, py) {
+                if moved {
+                    self.schedule_redraw();
+                }
+                return;
+            }
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * line,
                 MouseScrollDelta::PixelDelta(p) => -p.y as f32,

@@ -9,10 +9,12 @@
 
 pub mod controls;
 pub mod fields;
+pub mod font_picker;
 mod interact;
 mod pages;
 pub mod worker;
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -25,6 +27,7 @@ use crate::renderer::Renderer;
 
 use self::controls::{DropdownState, LineEdit};
 use self::fields::SettingsPage;
+use self::font_picker::FontPicker;
 use super::icons::Icon;
 use super::layout::{Rect, rgba};
 use super::primitives::{RectInstance, UiDrawList};
@@ -80,6 +83,8 @@ pub enum SettingsAction {
     Perform(Action),
     /// Close the settings screen.
     Close,
+    /// The font picker opened: fill `SettingsState::fonts` (once per run).
+    NeedFonts,
 }
 
 /// Result of an input event on the settings screen.
@@ -143,6 +148,9 @@ pub struct SettingsState {
     /// Slider tracks of the last frame, for clicks and drags.
     pub tracks: Vec<(u16, Rect)>,
     pub confirm: Option<ConfirmTarget>,
+    /// Installed monospace families (cached by `FontSet` until restart).
+    pub fonts: Option<Arc<[String]>>,
+    pub font_picker: Option<FontPicker>,
 }
 
 impl SettingsState {
@@ -162,12 +170,15 @@ impl SettingsState {
             drag: None,
             tracks: Vec::new(),
             confirm: None,
+            fonts: None,
+            font_picker: None,
         }
     }
 
     /// Shows `page` from its top. Returns whether anything changed.
     pub fn select_page(&mut self, page: SettingsPage) -> bool {
         self.dropdown = None;
+        self.font_picker = None;
         self.confirm = None;
         if self.page == page && self.scroll == 0.0 {
             return false;
@@ -190,6 +201,7 @@ impl SettingsState {
     /// open dropdown closes (it hangs from a control that moved).
     pub fn scroll_by(&mut self, delta: f32) -> bool {
         self.dropdown = None;
+        self.font_picker = None;
         let next = (self.scroll + delta).clamp(0.0, self.max_scroll);
         if (next - self.scroll).abs() < 0.5 {
             return false;
@@ -504,6 +516,9 @@ pub fn render_settings(
     p.out.finish_layer();
     if let Some((dropdown, _)) = &mut state.dropdown {
         controls::draw_dropdown_menu(&mut p, ui_state, hits, dropdown, viewport);
+    }
+    if let (Some(picker), Some(fonts)) = (&mut state.font_picker, &state.fonts) {
+        font_picker::draw_font_picker(&mut p, ui_state, hits, picker, fonts, viewport);
     }
 }
 

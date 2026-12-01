@@ -46,6 +46,8 @@ pub enum ControlPart {
     ItemRemove(u16),
     /// `Add` button of a list.
     Add,
+    /// Filter field (and body) of the font picker.
+    Filter,
 }
 
 pub fn part(id: u16, part: ControlPart) -> WidgetId {
