@@ -45,6 +45,7 @@ use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::layout::Rect;
 use crate::ui::primitives::UiDrawList;
+use crate::ui::profile_menu::{self, ProfileMenuState};
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
 use crate::ui::statusbar;
@@ -120,7 +121,6 @@ pub struct App {
     last_tab_click: Option<(Instant, TabId)>,
     /// Every profile (WSL included), filled by the `profile-detect` thread;
     /// `None` until it finishes.
-    #[allow(dead_code)] // Read by the profile menu (SPEC 07).
     profiles: Arc<Mutex<Option<Vec<Profile>>>>,
     /// `--profile <name>`.
     requested_profile: Option<String>,
@@ -407,6 +407,43 @@ impl App {
     /// Resolves the default profile from `config.json`.
     fn default_profile(&self) -> Profile {
         resolve_startup(None, &self.settings.config, &mut Vec::new())
+    }
+
+    /// Visible shell profiles (detected + custom, excluding `hidden: true`).
+    /// Falls back to the default profile if background detection has not finished.
+    fn visible_profiles(&self) -> Vec<Profile> {
+        let guard = self
+            .profiles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(all) => all.iter().filter(|p| !p.hidden).cloned().collect(),
+            None => vec![self.default_profile()],
+        }
+    }
+
+    /// Opens the profile dropdown menu anchored at `anchor` (or centered if `None`).
+    fn open_profile_menu(&mut self, anchor: Option<Rect>) {
+        let profiles = self.visible_profiles();
+        if profiles.is_empty() {
+            self.push_toast(
+                ToastKind::Warning,
+                "No visible shell profiles configured".to_owned(),
+            );
+            return;
+        }
+        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+            self.show_bar(None);
+        }
+        let now = Instant::now();
+        self.ui_state
+            .anims
+            .set_immediate(AnimKey::OverlayFade, 0.0, now);
+        self.ui_state
+            .anims
+            .set_target(AnimKey::OverlayFade, 1.0, FADE_ANIM_DURATION, now);
+        self.prompt = Prompt::ProfileMenu(ProfileMenuState::new(profiles, anchor));
+        self.schedule_redraw();
     }
 
     /// Synchronizes the OS window title with the active tab's OSC title.
@@ -901,6 +938,14 @@ impl App {
         let ui_out = self
             .ui_state
             .on_cursor_move([position.x as f32, position.y as f32], now);
+        if let Prompt::ProfileMenu(menu) = &mut self.prompt
+            && let Some(WidgetId::ProfileMenuItem(idx)) = self.ui_state.hovered
+            && idx < menu.profiles.len()
+            && menu.selected != idx
+        {
+            menu.selected = idx;
+            self.schedule_redraw();
+        }
         let hovered_toast = match self.ui_state.hovered {
             Some(WidgetId::ToastBody(id) | WidgetId::ToastClose(id)) => Some(id),
             _ => None,
@@ -994,6 +1039,31 @@ impl App {
         if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.commit_rename_tab();
         }
+        if pressed && matches!(self.prompt, Prompt::ProfileMenu(_)) {
+            let hit_id = self
+                .ui_state
+                .hit_test(pos[0], pos[1])
+                .filter(|h| h.enabled)
+                .map(|h| h.id);
+            if button == MouseButton::Left
+                && let Some(WidgetId::ProfileMenuItem(idx)) = hit_id
+            {
+                if let Prompt::ProfileMenu(menu) = std::mem::replace(&mut self.prompt, Prompt::None)
+                    && let Some(profile) = menu.profiles.into_iter().nth(idx)
+                {
+                    self.spawn_tab(profile);
+                }
+                self.schedule_redraw();
+                return;
+            }
+            // Any click outside the menu closes it.
+            let inside = matches!(&self.prompt, Prompt::ProfileMenu(m) if m.menu_rect.contains(pos[0], pos[1]));
+            if !inside {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            return;
+        }
         // Middle-click on a tab closes it immediately.
         if pressed && button == MouseButton::Middle {
             if let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]) {
@@ -1009,16 +1079,13 @@ impl App {
                 }
             }
         }
-        // Right-click on `+` / `▾` opens the profile menu (wired in Step 9).
+        // Right-click on `+` / `▾` opens the profile menu.
         if pressed
             && button == MouseButton::Right
-            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1])
+            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
             && matches!(hit.id, WidgetId::NewTab | WidgetId::NewTabMenu)
         {
-            self.push_toast(
-                ToastKind::Info,
-                "Profile menu — coming in Step 9".to_owned(),
-            );
+            self.open_profile_menu(Some(hit.rect));
             return;
         }
         if button == MouseButton::Left {
@@ -1126,10 +1193,8 @@ impl App {
                                 self.spawn_tab(profile);
                             }
                             WidgetId::NewTabMenu => {
-                                self.push_toast(
-                                    ToastKind::Info,
-                                    "Profile menu — coming in Step 9".to_owned(),
-                                );
+                                let anchor = self.ui_state.rect_of(WidgetId::NewTabMenu);
+                                self.open_profile_menu(anchor);
                             }
                             _ => {}
                         }
@@ -1391,6 +1456,37 @@ impl App {
         }
         if matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.rename_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::ProfileMenu(_)) {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Prompt::ProfileMenu(menu) = &mut self.prompt {
+                        menu.move_up();
+                        self.schedule_redraw();
+                    }
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if let Prompt::ProfileMenu(menu) = &mut self.prompt {
+                        menu.move_down();
+                        self.schedule_redraw();
+                    }
+                }
+                Key::Named(NamedKey::Enter) => {
+                    if let Prompt::ProfileMenu(menu) =
+                        std::mem::replace(&mut self.prompt, Prompt::None)
+                        && let Some(profile) = menu.selected_profile()
+                    {
+                        self.spawn_tab(profile);
+                    }
+                    self.schedule_redraw();
+                }
+                Key::Named(NamedKey::Escape) => {
+                    self.prompt = Prompt::None;
+                    self.schedule_redraw();
+                }
+                _ => {}
+            }
             return;
         }
         match &event.logical_key {
@@ -1666,7 +1762,12 @@ impl App {
                 self.toggle_sidebar();
                 true
             }
-            Action::NewTabWithProfile | Action::OpenPalette => true,
+            Action::NewTabWithProfile => {
+                let anchor = self.ui_state.rect_of(WidgetId::NewTabMenu);
+                self.open_profile_menu(anchor);
+                true
+            }
+            Action::OpenPalette => true,
         }
     }
 }
@@ -1781,6 +1882,8 @@ enum Prompt {
         id: TabId,
         text: String,
     },
+    /// Profile selector dropdown menu.
+    ProfileMenu(ProfileMenuState),
 }
 
 /// What a key in the search bar asks for.
@@ -2538,6 +2641,21 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                if let Prompt::ProfileMenu(menu) = &mut self.prompt {
+                    let alpha = self.ui_state.anims.value(AnimKey::OverlayFade, 1.0, now);
+                    profile_menu::render_profile_menu(
+                        menu,
+                        alpha,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
                 self.ui_state.set_hits(hits);
                 crate::ui::render_tooltip(
                     &mut self.ui_state,
