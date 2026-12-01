@@ -5,6 +5,8 @@
 //! per block, locating visible blocks in O(log N) via binary search and
 //! projecting only the ~40–80 rows currently intersecting the viewport.
 
+pub mod render;
+
 use std::collections::{HashMap, VecDeque};
 
 use alacritty_terminal::grid::Dimensions;

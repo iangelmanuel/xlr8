@@ -55,6 +55,11 @@ pub enum WidgetId {
     StatusGit,
     ToastBody(u64),
     ToastClose(u64),
+    BlockHeader(u64),
+    BlockCopyCmd(u64),
+    BlockCopyOut(u64),
+    BlockRerun(u64),
+    BlockToggleCollapse(u64),
     InputEditor,
     DirectCancel,
 }
