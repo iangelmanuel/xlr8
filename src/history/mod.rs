@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::shell::record::CommandState;
 
+pub mod stats;
+
 /// Current `history.json` format version.
 pub const HISTORY_VERSION: u32 = 1;
 
@@ -176,23 +178,23 @@ pub fn unix_secs(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Why a `history.json` could not be read.
+/// Why `history.json` or `stats.json` could not be read.
 #[derive(Debug)]
-pub enum HistoryLoadError {
+pub enum JsonLoadError {
     Syntax(serde_json::Error),
     UnknownVersion(u32),
 }
 
-impl std::fmt::Display for HistoryLoadError {
+impl std::fmt::Display for JsonLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Syntax(err) => write!(f, "invalid history file: {err}"),
-            Self::UnknownVersion(v) => write!(f, "unknown history version {v}"),
+            Self::Syntax(err) => write!(f, "invalid JSON: {err}"),
+            Self::UnknownVersion(v) => write!(f, "unknown version {v}"),
         }
     }
 }
 
-impl std::error::Error for HistoryLoadError {}
+impl std::error::Error for JsonLoadError {}
 
 /// No project in a [`RankKey`] slot.
 const NO_PROJECT: u32 = u32::MAX;
@@ -261,10 +263,10 @@ impl History {
     }
 
     /// Parses `history.json`.
-    pub fn from_json(text: &str, max_entries: usize) -> Result<Self, HistoryLoadError> {
-        let file: HistoryFile = serde_json::from_str(text).map_err(HistoryLoadError::Syntax)?;
+    pub fn from_json(text: &str, max_entries: usize) -> Result<Self, JsonLoadError> {
+        let file: HistoryFile = serde_json::from_str(text).map_err(JsonLoadError::Syntax)?;
         if file.version != HISTORY_VERSION {
-            return Err(HistoryLoadError::UnknownVersion(file.version));
+            return Err(JsonLoadError::UnknownVersion(file.version));
         }
         Ok(Self::from_entries(file.entries, max_entries))
     }
@@ -950,11 +952,11 @@ mod tests {
     fn json_errors() {
         assert!(matches!(
             History::from_json("{nope", 100),
-            Err(HistoryLoadError::Syntax(_))
+            Err(JsonLoadError::Syntax(_))
         ));
         assert!(matches!(
             History::from_json(r#"{"version": 7, "entries": []}"#, 100),
-            Err(HistoryLoadError::UnknownVersion(7))
+            Err(JsonLoadError::UnknownVersion(7))
         ));
         let h = History::from_json(
             r#"{"version": 1, "entries": [{"command": "ls", "count": 2, "last_used": 1}]}"#,
