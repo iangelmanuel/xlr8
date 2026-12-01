@@ -10,6 +10,7 @@
 mod app;
 mod bench;
 mod bindings;
+mod blocks;
 mod clipboard;
 mod config;
 mod editor;

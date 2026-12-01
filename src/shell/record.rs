@@ -67,6 +67,8 @@ pub struct CommandLog {
     history_size: usize,
     /// At least one 133 mark arrived.
     integrated: bool,
+    /// First `OSC 133;A` line seen in this session (marks end of pre-command banner).
+    first_prompt: Option<AbsLine>,
     next_id: u64,
     /// When the running record started.
     running_since: Option<Instant>,
@@ -83,6 +85,7 @@ impl CommandLog {
             lines_to_history: 0,
             history_size: 0,
             integrated: false,
+            first_prompt: None,
             next_id: 1,
             running_since: None,
         }
@@ -116,6 +119,39 @@ impl CommandLog {
                 .saturating_sub(self.history_size as u64)
     }
 
+    /// Total lines that have scrolled into history in this session.
+    #[allow(dead_code)]
+    pub fn lines_to_history(&self) -> u64 {
+        self.lines_to_history
+    }
+
+    /// Current number of lines retained in `alacritty_terminal`'s scrollback.
+    #[allow(dead_code)]
+    pub fn history_size(&self) -> usize {
+        self.history_size
+    }
+
+    /// Oldest [`AbsLine`] still present in the scrollback buffer.
+    #[allow(dead_code)]
+    pub fn oldest_available_line(&self) -> AbsLine {
+        AbsLine(
+            self.lines_to_history
+                .saturating_sub(self.history_size as u64),
+        )
+    }
+
+    /// First `OSC 133;A` line seen in this session, if any.
+    #[allow(dead_code)]
+    pub fn first_prompt_line(&self) -> Option<AbsLine> {
+        self.first_prompt
+    }
+
+    /// Elapsed duration of the currently running command, if any.
+    #[allow(dead_code)]
+    pub fn running_elapsed(&self) -> Option<Duration> {
+        self.running_since.map(|since| since.elapsed())
+    }
+
     /// Updates the copy of the line count and the scrollback size, used by
     /// [`Self::is_evicted`].
     pub(crate) fn set_history(&mut self, lines_to_history: u64, history_size: usize) {
@@ -129,6 +165,9 @@ impl CommandLog {
         match mark {
             Mark::PromptStart => {
                 self.integrated = true;
+                if self.first_prompt.is_none() {
+                    self.first_prompt = Some(at);
+                }
                 // A new prompt with the command still running: it never
                 // reported its end (killed shell function, lost `D`).
                 let closed = self.close(None, Some(at), now, Some(CommandState::Interrupted));

@@ -1,0 +1,844 @@
+//! Command block model and virtual scroll viewport (SPEC 08).
+//!
+//! Blocks are zero-copy views over `alacritty_terminal`'s grid and scrollback:
+//! [`BlockViewport`] stores only cumulative Y offsets and [`AbsLine`] ranges
+//! per block, locating visible blocks in O(log N) via binary search and
+//! projecting only the ~40–80 rows currently intersecting the viewport.
+
+use std::collections::{HashMap, VecDeque};
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Term, TermMode};
+
+use crate::shell::record::{AbsLine, CommandRecord};
+
+/// Input routing mode for a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum InputMode {
+    /// Integrated shell at prompt: own input editor active, block view shown.
+    Editor,
+    /// Command running on main screen (`C` without `D`): editor dimmed, keys go to PTY.
+    DirectCommand,
+    /// Alt screen, mouse reporting or kitty keyboard active: editor hidden, native grid.
+    DirectTui,
+    /// Non-integrated shell or blocks disabled: classic terminal mode.
+    Classic,
+}
+
+/// Computes the active [`InputMode`] for a tab from shell integration state,
+/// config, running command state, and terminal modes.
+#[allow(dead_code)]
+pub fn compute_input_mode(
+    integrated: bool,
+    blocks_enabled: bool,
+    has_running_cmd: bool,
+    term_mode: TermMode,
+) -> InputMode {
+    if !integrated || !blocks_enabled {
+        return InputMode::Classic;
+    }
+    if term_mode
+        .intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE | TermMode::KITTY_KEYBOARD_PROTOCOL)
+    {
+        return InputMode::DirectTui;
+    }
+    if has_running_cmd {
+        return InputMode::DirectCommand;
+    }
+    InputMode::Editor
+}
+
+/// Identifier of a rendered block (`0` = pre-command banner, `>0` = [`CommandRecord::id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub struct BlockId(pub u64);
+
+#[allow(dead_code)]
+impl BlockId {
+    pub const BANNER: BlockId = BlockId(0);
+}
+
+/// Per-block UI metadata not owned by the PTY reader thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct BlockMeta {
+    pub git_branch: Option<String>,
+    pub collapsed: bool,
+}
+
+/// Scaled physical-pixel metrics used to lay out blocks in [`BlockViewport`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub struct BlockMetrics {
+    pub cell_height_px: f32,
+    pub header_height_px: f32,
+    pub block_gap_px: f32,
+    pub padding_top_px: f32,
+    pub padding_bottom_px: f32,
+    pub truncation_banner_px: f32,
+}
+
+#[allow(dead_code)]
+impl BlockMetrics {
+    pub fn scaled(cell_height_px: f32, scale: f32) -> Self {
+        Self {
+            cell_height_px: cell_height_px.max(1.0),
+            header_height_px: (52.0 * scale).round().max(36.0),
+            block_gap_px: (8.0 * scale).round().max(4.0),
+            padding_top_px: (4.0 * scale).round().max(2.0),
+            padding_bottom_px: (6.0 * scale).round().max(2.0),
+            truncation_banner_px: (24.0 * scale).round().max(18.0),
+        }
+    }
+}
+
+/// Layout entry for one block inside the virtual scroll space (physical px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub struct BlockLayoutEntry {
+    pub id: BlockId,
+    /// Top Y offset in virtual scroll coordinates (px).
+    pub y_start: f32,
+    /// Total height of this block (header + command + visible output or eviction banner).
+    pub height: f32,
+    /// Height of the header + command section (`0.0` for the banner block).
+    pub header_height: f32,
+    /// First non-evicted output [`AbsLine`] rendered in this block.
+    pub first_visible_line: Option<AbsLine>,
+    /// Number of output lines currently mapped (`0` if collapsed or empty).
+    pub visible_line_count: u64,
+    /// True if any output lines were evicted from `alacritty_terminal`'s scrollback.
+    pub truncated: bool,
+}
+
+impl BlockLayoutEntry {
+    /// Bottom Y offset in virtual scroll coordinates.
+    #[allow(dead_code)]
+    pub fn y_end(&self) -> f32 {
+        self.y_start + self.height
+    }
+
+    /// Y offset where the first output row starts inside this block (virtual coords).
+    #[allow(dead_code)]
+    pub fn output_y_start(&self, metrics: BlockMetrics) -> f32 {
+        let mut y = self.y_start + self.header_height;
+        if self.header_height > 0.0 {
+            y += metrics.padding_top_px;
+        }
+        if self.truncated {
+            y += metrics.truncation_banner_px;
+        }
+        y
+    }
+}
+
+/// Virtual scroll viewport over command blocks (O(log N) lookup by Y offset).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct BlockViewport {
+    pub entries: Vec<BlockLayoutEntry>,
+    pub total_height: f32,
+    /// Scroll offset from top (`0.0` = top, max = `total_height - viewport_height`).
+    pub scroll_y: f32,
+    /// Stick to bottom as new output arrives; broken when user scrolls up.
+    pub pinned_to_bottom: bool,
+    pub selected: Option<BlockId>,
+    pub meta: HashMap<BlockId, BlockMeta>,
+}
+
+impl Default for BlockViewport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+impl BlockViewport {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            total_height: 0.0,
+            scroll_y: 0.0,
+            pinned_to_bottom: true,
+            selected: None,
+            meta: HashMap::new(),
+        }
+    }
+
+    /// Snapshots `git_branch` for `id` the first time this block is seen.
+    pub fn ensure_git_branch_snapshot(&mut self, id: BlockId, branch: Option<&str>) {
+        self.meta.entry(id).or_insert_with(|| BlockMeta {
+            git_branch: branch.map(str::to_owned),
+            collapsed: false,
+        });
+    }
+
+    pub fn git_branch(&self, id: BlockId) -> Option<&str> {
+        self.meta.get(&id)?.git_branch.as_deref()
+    }
+
+    pub fn is_collapsed(&self, id: BlockId) -> bool {
+        self.meta.get(&id).is_some_and(|m| m.collapsed)
+    }
+
+    /// Toggles collapsed state for `id` and returns the new collapsed value.
+    pub fn toggle_collapsed(&mut self, id: BlockId) -> bool {
+        let meta = self.meta.entry(id).or_default();
+        meta.collapsed = !meta.collapsed;
+        meta.collapsed
+    }
+
+    pub fn select(&mut self, id: Option<BlockId>) {
+        self.selected = id;
+    }
+
+    /// Selects the previous command block (skipping the banner) and scrolls it
+    /// into view.
+    pub fn select_prev(&mut self, viewport_height: f32) -> Option<BlockId> {
+        let command_ids: Vec<BlockId> = self
+            .entries
+            .iter()
+            .filter(|e| e.id != BlockId::BANNER)
+            .map(|e| e.id)
+            .collect();
+        if command_ids.is_empty() {
+            return None;
+        }
+        let target = match self.selected {
+            Some(cur) => match command_ids.iter().position(|&id| id == cur) {
+                Some(0) => command_ids[0],
+                Some(idx) => command_ids[idx - 1],
+                None => *command_ids.last()?,
+            },
+            None => *command_ids.last()?,
+        };
+        self.selected = Some(target);
+        self.scroll_to_block(target, viewport_height);
+        Some(target)
+    }
+
+    /// Selects the next command block (skipping the banner) and scrolls it into
+    /// view.
+    pub fn select_next(&mut self, viewport_height: f32) -> Option<BlockId> {
+        let command_ids: Vec<BlockId> = self
+            .entries
+            .iter()
+            .filter(|e| e.id != BlockId::BANNER)
+            .map(|e| e.id)
+            .collect();
+        if command_ids.is_empty() {
+            return None;
+        }
+        let target = match self.selected {
+            Some(cur) => match command_ids.iter().position(|&id| id == cur) {
+                Some(idx) if idx + 1 < command_ids.len() => command_ids[idx + 1],
+                Some(_) => *command_ids.last()?,
+                None => command_ids[0],
+            },
+            None => command_ids[0],
+        };
+        self.selected = Some(target);
+        self.scroll_to_block(target, viewport_height);
+        Some(target)
+    }
+
+    /// Scrolls the viewport so `id`'s header (and as much of the block as fits)
+    /// is visible.
+    pub fn scroll_to_block(&mut self, id: BlockId, viewport_height: f32) {
+        let Some(entry) = self.entries.iter().find(|e| e.id == id).copied() else {
+            return;
+        };
+        let vh = viewport_height.max(1.0);
+        if entry.y_start < self.scroll_y {
+            self.scroll_y = entry.y_start;
+        } else if entry.y_end() > self.scroll_y + vh {
+            if entry.height >= vh {
+                self.scroll_y = entry.y_start;
+            } else {
+                self.scroll_y = entry.y_end() - vh;
+            }
+        }
+        self.clamp_scroll(vh);
+        let max_s = self.max_scroll(vh);
+        self.pinned_to_bottom = (self.scroll_y - max_s).abs() <= 1.0;
+    }
+
+    pub fn max_scroll(&self, viewport_height: f32) -> f32 {
+        (self.total_height - viewport_height.max(0.0)).max(0.0)
+    }
+
+    /// Adjusts `scroll_y` by `delta_y` (negative = up, positive = down).
+    /// Scrolling up breaks `pinned_to_bottom`; reaching the bottom re-pins it.
+    pub fn scroll_by(&mut self, delta_y: f32, viewport_height: f32) {
+        let max_s = self.max_scroll(viewport_height);
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_s);
+        if delta_y < 0.0 && self.scroll_y < max_s - 0.5 {
+            self.pinned_to_bottom = false;
+        } else if self.scroll_y >= max_s - 0.5 {
+            self.pinned_to_bottom = true;
+        }
+    }
+
+    pub fn scroll_to_top(&mut self) {
+        self.scroll_y = 0.0;
+        self.pinned_to_bottom = false;
+    }
+
+    pub fn scroll_to_bottom(&mut self, viewport_height: f32) {
+        self.scroll_y = self.max_scroll(viewport_height);
+        self.pinned_to_bottom = true;
+    }
+
+    pub fn clamp_scroll(&mut self, viewport_height: f32) {
+        let max_s = self.max_scroll(viewport_height);
+        if self.pinned_to_bottom {
+            self.scroll_y = max_s;
+        } else {
+            self.scroll_y = self.scroll_y.clamp(0.0, max_s);
+        }
+    }
+
+    /// Rebuilds the virtual layout entries from `records` and optional
+    /// pre-command banner lines `[banner_start..banner_start + banner_count)`.
+    ///
+    /// Runs in O(N_blocks) without copying any cell data from `alacritty_terminal`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rebuild(
+        &mut self,
+        records: &VecDeque<CommandRecord>,
+        current_abs_line: AbsLine,
+        oldest_available: AbsLine,
+        banner_lines: Option<(AbsLine, u64)>,
+        current_git_branch: Option<&str>,
+        metrics: BlockMetrics,
+        viewport_height: f32,
+    ) {
+        self.entries.clear();
+        let mut y = metrics.block_gap_px;
+
+        // 1. Optional pre-command banner / MOTD block.
+        if let Some((b_start, b_count)) = banner_lines
+            && b_count > 0
+        {
+            let b_end = AbsLine(b_start.0.saturating_add(b_count));
+            let truncated = b_start < oldest_available;
+            let first = b_start.max(oldest_available);
+            let visible_count = b_end.0.saturating_sub(first.0);
+            if visible_count > 0 || truncated {
+                let mut h = metrics.padding_top_px + metrics.padding_bottom_px;
+                if truncated {
+                    h += metrics.truncation_banner_px;
+                }
+                h += visible_count as f32 * metrics.cell_height_px;
+                self.entries.push(BlockLayoutEntry {
+                    id: BlockId::BANNER,
+                    y_start: y,
+                    height: h,
+                    header_height: 0.0,
+                    first_visible_line: (visible_count > 0).then_some(first),
+                    visible_line_count: visible_count,
+                    truncated,
+                });
+                y += h + metrics.block_gap_px;
+            }
+        }
+
+        // 2. Command blocks.
+        for rec in records {
+            let id = BlockId(rec.id);
+            self.ensure_git_branch_snapshot(id, current_git_branch);
+            let collapsed = self.is_collapsed(id);
+
+            let raw_start = rec.lines.output;
+            let raw_end = rec
+                .lines
+                .end
+                .unwrap_or_else(|| AbsLine(current_abs_line.0.saturating_add(1)));
+            let raw_end = raw_end.max(raw_start);
+
+            let truncated = raw_start < oldest_available && raw_end > raw_start;
+            let clamped_start = raw_start.max(oldest_available);
+            let non_evicted_lines = raw_end.0.saturating_sub(clamped_start.0);
+
+            let (first_visible_line, visible_line_count) = if collapsed {
+                (None, 0)
+            } else {
+                (
+                    (non_evicted_lines > 0).then_some(clamped_start),
+                    non_evicted_lines,
+                )
+            };
+
+            let mut height = metrics.header_height_px;
+            if !collapsed {
+                let has_body = visible_line_count > 0 || truncated;
+                if has_body {
+                    height += metrics.padding_top_px + metrics.padding_bottom_px;
+                }
+                if truncated {
+                    height += metrics.truncation_banner_px;
+                }
+                height += visible_line_count as f32 * metrics.cell_height_px;
+            }
+
+            self.entries.push(BlockLayoutEntry {
+                id,
+                y_start: y,
+                height,
+                header_height: metrics.header_height_px,
+                first_visible_line,
+                visible_line_count,
+                truncated: truncated && !collapsed,
+            });
+            y += height + metrics.block_gap_px;
+        }
+
+        self.total_height = if self.entries.is_empty() { 0.0 } else { y };
+        self.clamp_scroll(viewport_height);
+    }
+
+    /// Returns the index range of blocks intersecting `[scroll_y, scroll_y + viewport_height)`
+    /// in O(log N + K) using binary search.
+    pub fn visible_range(&self, viewport_height: f32) -> std::ops::Range<usize> {
+        if self.entries.is_empty() || viewport_height <= 0.0 {
+            return 0..0;
+        }
+        let top = self.scroll_y;
+        let bottom = top + viewport_height;
+        // First block whose bottom edge is strictly below `top`.
+        let start = self.entries.partition_point(|e| e.y_end() <= top);
+        let mut end = start;
+        while end < self.entries.len() && self.entries[end].y_start < bottom {
+            end += 1;
+        }
+        start..end
+    }
+
+    /// Returns the index of the block whose header should stick to the top of
+    /// the viewport (a tall command block scrolled past its top edge).
+    pub fn sticky_block(&self, viewport_height: f32) -> Option<usize> {
+        let range = self.visible_range(viewport_height);
+        for idx in range {
+            let entry = &self.entries[idx];
+            if entry.id == BlockId::BANNER || entry.header_height <= 0.0 {
+                continue;
+            }
+            if entry.y_start < self.scroll_y && entry.y_end() > self.scroll_y + entry.header_height
+            {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    /// Projects only the output rows of `entry` that intersect the visible
+    /// viewport `[viewport_top_px, viewport_top_px + viewport_height)` in
+    /// O(visible rows), even when `entry.visible_line_count == 100_000`.
+    pub fn visible_rows_for_block(
+        &self,
+        entry: &BlockLayoutEntry,
+        viewport_top_px: f32,
+        viewport_height: f32,
+        metrics: BlockMetrics,
+    ) -> Vec<(AbsLine, f32)> {
+        let Some(first_line) = entry.first_visible_line else {
+            return Vec::new();
+        };
+        if entry.visible_line_count == 0 || metrics.cell_height_px <= 0.0 {
+            return Vec::new();
+        }
+        let output_y_virtual = entry.output_y_start(metrics);
+        let vis_top_virtual = self.scroll_y;
+        let vis_bot_virtual = self.scroll_y + viewport_height;
+
+        let first_idx = if vis_top_virtual > output_y_virtual {
+            ((vis_top_virtual - output_y_virtual) / metrics.cell_height_px).floor() as u64
+        } else {
+            0
+        };
+        if first_idx >= entry.visible_line_count {
+            return Vec::new();
+        }
+        let last_idx_excl = if vis_bot_virtual > output_y_virtual {
+            ((vis_bot_virtual - output_y_virtual) / metrics.cell_height_px).ceil() as u64
+        } else {
+            0
+        }
+        .min(entry.visible_line_count);
+
+        let count = last_idx_excl.saturating_sub(first_idx) as usize;
+        let mut rows = Vec::with_capacity(count);
+        for offset in first_idx..last_idx_excl {
+            let abs = AbsLine(first_line.0.saturating_add(offset));
+            let screen_y = viewport_top_px
+                + (output_y_virtual - self.scroll_y)
+                + offset as f32 * metrics.cell_height_px;
+            rows.push((abs, screen_y));
+        }
+        rows
+    }
+
+    /// Maps a screen-space Y coordinate inside the block viewport to the
+    /// corresponding `(BlockId, AbsLine)` if it hits an output row.
+    pub fn screen_y_to_abs_line(
+        &self,
+        screen_y: f32,
+        viewport_top_px: f32,
+        viewport_height: f32,
+        metrics: BlockMetrics,
+    ) -> Option<(BlockId, AbsLine)> {
+        let virtual_y = self.scroll_y + (screen_y - viewport_top_px);
+        let range = self.visible_range(viewport_height);
+        for idx in range {
+            let entry = &self.entries[idx];
+            if virtual_y < entry.y_start || virtual_y >= entry.y_end() {
+                continue;
+            }
+            let first_line = entry.first_visible_line?;
+            let out_y = entry.output_y_start(metrics);
+            if virtual_y < out_y || metrics.cell_height_px <= 0.0 {
+                return None;
+            }
+            let row_off = ((virtual_y - out_y) / metrics.cell_height_px).floor() as u64;
+            if row_off < entry.visible_line_count {
+                return Some((entry.id, AbsLine(first_line.0.saturating_add(row_off))));
+            }
+        }
+        None
+    }
+}
+
+/// Converts an [`AbsLine`] into an `alacritty_terminal` grid [`Line`], returning
+/// `None` if the line has been evicted from scrollback or is beyond the screen.
+#[allow(dead_code)]
+pub fn abs_line_to_grid_line(
+    abs_line: AbsLine,
+    lines_to_history: u64,
+    history_size: usize,
+    screen_lines: usize,
+) -> Option<Line> {
+    let rel = abs_line.0 as i64 - lines_to_history as i64;
+    let min_line = -(history_size as i64);
+    let max_line = screen_lines as i64;
+    if rel < min_line || rel >= max_line {
+        return None;
+    }
+    i32::try_from(rel).ok().map(Line)
+}
+
+/// Extracts the output text of a [`CommandRecord`] directly from `term`'s grid
+/// and scrollback (zero duplicate storage), respecting wrapped lines.
+#[allow(dead_code)]
+pub fn extract_record_output<T>(
+    term: &Term<T>,
+    record: &CommandRecord,
+    current_abs_line: AbsLine,
+    lines_to_history: u64,
+) -> String {
+    let history_size = term.grid().history_size();
+    let screen_lines = term.screen_lines();
+    let cols = term.columns();
+    let oldest = AbsLine(lines_to_history.saturating_sub(history_size as u64));
+
+    let start = record.lines.output.max(oldest);
+    let end = record
+        .lines
+        .end
+        .unwrap_or_else(|| AbsLine(current_abs_line.0.saturating_add(1)))
+        .max(start);
+
+    let mut out = String::new();
+    let mut first_row = true;
+    let mut prev_wrapped = false;
+
+    for raw in start.0..end.0 {
+        let Some(grid_line) =
+            abs_line_to_grid_line(AbsLine(raw), lines_to_history, history_size, screen_lines)
+        else {
+            continue;
+        };
+        if !first_row && !prev_wrapped {
+            out.push('\n');
+        }
+        first_row = false;
+
+        let row = &term.grid()[grid_line];
+        let wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let mut line_text = String::with_capacity(cols);
+        for col in 0..cols {
+            let cell = &row[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            line_text.push(cell.c);
+        }
+        if !wrapped {
+            let trimmed = line_text.trim_end_matches(' ').len();
+            line_text.truncate(trimmed);
+        }
+        out.push_str(&line_text);
+        prev_wrapped = wrapped;
+    }
+
+    // Trim trailing empty lines produced by trailing prompt blank space.
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+/// Checks whether the pre-command region `[AbsLine(0)..first_prompt)` has any
+/// non-whitespace cells in `term`. Returns `Some((AbsLine(0), count))` if so.
+#[allow(dead_code)]
+pub fn detect_banner_lines<T>(
+    term: &Term<T>,
+    first_prompt: Option<AbsLine>,
+    lines_to_history: u64,
+) -> Option<(AbsLine, u64)> {
+    let end = first_prompt?;
+    if end.0 == 0 {
+        return None;
+    }
+    let history_size = term.grid().history_size();
+    let screen_lines = term.screen_lines();
+    let cols = term.columns();
+    let mut has_content = false;
+    for raw in 0..end.0 {
+        let Some(grid_line) =
+            abs_line_to_grid_line(AbsLine(raw), lines_to_history, history_size, screen_lines)
+        else {
+            continue;
+        };
+        let row = &term.grid()[grid_line];
+        if (0..cols).any(|c| !row[Column(c)].c.is_whitespace() && row[Column(c)].c != '\0') {
+            has_content = true;
+            break;
+        }
+    }
+    has_content.then_some((AbsLine(0), end.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::record::{CommandState, LineRange};
+    use std::time::SystemTime;
+
+    fn make_record(id: u64, prompt: u64, output: u64, end: Option<u64>) -> CommandRecord {
+        CommandRecord {
+            id,
+            command: Some(format!("cmd {id}")),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            finished_at: end.map(|_| SystemTime::UNIX_EPOCH),
+            duration: None,
+            exit_code: end.map(|_| 0),
+            lines: LineRange {
+                prompt: AbsLine(prompt),
+                input: Some(AbsLine(prompt)),
+                output: AbsLine(output),
+                end: end.map(AbsLine),
+            },
+            state: if end.is_some() {
+                CommandState::Succeeded
+            } else {
+                CommandState::Running
+            },
+        }
+    }
+
+    #[test]
+    fn input_mode_state_machine() {
+        assert_eq!(
+            compute_input_mode(false, true, false, TermMode::empty()),
+            InputMode::Classic
+        );
+        assert_eq!(
+            compute_input_mode(true, false, false, TermMode::empty()),
+            InputMode::Classic
+        );
+        assert_eq!(
+            compute_input_mode(true, true, false, TermMode::empty()),
+            InputMode::Editor
+        );
+        assert_eq!(
+            compute_input_mode(true, true, true, TermMode::empty()),
+            InputMode::DirectCommand
+        );
+        for mode in [
+            TermMode::ALT_SCREEN,
+            TermMode::MOUSE_REPORT_CLICK,
+            TermMode::KITTY_KEYBOARD_PROTOCOL,
+        ] {
+            assert_eq!(
+                compute_input_mode(true, true, true, mode),
+                InputMode::DirectTui
+            );
+            assert_eq!(
+                compute_input_mode(true, true, false, mode),
+                InputMode::DirectTui
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_handles_100k_line_block_in_o_visible_rows() {
+        let mut records = VecDeque::new();
+        records.push_back(make_record(1, 0, 1, Some(5)));
+        records.push_back(make_record(2, 5, 6, Some(100_006)));
+        records.push_back(make_record(3, 100_006, 100_007, Some(100_010)));
+
+        let metrics = BlockMetrics::scaled(20.0, 1.0);
+        let mut vp = BlockViewport::new();
+        vp.rebuild(
+            &records,
+            AbsLine(100_010),
+            AbsLine(0),
+            None,
+            Some("main"),
+            metrics,
+            800.0,
+        );
+
+        assert_eq!(vp.entries.len(), 3);
+        assert_eq!(vp.entries[1].visible_line_count, 100_000);
+        assert_eq!(vp.git_branch(BlockId(2)), Some("main"));
+
+        // Scroll to the middle of the 100k-line block.
+        vp.scroll_y = 1_000_000.0;
+        vp.pinned_to_bottom = false;
+        let vis = vp.visible_range(800.0);
+        assert_eq!(vis, 1..2);
+        assert_eq!(vp.sticky_block(800.0), Some(1));
+
+        let rows = vp.visible_rows_for_block(&vp.entries[1], 0.0, 800.0, metrics);
+        // Only ~40-41 visible rows projected, never 100,000!
+        assert!(
+            rows.len() <= 42 && rows.len() >= 39,
+            "got {} rows",
+            rows.len()
+        );
+    }
+
+    #[test]
+    fn eviction_sets_truncated_and_clamps_first_visible_line() {
+        let mut records = VecDeque::new();
+        records.push_back(make_record(1, 0, 1, Some(50)));
+        records.push_back(make_record(2, 50, 51, Some(200)));
+
+        let metrics = BlockMetrics::scaled(20.0, 1.0);
+        let mut vp = BlockViewport::new();
+        // Oldest line still in scrollback is AbsLine(100).
+        vp.rebuild(
+            &records,
+            AbsLine(200),
+            AbsLine(100),
+            None,
+            None,
+            metrics,
+            600.0,
+        );
+
+        // Block 1 completely evicted: truncated = true, 0 visible lines.
+        assert!(vp.entries[0].truncated);
+        assert_eq!(vp.entries[0].visible_line_count, 0);
+        assert_eq!(vp.entries[0].first_visible_line, None);
+
+        // Block 2 partially evicted: truncated = true, starts at AbsLine(100), 100 lines left.
+        assert!(vp.entries[1].truncated);
+        assert_eq!(vp.entries[1].first_visible_line, Some(AbsLine(100)));
+        assert_eq!(vp.entries[1].visible_line_count, 100);
+    }
+
+    #[test]
+    fn collapse_selection_and_navigation() {
+        let mut records = VecDeque::new();
+        records.push_back(make_record(1, 0, 1, Some(21)));
+        records.push_back(make_record(2, 21, 22, Some(42)));
+
+        let metrics = BlockMetrics::scaled(20.0, 1.0);
+        let mut vp = BlockViewport::new();
+        vp.rebuild(
+            &records,
+            AbsLine(42),
+            AbsLine(0),
+            Some((AbsLine(0), 2)),
+            Some("feat/blocks"),
+            metrics,
+            400.0,
+        );
+
+        // Banner + 2 command blocks.
+        assert_eq!(vp.entries.len(), 3);
+        assert_eq!(vp.entries[0].id, BlockId::BANNER);
+
+        // Collapse block 1.
+        let before_h = vp.entries[1].height;
+        assert!(vp.toggle_collapsed(BlockId(1)));
+        vp.rebuild(
+            &records,
+            AbsLine(42),
+            AbsLine(0),
+            Some((AbsLine(0), 2)),
+            Some("other-branch"),
+            metrics,
+            400.0,
+        );
+        assert_eq!(vp.entries[1].visible_line_count, 0);
+        assert!(vp.entries[1].height < before_h);
+        // Git branch snapshot is preserved per block, not overwritten.
+        assert_eq!(vp.git_branch(BlockId(1)), Some("feat/blocks"));
+
+        // Prev/Next skips the banner block.
+        assert_eq!(vp.select_prev(400.0), Some(BlockId(2)));
+        assert_eq!(vp.select_prev(400.0), Some(BlockId(1)));
+        assert_eq!(vp.select_prev(400.0), Some(BlockId(1)));
+        assert_eq!(vp.select_next(400.0), Some(BlockId(2)));
+    }
+
+    #[test]
+    fn abs_line_to_grid_line_bounds() {
+        // 50 lines scrolled to history, history_size = 20, screen_lines = 10.
+        // Valid abs lines: 30..60.
+        assert_eq!(abs_line_to_grid_line(AbsLine(29), 50, 20, 10), None);
+        assert_eq!(
+            abs_line_to_grid_line(AbsLine(30), 50, 20, 10),
+            Some(Line(-20))
+        );
+        assert_eq!(
+            abs_line_to_grid_line(AbsLine(49), 50, 20, 10),
+            Some(Line(-1))
+        );
+        assert_eq!(
+            abs_line_to_grid_line(AbsLine(50), 50, 20, 10),
+            Some(Line(0))
+        );
+        assert_eq!(
+            abs_line_to_grid_line(AbsLine(59), 50, 20, 10),
+            Some(Line(9))
+        );
+        assert_eq!(abs_line_to_grid_line(AbsLine(60), 50, 20, 10), None);
+    }
+
+    #[test]
+    fn extract_record_output_reads_directly_from_term() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::Config as TermConfig;
+        use alacritty_terminal::term::test::TermSize as AlacSize;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(TermConfig::default(), &AlacSize::new(40, 10), VoidListener);
+        let mut proc: Processor = Processor::new();
+        proc.advance(
+            &mut term,
+            b"prompt> echo hi\r\nhello world\r\nsecond line\r\n",
+        );
+
+        let rec = make_record(1, 0, 1, Some(3));
+        let text = extract_record_output(&term, &rec, AbsLine(3), 0);
+        assert_eq!(text, "hello world\nsecond line");
+    }
+}
