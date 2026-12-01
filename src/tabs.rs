@@ -45,6 +45,14 @@ pub struct Tab<S = TermSession> {
     pub blocks: BlockViewport,
     pub editor_layout: EditorLayout,
     pub input_mode: InputMode,
+    /// Git root containing `cwd` (SPEC 09 project bonus); `None` outside a
+    /// repo or until resolved.
+    pub project_root: Option<PathBuf>,
+    /// Record the editor sent with a leading space (private): never stored
+    /// in the history even if the shell strips the space from `OSC 633;E`.
+    pub private_cmd_id: Option<u64>,
+    /// Highest record id already handed to the history and statistics.
+    pub last_recorded_cmd_id: u64,
 }
 
 impl<S> Tab<S> {
@@ -66,6 +74,9 @@ impl<S> Tab<S> {
             blocks: BlockViewport::new(),
             editor_layout: EditorLayout::default(),
             input_mode: InputMode::Classic,
+            project_root: None,
+            private_cmd_id: None,
+            last_recorded_cmd_id: 0,
         }
     }
 

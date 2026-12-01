@@ -40,9 +40,9 @@ use crate::editor::{
 };
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
-use crate::history::History;
-use crate::history::stats::Stats;
-use crate::history::store::HistoryStore;
+use crate::history::stats::{ActiveTimer, Stats};
+use crate::history::store::{HistoryStore, StoreEvent};
+use crate::history::{FinishedCommand, History, collect_finished, unix_secs};
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
@@ -165,6 +165,12 @@ pub struct App {
     /// Background writer of `history.json`/`stats.json` (mirror of
     /// `history` and `stats`); `None` without a data directory or in bench.
     history_store: Option<HistoryStore>,
+    /// `HistoryLoaded` arrived; before that, recorded commands are also kept
+    /// in `preload_records` and replayed over the loaded data.
+    history_loaded: bool,
+    preload_records: Vec<FinishedCommand>,
+    /// Focused-time accounting for the statistics.
+    active_timer: ActiveTimer,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -280,6 +286,9 @@ impl App {
             history: History::new(max_entries),
             stats: Stats::default(),
             history_store,
+            history_loaded: false,
+            preload_records: Vec::new(),
+            active_timer: ActiveTimer::new(false),
         }
     }
 
@@ -873,7 +882,9 @@ impl App {
             log::debug!("config: no effective change");
             return false;
         }
+        let old_history = self.settings.config.history.clone();
         self.settings = settings;
+        self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
         let config = &self.settings.config;
@@ -956,6 +967,71 @@ impl App {
             self.schedule_redraw();
         }
         true
+    }
+
+    /// Whether finished commands and focused time are being recorded:
+    /// `history.enabled` and not paused from the palette (SPEC 09).
+    fn recording_history(&self) -> bool {
+        self.settings.config.history.enabled && !self.history.is_paused() && self.bench.is_none()
+    }
+
+    /// Records finished commands in the history and statistics and mirrors
+    /// them to the store.
+    fn record_finished(&mut self, cmds: Vec<FinishedCommand>) {
+        if cmds.is_empty() || !self.recording_history() {
+            return;
+        }
+        for cmd in cmds {
+            self.history.record(&cmd);
+            self.stats.record(&cmd);
+            if !self.history_loaded {
+                self.preload_records.push(cmd.clone());
+            }
+            if let Some(store) = &self.history_store {
+                store.send(StoreEvent::Record(cmd));
+            }
+        }
+    }
+
+    /// An input event: credits focused time, saved every 30 s of use.
+    fn note_activity(&mut self) {
+        self.active_timer.activity(Instant::now());
+        if self.active_timer.pending() >= Duration::from_secs(30) {
+            self.flush_active_time();
+        }
+    }
+
+    /// Moves the credited focused time to today's statistics.
+    fn flush_active_time(&mut self) {
+        if !self.recording_history() {
+            self.active_timer.discard();
+            return;
+        }
+        let secs = self.active_timer.take_secs();
+        if secs == 0 {
+            return;
+        }
+        let day = crate::localtime::local_date(std::time::SystemTime::now());
+        self.stats.add_active_time(&day, secs);
+        if let Some(store) = &self.history_store {
+            store.send(StoreEvent::ActiveTime { day, secs });
+        }
+    }
+
+    /// Hot reload of the `history` section: a lower `max_entries` trims the
+    /// history (memory and file); disabling drops unsaved focused time.
+    fn apply_history_config(&mut self, old: &crate::config::HistoryConfig) {
+        let new = self.settings.config.history.clone();
+        if new.max_entries != old.max_entries {
+            self.history
+                .set_max_entries(new.max_entries, unix_secs(std::time::SystemTime::now()));
+            if let Some(store) = &self.history_store {
+                store.send(StoreEvent::SetMaxEntries(new.max_entries));
+            }
+        }
+        if !new.enabled {
+            self.active_timer.discard();
+        }
     }
 
     /// Pushes a toast notification and schedules a redraw.
@@ -1252,6 +1328,17 @@ impl App {
             return;
         };
         let text = tab.editor.text().to_owned();
+        // A leading space keeps the command out of the history even when the
+        // shell strips it from `OSC 633;E` (`HISTCONTROL=ignorespace`).
+        if text.starts_with([' ', '\t']) {
+            let next = tab
+                .session
+                .command_log()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_id();
+            tab.private_cmd_id = Some(next);
+        }
         let bracketed = tab.session.mode().contains(TermMode::BRACKETED_PASTE);
         let shell = tab.profile.kind();
         let bytes = format_for_pty(&text, bracketed, shell);
@@ -2918,6 +3005,7 @@ impl ApplicationHandler<UserEvent> for App {
     /// Every exit path ends here: flush the history and statistics, waiting
     /// at most 1 s (SPEC 09).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.flush_active_time();
         if let Some(store) = &mut self.history_store {
             store.shutdown(Duration::from_secs(1));
         }
@@ -3072,12 +3160,22 @@ impl ApplicationHandler<UserEvent> for App {
                 tab.session.ack_command_log();
                 log_command_log(&tab.session);
                 let cwd = tab.session.cwd();
-                let (running, finished) = {
+                let (running, finished, newly_finished) = {
                     let log = tab
                         .session
                         .command_log()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let (newly_finished, last) = collect_finished(
+                        log.records(),
+                        tab.last_recorded_cmd_id,
+                        tab.private_cmd_id,
+                        tab.project_root.as_deref(),
+                    );
+                    tab.last_recorded_cmd_id = last;
+                    if tab.private_cmd_id.is_some_and(|id| id <= last) {
+                        tab.private_cmd_id = None;
+                    }
                     let running = log
                         .records()
                         .back()
@@ -3088,7 +3186,7 @@ impl ApplicationHandler<UserEvent> for App {
                         .rev()
                         .find(|r| r.finished_at.is_some())
                         .map(|r| (r.id, r.exit_code == Some(0)));
-                    (running, finished)
+                    (running, finished, newly_finished)
                 };
                 let cwd_changed = cwd.is_some() && cwd != tab.cwd;
                 if cwd_changed {
@@ -3116,6 +3214,7 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     self.request_git_for(cwd, cmd_finished);
                 }
+                self.record_finished(newly_finished);
                 if chrome_changed {
                     self.schedule_redraw();
                 }
@@ -3221,6 +3320,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.history = *history;
                 self.history.set_paused(paused);
                 self.stats = *stats;
+                // Commands recorded before the load were already sent to the
+                // store (which applies them after loading): replay them here.
+                if !self.history_loaded {
+                    self.history_loaded = true;
+                    for cmd in std::mem::take(&mut self.preload_records) {
+                        self.history.record(&cmd);
+                        self.stats.record(&cmd);
+                    }
+                }
                 for warning in warnings {
                     self.push_toast(ToastKind::Warning, warning);
                 }
@@ -3354,6 +3462,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::CursorMoved { .. } => self.note_activity(),
+            &WindowEvent::Focused(focused) => {
+                self.active_timer.set_focused(focused, Instant::now());
+                self.flush_active_time();
+            }
+            _ => {}
+        }
         match event {
             WindowEvent::CloseRequested => {
                 for tab in self.tabs.tabs_mut() {

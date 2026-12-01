@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::shell::record::CommandState;
+use crate::shell::record::{CommandRecord, CommandState};
 
 pub mod stats;
 pub mod store;
@@ -162,6 +162,44 @@ impl FinishedCommand {
         }
         normalize(self.command.as_deref()?)
     }
+}
+
+/// Finished records with an id above `after`, in order, ready to record,
+/// and the id to remember for the next call. Stops at the first record still
+/// running so none is skipped. `private_id` is the record the editor sent
+/// with a leading space; `project` is the tab's git root.
+pub fn collect_finished<'a>(
+    records: impl IntoIterator<Item = &'a CommandRecord>,
+    after: u64,
+    private_id: Option<u64>,
+    project: Option<&Path>,
+) -> (Vec<FinishedCommand>, u64) {
+    let mut last = after;
+    let mut out = Vec::new();
+    for r in records.into_iter().filter(|r| r.id > after) {
+        if r.state == CommandState::Running {
+            break;
+        }
+        let Some(finished_at) = r.finished_at else {
+            break;
+        };
+        let leading_space = r
+            .command
+            .as_deref()
+            .is_some_and(|c| c.starts_with([' ', '\t']));
+        out.push(FinishedCommand {
+            command: r.command.clone(),
+            private: private_id == Some(r.id) || leading_space,
+            cwd: r.cwd.clone(),
+            project: project.map(Path::to_path_buf),
+            state: r.state,
+            exit_code: r.exit_code,
+            duration: r.duration,
+            finished_at,
+        });
+        last = r.id;
+    }
+    (out, last)
 }
 
 /// History key of `command`: trailing whitespace removed. `None` when empty
@@ -759,6 +797,72 @@ mod tests {
         // Ties on count drop the oldest use: "b".
         assert!(e.projects.iter().all(|p| p.root != root("b")));
         assert!(e.projects.iter().any(|p| p.root == root("e")));
+    }
+
+    fn rec(id: u64, text: &str, state: CommandState) -> CommandRecord {
+        use crate::shell::record::{AbsLine, LineRange};
+        let done = state != CommandState::Running;
+        CommandRecord {
+            id,
+            command: Some(text.to_owned()),
+            cwd: Some(root("x")),
+            started_at: UNIX_EPOCH + Duration::from_secs(NOW),
+            finished_at: done.then(|| UNIX_EPOCH + Duration::from_secs(NOW + 1)),
+            duration: done.then(|| Duration::from_secs(1)),
+            exit_code: match state {
+                CommandState::Succeeded => Some(0),
+                CommandState::Failed => Some(2),
+                _ => None,
+            },
+            lines: LineRange {
+                prompt: AbsLine(0),
+                input: None,
+                output: AbsLine(0),
+                end: None,
+            },
+            state,
+        }
+    }
+
+    #[test]
+    fn collect_finished_takes_new_records_in_order() {
+        let records = [
+            rec(1, "old", CommandState::Succeeded),
+            rec(2, "ls", CommandState::Succeeded),
+            rec(3, "lss", CommandState::Failed),
+            rec(4, " hidden", CommandState::Succeeded),
+            rec(5, "editor-private", CommandState::Succeeded),
+            rec(6, "sleep 9", CommandState::Running),
+        ];
+        let project = root("p");
+        let (cmds, last) = collect_finished(&records, 1, Some(5), Some(&project));
+        assert_eq!(last, 5);
+        let texts: Vec<_> = cmds
+            .iter()
+            .map(|c| c.command.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(texts, ["ls", "lss", " hidden", "editor-private"]);
+        assert_eq!(
+            cmds.iter().map(|c| c.private).collect::<Vec<_>>(),
+            [false, false, true, true]
+        );
+        assert!(
+            cmds.iter()
+                .all(|c| c.project.as_deref() == Some(project.as_path()))
+        );
+        assert_eq!(cmds[1].state, CommandState::Failed);
+
+        // Nothing new until the running one finishes.
+        let (cmds, last) = collect_finished(&records, 5, None, None);
+        assert!(cmds.is_empty());
+        assert_eq!(last, 5);
+
+        let mut h = History::new(100);
+        for c in collect_finished(&records, 0, Some(5), None).0 {
+            h.record(&c);
+        }
+        let stored: Vec<_> = h.entries().iter().map(|e| e.command.as_str()).collect();
+        assert_eq!(stored, ["old", "ls"]);
     }
 
     #[test]

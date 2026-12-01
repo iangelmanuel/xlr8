@@ -95,6 +95,11 @@ impl CommandLog {
         &self.records
     }
 
+    /// Id the next record will get.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// The running record, if any.
     pub fn current(&self) -> Option<&CommandRecord> {
         self.records

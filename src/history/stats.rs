@@ -5,7 +5,7 @@
 //! ones included; a private command (leading space) never stores its line.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -226,6 +226,66 @@ impl Stats {
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         v.truncate(n);
         v
+    }
+}
+
+/// Longest gap between two input events that still counts as use; longer
+/// is idle time.
+pub const IDLE_CUTOFF: Duration = Duration::from_secs(5 * 60);
+
+/// Focused-time accounting without timers: every input event or focus
+/// change credits the time since the previous one when the window had focus
+/// and the gap is at most [`IDLE_CUTOFF`].
+#[derive(Debug, Clone, Default)]
+pub struct ActiveTimer {
+    focused: bool,
+    last: Option<Instant>,
+    pending: Duration,
+}
+
+impl ActiveTimer {
+    pub fn new(focused: bool) -> Self {
+        Self {
+            focused,
+            last: None,
+            pending: Duration::ZERO,
+        }
+    }
+
+    /// An input event at `now`.
+    pub fn activity(&mut self, now: Instant) {
+        if self.focused
+            && let Some(last) = self.last
+        {
+            let gap = now.saturating_duration_since(last);
+            if gap <= IDLE_CUTOFF {
+                self.pending += gap;
+            }
+        }
+        self.last = Some(now);
+    }
+
+    /// The window gained or lost focus at `now`.
+    pub fn set_focused(&mut self, focused: bool, now: Instant) {
+        self.activity(now);
+        self.focused = focused;
+    }
+
+    /// Whole seconds credited so far (the fraction stays for later).
+    pub fn take_secs(&mut self) -> u64 {
+        let secs = self.pending.as_secs();
+        self.pending -= Duration::from_secs(secs);
+        secs
+    }
+
+    /// Credited time not taken yet.
+    pub fn pending(&self) -> Duration {
+        self.pending
+    }
+
+    /// Drops credited time (recording disabled or paused).
+    pub fn discard(&mut self) {
+        self.pending = Duration::ZERO;
     }
 }
 
@@ -464,6 +524,49 @@ mod tests {
         assert_eq!(s.totals.executed, 17);
         assert_eq!(s.programs["secret"].count, 1);
         assert_eq!(s.programs["secret2"].count, 1);
+    }
+
+    #[test]
+    fn active_timer_counts_focused_activity_only() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs(1);
+        let mut t = ActiveTimer::new(true);
+        // Activity every 30 s for 10 minutes.
+        for i in 0..=20 {
+            t.activity(t0 + i * 30 * s);
+        }
+        assert_eq!(t.take_secs(), 600);
+        // A 6-minute gap is idle time.
+        t.activity(t0 + 600 * s + 360 * s);
+        assert_eq!(t.take_secs(), 0);
+        // Unfocused: 10 minutes of events add nothing.
+        let t1 = t0 + 2000 * s;
+        t.set_focused(false, t1);
+        let _ = t.take_secs();
+        for i in 1..=20 {
+            t.activity(t1 + i * 30 * s);
+        }
+        assert_eq!(t.take_secs(), 0);
+        // Focus back: counting resumes from the focus event.
+        let t2 = t1 + 700 * s;
+        t.set_focused(true, t2);
+        t.activity(t2 + 45 * s);
+        assert_eq!(t.take_secs(), 45);
+    }
+
+    #[test]
+    fn active_timer_keeps_fractions() {
+        let t0 = Instant::now();
+        let mut t = ActiveTimer::new(true);
+        t.activity(t0);
+        t.activity(t0 + Duration::from_millis(1500));
+        assert_eq!(t.take_secs(), 1);
+        t.activity(t0 + Duration::from_millis(2000));
+        assert_eq!(t.take_secs(), 1);
+        assert_eq!(t.pending(), Duration::ZERO);
+        t.activity(t0 + Duration::from_millis(2600));
+        t.discard();
+        assert_eq!(t.pending(), Duration::ZERO);
     }
 
     #[test]
