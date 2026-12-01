@@ -1,0 +1,714 @@
+//! Input on the settings screen (SPEC 10): clicks, slider drags and keys
+//! turn into local state changes and [`SettingsAction`]s for `App`. No
+//! drawing and no I/O here, so it is tested without a GPU.
+
+use serde_json::Value;
+use winit::keyboard::{Key, NamedKey};
+
+use crate::bindings::Action;
+use crate::config::patch::{self, ConfigPatch, parse_path};
+use crate::input::Mods;
+use crate::ui::layout::Rect;
+use crate::ui::state::WidgetId;
+
+use super::controls::{
+    self, ControlPart, DropdownState, EditOutcome, LineEdit, format_number, number_value,
+    parse_number, slider_value, step_float, step_int, text_value,
+};
+use super::fields::{FIELDS, FieldKind, SettingsPage};
+use super::{
+    ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
+};
+
+/// Value at a dotted `path` of a JSON tree (`Null` when missing).
+pub fn value_at<'v>(root: &'v Value, path: &str) -> &'v Value {
+    path.split('.')
+        .try_fold(root, |node, key| node.as_object()?.get(key))
+        .unwrap_or(&Value::Null)
+}
+
+/// Whether the effective value of `path` differs from its default.
+pub fn is_modified(values: &Value, path: &str) -> bool {
+    let current = value_at(values, path);
+    match patch::default_at(&parse_path(path)) {
+        Some(default) => default != current,
+        None => !current.is_null(),
+    }
+}
+
+/// Display label of a `Choice` option: `block` → `Block`.
+pub fn choice_label(raw: &str) -> String {
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Label of the platform-default entry of `default_profile`.
+pub const PLATFORM_DEFAULT: &str = "Platform default";
+
+/// Options (labels and JSON values) of a dropdown field.
+pub fn dropdown_options(kind: FieldKind, ctx: &PageContext) -> Vec<(String, Value)> {
+    match kind {
+        FieldKind::Choice(options) => options
+            .iter()
+            .map(|o| (choice_label(o), Value::String((*o).to_owned())))
+            .collect(),
+        FieldKind::Theme => ctx
+            .theme_names
+            .iter()
+            .map(|n| (n.clone(), Value::String(n.clone())))
+            .collect(),
+        FieldKind::Profile => std::iter::once((PLATFORM_DEFAULT.to_owned(), Value::Null))
+            .chain(
+                ctx.profile_names
+                    .iter()
+                    .map(|n| (n.clone(), Value::String(n.clone()))),
+            )
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Label shown in a closed dropdown for `value`.
+pub fn dropdown_label(kind: FieldKind, value: &Value) -> String {
+    match (kind, value) {
+        (FieldKind::Profile, Value::Null) => PLATFORM_DEFAULT.to_owned(),
+        (FieldKind::Choice(_), Value::String(s)) => choice_label(s),
+        (_, Value::String(s)) => s.clone(),
+        (_, other) => format_number(other),
+    }
+}
+
+/// Sets `path` in the local copy of the effective config.
+fn set_local(root: &mut Value, path: &[String], value: Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut node = root;
+    for key in parents {
+        let Some(child) = node.as_object_mut().and_then(|m| m.get_mut(key)) else {
+            return;
+        };
+        node = child;
+    }
+    if let Some(map) = node.as_object_mut() {
+        map.insert(last.clone(), value);
+    }
+}
+
+impl SettingsState {
+    /// Patches the local values (so the control shows its new state at
+    /// once) and queues the patch for `settings-worker`.
+    fn emit_patch(&mut self, patch: ConfigPatch, out: &mut Outcome) {
+        match &patch {
+            ConfigPatch::Set { path, value } => set_local(&mut self.values, path, value.clone()),
+            ConfigPatch::Remove { path } => {
+                if let Some(default) = patch::default_at(path) {
+                    set_local(&mut self.values, path, default.clone());
+                }
+            }
+            ConfigPatch::SetProfiles(_) | ConfigPatch::ResetAll => {}
+        }
+        out.actions.push(SettingsAction::Patch(patch));
+        out.redraw = true;
+    }
+
+    fn emit_field(&mut self, field: usize, value: Value, out: &mut Outcome) {
+        let patch = ConfigPatch::for_value(parse_path(FIELDS[field].path), value);
+        self.emit_patch(patch, out);
+    }
+
+    /// Commits the text field being edited. An unparsable number keeps the
+    /// edit open in error and returns `false`.
+    pub fn commit_edit(&mut self, out: &mut Outcome) -> bool {
+        let Some((id, edit)) = self.edit.take() else {
+            return true;
+        };
+        let WidgetId::SettingsField(i) = id else {
+            return true;
+        };
+        let Some(field) = FIELDS.get(i as usize) else {
+            return true;
+        };
+        let value = match field.kind {
+            FieldKind::Int { .. } | FieldKind::Float { .. } => {
+                match parse_number(field.kind, &edit.text) {
+                    Some(v) => v,
+                    None => {
+                        self.edit = Some((id, edit));
+                        self.edit_error = true;
+                        out.redraw = true;
+                        return false;
+                    }
+                }
+            }
+            FieldKind::Text => text_value(&edit.text, false),
+            FieldKind::OptText | FieldKind::FontFamily => text_value(&edit.text, true),
+            _ => return true,
+        };
+        self.edit_error = false;
+        out.redraw = true;
+        if value != *value_at(&self.values, field.path) {
+            self.emit_field(i as usize, value, out);
+        }
+        true
+    }
+
+    /// Left press on `hit` (the topmost enabled hit region and its rect).
+    pub fn press(&mut self, hit: Option<(WidgetId, Rect)>, x: f32, ctx: &PageContext) -> Outcome {
+        let mut out = Outcome::default();
+        let id = hit.map(|(id, _)| id);
+
+        // An open dropdown takes the click: pick an option or close.
+        if let Some((dropdown, values)) = self.dropdown.take() {
+            if let Some(WidgetId::SettingsPart(owner, ControlPart::Option(i))) = id
+                && owner == dropdown.owner
+                && let Some(value) = values.get(i as usize).cloned()
+            {
+                self.emit_field(owner as usize, value, &mut out);
+            }
+            out.redraw = true;
+            return out;
+        }
+
+        // Clicking elsewhere commits the edit in progress (or drops it if
+        // it does not parse).
+        if let Some((edit_id, _)) = &self.edit
+            && id != Some(*edit_id)
+            && !self.commit_edit(&mut out)
+        {
+            self.edit = None;
+            self.edit_error = false;
+        }
+
+        let confirm_button = match self.confirm {
+            Some(ConfirmTarget::ClearHistory) => SettingsButton::ClearHistory,
+            Some(ConfirmTarget::ResetStats) => SettingsButton::ResetStats,
+            None => SettingsButton::Close,
+        };
+        if self.confirm.is_some() && id != Some(WidgetId::SettingsButton(confirm_button)) {
+            self.confirm = None;
+            out.redraw = true;
+        }
+        if id != Some(WidgetId::SettingsSearch) && self.focus.take().is_some() {
+            out.redraw = true;
+        }
+
+        let Some((id, rect)) = hit else {
+            return out;
+        };
+        match id {
+            WidgetId::SettingsPage(page) => {
+                self.search.clear();
+                self.select_page(page);
+                out.redraw = true;
+            }
+            WidgetId::SettingsSearch => {
+                self.focus = Some(WidgetId::SettingsSearch);
+                out.redraw = true;
+            }
+            WidgetId::SettingsButton(button) => self.press_button(button, &mut out),
+            WidgetId::SettingsField(i) => self.press_field(i, rect, ctx, &mut out),
+            WidgetId::SettingsPart(i, part) => self.press_part(i, part, x, &mut out),
+            _ => {}
+        }
+        out
+    }
+
+    fn press_button(&mut self, button: SettingsButton, out: &mut Outcome) {
+        out.redraw = true;
+        match button {
+            SettingsButton::Close => out.actions.push(SettingsAction::Close),
+            SettingsButton::ThemeGallery => {
+                self.select_page(SettingsPage::Themes);
+            }
+            SettingsButton::PauseHistory => {
+                out.actions
+                    .push(SettingsAction::Perform(Action::PauseHistory));
+            }
+            SettingsButton::OpenStats => {
+                out.actions.push(SettingsAction::Close);
+                out.actions.push(SettingsAction::Perform(Action::OpenStats));
+            }
+            SettingsButton::ClearHistory => {
+                self.two_step(ConfirmTarget::ClearHistory, Action::ClearHistory, out)
+            }
+            SettingsButton::ResetStats => {
+                self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
+            }
+        }
+    }
+
+    /// First click arms the button, the second runs `action`.
+    fn two_step(&mut self, target: ConfirmTarget, action: Action, out: &mut Outcome) {
+        if self.confirm == Some(target) {
+            self.confirm = None;
+            out.actions.push(SettingsAction::Perform(action));
+        } else {
+            self.confirm = Some(target);
+        }
+    }
+
+    fn press_field(&mut self, i: u16, rect: Rect, ctx: &PageContext, out: &mut Outcome) {
+        let Some(field) = FIELDS.get(i as usize) else {
+            return;
+        };
+        let current = value_at(&self.values, field.path).clone();
+        match field.kind {
+            FieldKind::Bool => {
+                let on = current.as_bool().unwrap_or(false);
+                self.emit_field(i as usize, Value::Bool(!on), out);
+            }
+            FieldKind::Int { .. } | FieldKind::Float { .. } => {
+                self.start_edit(WidgetId::SettingsField(i), format_number(&current), out);
+            }
+            FieldKind::Text | FieldKind::OptText | FieldKind::FontFamily => {
+                let text = current.as_str().unwrap_or_default().to_owned();
+                self.start_edit(WidgetId::SettingsField(i), text, out);
+            }
+            FieldKind::Choice(_) | FieldKind::Theme | FieldKind::Profile => {
+                let options = dropdown_options(field.kind, ctx);
+                let selected = options.iter().position(|(label, value)| {
+                    *value == current
+                        || (matches!(field.kind, FieldKind::Theme)
+                            && current
+                                .as_str()
+                                .is_some_and(|c| c.eq_ignore_ascii_case(label)))
+                });
+                let (labels, values): (Vec<_>, Vec<_>) = options.into_iter().unzip();
+                self.dropdown = Some((DropdownState::new(i, labels, selected, rect), values));
+                out.redraw = true;
+            }
+            FieldKind::ReadOnly | FieldKind::Composite => {}
+        }
+    }
+
+    fn start_edit(&mut self, id: WidgetId, text: String, out: &mut Outcome) {
+        if self.edit.as_ref().is_some_and(|(e, _)| *e == id) {
+            return;
+        }
+        self.edit = Some((id, LineEdit::new(text)));
+        self.edit_error = false;
+        out.redraw = true;
+    }
+
+    fn press_part(&mut self, i: u16, part: ControlPart, x: f32, out: &mut Outcome) {
+        let Some(field) = FIELDS.get(i as usize) else {
+            return;
+        };
+        let current = value_at(&self.values, field.path).clone();
+        match (part, field.kind) {
+            (ControlPart::Reset, _) => {
+                self.edit = None;
+                self.emit_patch(
+                    ConfigPatch::Remove {
+                        path: parse_path(field.path),
+                    },
+                    out,
+                );
+            }
+            (ControlPart::Dec | ControlPart::Inc, kind) => {
+                let dir = if part == ControlPart::Inc { 1 } else { -1 };
+                let next = match kind {
+                    FieldKind::Int { min, max, step } => {
+                        let v = current.as_i64().unwrap_or(min);
+                        Value::from(step_int(v, step, dir, min, max))
+                    }
+                    FieldKind::Float { min, max, step, .. } => {
+                        let v = current.as_f64().unwrap_or(min);
+                        number_value(kind, step_float(v, step, dir, min, max))
+                    }
+                    _ => return,
+                };
+                self.edit = None;
+                if next != current {
+                    self.emit_field(i as usize, next, out);
+                }
+            }
+            (ControlPart::Track, FieldKind::Float { min, max, step, .. }) => {
+                let Some(track) = self.tracks.iter().find(|(f, _)| *f == i).map(|(_, r)| *r) else {
+                    return;
+                };
+                self.drag = Some(SliderDrag {
+                    field: i,
+                    track,
+                    value: slider_value(x, track, min, max, step),
+                });
+                out.redraw = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Pointer motion while a slider is held. Returns whether it changed.
+    pub fn drag_to(&mut self, x: f32) -> bool {
+        let Some(drag) = &mut self.drag else {
+            return false;
+        };
+        let FieldKind::Float { min, max, step, .. } = FIELDS[drag.field as usize].kind else {
+            return false;
+        };
+        let value = slider_value(x, drag.track, min, max, step);
+        let changed = value != drag.value;
+        drag.value = value;
+        changed
+    }
+
+    /// Left release: a slider writes its value now (sliders patch on release).
+    pub fn release(&mut self) -> Outcome {
+        let mut out = Outcome::default();
+        if let Some(drag) = self.drag.take() {
+            let field = &FIELDS[drag.field as usize];
+            let value = number_value(field.kind, drag.value);
+            if value != *value_at(&self.values, field.path) {
+                self.emit_field(drag.field as usize, value, &mut out);
+            }
+            out.redraw = true;
+        }
+        out
+    }
+
+    /// Keys for an open dropdown, a text field or a pending confirmation.
+    /// `None` when the screen itself should handle the key (navigation,
+    /// `Esc` to close).
+    pub fn key(&mut self, key: &Key, text: Option<&str>, mods: Mods) -> Option<Outcome> {
+        if let Some((dropdown, values)) = &mut self.dropdown {
+            let mut out = Outcome::redraw();
+            match key {
+                Key::Named(NamedKey::ArrowDown) => dropdown.move_by(1),
+                Key::Named(NamedKey::ArrowUp) => dropdown.move_by(-1),
+                Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                    let (owner, i) = (dropdown.owner, dropdown.highlighted);
+                    let value = values.get(i).cloned();
+                    self.dropdown = None;
+                    if let Some(value) = value {
+                        self.emit_field(owner as usize, value, &mut out);
+                    }
+                }
+                Key::Named(NamedKey::Escape | NamedKey::Tab) => self.dropdown = None,
+                _ => out.redraw = false,
+            }
+            return Some(out);
+        }
+        if let Some((_, edit)) = &mut self.edit {
+            let mut out = Outcome::default();
+            match edit.handle_key(key, text, mods) {
+                EditOutcome::Changed => {
+                    self.edit_error = false;
+                    out.redraw = true;
+                }
+                EditOutcome::Moved => out.redraw = true,
+                EditOutcome::Submit => {
+                    self.commit_edit(&mut out);
+                }
+                EditOutcome::Cancel => {
+                    self.edit = None;
+                    self.edit_error = false;
+                    out.redraw = true;
+                }
+                EditOutcome::Ignored => {}
+            }
+            return Some(out);
+        }
+        if self.confirm.is_some() && matches!(key, Key::Named(NamedKey::Escape)) {
+            self.confirm = None;
+            return Some(Outcome::redraw());
+        }
+        None
+    }
+
+    /// Refreshes the effective values after a reload. A slider being
+    /// dragged and a text being edited keep their own value.
+    pub fn set_values(&mut self, values: Value) {
+        self.values = values;
+    }
+
+    /// Whether `field` is the slider being dragged, and its live value.
+    pub fn drag_value(&self, field: u16) -> Option<f64> {
+        self.drag.filter(|d| d.field == field).map(|d| d.value)
+    }
+}
+
+/// Number shown for a slider (live while dragging).
+pub fn slider_text(state: &SettingsState, field: u16, value: &Value) -> String {
+    match state.drag_value(field) {
+        Some(v) => format_number(&number_value(FIELDS[field as usize].kind, v)),
+        None => format_number(value),
+    }
+}
+
+/// Fraction of a slider (live while dragging).
+pub fn slider_fraction(state: &SettingsState, field: u16, value: &Value) -> f32 {
+    let FieldKind::Float { min, max, .. } = FIELDS[field as usize].kind else {
+        return 0.0;
+    };
+    let v = state
+        .drag_value(field)
+        .or_else(|| value.as_f64())
+        .unwrap_or(min);
+    controls::slider_fraction(v, min, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use serde_json::json;
+    use std::time::Instant;
+
+    fn field(path: &str) -> u16 {
+        FIELDS.iter().position(|f| f.path == path).unwrap() as u16
+    }
+
+    fn state() -> SettingsState {
+        let values = serde_json::to_value(Config::default()).unwrap();
+        SettingsState::new(SettingsPage::Appearance, Instant::now(), values)
+    }
+
+    fn patches(out: &Outcome) -> Vec<ConfigPatch> {
+        out.actions
+            .iter()
+            .filter_map(|a| match a {
+                SettingsAction::Patch(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn press(s: &mut SettingsState, id: WidgetId) -> Outcome {
+        s.press(
+            Some((id, Rect::new(0.0, 0.0, 100.0, 30.0))),
+            0.0,
+            &PageContext::default(),
+        )
+    }
+
+    #[test]
+    fn toggle_writes_only_that_key_and_default_removes() {
+        let mut s = state();
+        let blink = field("cursor.blink");
+        let out = press(&mut s, WidgetId::SettingsField(blink));
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("cursor.blink"),
+                value: json!(true)
+            }]
+        );
+        assert_eq!(value_at(&s.values, "cursor.blink"), &json!(true));
+        assert!(is_modified(&s.values, "cursor.blink"));
+        // Back to the default: the key is removed.
+        let out = press(&mut s, WidgetId::SettingsField(blink));
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Remove {
+                path: parse_path("cursor.blink")
+            }]
+        );
+        assert!(!is_modified(&s.values, "cursor.blink"));
+    }
+
+    #[test]
+    fn steppers_and_reset() {
+        let mut s = state();
+        let size = field("font.size");
+        let out = press(&mut s, WidgetId::SettingsPart(size, ControlPart::Inc));
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("font.size"),
+                value: json!(15.5)
+            }]
+        );
+        let out = press(&mut s, WidgetId::SettingsPart(size, ControlPart::Reset));
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Remove {
+                path: parse_path("font.size")
+            }]
+        );
+        assert_eq!(value_at(&s.values, "font.size"), &json!(15.0));
+        // At the top of the range nothing is written.
+        let weight = field("font.weight");
+        set_local(&mut s.values, &parse_path("font.weight"), json!(900));
+        let out = press(&mut s, WidgetId::SettingsPart(weight, ControlPart::Inc));
+        assert!(patches(&out).is_empty());
+    }
+
+    #[test]
+    fn typed_number_commits_on_enter_and_rejects_garbage() {
+        let mut s = state();
+        let size = field("font.size");
+        press(&mut s, WidgetId::SettingsField(size));
+        let none = Mods::default();
+        for c in ["1", "8", "x"] {
+            s.key(&Key::Character(c.into()), Some(c), none);
+        }
+        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        assert!(patches(&out).is_empty());
+        assert!(s.edit_error && s.edit.is_some(), "stays open in error");
+        s.key(&Key::Named(NamedKey::Backspace), None, none);
+        assert!(!s.edit_error);
+        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("font.size"),
+                value: json!(18.0)
+            }]
+        );
+        assert!(s.edit.is_none());
+    }
+
+    #[test]
+    fn opt_text_cleared_writes_null_default() {
+        let mut s = state();
+        let family = field("font.family");
+        set_local(&mut s.values, &parse_path("font.family"), json!("Iosevka"));
+        press(&mut s, WidgetId::SettingsField(family));
+        s.key(&Key::Named(NamedKey::Backspace), None, Mods::default());
+        let out = s
+            .key(&Key::Named(NamedKey::Enter), None, Mods::default())
+            .unwrap();
+        // Empty = null = the default: the key is removed.
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Remove {
+                path: parse_path("font.family")
+            }]
+        );
+    }
+
+    #[test]
+    fn click_elsewhere_commits_the_edit() {
+        let mut s = state();
+        let seps = field("behavior.word_separators");
+        press(&mut s, WidgetId::SettingsField(seps));
+        s.key(&Key::Character(",".into()), Some(","), Mods::default());
+        let out = s.press(None, 0.0, &PageContext::default());
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("behavior.word_separators"),
+                value: json!(",")
+            }]
+        );
+    }
+
+    #[test]
+    fn dropdown_picks_by_click_and_by_keyboard() {
+        let mut s = state();
+        let shape = field("cursor.shape");
+        press(&mut s, WidgetId::SettingsField(shape));
+        let (dropdown, _) = s.dropdown.as_ref().unwrap();
+        assert_eq!(dropdown.options, ["Block", "Beam", "Underline"]);
+        assert_eq!(dropdown.highlighted, 0, "current value highlighted");
+        let out = press(
+            &mut s,
+            WidgetId::SettingsPart(shape, ControlPart::Option(1)),
+        );
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("cursor.shape"),
+                value: json!("beam")
+            }]
+        );
+        assert!(s.dropdown.is_none());
+
+        let ctx = PageContext {
+            profile_names: vec!["PowerShell".into(), "Git Bash".into()],
+            ..PageContext::default()
+        };
+        let profile = field("default_profile");
+        s.press(
+            Some((WidgetId::SettingsField(profile), Rect::default())),
+            0.0,
+            &ctx,
+        );
+        let none = Mods::default();
+        s.key(&Key::Named(NamedKey::ArrowDown), None, none);
+        s.key(&Key::Named(NamedKey::ArrowDown), None, none);
+        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("default_profile"),
+                value: json!("Git Bash")
+            }]
+        );
+        // A click outside an open dropdown only closes it.
+        press(&mut s, WidgetId::SettingsField(shape));
+        let out = s.press(None, 0.0, &PageContext::default());
+        assert!(patches(&out).is_empty() && s.dropdown.is_none());
+    }
+
+    #[test]
+    fn slider_writes_on_release_only() {
+        let mut s = state();
+        let lh = field("font.line_height");
+        s.tracks = vec![(lh, Rect::new(0.0, 0.0, 100.0, 4.0))];
+        let out = s.press(
+            Some((
+                WidgetId::SettingsPart(lh, ControlPart::Track),
+                Rect::default(),
+            )),
+            50.0,
+            &PageContext::default(),
+        );
+        assert!(patches(&out).is_empty());
+        assert!(s.drag_to(100.0));
+        assert_eq!(slider_text(&s, lh, &json!(1.2)), "2");
+        let out = s.release();
+        assert_eq!(
+            patches(&out),
+            [ConfigPatch::Set {
+                path: parse_path("font.line_height"),
+                value: json!(2.0)
+            }]
+        );
+        assert!(s.release().actions.is_empty());
+    }
+
+    #[test]
+    fn destructive_history_buttons_need_two_clicks() {
+        let mut s = state();
+        let clear = WidgetId::SettingsButton(SettingsButton::ClearHistory);
+        assert!(press(&mut s, clear).actions.is_empty());
+        assert_eq!(s.confirm, Some(ConfirmTarget::ClearHistory));
+        assert_eq!(
+            press(&mut s, clear).actions,
+            [SettingsAction::Perform(Action::ClearHistory)]
+        );
+        // Clicking elsewhere disarms it.
+        press(&mut s, WidgetId::SettingsButton(SettingsButton::ResetStats));
+        s.press(None, 0.0, &PageContext::default());
+        assert_eq!(s.confirm, None);
+        assert_eq!(
+            press(&mut s, WidgetId::SettingsButton(SettingsButton::OpenStats)).actions,
+            [
+                SettingsAction::Close,
+                SettingsAction::Perform(Action::OpenStats)
+            ]
+        );
+    }
+
+    #[test]
+    fn labels_and_options() {
+        assert_eq!(choice_label("underline"), "Underline");
+        assert_eq!(
+            dropdown_label(FieldKind::Profile, &Value::Null),
+            PLATFORM_DEFAULT
+        );
+        let ctx = PageContext {
+            theme_names: vec!["xlr8 Dark".into()],
+            ..PageContext::default()
+        };
+        assert_eq!(
+            dropdown_options(FieldKind::Theme, &ctx),
+            [("xlr8 Dark".to_owned(), json!("xlr8 Dark"))]
+        );
+    }
+}

@@ -2,7 +2,6 @@
 //! (SPEC 10). It drives the pages and the settings search; a test checks it
 //! against `config_schema()` so a new `Config` key cannot ship without its
 //! control.
-#![allow(dead_code)] // Rows are generated from FIELDS from SPEC 10 Step 6.
 
 use crate::config::{
     EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,
@@ -52,6 +51,7 @@ impl SettingsPage {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // `OptText` is used by the profile form from SPEC 10 Step 8.
 pub enum FieldKind {
     Bool,
     Int {
@@ -306,6 +306,7 @@ pub static FIELDS: &[FieldDesc] = &[
 
 /// Indices into [`FIELDS`] whose label, help or JSON key contains `query`,
 /// case-insensitively. An empty (or blank) query matches nothing.
+#[allow(dead_code)] // Used by the settings search from SPEC 10 Step 14.
 pub fn search(query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {

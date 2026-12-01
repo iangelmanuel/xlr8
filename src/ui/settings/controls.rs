@@ -5,7 +5,6 @@
 //! Each control is a pure value helper (tested here) plus a draw function
 //! that registers its hit regions; the pages own the values and turn edits
 //! into `ConfigPatch`es.
-#![allow(dead_code)] // Wired into the pages from SPEC 10 Step 6.
 
 use serde_json::{Map, Number, Value};
 use winit::keyboard::{Key, NamedKey};
@@ -22,9 +21,11 @@ use super::fields::FieldKind;
 
 /// Control ids below this are indices into `FIELDS`; pages with their own
 /// forms (profiles, themes, keybindings) number their controls from here.
+#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
 pub const FORM_BASE: u16 = 0x100;
 
 /// Part of a control, for controls with several hit regions.
+#[allow(dead_code)] // List parts are used by the profile form from SPEC 10 Step 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlPart {
     /// `−` of a number field.
@@ -152,11 +153,6 @@ pub fn format_number(value: &Value) -> String {
     }
 }
 
-/// Number of a JSON value, for numeric controls.
-pub fn as_f64(value: &Value) -> Option<f64> {
-    value.as_f64()
-}
-
 /// Value of a text field: `OptText` turns empty (or blank) into `null`.
 pub fn text_value(text: &str, optional: bool) -> Value {
     if optional && text.trim().is_empty() {
@@ -167,6 +163,7 @@ pub fn text_value(text: &str, optional: bool) -> Value {
 }
 
 /// JSON array of a text list; empty items are dropped.
+#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
 pub fn text_list_value(items: &[String]) -> Value {
     Value::Array(
         items
@@ -179,6 +176,7 @@ pub fn text_list_value(items: &[String]) -> Value {
 
 /// JSON object of a key/value list: empty keys are dropped, an empty value
 /// is `null` (removes the variable), the last duplicate key wins.
+#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
 pub fn kv_list_value(items: &[(String, String)]) -> Value {
     let mut map = Map::new();
     for (k, v) in items {
@@ -197,6 +195,7 @@ pub fn kv_list_value(items: &[(String, String)]) -> Value {
 }
 
 /// Inverse of [`kv_list_value`]: `null` becomes an empty value.
+#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
 pub fn kv_list_items(value: &Value) -> Vec<(String, String)> {
     value
         .as_object()
@@ -875,6 +874,7 @@ pub fn draw_dropdown_menu(
 }
 
 /// Look of a [`draw_button`].
+#[allow(dead_code)] // `Primary` is used from SPEC 10 Step 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonStyle {
     Normal,
@@ -944,7 +944,7 @@ pub fn draw_button(
 /// Editable list of texts: one field per item with a remove button, and an
 /// `Add` button. Returns the height used. `editing` is the item being
 /// edited and its edit.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)] // Profile form, SPEC 10 Step 8.
 pub fn draw_text_list(
     p: &mut Painter,
     ui: &UiState,
@@ -1002,7 +1002,7 @@ pub fn draw_text_list(
 
 /// Editable key/value list (`env`): key field, value field (empty =
 /// `null`), remove button; then `Add`. `editing` is `(item, is_key, edit)`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)] // Profile form, SPEC 10 Step 8.
 pub fn draw_kv_list(
     p: &mut Painter,
     ui: &UiState,

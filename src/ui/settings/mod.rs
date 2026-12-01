@@ -9,15 +9,21 @@
 
 pub mod controls;
 pub mod fields;
+mod interact;
+mod pages;
 pub mod worker;
 
 use std::time::Instant;
 
+use serde_json::Value;
 use winit::window::CursorIcon;
 
+use crate::bindings::Action;
+use crate::config::patch::ConfigPatch;
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 
+use self::controls::{DropdownState, LineEdit};
 use self::fields::SettingsPage;
 use super::icons::Icon;
 use super::layout::{Rect, rgba};
@@ -50,6 +56,64 @@ pub enum Severity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsButton {
     Close,
+    /// `Open theme gallery` under the theme dropdown.
+    ThemeGallery,
+    PauseHistory,
+    ClearHistory,
+    ResetStats,
+    OpenStats,
+}
+
+/// Destructive buttons waiting for their second click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmTarget {
+    ClearHistory,
+    ResetStats,
+}
+
+/// What the settings screen asks `App` to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsAction {
+    /// Send to `settings-worker`.
+    Patch(ConfigPatch),
+    /// Run an existing action (history buttons).
+    Perform(Action),
+    /// Close the settings screen.
+    Close,
+}
+
+/// Result of an input event on the settings screen.
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub redraw: bool,
+    pub actions: Vec<SettingsAction>,
+}
+
+impl Outcome {
+    fn redraw() -> Self {
+        Self {
+            redraw: true,
+            actions: Vec::new(),
+        }
+    }
+}
+
+/// App data the pages show but do not own.
+#[derive(Debug, Clone, Default)]
+pub struct PageContext {
+    /// Theme names for the theme dropdown.
+    pub theme_names: Vec<String>,
+    /// Visible shell profiles for `default_profile`.
+    pub profile_names: Vec<String>,
+    pub history_paused: bool,
+}
+
+/// A slider being dragged: its value is shown live and written on release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SliderDrag {
+    pub field: u16,
+    pub track: Rect,
+    pub value: f64,
 }
 
 /// State of the open settings screen.
@@ -66,10 +130,23 @@ pub struct SettingsState {
     /// When the screen was opened, until its first frame is presented (for
     /// the `settings opened in N ms` log).
     pub opened_at: Option<Instant>,
+    /// Effective configuration as JSON (refreshed on every reload; patched
+    /// locally so a control shows its new value before the reload).
+    pub values: Value,
+    /// Text field being edited.
+    pub edit: Option<(WidgetId, LineEdit)>,
+    /// The edit does not parse (number fields): drawn in `ui.error`.
+    pub edit_error: bool,
+    /// Open dropdown and the JSON value of each option.
+    pub dropdown: Option<(DropdownState, Vec<Value>)>,
+    pub drag: Option<SliderDrag>,
+    /// Slider tracks of the last frame, for clicks and drags.
+    pub tracks: Vec<(u16, Rect)>,
+    pub confirm: Option<ConfirmTarget>,
 }
 
 impl SettingsState {
-    pub fn new(page: SettingsPage, now: Instant) -> Self {
+    pub fn new(page: SettingsPage, now: Instant, values: Value) -> Self {
         Self {
             page,
             search: String::new(),
@@ -78,11 +155,20 @@ impl SettingsState {
             focus: None,
             content_rect: Rect::default(),
             opened_at: Some(now),
+            values,
+            edit: None,
+            edit_error: false,
+            dropdown: None,
+            drag: None,
+            tracks: Vec::new(),
+            confirm: None,
         }
     }
 
     /// Shows `page` from its top. Returns whether anything changed.
     pub fn select_page(&mut self, page: SettingsPage) -> bool {
+        self.dropdown = None;
+        self.confirm = None;
         if self.page == page && self.scroll == 0.0 {
             return false;
         }
@@ -100,8 +186,10 @@ impl SettingsState {
         self.select_page(all[(i + delta).rem_euclid(n) as usize])
     }
 
-    /// Scrolls the page by `delta` pixels; returns whether it moved.
+    /// Scrolls the page by `delta` pixels; returns whether it moved. An
+    /// open dropdown closes (it hangs from a control that moved).
     pub fn scroll_by(&mut self, delta: f32) -> bool {
+        self.dropdown = None;
         let next = (self.scroll + delta).clamp(0.0, self.max_scroll);
         if (next - self.scroll).abs() < 0.5 {
             return false;
@@ -203,6 +291,7 @@ fn hit(hits: &mut Vec<HitRegion>, id: WidgetId, rect: Rect, cursor: CursorIcon) 
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings(
     state: &mut SettingsState,
+    ctx: &PageContext,
     ui_state: &UiState,
     theme: &Theme,
     viewport: Rect,
@@ -396,12 +485,26 @@ pub fn render_settings(
     let start_y = content.y + p.s(20.0) - state.scroll;
     let heading = p.text(state.page.title(), UiFont::Sans, 20.0, 600, Some(inner_w));
     p.emit(&heading, x0, start_y, rgba(theme.foreground, 1.0), content);
-    let end_y = start_y + heading.height + p.s(16.0);
+    let page_y = start_y + heading.height + p.s(16.0);
+    state.tracks.clear();
+    let page_h = pages::render_page(
+        &mut p,
+        ui_state,
+        hits,
+        state,
+        ctx,
+        Rect::new(x0, page_y, inner_w, 0.0),
+        content,
+    );
+    let end_y = page_y + page_h;
 
     let content_h = end_y - start_y + p.s(20.0);
     state.max_scroll = (content_h - content.h).max(0.0);
     state.scroll = state.scroll.min(state.max_scroll);
     p.out.finish_layer();
+    if let Some((dropdown, _)) = &mut state.dropdown {
+        controls::draw_dropdown_menu(&mut p, ui_state, hits, dropdown, viewport);
+    }
 }
 
 #[cfg(test)]
@@ -410,7 +513,7 @@ mod tests {
 
     #[test]
     fn select_and_cycle_pages_reset_scroll() {
-        let mut s = SettingsState::new(SettingsPage::Appearance, Instant::now());
+        let mut s = SettingsState::new(SettingsPage::Appearance, Instant::now(), Value::Null);
         s.max_scroll = 100.0;
         assert!(s.scroll_by(40.0));
         assert!(!s.select_page(SettingsPage::Appearance) || s.scroll == 0.0);
@@ -423,7 +526,7 @@ mod tests {
 
     #[test]
     fn scroll_is_clamped() {
-        let mut s = SettingsState::new(SettingsPage::Terminal, Instant::now());
+        let mut s = SettingsState::new(SettingsPage::Terminal, Instant::now(), Value::Null);
         s.max_scroll = 50.0;
         assert!(s.scroll_by(80.0));
         assert_eq!(s.scroll, 50.0);
