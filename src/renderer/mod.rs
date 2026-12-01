@@ -8,7 +8,7 @@ mod grid;
 mod overlay;
 mod palette;
 
-pub use self::grid::{GridLayout, Highlights, ViewportInsets, has_damage};
+pub use self::grid::{GridLayout, Highlights, ProjectedRow, ViewportInsets, has_damage};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -173,6 +173,9 @@ pub struct Renderer {
     /// Growing vertex buffers for the UI pass (rects and glyphs).
     ui_rects: Option<wgpu::Buffer>,
     ui_glyphs: Option<wgpu::Buffer>,
+    /// When true (blocks view active), skip the native terminal grid pass so
+    /// only projected block rows and UI layers are drawn.
+    suppress_native_grid: bool,
 }
 
 impl Renderer {
@@ -285,6 +288,7 @@ impl Renderer {
             scrollbar_visible: false,
             ui_rects: None,
             ui_glyphs: None,
+            suppress_native_grid: false,
             config,
             fonts,
             atlas,
@@ -527,6 +531,49 @@ impl Renderer {
         self.overlay.set_bell(on);
     }
 
+    /// Controls whether the native terminal grid pass is skipped (true in
+    /// blocks view; false in `DirectTui` and `Classic` modes).
+    #[allow(dead_code)]
+    pub fn set_suppress_native_grid(&mut self, suppress: bool) {
+        self.suppress_native_grid = suppress;
+    }
+
+    /// Emits projected terminal rows directly from `term` into `out` (zero-copy
+    /// block rendering) using the shared glyph atlas and palette.
+    #[allow(dead_code)]
+    pub fn emit_projected_rows<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        rows: &[ProjectedRow],
+        lines_to_history: u64,
+        highlights: &Highlights,
+        out: &mut UiDrawList,
+    ) {
+        let mut glyphs = AtlasGlyphs {
+            fonts: &mut self.fonts,
+            atlas: &mut self.atlas,
+            device: &self.device,
+            queue: &self.queue,
+        };
+        grid::emit_projected_rows(
+            term,
+            rows,
+            lines_to_history,
+            highlights,
+            self.cell,
+            &self.palette,
+            &mut glyphs,
+            out,
+        );
+        let events = self.atlas.take_events();
+        if events.texture_changed {
+            self.pipelines.rebind_atlas(&self.device, &self.atlas);
+        }
+        if events.reset {
+            self.full_damage = true;
+        }
+    }
+
     /// Shows or hides the scrollbar from the next [`Renderer::update_grid`].
     pub fn set_scrollbar_visible(&mut self, visible: bool) {
         self.scrollbar_visible = visible;
@@ -744,52 +791,44 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
-            pass.set_pipeline(&self.pipelines.bg);
-            pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
-            if let Some(buf) = self.grid.bg_buffer() {
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..4, 0..instances);
-            }
-            if cursor.bg.is_some() {
-                pass.set_vertex_buffer(0, self.cursor_bg.slice(..));
-                pass.draw(0..4, 0..1);
-            }
-            if let Some(buf) = self.grid.glyph_buffer() {
-                pass.set_pipeline(&self.pipelines.glyph);
-                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..4, 0..instances);
-            }
-            if let Some(buf) = self.grid.deco_buffer() {
-                pass.set_pipeline(&self.pipelines.deco);
-                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..4, 0..instances.saturating_mul(2));
-            }
-            if !cursor.deco.is_empty() {
-                let strokes = u32::try_from(cursor.deco.len()).unwrap_or(0);
-                pass.set_pipeline(&self.pipelines.deco);
-                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
-                pass.draw(0..4, 0..strokes);
-            }
-            if let (Some(slots), Some(buf)) = (&bar_slots, &self.overlay_glyphs) {
+            if !self.suppress_native_grid {
+                let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
                 pass.set_pipeline(&self.pipelines.bg);
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.overlay_bg.slice(..));
-                pass.draw(0..4, 0..1);
-                pass.set_pipeline(&self.pipelines.glyph);
-                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..4, slots.clone());
-            }
-            if !overlay_deco.is_empty() {
-                let count = u32::try_from(overlay_deco.len()).unwrap_or(0);
-                pass.set_pipeline(&self.pipelines.deco);
-                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
-                pass.draw(0..4, 0..count);
+                if let Some(buf) = self.grid.bg_buffer() {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, 0..instances);
+                }
+                if cursor.bg.is_some() {
+                    pass.set_vertex_buffer(0, self.cursor_bg.slice(..));
+                    pass.draw(0..4, 0..1);
+                }
+                if let Some(buf) = self.grid.glyph_buffer() {
+                    pass.set_pipeline(&self.pipelines.glyph);
+                    pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, 0..instances);
+                }
+                if let Some(buf) = self.grid.deco_buffer() {
+                    pass.set_pipeline(&self.pipelines.deco);
+                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, 0..instances.saturating_mul(2));
+                }
+                if !cursor.deco.is_empty() {
+                    let strokes = u32::try_from(cursor.deco.len()).unwrap_or(0);
+                    pass.set_pipeline(&self.pipelines.deco);
+                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
+                    pass.draw(0..4, 0..strokes);
+                }
+                if !overlay_deco.is_empty() {
+                    let count = u32::try_from(overlay_deco.len()).unwrap_or(0);
+                    pass.set_pipeline(&self.pipelines.deco);
+                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
+                    pass.draw(0..4, 0..count);
+                }
             }
             for layer in ui_layers {
                 if !layer.rects.is_empty()
@@ -808,6 +847,16 @@ impl Renderer {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, layer.glyphs.clone());
                 }
+            }
+            if let (Some(slots), Some(buf)) = (&bar_slots, &self.overlay_glyphs) {
+                pass.set_pipeline(&self.pipelines.bg);
+                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.overlay_bg.slice(..));
+                pass.draw(0..4, 0..1);
+                pass.set_pipeline(&self.pipelines.glyph);
+                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..4, slots.clone());
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));

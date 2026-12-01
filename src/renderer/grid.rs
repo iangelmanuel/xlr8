@@ -18,6 +18,9 @@ use super::CellMetrics;
 use super::atlas::AtlasEntry;
 use super::fonts::FontStyle;
 use super::palette::{Palette, opaque};
+use crate::blocks::abs_line_to_grid_line;
+use crate::shell::record::AbsLine;
+use crate::ui::primitives::{RectInstance, UiDrawList, UiGlyphInstance};
 
 /// One cell background. An empty slot has `span == 0` (the cell shows the
 /// clear color) and is discarded by the vertex shader.
@@ -638,6 +641,166 @@ pub fn glyph_instance(
     }
 }
 
+/// One terminal row projected into virtual block coordinates (physical pixels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub struct ProjectedRow {
+    pub abs_line: AbsLine,
+    pub x_px: f32,
+    pub y_px: f32,
+    pub clip: [f32; 4],
+}
+
+fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
+    [
+        f32::from(c[0]) / 255.0,
+        f32::from(c[1]) / 255.0,
+        f32::from(c[2]) / 255.0,
+        f32::from(c[3]) / 255.0,
+    ]
+}
+
+/// Projects only the requested visible `rows` directly from `term`'s grid and
+/// scrollback into `out` without copying grid cells. Lines outside the current
+/// scrollback/screen range (e.g. evicted or hidden `A–C` regions) are skipped.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
+pub fn emit_projected_rows<T: EventListener>(
+    term: &Term<T>,
+    rows: &[ProjectedRow],
+    lines_to_history: u64,
+    highlights: &Highlights,
+    cell_metrics: CellMetrics,
+    palette: &Palette,
+    glyphs: &mut impl GlyphSource,
+    out: &mut UiDrawList,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let grid = term.grid();
+    let colors = term.colors();
+    let cols = term.columns();
+    let history_size = grid.history_size();
+    let screen_lines = term.screen_lines();
+    let default_bg = opaque(palette.background);
+    let mut cluster = String::new();
+
+    for proj in rows {
+        let Some(line_index) =
+            abs_line_to_grid_line(proj.abs_line, lines_to_history, history_size, screen_lines)
+        else {
+            continue;
+        };
+        let line = &grid[line_index];
+        let spans = highlights.row_spans(line_index, cols);
+        let baseline = proj.y_px + cell_metrics.baseline;
+
+        for col in 0..cols {
+            let cell = &line[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let span = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2.0
+            } else {
+                1.0
+            };
+            let cell_x = proj.x_px + col as f32 * cell_metrics.width;
+            let cell_w = span * cell_metrics.width;
+
+            let (bg, fg) = if in_span(spans.current, col) {
+                (palette.current_match_bg, Some(palette.current_match_fg))
+            } else if spans.matches.iter().any(|&s| in_span(Some(s), col)) {
+                (palette.match_bg, Some(palette.match_fg))
+            } else if in_span(spans.selection, col) {
+                (palette.selection_bg, palette.selection_fg)
+            } else {
+                (palette.resolve_bg(cell, colors), None)
+            };
+
+            if bg != default_bg {
+                let mut rect = RectInstance::solid(
+                    [cell_x, proj.y_px],
+                    [cell_w, cell_metrics.height],
+                    rgba_u8_to_f32(bg),
+                );
+                rect.clip = proj.clip;
+                out.push_rect(rect);
+            }
+
+            let flags = cell.flags;
+            if !flags.contains(Flags::HIDDEN) {
+                let hover = in_span(spans.hover, col);
+                if flags.intersects(
+                    Flags::UNDERLINE
+                        | Flags::DOUBLE_UNDERLINE
+                        | Flags::UNDERCURL
+                        | Flags::DOTTED_UNDERLINE
+                        | Flags::DASHED_UNDERLINE,
+                ) || hover
+                {
+                    let t = cell_metrics.underline_thickness.max(1.0);
+                    let uy = (proj.y_px + cell_metrics.underline_pos)
+                        .min(proj.y_px + cell_metrics.height - t);
+                    let mut u = RectInstance::solid(
+                        [cell_x, uy],
+                        [cell_w, t],
+                        rgba_u8_to_f32(palette.resolve_underline(cell, colors)),
+                    );
+                    u.clip = proj.clip;
+                    out.push_rect(u);
+                }
+                if flags.contains(Flags::STRIKEOUT) {
+                    let t = cell_metrics.underline_thickness.max(1.0);
+                    let mut s = RectInstance::solid(
+                        [cell_x, proj.y_px + cell_metrics.strikeout_pos],
+                        [cell_w, t],
+                        rgba_u8_to_f32(palette.resolve_fg(cell, colors)),
+                    );
+                    s.clip = proj.clip;
+                    out.push_rect(s);
+                }
+            }
+
+            if flags.intersects(Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN) {
+                continue;
+            }
+            let zerowidth = cell.zerowidth();
+            if zerowidth.is_none() && (cell.c == ' ' || cell.c == '\0') {
+                continue;
+            }
+            cluster.clear();
+            cluster.push(cell.c);
+            if let Some(zw) = zerowidth {
+                cluster.extend(zw);
+            }
+            let style = FontStyle::new(flags.contains(Flags::BOLD), flags.contains(Flags::ITALIC));
+            let Some(entry) = glyphs.glyph(&cluster, style) else {
+                continue;
+            };
+            if entry.size[0] == 0 || entry.size[1] == 0 {
+                continue;
+            }
+            let color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
+            let gx = (cell_x + f32::from(entry.offset[0])).round();
+            let gy = (baseline - f32::from(entry.offset[1])).round();
+            let gw = f32::from(entry.size[0]);
+            let gh = f32::from(entry.size[1]);
+            let u0 = f32::from(entry.uv[0]);
+            let v0 = f32::from(entry.uv[1]);
+            out.push_glyph(UiGlyphInstance {
+                pos: [gx, gy],
+                size: [gw, gh],
+                uv_min: [u0, v0],
+                uv_max: [u0 + gw, v0 + gh],
+                color: rgba_u8_to_f32(color),
+                clip: proj.clip,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,5 +1218,54 @@ mod tests {
         assert_eq!(grid.bg[3].color, Palette::default().current_match_bg);
         assert_eq!(grid.glyphs[4].color, Palette::default().current_match_fg);
         assert_eq!(grid.bg[7].color, Palette::default().match_bg);
+    }
+
+    #[test]
+    fn emit_projected_rows_skips_prompt_and_respects_clip_and_highlights() {
+        use alacritty_terminal::index::Point;
+        let term = term_with(12, 4, b"prompt> cmd\r\nhello\r\nworld");
+        let palette = Palette::default();
+        let clip = [16.0, 40.0, 300.0, 200.0];
+        let rows = [
+            ProjectedRow {
+                abs_line: AbsLine(1),
+                x_px: 20.0,
+                y_px: 80.0,
+                clip,
+            },
+            // Out-of-bounds / evicted line is safely ignored.
+            ProjectedRow {
+                abs_line: AbsLine(999),
+                x_px: 20.0,
+                y_px: 100.0,
+                clip,
+            },
+        ];
+        let highlights = Highlights {
+            selection: Some(SelectionRange::new(
+                Point::new(Line(1), Column(0)),
+                Point::new(Line(1), Column(1)),
+                false,
+            )),
+            ..Highlights::default()
+        };
+        let mut out = UiDrawList::default();
+        emit_projected_rows(
+            &term,
+            &rows,
+            0,
+            &highlights,
+            LAYOUT.cell,
+            &palette,
+            &mut FakeGlyphs,
+            &mut out,
+        );
+        // Only "hello" (5 glyphs) from AbsLine(1) is projected, not "prompt> cmd" (AbsLine(0)).
+        assert_eq!(out.glyphs.len(), 5);
+        assert!(out.glyphs.iter().all(|g| g.clip == clip));
+        // Selection background emitted for cols 0..=1.
+        assert_eq!(out.rects.len(), 2);
+        assert!(out.rects.iter().all(|r| r.clip == clip));
+        assert_eq!(out.rects[0].pos, [20.0, 80.0]);
     }
 }
