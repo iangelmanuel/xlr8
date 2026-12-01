@@ -1077,6 +1077,37 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
+    /// SPEC 04 budget: startup without a config directory costs < 5 ms.
+    /// Run with `cargo test --release -- --ignored config_startup_perf`.
+    #[test]
+    #[ignore = "timing; run in release"]
+    fn config_startup_perf() {
+        let paths = temp_paths("perf");
+        // The first call is the one startup pays (cold: nothing parsed yet).
+        let started = std::time::Instant::now();
+        let (settings, warnings) = load_startup(Some(&paths));
+        let first = started.elapsed();
+        assert!(warnings.is_empty());
+        assert_eq!(settings.theme.name, DEFAULT_THEME);
+        let mut samples: Vec<_> = (0..20)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let _ = load_startup(Some(&paths));
+                t.elapsed()
+            })
+            .collect();
+        samples.sort();
+        println!(
+            "config_startup_perf: first {first:?}, median {:?}, max {:?}",
+            samples[samples.len() / 2],
+            samples[samples.len() - 1]
+        );
+        assert!(
+            first < std::time::Duration::from_millis(5),
+            "load_startup took {first:?}"
+        );
+    }
+
     #[test]
     fn load_startup_without_config_dir_is_defaults() {
         let paths = temp_paths("no-config");

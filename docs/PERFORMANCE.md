@@ -144,3 +144,38 @@ the top of a full 10,000-line scrollback (80×24 grid, literal query) takes
 **~17 ms** (16.9, 17.1, 17.2 ms in three runs), under the 50 ms target.
 Regexes much more complex than a literal can take longer; they are outside
 the criterion.
+
+## Results (v0.5.0, Windows)
+
+SPEC 04 moves the palette, font, padding, cursor and shortcuts from constants to
+`config.json` and themes, and adds hot reload. Same machine and method, measured
+on 2026-11-30 before the version bump (the report still says `0.4.0`), with the
+default settings (xlr8 Dark).
+
+xlr8 `--bench`, two runs, Mailbox present mode:
+
+| Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| 1 | 112×35 | 122.2 | 0.82 | 19,814 | 1.17 ms | 1.74 ms | 17.4 ms |
+| 2 | 112×35 | 124.1 | 0.81 | 20,096 | 1.16 ms | 1.74 ms | 17.0 ms |
+
+No-regression criterion of SPEC 04 (`mb_per_s` ≥ 95 % and `frame_p99_ms` ≤ 105 %
+of v0.4.0): met. Mean throughput is 0.81 MB/s against 0.74 MB/s and mean p99
+1.74 ms against 2.23 ms. The palette is now read from a struct instead of
+constants, at the same cost (indexed arrays); the difference is within the
+run-to-run variance described above.
+
+Configuration (SPEC 04 budgets):
+
+| Measure | Result | Budget |
+| ------- | ------ | ------ |
+| Startup config load without a config directory, `cargo test --release -- --ignored config_startup_perf` (first call) | 0.42–0.52 ms (3 runs) | < 5 ms |
+| Same, in the real app (`config: startup load took …`, `RUST_LOG=xlr8=debug`) | 0.41–0.54 ms (3 runs) | < 5 ms |
+| Hot reload: saving `config.json` with a new `font.size` until the settings are applied (`config: applied … after the file event`) | 31–43 ms (6 saves; includes the 25 ms debounce) | < 100 ms |
+| Saving `config.json` without effective changes | no frame (`config: no effective change`) | no frame |
+
+The first in-app measurement was 4.3–5.3 ms: on Windows, `dirs::home_dir()`
+calls `SHGetKnownFolderPath`, which loads shell32 (~4 ms). xlr8 now reads
+`%APPDATA%` and `%LOCALAPPDATA%` and only looks up the home directory when they
+are missing. Reading and parsing a reload (`config: reloaded in …`) takes 2–16 ms
+on the watcher thread; the UI thread only compares and applies.

@@ -49,16 +49,24 @@ impl Paths {
     /// Directories for the running system. `None` (with a warning) when the
     /// home directory cannot be determined: xlr8 then runs on the defaults
     /// without hot reload.
+    ///
+    /// On Windows the home directory is only looked up when `APPDATA` or
+    /// `LOCALAPPDATA` is missing: `dirs::home_dir()` goes through
+    /// `SHGetKnownFolderPath`, which loads shell32 and costs ~4 ms of the
+    /// 5 ms startup budget.
     pub fn detect() -> Option<Self> {
-        let Some(home) = dirs::home_dir() else {
-            log::warn!("config: cannot determine the home directory; using defaults");
-            return None;
+        let os = Os::current();
+        let set = |key| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        let home = if os == Os::Windows && set("APPDATA") && set("LOCALAPPDATA") {
+            PathBuf::new() // Not used by `resolve`.
+        } else {
+            let Some(home) = dirs::home_dir() else {
+                log::warn!("config: cannot determine the home directory; using defaults");
+                return None;
+            };
+            home
         };
-        Some(Self::resolve(
-            Os::current(),
-            |key| std::env::var_os(key),
-            &home,
-        ))
+        Some(Self::resolve(os, |key| std::env::var_os(key), &home))
     }
 
     /// Pure resolution: the environment and the home directory are injected

@@ -79,13 +79,14 @@ fn main() -> Result<(), winit::error::EventLoopError> {
 fn load_settings() -> (Option<Paths>, Settings) {
     let started = Instant::now();
     let paths = Paths::detect();
+    let detected = started.elapsed();
     let (settings, warnings) = config::load_startup(paths.as_ref());
+    let loaded = started.elapsed();
     for warning in &warnings {
         log::warn!("config: {warning}");
     }
     log::debug!(
-        "config: startup load took {:?} (theme {:?})",
-        started.elapsed(),
+        "config: startup load took {loaded:?} (paths {detected:?}, theme {:?})",
         settings.theme.name
     );
     (paths, settings)
