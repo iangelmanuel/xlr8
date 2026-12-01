@@ -1,0 +1,346 @@
+//! UI interaction state: hit-testing, hover/press/focus tracking, cursor
+//! icons, tooltip timing and clamping, and demand-driven frame scheduling.
+
+use std::time::{Duration, Instant};
+
+use winit::window::CursorIcon;
+
+use super::anim::{AnimKey, AnimationMap};
+use super::layout::Rect;
+
+/// Delay before a hovered widget's tooltip appears.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+
+/// Duration of hover tint transitions.
+pub const HOVER_ANIM_DURATION: Duration = Duration::from_millis(120);
+
+/// Duration of tooltip/toast fade transitions.
+pub const FADE_ANIM_DURATION: Duration = Duration::from_millis(150);
+
+/// Placeholder action buttons in the top bar (activated in SPEC 10/11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // Used by top bar in Step 6.
+pub enum TopbarAction {
+    Files,
+    Browser,
+    Settings,
+}
+
+/// Stable identifier of an interactive UI region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // Variants used across topbar, statusbar and toasts.
+pub enum WidgetId {
+    TopbarAction(TopbarAction),
+    StatusCwd,
+    StatusGit,
+    ToastBody(u64),
+    ToastClose(u64),
+}
+
+/// Hit-testable rectangle registered during UI layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitRegion {
+    pub id: WidgetId,
+    pub rect: Rect,
+    pub cursor: CursorIcon,
+    pub tooltip: Option<String>,
+    pub enabled: bool,
+}
+
+/// Outcome of routing a pointer move to [`UiState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Used by App pointer routing in Steps 5–7.
+pub struct PointerMoveOutcome {
+    /// Whether the pointer is currently over a registered UI hit region.
+    pub over_ui: bool,
+    /// Whether visual UI state changed and a redraw is needed.
+    pub redraw: bool,
+    /// Desired mouse cursor icon when `over_ui` is `true`.
+    pub cursor: CursorIcon,
+}
+
+/// Interaction state shared across UI frames.
+#[derive(Debug, Default)]
+pub struct UiState {
+    pub hovered: Option<WidgetId>,
+    pub pressed: Option<WidgetId>,
+    #[allow(dead_code)] // Used by keyboard-focusable widgets in SPEC 07/10.
+    pub focused: Option<WidgetId>,
+    pub hover_since: Option<Instant>,
+    pub cursor_pos: Option<[f32; 2]>,
+    pub anims: AnimationMap,
+    hits: Vec<HitRegion>,
+}
+
+#[allow(dead_code)] // Wired into App in Steps 5–7.
+impl UiState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the hit regions with those emitted during the latest layout
+    /// pass (in draw order: topmost regions last).
+    pub fn set_hits(&mut self, hits: Vec<HitRegion>) {
+        self.hits = hits;
+    }
+
+    /// Finds the topmost hit region under `(x, y)`.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitRegion> {
+        self.hits.iter().rev().find(|h| h.rect.contains(x, y))
+    }
+
+    /// Updates hover state on pointer motion.
+    pub fn on_cursor_move(&mut self, pos: [f32; 2], now: Instant) -> PointerMoveOutcome {
+        self.cursor_pos = Some(pos);
+        let hit = self.hit_test(pos[0], pos[1]).cloned();
+        let new_hovered = hit.as_ref().map(|h| h.id);
+        let mut redraw = false;
+
+        if new_hovered != self.hovered {
+            if let Some(old) = self.hovered {
+                self.anims
+                    .set_target(AnimKey::Hover(old), 0.0, HOVER_ANIM_DURATION, now);
+            }
+            if let Some(new_id) = new_hovered
+                && hit.as_ref().is_some_and(|h| h.enabled)
+            {
+                self.anims
+                    .set_target(AnimKey::Hover(new_id), 1.0, HOVER_ANIM_DURATION, now);
+            }
+            self.hovered = new_hovered;
+            self.hover_since = new_hovered.map(|_| now);
+            self.anims
+                .set_target(AnimKey::TooltipFade, 0.0, Duration::ZERO, now);
+            redraw = true;
+        }
+
+        let cursor = hit.as_ref().map_or(CursorIcon::Default, |h| {
+            if h.enabled {
+                h.cursor
+            } else {
+                CursorIcon::Default
+            }
+        });
+        PointerMoveOutcome {
+            over_ui: hit.is_some(),
+            redraw,
+            cursor,
+        }
+    }
+
+    /// Clears hover/press state when the cursor leaves the window.
+    pub fn on_cursor_leave(&mut self, now: Instant) -> bool {
+        self.cursor_pos = None;
+        let had = self.hovered.is_some() || self.pressed.is_some();
+        if let Some(old) = self.hovered.take() {
+            self.anims
+                .set_target(AnimKey::Hover(old), 0.0, HOVER_ANIM_DURATION, now);
+        }
+        self.pressed = None;
+        self.hover_since = None;
+        had
+    }
+
+    /// Handles a left mouse button press at `pos`. Returns `true` if a UI hit
+    /// region consumed the press.
+    pub fn on_mouse_down(&mut self, pos: [f32; 2], now: Instant) -> bool {
+        self.cursor_pos = Some(pos);
+        self.hover_since = None;
+        self.anims
+            .set_target(AnimKey::TooltipFade, 0.0, Duration::ZERO, now);
+        if let Some(hit) = self.hit_test(pos[0], pos[1]) {
+            if hit.enabled {
+                self.pressed = Some(hit.id);
+            }
+            true
+        } else {
+            self.pressed = None;
+            false
+        }
+    }
+
+    /// Handles a left mouse button release at `pos`. Returns `Some(id)` when
+    /// the release completes a click on an enabled widget.
+    pub fn on_mouse_up(&mut self, pos: [f32; 2]) -> Option<WidgetId> {
+        let pressed = self.pressed.take()?;
+        let hit = self.hit_test(pos[0], pos[1])?;
+        (hit.enabled && hit.id == pressed).then_some(pressed)
+    }
+
+    /// Hover animation factor (`0.0..=1.0`) for `id`.
+    pub fn hover_t(&self, id: WidgetId, now: Instant) -> f32 {
+        self.anims.value(AnimKey::Hover(id), 0.0, now)
+    }
+
+    /// Returns the hovered region and fade alpha (`0.0..=1.0`) if its tooltip
+    /// should be visible at `now`.
+    pub fn active_tooltip(&mut self, now: Instant) -> Option<(&HitRegion, f32)> {
+        let hovered = self.hovered?;
+        let since = self.hover_since?;
+        if self.pressed.is_some() || now.saturating_duration_since(since) < TOOLTIP_DELAY {
+            return None;
+        }
+        let idx = self
+            .hits
+            .iter()
+            .rposition(|h| h.id == hovered && h.tooltip.is_some())?;
+        self.anims
+            .set_target(AnimKey::TooltipFade, 1.0, FADE_ANIM_DURATION, now);
+        let alpha = self.anims.value(AnimKey::TooltipFade, 0.0, now);
+        Some((&self.hits[idx], alpha))
+    }
+
+    /// Next instant when the UI needs a redraw (active animation or pending
+    /// tooltip delay). Returns `None` when idle so the app uses 0 % CPU.
+    pub fn next_frame_at(&mut self, now: Instant, frame_interval: Duration) -> Option<Instant> {
+        self.anims.prune(now);
+        if self.anims.is_active(now) {
+            return Some(now + frame_interval);
+        }
+        if let (Some(hovered), Some(since)) = (self.hovered, self.hover_since)
+            && self.pressed.is_none()
+            && self
+                .hits
+                .iter()
+                .any(|h| h.id == hovered && h.tooltip.is_some())
+        {
+            let show_at = since + TOOLTIP_DELAY;
+            if now < show_at {
+                return Some(show_at);
+            }
+        }
+        None
+    }
+}
+
+/// Computes a tooltip box anchored to `anchor`, clamped inside `viewport` with
+/// `margin` px clearance from the window edges. Prefers below `anchor` and
+/// flips above if it would overflow the bottom edge.
+#[allow(dead_code)] // Used when rendering tooltips in Steps 5–7.
+pub fn place_tooltip(
+    anchor: Rect,
+    box_w: f32,
+    box_h: f32,
+    gap: f32,
+    margin: f32,
+    viewport: Rect,
+) -> Rect {
+    let below_y = anchor.bottom() + gap;
+    let y = if below_y + box_h + margin <= viewport.bottom() {
+        below_y
+    } else {
+        (anchor.y - gap - box_h).max(viewport.y + margin)
+    };
+    let ideal_x = anchor.x + (anchor.w - box_w) * 0.5;
+    let min_x = viewport.x + margin;
+    let max_x = (viewport.right() - margin - box_w).max(min_x);
+    let x = ideal_x.clamp(min_x, max_x).round();
+    Rect::new(x, y.round(), box_w, box_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(id: WidgetId, rect: Rect, enabled: bool, tooltip: Option<&str>) -> HitRegion {
+        HitRegion {
+            id,
+            rect,
+            cursor: CursorIcon::Pointer,
+            tooltip: tooltip.map(str::to_owned),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn hit_test_prefers_topmost_region_and_tracks_click() {
+        let mut ui = UiState::new();
+        let now = Instant::now();
+        ui.set_hits(vec![
+            region(
+                WidgetId::StatusCwd,
+                Rect::new(0.0, 0.0, 100.0, 30.0),
+                true,
+                None,
+            ),
+            region(
+                WidgetId::ToastClose(1),
+                Rect::new(50.0, 0.0, 30.0, 30.0),
+                true,
+                Some("Dismiss"),
+            ),
+        ]);
+
+        let out = ui.on_cursor_move([60.0, 10.0], now);
+        assert!(out.over_ui);
+        assert!(out.redraw);
+        assert_eq!(out.cursor, CursorIcon::Pointer);
+        assert_eq!(ui.hovered, Some(WidgetId::ToastClose(1)));
+
+        assert!(ui.on_mouse_down([60.0, 10.0], now));
+        assert_eq!(ui.on_mouse_up([60.0, 10.0]), Some(WidgetId::ToastClose(1)));
+    }
+
+    #[test]
+    fn disabled_widget_shows_default_cursor_and_does_not_click() {
+        let mut ui = UiState::new();
+        let now = Instant::now();
+        ui.set_hits(vec![region(
+            WidgetId::TopbarAction(TopbarAction::Settings),
+            Rect::new(10.0, 4.0, 26.0, 26.0),
+            false,
+            Some("Settings — coming soon"),
+        )]);
+
+        let out = ui.on_cursor_move([20.0, 12.0], now);
+        assert!(out.over_ui);
+        assert_eq!(out.cursor, CursorIcon::Default);
+        assert!(ui.on_mouse_down([20.0, 12.0], now));
+        assert_eq!(ui.on_mouse_up([20.0, 12.0]), None);
+    }
+
+    #[test]
+    fn tooltip_clamps_within_viewport_and_flips_above_bottom_bar() {
+        let vp = Rect::new(0.0, 0.0, 800.0, 600.0);
+        // Top-right button: stays below, clamped to right margin.
+        let r1 = place_tooltip(Rect::new(770.0, 4.0, 26.0, 26.0), 160.0, 28.0, 6.0, 8.0, vp);
+        assert_eq!(r1.x, 632.0);
+        assert_eq!(r1.y, 36.0);
+
+        // Bottom status bar item: flips above anchor.
+        let r2 = place_tooltip(
+            Rect::new(10.0, 574.0, 100.0, 26.0),
+            160.0,
+            28.0,
+            6.0,
+            8.0,
+            vp,
+        );
+        assert_eq!(r2.x, 8.0);
+        assert_eq!(r2.y, 540.0);
+    }
+
+    #[test]
+    fn idle_ui_schedules_no_wakeups() {
+        let mut ui = UiState::new();
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(16);
+        assert_eq!(ui.next_frame_at(t0, interval), None);
+
+        ui.set_hits(vec![region(
+            WidgetId::StatusCwd,
+            Rect::new(0.0, 0.0, 100.0, 26.0),
+            false,
+            Some("/home/user"),
+        )]);
+        ui.on_cursor_move([20.0, 10.0], t0);
+        // Pending tooltip wakeup at t0 + 400 ms.
+        assert_eq!(ui.next_frame_at(t0, interval), Some(t0 + TOOLTIP_DELAY));
+
+        // Once tooltip has appeared and finished fading in, no more wakeups.
+        let t_show = t0 + TOOLTIP_DELAY;
+        assert!(ui.active_tooltip(t_show).is_some());
+        let t_done = t_show + FADE_ANIM_DURATION;
+        assert_eq!(ui.next_frame_at(t_done, interval), None);
+    }
+}
