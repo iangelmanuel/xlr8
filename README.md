@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.4.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.5.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,11 +14,11 @@
 
 ## Status
 
-`v0.4.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
+`v0.5.0`: a single-tab terminal that runs your default shell (PowerShell 7 → Windows
 PowerShell → cmd on Windows, `$SHELL` on Unix) on xlr8's own GPU cell renderer, with
 everything you need to use it every day:
 
-- 10,000 lines of scrollback with an accelerated mouse wheel and a scrollbar indicator.
+- 10,000 lines of scrollback (configurable) with an accelerated mouse wheel and a scrollbar indicator.
 - Selection (drag, word, line, block, extend), clipboard, safe paste (bracketed paste,
   a warning before multi-line pastes) and OSC 52 copy.
 - Mouse support for TUIs (`vim`, `htop`, `less`); hold Shift to select locally.
@@ -41,6 +41,18 @@ Rendering:
 - `xlr8 --bench` measures throughput and frame times; results are in
   [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
+Configuration:
+
+- `config.json` for font, padding, cursor, scrollback, theme, shortcuts and behavior
+  (copy on select, paste warning, word separators, Option as Meta), applied as soon as
+  you save it. A JSON Schema gives autocompletion and validation in your editor.
+- Ten bundled themes (xlr8 Dark, Light, Mono and Mono Light, Catppuccin Mocha and Latte,
+  Dracula, Nord, Gruvbox Dark, Tokyo Night) and your own in `themes/*.json`.
+- `xlr8 --export-settings <file>` and `xlr8 --import-settings <file>` move all your
+  settings and themes as one file.
+
+See [`docs/configuration.md`](docs/configuration.md) and [`docs/themes.md`](docs/themes.md).
+
 Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present mode.
 
 ### Shortcuts
@@ -60,8 +72,9 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Open link | Ctrl+click | Cmd+click |
 | Select while an app has the mouse | Shift+drag | Shift+drag |
 
-Shortcuts are fixed for now; SPEC 04 makes them configurable. On Linux without a
-clipboard manager, X11 loses what you copied when xlr8 closes.
+These are the defaults; copy, paste, search and scroll can be changed or disabled in
+`config.json` (see [keyboard shortcuts](docs/configuration.md#keyboard-shortcuts)). On
+Linux without a clipboard manager, X11 loses what you copied when xlr8 closes.
 
 The rest is built one spec at a time. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the
 plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
@@ -79,6 +92,9 @@ plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 | PTY (ConPTY / Unix) | [`portable-pty`](https://crates.io/crates/portable-pty)             |
 | Clipboard           | [`arboard`](https://crates.io/crates/arboard)                       |
 | Opening links       | [`open`](https://crates.io/crates/open)                             |
+| Config file watching | [`notify`](https://crates.io/crates/notify)                         |
+| Config schemas      | [`schemars`](https://crates.io/crates/schemars)                     |
+| Config directories  | [`dirs`](https://crates.io/crates/dirs)                             |
 
 ## Build
 
@@ -87,6 +103,8 @@ Requires Rust 1.85+.
 ```sh
 cargo run              # debug, logs to the console (RUST_LOG=xlr8=debug for more)
 cargo run --release    # optimized
+xlr8 --export-settings s.json   # write all settings to a file, no window
+xlr8 --import-settings s.json   # import them (backups as .bak), no window
 ```
 
 On Linux you need the usual windowing dev packages (`libxkbcommon-dev`, `libwayland-dev`, X11 libs).

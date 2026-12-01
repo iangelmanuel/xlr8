@@ -1,6 +1,6 @@
 # SPEC 04 — Configuración JSON y temas
 
-> **Estado:** Aprobado
+> **Estado:** Implementado (v0.5.0)
 > **Depende de:** SPEC 02
 > **Fecha:** 2026-11-30
 > **Objetivo:** Cargar las preferencias desde `config.json` y los temas desde `themes/*.json`, aplicarlos en caliente al guardar y poder exportarlos e importarlos como un único `xlr8-settings.json`.
@@ -343,28 +343,28 @@ Verificación manual en Windows con PowerShell 7. Linux y macOS se verifican por
 
 Calidad y rendimiento:
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
 - [ ] El CI pasa en `windows-latest`, `ubuntu-latest` y `macos-latest`.
-- [ ] `cargo test --release -- --ignored config_startup_perf` pasa: `load_startup` sin directorio de configuración tarda < 5 ms, registrado en `docs/PERFORMANCE.md`.
-- [ ] Al guardar `config.json` cambiando `font.size`, el log `debug` muestra < 100 ms desde el evento del archivo hasta la config aplicada, registrado en `docs/PERFORMANCE.md`.
-- [ ] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.4.0 en `docs/PERFORMANCE.md`.
+- [x] `cargo test --release -- --ignored config_startup_perf` pasa: `load_startup` sin directorio de configuración tarda < 5 ms, registrado en `docs/PERFORMANCE.md`.
+- [x] Al guardar `config.json` cambiando `font.size`, el log `debug` muestra < 100 ms desde el evento del archivo hasta la config aplicada, registrado en `docs/PERFORMANCE.md`.
+- [x] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.4.0 en `docs/PERFORMANCE.md`.
 - [ ] Con el prompt quieto 30 s tras una recarga, Process Explorer muestra 0,00 % de CPU y el log `debug` no registra frames.
-- [ ] `schemas_up_to_date` pasa: los esquemas del repo coinciden con los tipos.
+- [x] `schemas_up_to_date` pasa: los esquemas del repo coinciden con los tipos.
 
 Rutas y primer arranque:
 
-- [ ] Existen tests de `Paths::resolve` para Windows, Linux y macOS (con y sin `XDG_CONFIG_HOME`) y pasan.
-- [ ] Sin directorio de configuración, xlr8 arranca con xlr8 Dark, crea `%APPDATA%\xlr8\config.json` mínimo, `themes/`, `config.schema.json` y `theme.schema.json`.
+- [x] Existen tests de `Paths::resolve` para Windows, Linux y macOS (con y sin `XDG_CONFIG_HOME`) y pasan.
+- [x] Sin directorio de configuración, xlr8 arranca con xlr8 Dark, crea `%APPDATA%\xlr8\config.json` mínimo, `themes/`, `config.schema.json` y `theme.schema.json`.
 - [ ] Al abrir `config.json` en VS Code, el autocompletado y la validación del esquema funcionan (claves, enums y rangos).
 
 Config y temas:
 
 - [ ] Con la config por defecto, la imagen de xlr8 es idéntica a v0.4.0 (misma paleta, fuente, padding y cursor).
-- [ ] Existen tests del parseo tolerante (defaults, tipo incorrecto, recorte de rango, clave desconocida, sintaxis, `version` mayor) y pasan.
+- [x] Existen tests del parseo tolerante (defaults, tipo incorrecto, recorte de rango, clave desconocida, sintaxis, `version` mayor) y pasan.
 - [ ] Cada clave de `config.json` documentada en `docs/configuration.md` tiene efecto al arrancar (salvo `ui_scale` y `default_profile`, que solo se validan).
-- [ ] Los 10 temas incluidos parsean sin avisos y se pueden activar con `"theme"`; `assets/themes/LICENSES.md` lista la licencia y el enlace de cada tema de terceros.
-- [ ] Un tema de usuario con el mismo `name` que uno incluido lo sustituye.
-- [ ] Un tema de usuario parcial (solo `name`, `variant` y `background`) carga, con el resto de colores del tema base.
+- [x] Los 10 temas incluidos parsean sin avisos y se pueden activar con `"theme"`; `assets/themes/LICENSES.md` lista la licencia y el enlace de cada tema de terceros.
+- [x] Un tema de usuario con el mismo `name` que uno incluido lo sustituye.
+- [x] Un tema de usuario parcial (solo `name`, `variant` y `background`) carga, con el resto de colores del tema base.
 - [ ] Con `"behavior": { "copy_on_select": true }`, seleccionar con el ratón copia al portapapeles en Windows.
 - [ ] Con `"behavior": { "paste_warn_multiline": false }`, pegar 3 líneas en `cmd.exe` no muestra el aviso.
 - [ ] Con `"behavior": { "word_separators": " " }`, el doble clic sobre `a/b.c` selecciona `a/b.c` completo.
@@ -376,26 +376,38 @@ Recarga en caliente:
 - [ ] Editar el tema activo en `themes/` y guardar lo aplica al momento.
 - [ ] Guardar `config.json` con un error de sintaxis mantiene la config anterior, registra `warn` con línea y columna y muestra el aviso en la fila overlay durante 5 s.
 - [ ] Guardar `"theme": "No existe"` muestra el aviso y aplica xlr8 Dark.
-- [ ] Guardar `config.json` sin cambios efectivos no produce ningún frame (log `debug`).
+- [x] Guardar `config.json` sin cambios efectivos no produce ningún frame (log `debug`).
 - [ ] Cambiar `scrollback_lines` de 10 000 a 100 y guardar deja como mucho 100 líneas de historial.
 
 Atajos:
 
-- [ ] Existen tests de `parse_combo` y `Keymap` (defaults de SPEC 03, overrides, secciones por SO, `null`, conflictos, AltGr) y pasan.
+- [x] Existen tests de `parse_combo` y `Keymap` (defaults de SPEC 03, overrides, secciones por SO, `null`, conflictos, AltGr) y pasan.
 - [ ] Con `"keybindings": { "open_search": "ctrl+f" }`, Ctrl+F abre la búsqueda y Ctrl+Shift+F ya no; quitarlo y guardar restaura Ctrl+Shift+F sin reiniciar.
 - [ ] Con `"keybindings": { "copy_or_interrupt": null }`, Ctrl+C con selección envía `^C` y no copia.
 
 Exportar/importar:
 
-- [ ] Existen tests de ida y vuelta, de bundle inválido sin escrituras y de copias `.bak`, y pasan.
+- [x] Existen tests de ida y vuelta, de bundle inválido sin escrituras y de copias `.bak`, y pasan.
 - [ ] `xlr8 --export-settings C:\tmp\s.json` desde PowerShell imprime la ruta escrita y sale con código 0, sin abrir ventana.
 - [ ] `xlr8 --import-settings C:\tmp\s.json` con xlr8 abierto aplica la config y los temas importados en la ventana abierta y deja `config.json.bak`.
-- [ ] `xlr8 --import-settings` con un archivo inválido imprime el error, sale con código 1 y no modifica ningún archivo.
+- [x] `xlr8 --import-settings` con un archivo inválido imprime el error, sale con código 1 y no modifica ningún archivo.
 
 Documentación y release:
 
-- [ ] `docs/configuration.md` y `docs/themes.md` existen con el formato, cada clave/token y ejemplos.
-- [ ] `Cargo.toml` en `0.5.0`, `CHANGELOG.md` con `## [0.5.0]`, `README.md` y `docs/ROADMAP.md` actualizados, y esta spec en `Implementado`.
+- [x] `docs/configuration.md` y `docs/themes.md` existen con el formato, cada clave/token y ejemplos.
+- [x] `Cargo.toml` en `0.5.0`, `CHANGELOG.md` con `## [0.5.0]`, `README.md` y `docs/ROADMAP.md` actualizados, y esta spec en `Implementado`.
+
+Los criterios sin marcar requieren verificación manual en Windows (ventana, VS Code, Process Explorer) o el CI tras el push. La creación de archivos en el primer arranque, la latencia de recarga, el guardado sin cambios y el bench se verificaron con `APPDATA` apuntando a un directorio temporal.
+
+## Desviaciones aprobadas
+
+- **Flash del bell:** sigue la regla de colores derivados (`foreground` al 10 %, `#c9d1d9` en xlr8 Dark), no el blanco al 10 % de v0.4.0. Es la única diferencia visual con v0.4.0 con la config por defecto. `cursor_text` (`#0d1117`) coincide con lo que ya se dibujaba bajo el cursor de bloque.
+- **Tokyo Night:** procede de tokyonight.nvim (folke), con licencia Apache-2.0, porque el repositorio original de VS Code (enkia) no tiene un LICENSE accesible. Se considera compatible; `assets/themes/LICENSES.md` incluye el texto completo de Apache-2.0. Gruvbox declara MIT/X11 en su README y no tiene archivo LICENSE.
+- **OSC 4/10/11:** hasta v0.4.0 se recibían pero no se aplicaban; ahora ganan al tema como dice el alcance (solo en las celdas; el padding usa el fondo del tema).
+- **`Paths::detect` en Windows** solo consulta el home (`SHGetKnownFolderPath`, ~4 ms) si faltan `%APPDATA%` o `%LOCALAPPDATA%`, para cumplir el presupuesto de 5 ms (medido: ~0,5 ms). `Paths::resolve` mantiene su firma pura.
+- **`Prompt::Notice`** no captura el teclado: las teclas siguen yendo al PTY mientras el aviso está visible, y la búsqueda o el aviso de pegado lo sustituyen.
+- **Errores de argumentos de la CLI** salen con código 1, igual que los de export/import. `ctrl++` se acepta como `ctrl+plus`.
+- **Nombres:** `paths::Os::Macos` (clippy rechaza `MacOs`) y `bindings::Platform` con tres variantes (Windows, Linux, macOS), porque las secciones de `keybindings` son por SO.
 
 ## Decisiones
 

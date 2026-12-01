@@ -7,10 +7,6 @@
 //! unknown key is ignored; each correction becomes a [`ConfigWarning`] and the
 //! rest of the file still applies.
 
-// Parts are wired in by later steps of SPEC 04 (watcher, export/import,
-// first run); removed once everything is in use.
-#![allow(dead_code)]
-
 pub mod init;
 pub mod paths;
 pub mod schema;

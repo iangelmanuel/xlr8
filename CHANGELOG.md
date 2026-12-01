@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- SPEC 04 — JSON configuration and themes:
+  - `config.json` in `%APPDATA%\xlr8` (Windows) or `$XDG_CONFIG_HOME/xlr8` / `~/.config/xlr8` (Linux and macOS): font family, size, line height and weights, padding, cursor shape and blink, scrollback lines, theme, copy on select, multi-line paste warning, Option as Meta (macOS), word separators and keyboard shortcuts. `ui_scale` and `default_profile` are validated and stored for later versions.
+  - Tolerant parsing: strict JSON syntax, but a field with the wrong type uses its default, numbers out of range are clamped and unknown keys are ignored, each with a warning. Versioned format (`"version": 1`) with a migration chain; files from a newer xlr8 still load.
+  - Themes in `themes/*.json`, found by `name` (case-insensitive); a user theme replaces a bundled one with the same name. Missing colors come from xlr8 Dark or xlr8 Light, depending on `variant`. Tokens for the 16 ANSI colors, foreground, background, cursor, selection, search matches and interface colors.
+  - Ten bundled themes: xlr8 Dark (default, the previous palette), xlr8 Light, xlr8 Mono, xlr8 Mono Light, Catppuccin Mocha, Catppuccin Latte, Dracula, Nord, Gruvbox Dark and Tokyo Night. Third-party licenses are in `assets/themes/LICENSES.md`.
+  - JSON Schemas (`config.schema.json`, `theme.schema.json`) written to the config directory, so editors autocomplete and validate the files offline; repo copies in `schemas/` are checked by a test.
+  - First run, on a background thread: creates the config directory, `themes/`, the schemas and a minimal `config.json` (`$schema` and `version` only).
+  - Hot reload: a watcher thread re-reads `config.json` and the themes after each save (25 ms debounce) and the window applies only what changed: font and padding (new metrics, terminal and PTY resize), theme, cursor, scrollback, word separators, shortcuts and behavior. A syntax error keeps the previous settings.
+  - Configuration warnings and errors show for 5 s in the overlay row (`config.json: <warning> (+N more)`) and in the log.
+  - Configurable shortcuts: `keybindings` overrides the defaults per action (`"open_search": "ctrl+f"`), with `windows`, `linux` and `macos` sections and `null` to disable one. Exact modifier matching on the unmodified key, so AltGr never triggers a Ctrl shortcut.
+  - `xlr8 --export-settings <path>` and `xlr8 --import-settings <path>`: all settings in one `xlr8-settings.json`. Import validates the whole file before writing, keeps replaced files as `.bak` and writes atomically. Both run without a window and exit with 0 or 1 (on Windows they attach to the parent console).
+  - `docs/configuration.md` and `docs/themes.md`.
+
+### Changed
+
+- The palette is built from the active theme. The overlay row, scrollbar and bell are derived from theme tokens; the bell now flashes the foreground color (`#c9d1d9` in xlr8 Dark) at 10 % instead of white.
+- Colors set by applications with OSC 4, 10 and 11 now apply over the theme.
+- Font, padding, cursor style, scrollback size and word separators come from `config.json` instead of constants.
+- Window shortcuts go through a `Keymap` (one hash lookup per key press) instead of a fixed table.
+- Dependencies: `schemars`, `notify` and `dirs`; `Win32_Foundation` and `Win32_System_Console` features of `windows-sys`.
+
+### Performance
+
+- Loading the configuration at startup takes about 0.5 ms without a config directory (budget 5 ms); on Windows the home directory is only looked up when `%APPDATA%` or `%LOCALAPPDATA%` is missing, which saves ~4 ms.
+- Hot reload applies 31–43 ms after the file is saved (budget 100 ms). Files are read and parsed on the watcher thread; a save without effective changes costs no frame.
+- `xlr8 --bench`: 0.81 MB/s and 1.74 ms frame p99, no regression against v0.4.0. Details in `docs/PERFORMANCE.md`.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
@@ -98,7 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iangelmanuel/xlr8/compare/v0.1.0...v0.2.0

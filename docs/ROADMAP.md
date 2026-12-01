@@ -9,7 +9,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 01 | MVP: una pestaña con el shell por defecto (render GPU, PTY, input, resize) | v0.2.0 | Implementado |
 | 02 | Motor de render GPU de alto rendimiento (atlas de glifos, color y atributos completos, daño por línea, DPI, benchmarks, macOS en CI) | v0.3.0 | Implementado |
 | 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Implementado |
-| 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Pendiente |
+| 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Implementado |
 | 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Pendiente |
 | 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Pendiente |
 | 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Pendiente |
@@ -34,5 +34,10 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Shift+Insert para pegar | Fuera de SPEC 03. |
 | Pedir atención a la ventana (`request_user_attention`) al sonar el bell sin foco | Fuera de SPEC 03. |
 | Caps Lock / Num Lock en los modificadores kitty | winit 0.30 no informa de su estado; en win32-input-mode se leen con `GetKeyState`. |
+| Comentarios en JSON (JSONC) en `config.json` y temas | `serde_json` no los admite; SPEC 04 usa JSON estricto. |
+| Varias combinaciones por acción, atajos de ratón y acordes | SPEC 04 admite una combinación por acción. |
+| Zoom de fuente con atajos (Ctrl+= / Ctrl+-) | Fuera de SPEC 04; hoy se cambia `font.size` y se recarga en caliente. |
+| Cambiar de tema automáticamente con el modo claro/oscuro del SO | Fuera de SPEC 04. |
+| Cerrar el aviso de la fila overlay al recargar sin errores | SPEC 04 lo deja visible sus 5 s; el toast de SPEC 06 lo sustituye. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |
 | winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |
