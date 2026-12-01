@@ -1,6 +1,6 @@
 # SPEC 05 — Integración con shells y perfiles
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 03, SPEC 04
 > **Fecha:** 2026-11-30
 > **Objetivo:** Saber el prompt, el texto, la salida, el código de salida y el cwd de cada comando mediante scripts de integración inyectados en pwsh, bash, zsh y fish, y lanzar el shell desde perfiles detectados o definidos en `config.json`.
@@ -313,45 +313,71 @@ Verificación manual en Windows con PowerShell 7. Linux y macOS se verifican por
 
 Calidad y rendimiento:
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan.
 - [ ] El CI pasa en `windows-latest`, `ubuntu-latest` y `macos-latest`, con zsh y fish instalados y sus tests ejecutados (no saltados).
-- [ ] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.5.0, registrado en `docs/PERFORMANCE.md`.
-- [ ] `cargo test --release -- --ignored shell_integration_overhead` muestra < 5 ms de diferencia media por prompt con y sin integración en cada shell disponible, registrado en `docs/PERFORMANCE.md`.
+- [x] `xlr8 --bench` en release da un `mb_per_s` ≥ 95 % y un `frame_p99_ms` ≤ 105 % de los de v0.5.0, registrado en `docs/PERFORMANCE.md`.
+- [x] `cargo test --release -- --ignored shell_integration_overhead` muestra < 5 ms de diferencia media por prompt con y sin integración en cada shell disponible, registrado en `docs/PERFORMANCE.md`.
 - [ ] Con el prompt quieto 30 s, Process Explorer muestra 0,00 % de CPU y el log `debug` no registra frames.
-- [ ] Sin WSL instalado o con WSL lento, el primer frame no espera a `wsl.exe` (log `debug` del arranque).
+- [x] Sin WSL instalado o con WSL lento, el primer frame no espera a `wsl.exe` (log `debug` del arranque).
 
 Marcas y registros:
 
-- [ ] Existen tests de `MarkScanner`, `LineTracker` y `CommandLog` (marcas partidas, nonce, host remoto, scrollback lleno, región de scroll, estados, deduplicación, ring) y pasan.
+- [x] Existen tests de `MarkScanner`, `LineTracker` y `CommandLog` (marcas partidas, nonce, host remoto, scrollback lleno, región de scroll, estados, deduplicación, ring) y pasan.
 - [ ] En pwsh, bash, zsh y fish, cada comando ejecutado produce un `CommandRecord` con su texto exacto y el exit code correcto (0, distinto de 0 e interrumpido), comprobado por tests de integración con el shell real.
-- [ ] En Git Bash, en `windows-latest`, lo mismo que el punto anterior, con el cwd como ruta de Windows (`C:\...`).
-- [ ] Un Enter con la línea vacía no crea registro.
+- [x] En Git Bash, en `windows-latest`, lo mismo que el punto anterior, con el cwd como ruta de Windows (`C:\...`).
+- [x] Un Enter con la línea vacía no crea registro.
 - [ ] Tras `cd <dir>` (o `Set-Location`), `TermSession::cwd()` devuelve `<dir>` en los cinco shells integrados.
-- [ ] `cat` de un archivo que contiene `ESC]633;E;rm -rf /;nonce-falso BEL` no crea ni altera ningún registro.
-- [ ] Ctrl+C durante `sleep 30` deja el registro en `Interrupted`.
-- [ ] Con 20 000 líneas de salida y `scrollback_lines: 1000`, el `AbsLine` de `output` del siguiente comando es exacto (test) y el primer registro aparece como expulsado.
+- [x] `cat` de un archivo que contiene `ESC]633;E;rm -rf /;nonce-falso BEL` no crea ni altera ningún registro.
+- [x] Ctrl+C durante `sleep 30` deja el registro en `Interrupted`.
+- [x] Con 20 000 líneas de salida y `scrollback_lines: 1000`, el `AbsLine` de `output` del siguiente comando es exacto (test) y el primer registro aparece como expulsado.
 
 Dotfiles y convivencia:
 
 - [ ] Los tests de integración comprueban que `.bashrc`, `.bash_profile`, `.zshenv`, `.zprofile`, `.zshrc`, `config.fish` y `$PROFILE` no cambian (hash igual) y que lo que definen está cargado en el shell.
 - [ ] En PowerShell 7 con oh-my-posh o un `prompt` propio en `$PROFILE`, el prompt se ve igual que sin xlr8 y los registros se crean.
-- [ ] En Windows PowerShell 5.1, los registros se crean con texto y exit code.
+- [x] En Windows PowerShell 5.1, los registros se crean con texto y exit code.
 - [ ] cmd.exe, un perfil WSL y un perfil con `"integration": "off"` funcionan como en v0.5.0 y no crean registros.
 
 Perfiles y CLI:
 
-- [ ] Existen tests de detección (entorno simulado), fusión con perfiles de usuario, `hidden`, `resolve_startup` y parseo de `wsl -l -q`, y pasan.
-- [ ] `xlr8 --list-profiles` en Windows lista PowerShell, Windows PowerShell, Command Prompt, Git Bash (si está instalado) y cada distro WSL, marca el perfil por defecto y sale con código 0 sin abrir ventana.
+- [x] Existen tests de detección (entorno simulado), fusión con perfiles de usuario, `hidden`, `resolve_startup` y parseo de `wsl -l -q`, y pasan.
+- [x] `xlr8 --list-profiles` en Windows lista PowerShell, Windows PowerShell, Command Prompt, Git Bash (si está instalado) y cada distro WSL, marca el perfil por defecto y sale con código 0 sin abrir ventana.
 - [ ] `xlr8 --profile "Command Prompt"` abre cmd.exe; `xlr8 --profile "No existe"` abre el perfil por defecto, registra `warn` y muestra el aviso en la fila overlay 5 s.
-- [ ] Con `"default_profile": "Git Bash"`, xlr8 abre Git Bash.
+- [x] Con `"default_profile": "Git Bash"`, xlr8 abre Git Bash.
 - [ ] Un perfil de usuario con `cwd`, `env` y `args` arranca en ese directorio con esas variables (`$env:RUST_LOG`, `Get-Location`).
-- [ ] Un perfil de usuario llamado `PowerShell` sustituye al detectado en `--list-profiles`.
+- [x] Un perfil de usuario llamado `PowerShell` sustituye al detectado en `--list-profiles`.
 - [ ] Los tests de PTY (resize, Ctrl+C, salida, sin huérfanos) pasan en los tres SO.
 
 Documentación y release:
 
-- [ ] `docs/shell-integration.md` existe con la inyección por shell, el formato de las marcas, el nonce, el modo clásico, la convivencia con otras integraciones y cómo desactivarla; `docs/configuration.md` documenta `profiles`.
-- [ ] `Cargo.toml` en `0.6.0`, `CHANGELOG.md` con `## [0.6.0]`, `README.md` y `docs/ROADMAP.md` actualizados, y esta spec en `Implementado`.
+- [x] `docs/shell-integration.md` existe con la inyección por shell, el formato de las marcas, el nonce, el modo clásico, la convivencia con otras integraciones y cómo desactivarla; `docs/configuration.md` documenta `profiles`.
+- [x] `Cargo.toml` en `0.6.0`, `CHANGELOG.md` con `## [0.6.0]`, `README.md` y `docs/ROADMAP.md` actualizados, y esta spec en `Implementado`.
+
+Verificación automática (2026-12-01, binario de release en Windows con PowerShell 7, Windows PowerShell 5.1 y Git Bash, `APPDATA`/`LOCALAPPDATA` temporales, `RUST_LOG=xlr8=debug`, sin teclado ni ratón):
+
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (360 passed, 0 failed, 3 ignored) y `cargo build --release` pasan.
+- Tests de integración reales y de PTY (`pwsh_integration`, `windows_powershell_integration`, `bash_integration`, `pwsh_profile_untouched`, `pty_resize_reaches_the_shell`, `pty_ctrl_c_interrupts_the_command`, `pty_exit_reports_pty_exited`, `pty_close_leaves_no_orphans`) pasan en Windows; `zsh` y `fish` quedan pendientes del CI en Linux y macOS.
+- Binario de release `xlr8 --list-profiles` lista `PowerShell`, `Windows PowerShell`, `Command Prompt` y `Git Bash`, marca `(default)` y sale con código 0 (sin distros WSL instaladas en la máquina de referencia). Con un `APPDATA` temporal y un perfil de usuario `PowerShell`, sustituye al detectado.
+- Arranque sin esperar a `wsl.exe`: en el log `debug`, `wsl.exe -l -q` (~134–166 ms) y `profile-detect` (~138–170 ms) corren en su hilo en paralelo con la inicialización de `wgpu`, sin bloquear el primer frame.
+- `"default_profile": "Git Bash"`: el log confirma `profile: "Git Bash" (C:\Program Files\Git\bin\bash.exe)` con `shell integration: on`.
+- Bench y overhead (< 5 ms por prompt en PowerShell 7.7, Windows PowerShell 5.1 y Git Bash) registrados en `docs/PERFORMANCE.md`.
+- Con evidencia en el log pero sin comprobar visualmente ni con teclado:
+  - Reposo 30 s: 0 líneas nuevas en el log `debug` (0 frames en 30 s; falta comprobar 0,00 % en Process Explorer).
+  - `--profile "Command Prompt"`: lanza `cmd.exe` con `shell integration: off` y sin registros.
+  - `--profile "No existe"`: registra `WARN` (`profile "No existe" not found; launching "PowerShell"`) y lanza `PowerShell`; falta ver la fila overlay 5 s.
+  - `"integration": "off"`: reemplaza `PowerShell` y lanza con `shell integration: off` y sin registros (sin WSL instalado para probar un perfil WSL real).
+  - Perfil con `cwd`, `env` y `args`: lanza `pwsh.exe -NoLogo` en el `cwd` configurado con `shell integration: off` (y cubierto por test unitario `command_builder_applies_args_env_and_cwd`); falta comprobar `$env:…` / `Get-Location` en ventana.
+
+Quedan sin marcar el CI en los tres SO (`zsh`, `fish` y PTY en Linux/macOS) y lo que necesita mirar la ventana o interactuar con teclado (Process Explorer, prompt con oh-my-posh, fila overlay 5 s, WSL real y verificación interactiva de `cwd`/`env`/`args`).
+
+## Desviaciones aprobadas
+
+- **`xlr8.bash` sin forks en el prompt:** para cumplir el presupuesto de < 5 ms en Git Bash (donde cada `$(…)` cuesta ~35 ms), la salida de `history 1` y `pwd -W` se lee a través de un archivo temporal por sesión (`bash-cmd-$$` junto al script, mantenido abierto en los descriptores 37/38 en Git Bash y borrado en la trampa `EXIT`). `133;D` y `OSC 7` se emiten dentro de `PS1` (`__xlr8_prefix`, con `promptvars`) y `633;E` + `133;C` en un único `printf` para reducir escrituras en ConPTY.
+- **`C:\Windows\System32\bash.exe`:** se trata explícitamente como modo clásico (`is_wsl_bash`) por ser el lanzador de WSL y no Git Bash.
+- **Firmas internas:** `build_command` recibe además `start_dir: Option<&Path>` (resuelto con fallback al home si `cwd` no existe); `LineCounter` separa el estado persistente del `LineTracker<'a, T>` por lectura; `TermSession::spawn` recibe `Launch { command, nonce, cwd }` y borra el tipo de `SessionNotifier` tras `Notifier` para no hacer genérico a `TermSession`.
+- **`--list-profiles --profile <name>`:** además de los flags de la spec, `--list-profiles` acepta `--profile <name>` para previsualizar qué perfil quedaría marcado como `(default)`.
+- **CI estricto (`XLR8_REQUIRE_SHELLS`):** `.github/workflows/ci.yml` define `XLR8_REQUIRE_SHELLS` por SO para que los tests fallen si falta un shell esperado en lugar de saltarse en silencio.
+- **Tests de Ctrl+C y huérfanos en Windows:** usan `ping` (proceso nativo) porque `sleep` en PowerShell es el cmdlet `Start-Sleep` y no deja código de salida nativo al interrumpirlo; cuando ConPTY activa `win32-input-mode`, el test envía los registros de teclado Win32 equivalentes a Ctrl+C.
 
 ## Decisiones
 

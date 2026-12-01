@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Added
+
+- SPEC 05 — shell integration and profiles:
+  - Embedded integration scripts (`assets/shell-integration/`) for PowerShell 7 / Windows PowerShell 5.1 (`xlr8.ps1`), bash ≥ 3.2 and Git Bash (`xlr8.bash`), zsh (`zsh/.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`) and fish (`xlr8.fish`), written atomically on demand to `<data_dir>/shell-integration/` without modifying user dotfiles.
+  - Non-invasive injection per shell: `-NoLogo -NoExit -Command` for pwsh/powershell (`-Login` on Unix), `--rcfile … -i` with emulated login files (`XLR8_BASH_LOGIN=1`) on macOS/Git Bash and `pwd -W` on Git Bash, `ZDOTDIR` shim restoring the user's `ZDOTDIR` for zsh (`-l` on macOS), and `--init-command` for fish (`-l` on macOS). Wraps existing prompts (Starship, oh-my-posh, custom prompts) instead of replacing them.
+  - `OSC 133` (prompt/input/output/end + exit code), `OSC 633;E` (VS Code-escaped command text verified by a per-session 128-bit hex `XLR8_NONCE` removed from child environments) and `OSC 7` (current working directory, filtered to local hostnames).
+  - Zero-copy `MarkScanner` (`memchr`) and `LineTracker` on the `pty-reader` thread, feeding an in-memory `CommandLog` ring (up to 10,000 `CommandRecord`s per session) with state tracking (`Running`, `Succeeded`, `Failed`, `Interrupted`), deduplication and eviction detection, plus coalesced `UserEvent::CommandLogChanged` notifications and `TermSession::command_log()` / `cwd()`.
+  - Classic mode for `cmd.exe`, WSL, `nu`, unknown shells, `"integration": "off"` and profiles with custom `args`, while keeping the mark parser active for shells that emit `OSC 133`/`7` natively.
+  - Automatic profile detection per OS: `PowerShell`, `Windows PowerShell`, `Command Prompt`, `Git Bash` and `WSL: <distro>` (`wsl.exe -l -q`, UTF-16LE, 2 s timeout, excluding `docker-desktop*`, run asynchronously on a `profile-detect` thread) on Windows; `bash`, `zsh`, `fish`, `nu` and `$SHELL` on Linux and macOS.
+  - Custom profiles in `config.json` → `profiles` (`name`, `command`, `args`, `env`, `cwd` with `~` expansion, `icon`, `integration`, `hidden`), merged case-insensitively with detected profiles, and active `default_profile` support with JSON Schema updated (`schemas/config.schema.json`).
+  - CLI flags: `xlr8 --profile <name>` (with 5 s overlay notice on unknown profiles) and `xlr8 --list-profiles` (no window, `AttachConsole` on Windows).
+  - Windowless `SessionNotifier` trait and live integration / PTY behavior tests (real shells, dotfile immutability, resize, Ctrl+C, exit, no orphan processes) across Windows, Linux and macOS CI (`XLR8_REQUIRE_SHELLS`).
+  - `docs/shell-integration.md` and the profiles section in `docs/configuration.md`.
+
+### Changed
+
+- `src/shell.rs` is now the `src/shell/` module (`detect`, `integration`, `marks`, `profiles`, `record`, `tracker`).
+- Default working directory for profiles without an explicit `cwd` is now the user's home directory instead of inheriting xlr8's process working directory.
+- Dependencies: `memchr`, and `libc` on Unix (already in the dependency tree via `portable-pty`).
+
+### Performance
+
+- `xlr8 --bench` shows no regression against v0.5.0: mean 0.808 MB/s vs 0.804 MB/s (100.5 %) and mean frame p99 1.72 ms vs 1.70 ms (101.6 %).
+- Shell integration overhead is well within the < 5 ms per prompt budget on Windows: +1.8–2.2 ms on PowerShell 7.7, +1.2–2.7 ms on Windows PowerShell 5.1, and +1.9–2.0 ms on Git Bash (zero forks on the bash prompt path). Details in `docs/PERFORMANCE.md`.
+- Startup resolves only the launched profile via `PATH`/`stat` without waiting for `wsl.exe`.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
@@ -129,7 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/iangelmanuel/xlr8/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/iangelmanuel/xlr8/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/iangelmanuel/xlr8/compare/v0.2.0...v0.3.0

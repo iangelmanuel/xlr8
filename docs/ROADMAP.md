@@ -10,7 +10,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 02 | Motor de render GPU de alto rendimiento (atlas de glifos, color y atributos completos, daño por línea, DPI, benchmarks, macOS en CI) | v0.3.0 | Implementado |
 | 03 | Interacción completa: scrollback, selección, portapapeles, ratón, teclado completo + kitty, enlaces, búsqueda en el output | v0.4.0 | Implementado |
 | 04 | Configuración JSON y temas: `config.json`, `themes/*.json`, recarga en caliente, exportar/importar | v0.5.0 | Implementado |
-| 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Pendiente |
+| 05 | Integración con shells (OSC 133/7) y perfiles: pwsh, cmd, Git Bash, WSL, bash, zsh, fish | v0.6.0 | Implementado |
 | 06 | Toolkit de UI, barra superior y barra de estado con git (rama, +/−) | v0.7.0 | Pendiente |
 | 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Pendiente |
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Pendiente |
@@ -39,5 +39,8 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Zoom de fuente con atajos (Ctrl+= / Ctrl+-) | Fuera de SPEC 04; hoy se cambia `font.size` y se recarga en caliente. |
 | Cambiar de tema automáticamente con el modo claro/oscuro del SO | Fuera de SPEC 04. |
 | Cerrar el aviso de la fila overlay al recargar sin errores | SPEC 04 lo deja visible sus 5 s; el toast de SPEC 06 lo sustituye. |
+| Integración en WSL, script propio para `nu` e integración en `cmd.exe` vía `PROMPT` | Fuera de SPEC 05; hoy funcionan en modo clásico (`nu` emite sus propias marcas OSC 133/7). |
+| `TERM_PROGRAM` y otras variables de identificación de la terminal | Fuera de SPEC 05. |
+| Integración por `ssh` en hosts remotos | Fuera de SPEC 05; hoy `OSC 7` de hosts remotos se ignora. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |
 | winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |
