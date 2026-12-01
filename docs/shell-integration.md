@@ -30,8 +30,13 @@ Each command creates an in-memory record (up to 10,000 per session) containing:
 
 ## Injection per shell
 
-xlr8 loads its script **after** your own startup files and wraps your prompt instead
-of replacing it.
+xlr8 loads its script **after** your own startup files. When `blocks.enabled` is
+`true` (the default), xlr8 passes `XLR8_BLOCKS=1` (immediately cleared from the
+environment so child processes never inherit it) and the script emits a minimal
+single-line prompt containing only `OSC 133;A`, `OSC 133;B` and `OSC 7` so
+multiline prompts or right-hand themes (`starship`, `oh-my-posh`, `RPROMPT`) do
+not produce redraw artifacts. When `blocks.enabled` is `false` (or `XLR8_BLOCKS`
+is unset), the script wraps your original prompt without replacing it.
 
 ### PowerShell 7 (`pwsh`) and Windows PowerShell 5.1 (`powershell`)
 

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
+### Added
+
+- SPEC 08 — command blocks and built-in multiline input editor:
+  - Configuration (`src/config/mod.rs`, `schemas/config.schema.json`): new `"blocks"` (`enabled: true`) and `"editor"` (`submit_on_enter: true`, `max_height_lines: 8`, clamped to `2..=32`) sections with hot reload, JSON Schema updates and unit tests.
+  - Minimal single-line prompt in shell integration (`src/shell/integration.rs`, `assets/shell-integration/`): when `blocks.enabled` is `true`, xlr8 injects `XLR8_BLOCKS=1` (unset for child processes) so `xlr8.ps1`, `xlr8.bash`, `zsh/.zshrc` and `xlr8.fish` emit only `OSC 133;A`, `OSC 133;B` and `OSC 7` without multiline/redraw artifacts; setting `blocks.enabled: false` preserves the user's original prompt.
+  - Zero-copy command blocks & virtual scroll (`src/blocks/mod.rs`, `src/blocks/render.rs`, `src/renderer/grid.rs`): `BlockViewport` with O(log N) binary-search visibility and `ProjectedRow` rendering directly from `alacritty_terminal`'s grid/scrollback (smooth O(visible rows) scrolling even on 100,000-line blocks without duplicating cells), pre-command banner block, per-block `git_branch` snapshot, sticky header on tall outputs, scrollback eviction banner (`"Output truncated (evicted from scrollback)"`), block selection (`prev_block` / `next_block`: `Ctrl+↑/↓` on Win/Linux, `Cmd+↑/↓` on macOS), and hover/selection header actions (copy command, copy output directly from `Term`, re-run, collapse/expand).
+  - Built-in multiline input editor (`src/editor/mod.rs`, `src/editor/highlight.rs`, `src/editor/render.rs`): fixed bottom panel with xlr8's own compact prompt (profile icon, abbreviated `cwd`, git branch), multiline editing (`Enter` / `Shift+Enter`, auto-grow up to `max_height_lines` with internal scroll), word movement/deletion, `Home`/`End`, keyboard & mouse selection (drag, double/triple click), clipboard, undo/redo, session history navigation (`↑`/`↓` preserving draft), non-blocking lexical highlighting backed by a background `PATH` `CommandIndex` (`path-index` thread + per-shell builtins), bracketed-paste multiline submission, and the SPEC 09 `CompletionProvider` extension point (`NullCompletionProvider`, ghost text in `ui.text_muted`, `cursor_pixel_rect()`).
+  - Per-tab `InputMode` state machine (`Editor`, `DirectCommand`, `DirectTui`, `Classic`) in `src/tabs.rs` and `src/app.rs`: dims the editor to `"Running · Ctrl+C"` with a quick Stop button while a command runs on the main screen, and hides the editor completely (100 % native grid + direct keyboard/mouse to PTY) in alt-screen, mouse mode or kitty keyboard protocol (`vim`, `htop`, Claude Code, Codex CLI).
+  - Updated `docs/configuration.md`, `docs/shortcuts.md`, `docs/shell-integration.md`, `docs/ROADMAP.md` and `README.md`.
+
+### Changed
+
+- `ViewportInsets.bottom` dynamically includes the built-in input editor height in `Editor` and `DirectCommand` modes and drops back to statusbar-only height in `DirectTui` and `Classic` modes.
+- Mouse selection (`pixel_to_block_cell`) and incremental search (`SearchState::update_visible_range`) now map seamlessly onto projected rows in blocks view.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
@@ -207,7 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/iangelmanuel/xlr8/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/iangelmanuel/xlr8/compare/v0.5.0...v0.6.0

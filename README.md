@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.8.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.9.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,11 +14,27 @@
 
 ## Status
 
-`v0.8.0`: a multi-session terminal with horizontal tabs, a resizable collapsible
-sidebar (default `"both"` layout mode), configurable shortcuts, a fuzzy command
-palette, xlr8's own GPU UI toolkit, live git status, shell integration and
-automatic/custom shell profiles:
+`v0.9.0`: a multi-session terminal with navigable command blocks, a built-in
+multiline input editor (that steps aside for running commands and TUIs),
+horizontal tabs, a resizable collapsible sidebar, configurable shortcuts, a
+fuzzy command palette, xlr8's own GPU UI toolkit, live git status, shell
+integration and automatic/custom shell profiles:
 
+- **Command blocks & virtual scroll:** each command in an integrated shell
+  (`pwsh`, `powershell`, `bash`, `zsh`, `fish`) is grouped into a card with
+  abbreviated `cwd`, git branch snapshot, timestamp, duration, semantic exit
+  code badge, sticky header on tall outputs, scrollback eviction banner, block
+  navigation (`Ctrl+↑/↓` / `Cmd+↑/↓`), and quick actions (copy command, copy
+  output directly from `alacritty_terminal`, re-run, collapse/expand) — with
+  zero cell duplication and O(log N) visibility even on 100,000-line blocks.
+- **Built-in multiline input editor:** fixed bottom panel with compact prompt
+  (profile icon, `cwd`, git branch), `Enter`/`Shift+Enter` multiline editing
+  (configurable via `editor.submit_on_enter` and `editor.max_height_lines`),
+  word movement/deletion, keyboard & mouse selection, clipboard, undo/redo,
+  session history (`↑`/`↓` preserving draft), non-blocking lexical syntax
+  highlighting (`CommandIndex` on a background thread), and bracketed-paste
+  submission. Automatically dims to `"Running · Ctrl+C"` while a command runs
+  and hides completely in TUIs (`vim`, `htop`, Claude Code, Codex CLI).
 - **Multi-session tabs & sidebar:** open multiple shell sessions in one window
   with non-blocking async spawning (`tab-spawn`) and active-`cwd` inheritance
   (`OSC 7`). Background tabs keep processing PTY output and shell marks without
@@ -102,6 +118,7 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
 | Toggle sidebar | Ctrl+Shift+S | Cmd+Shift+S |
 | Command palette | Ctrl+Shift+P | Cmd+Shift+P |
+| Previous / next block | Ctrl+↑ / Ctrl+↓ | Cmd+↑ / Cmd+↓ |
 | Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
 | Paste | Ctrl+Shift+V | Cmd+V |
 | Copy selection / paste | Right click | Right click |

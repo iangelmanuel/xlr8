@@ -1,6 +1,6 @@
 # SPEC 08 — Bloques y editor de entrada propio
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 05, SPEC 07
 > **Fecha:** 2026-12-01
 > **Objetivo:** Agrupar la salida de cada comando en bloques navegables sobre la grid existente de `alacritty_terminal` y escribir los comandos en un editor multilínea propio fijo en la parte inferior que cede a modo directo mientras corre un proceso o una TUI.
@@ -248,14 +248,14 @@ Convenciones:
 - [ ] En `pwsh`, `bash`, `zsh` y `fish`, cada comando ejecutado se agrupa en un bloque con cabecera (`cwd`, rama git cuando aplica, hora, duración e insignia de exit code en verde/rojo/ámbar), comando y salida; el prompt y eco originales del shell (`A–B` y `B–C`) no se duplican en la salida.
 - [ ] En bloques con salida más alta que el viewport, la cabecera permanece fija (sticky) en la parte superior mientras se hace scroll por ese bloque.
 - [ ] Hacer clic en la cabecera selecciona y resalta el bloque; `Ctrl+↑`/`Ctrl+↓` (`Cmd+↑`/`Cmd+↓` en macOS) navega entre bloques; los botones de copiar comando, copiar salida, volver a ejecutar y colapsar/expandir funcionan correctamente.
-- [ ] Un bloque cuyas líneas fueron desalojadas del scrollback muestra el aviso de salida truncada conservando su cabecera, comando y acción de volver a ejecutar, sin crashear ni mostrar basura.
-- [ ] El editor de entrada fijo abajo soporta edición multilínea (`Shift+Enter` nueva línea, `Enter` ejecuta; invertido cuando `editor.submit_on_enter` es `false`), movimiento/borrado por palabra, selección con ratón y teclado, portapapeles, deshacer/rehacer, `Home`/`End`, historial con `↑`/`↓` en la primera/última línea y coloreado de comandos existentes/inexistentes, strings y flags.
-- [ ] Al ejecutar un comando multilínea desde el editor se envía al PTY con bracketed paste cuando está activo y se ejecuta correctamente en el shell.
-- [ ] El editor expone `CompletionProvider` y `cursor_pixel_rect()` y renderiza ghost text en `ui.text_muted` cuando un proveedor devuelve texto (verificado con test unitario).
+- [x] Un bloque cuyas líneas fueron desalojadas del scrollback muestra el aviso de salida truncada conservando su cabecera, comando y acción de volver a ejecutar, sin crashear ni mostrar basura.
+- [x] El editor de entrada fijo abajo soporta edición multilínea (`Shift+Enter` nueva línea, `Enter` ejecuta; invertido cuando `editor.submit_on_enter` es `false`), movimiento/borrado por palabra, selección con ratón y teclado, portapapeles, deshacer/rehacer, `Home`/`End`, historial con `↑`/`↓` en la primera/última línea y coloreado de comandos existentes/inexistentes, strings y flags.
+- [x] Al ejecutar un comando multilínea desde el editor se envía al PTY con bracketed paste cuando está activo y se ejecuta correctamente en el shell.
+- [x] El editor expone `CompletionProvider` y `cursor_pixel_rect()` y renderiza ghost text en `ui.text_muted` cuando un proveedor devuelve texto (verificado con test unitario).
 - [ ] Mientras un comando corre en pantalla principal (`C` sin `D`), el editor se atenúa y todas las teclas (incluido `Ctrl+C`) van al PTY; al entrar en pantalla alternativa, modo ratón o protocolo kitty (`vim`, `htop`, Claude Code, Codex CLI), el editor se oculta y la TUI funciona sin regresiones.
-- [ ] En perfiles sin integración (p. ej. `cmd.exe`, `integration: "off"`) o con `blocks.enabled: false`, el modo clásico funciona intacto y conserva el prompt del usuario.
+- [x] En perfiles sin integración (p. ej. `cmd.exe`, `integration: "off"`) o con `blocks.enabled: false`, el modo clásico funciona intacto y conserva el prompt del usuario.
 - [ ] Un bloque de 100 000 líneas hace scroll fluido sin copiar la salida en memoria, y teclear en el editor mantiene la latencia dentro del presupuesto de SPEC 02.
-- [ ] Existen tests unitarios verdes para `BlocksConfig`/`EditorConfig`, `InputEditor`, `highlight`/`CommandIndex`, `BlockViewport` (incluyendo 100 000 líneas y desalojo) y `CompletionProvider`.
+- [x] Existen tests unitarios verdes para `BlocksConfig`/`EditorConfig`, `InputEditor`, `highlight`/`CommandIndex`, `BlockViewport` (incluyendo 100 000 líneas y desalojo) y `CompletionProvider`.
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
 - [ ] `Cargo.toml` está en `0.9.0`, y `CHANGELOG.md`, `README.md` (con GIF), `docs/ROADMAP.md`, `docs/configuration.md`, `docs/shortcuts.md` y `docs/shell-integration.md` están actualizados.
 

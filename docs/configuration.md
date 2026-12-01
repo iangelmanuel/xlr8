@@ -71,6 +71,9 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `layout.mode` | string | `"both"` | `"both"`, `"tabs"`, `"sidebar"` | Session navigation layout: `"both"` hides horizontal tabs while the sidebar is open and shows them when closed; `"tabs"` always shows top tabs without a sidebar; `"sidebar"` never shows top tabs. |
 | `layout.sidebar_width` | number | `240` | 160–480 | Initial sidebar width in logical pixels (capped at 45 % of window width). |
 | `layout.sidebar_open` | boolean | `true` | | Whether the sidebar starts open (used in `"both"` and `"sidebar"` modes). |
+| `blocks.enabled` | boolean | `true` | | Enable command blocks and the built-in multiline input editor for integrated shells (`false` restores classic mode and keeps the shell's original prompt). |
+| `editor.submit_on_enter` | boolean | `true` | | When `true`, `Enter` submits and `Shift+Enter` inserts a newline; `false` inverts both. |
+| `editor.max_height_lines` | integer | `8` | 2–32 | Maximum visible lines before the input editor scrolls internally. |
 | `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,
@@ -196,6 +199,8 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `rename_tab` | `f2` | `cmd+shift+r` |
 | `toggle_sidebar` | `ctrl+shift+s` | `cmd+shift+s` |
 | `open_palette` | `ctrl+shift+p` | `cmd+shift+p` |
+| `prev_block` | `ctrl+up` | `cmd+up` |
+| `next_block` | `ctrl+down` | `cmd+down` |
 | `toggle_files` | `ctrl+shift+e` | `cmd+shift+e` |
 | `open_browser` | `ctrl+shift+b` | `cmd+shift+b` |
 | `open_in_editor` | `ctrl+shift+o` | `cmd+shift+o` |

@@ -33,6 +33,8 @@ in `config.json`.
 | `scroll_page_down` | `Shift+PgDn` | `Shift+PgDn` | Scroll down one page (outside alternate screen) |
 | `scroll_top` | `Shift+Home` | `Shift+Home` | Jump to top of scrollback |
 | `scroll_bottom` | `Shift+End` | `Shift+End` | Jump to bottom of scrollback |
+| `prev_block` | `Ctrl+Up` | `Cmd+Up` | Select and scroll to the previous command block |
+| `next_block` | `Ctrl+Down` | `Cmd+Down` | Select and scroll to the next command block |
 
 ### Reserved actions (upcoming specs)
 
@@ -56,6 +58,13 @@ in `config.json`.
   - Drag the right edge of the sidebar to resize (`160..=480` px logical, up to 45 % of window width).
 - **Search bar:** `Enter` / `Shift+Enter` for older/newer match, `Alt+C` / `Option+C`
   for case sensitivity, `Alt+R` / `Option+R` for regex, `Esc` to close.
+- **Built-in input editor (when at prompt in blocks mode):**
+  - `Enter` executes, `Shift+Enter` inserts a newline (inverted when `editor.submit_on_enter: false`).
+  - `Ctrl+←/→` (`Option+←/→` on macOS) moves by word; `Ctrl+Backspace`/`Ctrl+Delete` (`Option+Backspace` on macOS) deletes by word; `Home`/`End` jumps to line start/end.
+  - `Shift+arrows`, `Ctrl+A` (`Cmd+A`), mouse click/drag, double-click (word) and triple-click (line) select text.
+  - `Ctrl+C`/`X`/`V` (`Cmd+C`/`X`/`V`) copy, cut and paste (multiline supported); `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` (`Cmd+Z` / `Cmd+Shift+Z`) undo/redo.
+  - `↑`/`↓` on the first/last line navigates session history while preserving your current draft.
+- **Command blocks:** click a block header to select it; hover or select to reveal quick actions (copy command, copy output, re-run, collapse/expand).
 
 ## Customizing shortcuts
 
