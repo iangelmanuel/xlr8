@@ -1,10 +1,14 @@
 //! Export and import of all settings as one `xlr8-settings.json` (SPEC 04):
-//! `{ "format": 1, "app_version": "0.5.0", "config": <config.json as is>,
-//! "themes": [<each theme of themes/>] }`.
+//! `{ "format": 2, "app_version": "0.10.0", "config": <config.json as is>,
+//! "themes": [<each theme of themes/>], "history": <history.json>,
+//! "stats": <stats.json> }`. `history` and `stats` are optional (SPEC 09);
+//! format 1 bundles (without them) are still accepted.
 //!
 //! Import validates everything before writing anything. Replaced files are
-//! kept as `.bak` and every write is atomic. If xlr8 is open, its watcher
-//! applies the result.
+//! kept as `.bak` and every write is atomic. The imported history is merged
+//! with the local one; the imported statistics replace the local ones. If
+//! xlr8 is open, its watcher applies the config and its history store
+//! notices the changed files before its next write.
 
 use std::fmt;
 use std::io;
@@ -17,9 +21,13 @@ use super::init::write_atomic;
 use super::paths::Paths;
 use super::theme::parse_theme;
 use super::{ConfigError, ConfigWarning, parse_config};
+use crate::history::History;
+use crate::history::stats::Stats;
 
 /// Current bundle format.
-pub const SETTINGS_FORMAT: u32 = 1;
+pub const SETTINGS_FORMAT: u32 = 2;
+/// Oldest bundle format still imported.
+pub const MIN_SETTINGS_FORMAT: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SettingsBundle {
@@ -28,6 +36,12 @@ pub struct SettingsBundle {
     /// `config.json` as is.
     pub config: Value,
     pub themes: Vec<Value>,
+    /// `history.json` as is (format 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Value>,
+    /// `stats.json` as is (format 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -55,8 +69,11 @@ impl std::error::Error for TransferError {}
 pub struct ExportReport {
     pub path: PathBuf,
     pub themes: usize,
-    /// Theme files left out (invalid JSON or without a `name`).
+    /// Theme, history or stats files left out (invalid JSON or without a
+    /// `name`).
     pub skipped: Vec<String>,
+    pub history: bool,
+    pub stats: bool,
 }
 
 #[derive(Debug, Default)]
@@ -92,11 +109,16 @@ pub fn export(paths: &Paths, out: &Path) -> Result<ExportReport, TransferError> 
         }
     }
 
+    let history = read_data_file(&paths.history_file(), "history.json", &mut skipped)?;
+    let stats = read_data_file(&paths.stats_file(), "stats.json", &mut skipped)?;
+
     let bundle = SettingsBundle {
         format: SETTINGS_FORMAT,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         config,
         themes,
+        history,
+        stats,
     };
     write_atomic(out, &pretty(&bundle)?)
         .map_err(|err| TransferError::Io(out.to_path_buf(), err))?;
@@ -104,7 +126,29 @@ pub fn export(paths: &Paths, out: &Path) -> Result<ExportReport, TransferError> 
         path: out.to_path_buf(),
         themes: bundle.themes.len(),
         skipped,
+        history: bundle.history.is_some(),
+        stats: bundle.stats.is_some(),
     })
+}
+
+/// A data file (`history.json`, `stats.json`) as JSON: `None` when missing;
+/// invalid JSON is left out with a note in `skipped`.
+fn read_data_file(
+    path: &Path,
+    label: &str,
+    skipped: &mut Vec<String>,
+) -> Result<Option<Value>, TransferError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => {
+                skipped.push(format!("{label}: {err}"));
+                Ok(None)
+            }
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(TransferError::Io(path.to_path_buf(), err)),
+    }
 }
 
 /// Imports the bundle at `src`. Nothing is written unless the whole bundle
@@ -120,7 +164,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         .map_err(|err| TransferError::Syntax(ConfigError::syntax(src.to_path_buf(), &err)))?;
     let format = value.get("format").and_then(Value::as_u64);
     match format {
-        Some(f) if f == u64::from(SETTINGS_FORMAT) => {}
+        Some(f) if (u64::from(MIN_SETTINGS_FORMAT)..=u64::from(SETTINGS_FORMAT)).contains(&f) => {}
         Some(f) if f > u64::from(SETTINGS_FORMAT) => {
             return Err(TransferError::Invalid(format!(
                 "format {f} was written by a newer xlr8 (supported: {SETTINGS_FORMAT})"
@@ -128,7 +172,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         }
         _ => {
             return Err(TransferError::Invalid(format!(
-                "not an xlr8 settings file: expected \"format\": {SETTINGS_FORMAT}"
+                "not an xlr8 settings file: expected \"format\": {MIN_SETTINGS_FORMAT} to {SETTINGS_FORMAT}"
             )));
         }
     }
@@ -142,8 +186,9 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
     let mut report = ImportReport::default();
     let config_text = pretty(&bundle.config)?;
     let mut warnings = Vec::new();
-    parse_config(&String::from_utf8_lossy(&config_text), &mut warnings)
+    let imported_config = parse_config(&String::from_utf8_lossy(&config_text), &mut warnings)
         .map_err(|err| TransferError::Invalid(format!("invalid \"config\": {err}")))?;
+    let max_entries = imported_config.history.max_entries;
     report.warnings.extend(
         warnings
             .into_iter()
@@ -179,6 +224,42 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         themes.push((name.to_owned(), text));
     }
 
+    // History: merged with the local one (sum of counts, latest use, merged
+    // projects, trimmed to the imported `max_entries`).
+    let history_text = match &bundle.history {
+        Some(value) => {
+            let imported = History::from_json(&value.to_string(), max_entries)
+                .map_err(|err| TransferError::Invalid(format!("invalid \"history\": {err}")))?;
+            let local_file = paths.history_file();
+            let mut merged = match std::fs::read_to_string(&local_file) {
+                Ok(text) => History::from_json(&text, max_entries).unwrap_or_else(|err| {
+                    report.warnings.push(ConfigWarning::new(
+                        "history.json",
+                        format!("local file is not valid ({err}); replaced by the imported one"),
+                    ));
+                    History::new(max_entries)
+                }),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => History::new(max_entries),
+                Err(err) => return Err(TransferError::Io(local_file, err)),
+            };
+            merged.merge(
+                imported.entries().to_vec(),
+                crate::history::unix_secs(std::time::SystemTime::now()),
+            );
+            Some(merged.to_json())
+        }
+        None => None,
+    };
+    // Statistics: replace the local ones (kept as `stats.json.bak`).
+    let stats_text = match &bundle.stats {
+        Some(value) => {
+            let stats = Stats::from_json(&value.to_string())
+                .map_err(|err| TransferError::Invalid(format!("invalid \"stats\": {err}")))?;
+            Some(stats.to_json())
+        }
+        None => None,
+    };
+
     // 2. Write: themes first, config.json last (one reload when xlr8 is open).
     let themes_dir = paths.themes_dir();
     std::fs::create_dir_all(&themes_dir)
@@ -200,6 +281,23 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         }
         write_atomic(&target, text).map_err(|err| TransferError::Io(target.clone(), err))?;
         report.written.push(target);
+    }
+    if history_text.is_some() || stats_text.is_some() {
+        std::fs::create_dir_all(&paths.data_dir)
+            .map_err(|err| TransferError::Io(paths.data_dir.clone(), err))?;
+    }
+    if let Some(text) = &history_text {
+        let file = paths.history_file();
+        write_atomic(&file, text.as_bytes()).map_err(|err| TransferError::Io(file.clone(), err))?;
+        report.written.push(file);
+    }
+    if let Some(text) = &stats_text {
+        let file = paths.stats_file();
+        if file.exists() {
+            report.backups.push(copy_to_backup(&file)?);
+        }
+        write_atomic(&file, text.as_bytes()).map_err(|err| TransferError::Io(file.clone(), err))?;
+        report.written.push(file);
     }
     let config_file = paths.config_file();
     if config_file.exists() {
@@ -380,7 +478,10 @@ mod tests {
         assert_eq!(report.themes, 2);
         assert_eq!(report.skipped.len(), 1);
         let exported = read_json(&bundle);
-        assert_eq!(exported["format"], 1);
+        assert_eq!(exported["format"], 2);
+        // No history or stats files: the keys are left out.
+        assert!(exported.get("history").is_none());
+        assert!(exported.get("stats").is_none());
         assert_eq!(exported["app_version"], env!("CARGO_PKG_VERSION"));
 
         let to = paths_in(&root.join("b"));
@@ -434,7 +535,11 @@ mod tests {
         let bundle = root.join("bad.json");
         for text in [
             r#"{ "format": 1, "app_version": "0.5.0", "config": {}, "themes": [ { "name": "Ok" }, { "variant": "dark" } ] }"#,
-            r#"{ "format": 2, "app_version": "9.0.0", "config": {}, "themes": [] }"#,
+            r#"{ "format": 3, "app_version": "9.0.0", "config": {}, "themes": [] }"#,
+            r#"{ "format": 0, "app_version": "0.1.0", "config": {}, "themes": [] }"#,
+            r#"{ "format": 2, "app_version": "0.10.0", "config": {}, "themes": [], "history": { "version": 9, "entries": [] } }"#,
+            r#"{ "format": 2, "app_version": "0.10.0", "config": {}, "themes": [], "history": [] }"#,
+            r#"{ "format": 2, "app_version": "0.10.0", "config": {}, "themes": [], "stats": { "version": 1, "totals": 3 } }"#,
             r#"{ "config": {}, "themes": [] }"#,
             r#"{ "format": 1, "app_version": "0.5.0", "config": [], "themes": [] }"#,
             r#"{ "format": 1, "app_version": "0.5.0", "config": {}, "themes": [ { "name": "A" }, { "name": "a" } ] }"#,
@@ -515,6 +620,123 @@ mod tests {
         let report = import(&paths, &bundle).expect("import");
         assert_eq!(report.warnings.len(), 1);
         assert_eq!(report.warnings[0].path, "config.json: padding");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn history_json(entries: &[(&str, u32, u64)]) -> String {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|(c, n, t)| json!({ "command": c, "count": n, "last_used": t, "projects": [] }))
+            .collect();
+        json!({ "version": 1, "entries": entries }).to_string()
+    }
+
+    #[test]
+    fn export_includes_history_and_stats() {
+        let root = temp_dir("transfer-export-data");
+        let paths = paths_in(&root);
+        write(&paths.history_file(), &history_json(&[("ls", 3, 10)]));
+        write(
+            &paths.stats_file(),
+            r#"{ "version": 1, "totals": { "executed": 7 } }"#,
+        );
+        let out = root.join("s.json");
+        let report = export(&paths, &out).expect("export");
+        assert!(report.history && report.stats);
+        let bundle = read_json(&out);
+        assert_eq!(bundle["format"], 2);
+        assert_eq!(bundle["history"]["entries"][0]["command"], "ls");
+        assert_eq!(bundle["stats"]["totals"]["executed"], 7);
+
+        // A broken data file is left out, not fatal.
+        write(&paths.stats_file(), "{ nope");
+        let report = export(&paths, &out).expect("export");
+        assert!(report.history && !report.stats);
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_format_1_still_works() {
+        let root = temp_dir("transfer-format1");
+        let paths = paths_in(&root);
+        write(&paths.history_file(), &history_json(&[("ls", 1, 1)]));
+        let bundle = root.join("s.json");
+        std::fs::write(
+            &bundle,
+            r#"{ "format": 1, "app_version": "0.9.0", "config": { "padding": 3 }, "themes": [] }"#,
+        )
+        .expect("write bundle");
+        let report = import(&paths, &bundle).expect("import");
+        assert_eq!(report.written, [paths.config_file()]);
+        // Local history untouched.
+        assert_eq!(read_json(&paths.history_file())["entries"][0]["count"], 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_merges_history_and_replaces_stats() {
+        let root = temp_dir("transfer-format2");
+        let paths = paths_in(&root);
+        write(
+            &paths.history_file(),
+            &history_json(&[("ls", 2, 100), ("local-only", 1, 50)]),
+        );
+        write(
+            &paths.stats_file(),
+            r#"{ "version": 1, "totals": { "executed": 5 } }"#,
+        );
+        let bundle = root.join("s.json");
+        let text = format!(
+            r#"{{ "format": 2, "app_version": "0.10.0", "config": {{}}, "themes": [], "history": {}, "stats": {{ "version": 1, "totals": {{ "executed": 42 }} }} }}"#,
+            history_json(&[("ls", 3, 200), ("imported-only", 4, 10)])
+        );
+        std::fs::write(&bundle, text).expect("write bundle");
+        let report = import(&paths, &bundle).expect("import");
+        assert!(report.written.contains(&paths.history_file()));
+        assert!(report.written.contains(&paths.stats_file()));
+        let bak = paths.data_dir.join("stats.json.bak");
+        assert!(report.backups.contains(&bak));
+        assert_eq!(read_json(&bak)["totals"]["executed"], 5);
+        assert_eq!(read_json(&paths.stats_file())["totals"]["executed"], 42);
+
+        let merged = History::from_json(
+            &std::fs::read_to_string(paths.history_file()).expect("history"),
+            10_000,
+        )
+        .expect("parse");
+        assert_eq!(merged.len(), 3);
+        let ls = merged.get("ls").expect("ls");
+        assert_eq!((ls.count, ls.last_used), (5, 200));
+        assert!(merged.get("local-only").is_some());
+        assert!(merged.get("imported-only").is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_import_round_trip_with_data() {
+        let root = temp_dir("transfer-roundtrip-data");
+        let from = paths_in(&root.join("a"));
+        write(
+            &from.history_file(),
+            &history_json(&[("git status", 9, 77)]),
+        );
+        write(
+            &from.stats_file(),
+            r#"{ "version": 1, "totals": { "executed": 9, "succeeded": 9 } }"#,
+        );
+        let bundle = root.join("s.json");
+        export(&from, &bundle).expect("export");
+        let to = paths_in(&root.join("b"));
+        import(&to, &bundle).expect("import");
+        let h = History::from_json(
+            &std::fs::read_to_string(to.history_file()).expect("history"),
+            10_000,
+        )
+        .expect("parse");
+        assert_eq!(h.get("git status").expect("entry").count, 9);
+        assert_eq!(read_json(&to.stats_file())["totals"]["succeeded"], 9);
+        assert!(!to.data_dir.join("stats.json.bak").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

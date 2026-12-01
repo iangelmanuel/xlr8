@@ -289,8 +289,15 @@ fn export_settings(paths: &Paths, out: &Path) -> Result<(), String> {
     for skipped in &report.skipped {
         eprintln!("warning: skipped {skipped}");
     }
+    let mut extras = String::new();
+    if report.history {
+        extras.push_str(", history");
+    }
+    if report.stats {
+        extras.push_str(", statistics");
+    }
     println!(
-        "Exported settings and {} theme(s) to {}",
+        "Exported settings, {} theme(s){extras} to {}",
         report.themes,
         report.path.display()
     );
