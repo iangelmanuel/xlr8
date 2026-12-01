@@ -1,0 +1,790 @@
+//! Non-blocking lexical syntax highlighting for the input editor (SPEC 08).
+//!
+//! - [`CommandIndex`] scans `PATH` (respecting `PATHEXT` on Windows) on a
+//!   background thread (`path-index`) into an in-memory `HashSet<String>` for
+//!   O(1) non-blocking lookups (`try_read`) on the UI thread.
+//! - [`highlight_command`] tokenizes a command buffer into [`HighlightSpan`]s:
+//!   first token per pipeline/command segment (`CommandValid` / `CommandInvalid`),
+//!   flags (`-f`, `--flag`), single/double-quoted strings, and shell operators
+//!   (`|`, `&&`, `||`, `;`, `>`, `<`).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+
+use crate::shell::profiles::ShellKind;
+
+/// Lexical token category for input editor highlighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TokenKind {
+    CommandValid,
+    CommandInvalid,
+    Flag,
+    StringLiteral,
+    Operator,
+    Plain,
+}
+
+/// Byte range inside the editor text tagged with a [`TokenKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct HighlightSpan {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub kind: TokenKind,
+}
+
+/// Async `PATH` executable index + per-shell builtins for O(1) lookup on the UI thread.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct CommandIndex {
+    executables: Arc<RwLock<HashSet<String>>>,
+    ready: Arc<AtomicBool>,
+}
+
+#[allow(dead_code)]
+impl CommandIndex {
+    /// Spawns a background thread (`path-index`) to index executables in `PATH`.
+    /// Until the first scan completes, lookups return `None` without blocking.
+    pub fn spawn() -> Self {
+        let executables = Arc::new(RwLock::new(HashSet::new()));
+        let ready = Arc::new(AtomicBool::new(false));
+        let exec_bg = Arc::clone(&executables);
+        let ready_bg = Arc::clone(&ready);
+        let _ = std::thread::Builder::new()
+            .name("path-index".to_owned())
+            .spawn(move || {
+                let indexed = scan_path_env();
+                if let Ok(mut guard) = exec_bg.write() {
+                    *guard = indexed;
+                }
+                ready_bg.store(true, Ordering::Release);
+            });
+        Self { executables, ready }
+    }
+
+    /// Creates a pre-populated index immediately ready (for tests).
+    pub fn from_entries(entries: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let set: HashSet<String> = entries
+            .into_iter()
+            .map(|e| normalize_command_key(&e.into()))
+            .collect();
+        Self {
+            executables: Arc::new(RwLock::new(set)),
+            ready: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    /// Creates an empty index that is not yet ready (for testing non-blocking fallback).
+    pub fn unready() -> Self {
+        Self {
+            executables: Arc::new(RwLock::new(HashSet::new())),
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Whether the initial background `PATH` scan has completed.
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// Checks whether `token` is a known command (builtin, explicit path, or
+    /// indexed `PATH` executable).
+    ///
+    /// Returns `None` if the index is not ready yet or the lock is contended,
+    /// so the UI thread never blocks.
+    pub fn lookup(&self, token: &str, shell: ShellKind, cwd: Option<&Path>) -> Option<bool> {
+        if token.is_empty() {
+            return None;
+        }
+        if is_explicit_path(token) {
+            return Some(check_explicit_path(token, cwd));
+        }
+        if is_shell_builtin(token, shell) {
+            return Some(true);
+        }
+        if !self.is_ready() {
+            return None;
+        }
+        let guard = self.executables.try_read().ok()?;
+        let key = normalize_command_key(token);
+        Some(guard.contains(&key))
+    }
+}
+
+/// Tokenizes `text` into sorted, non-overlapping [`HighlightSpan`]s.
+/// Whitespace between tokens is omitted (rendered as plain text).
+#[allow(dead_code)]
+pub fn highlight_command(
+    text: &str,
+    index: &CommandIndex,
+    shell: ShellKind,
+    cwd: Option<&Path>,
+) -> Vec<HighlightSpan> {
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut expect_command = true;
+
+    while i < len {
+        let b = bytes[i];
+
+        // Newlines start a fresh command segment.
+        if b == b'\n' {
+            expect_command = true;
+            i += 1;
+            continue;
+        }
+
+        // Skip horizontal whitespace.
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+
+        // Quoted string literal (`'...'` or `"..."`).
+        if b == b'\'' || b == b'"' {
+            let start = i;
+            let quote = b;
+            i += 1;
+            while i < len {
+                if quote == b'"' && bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(HighlightSpan {
+                byte_start: start,
+                byte_end: i,
+                kind: TokenKind::StringLiteral,
+            });
+            expect_command = false;
+            continue;
+        }
+
+        // Shell operators.
+        if let Some((op_len, starts_cmd)) = match_operator(bytes, i) {
+            spans.push(HighlightSpan {
+                byte_start: i,
+                byte_end: i + op_len,
+                kind: TokenKind::Operator,
+            });
+            if starts_cmd {
+                expect_command = true;
+            }
+            i += op_len;
+            continue;
+        }
+
+        // Regular word token (up to whitespace, quote, or operator).
+        let start = i;
+        while i < len {
+            let c = bytes[i];
+            if c == b' '
+                || c == b'\t'
+                || c == b'\r'
+                || c == b'\n'
+                || c == b'\''
+                || c == b'"'
+                || matches!(c, b'|' | b'&' | b';' | b'>' | b'<')
+            {
+                break;
+            }
+            i += 1;
+        }
+        let token = &text[start..i];
+        let kind = if expect_command {
+            if is_env_assignment(token) {
+                // `FOO=bar cmd` keeps command position for `cmd`.
+                TokenKind::Plain
+            } else {
+                expect_command = false;
+                match index.lookup(token, shell, cwd) {
+                    Some(true) => TokenKind::CommandValid,
+                    Some(false) => TokenKind::CommandInvalid,
+                    None => TokenKind::Plain,
+                }
+            }
+        } else if token.starts_with('-') && token.len() > 1 {
+            TokenKind::Flag
+        } else {
+            TokenKind::Plain
+        };
+        spans.push(HighlightSpan {
+            byte_start: start,
+            byte_end: i,
+            kind,
+        });
+    }
+
+    spans
+}
+
+/// Matches a shell operator at `bytes[i..]`.
+/// Returns `(byte_len, starts_new_command_segment)`.
+fn match_operator(bytes: &[u8], i: usize) -> Option<(usize, bool)> {
+    let rest = &bytes[i..];
+    if rest.starts_with(b"2>&1") {
+        return Some((4, false));
+    }
+    if rest.starts_with(b"||") || rest.starts_with(b"&&") || rest.starts_with(b"|&") {
+        return Some((2, true));
+    }
+    if rest.starts_with(b">>")
+        || rest.starts_with(b"<<")
+        || rest.starts_with(b"2>")
+        || rest.starts_with(b"&>")
+    {
+        return Some((2, false));
+    }
+    match rest[0] {
+        b'|' | b';' => Some((1, true)),
+        b'>' | b'<' => Some((1, false)),
+        b'&' => Some((1, true)),
+        _ => None,
+    }
+}
+
+/// True for POSIX-style `NAME=value` prefixes before a command.
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_explicit_path(token: &str) -> bool {
+    token.starts_with("./")
+        || token.starts_with("../")
+        || token.starts_with('/')
+        || token.starts_with(".\\")
+        || token.starts_with("..\\")
+        || token.starts_with('\\')
+        || token.starts_with("~/")
+        || (token.len() >= 3
+            && token.as_bytes()[0].is_ascii_alphabetic()
+            && token.as_bytes()[1] == b':'
+            && matches!(token.as_bytes()[2], b'\\' | b'/'))
+}
+
+fn check_explicit_path(token: &str, cwd: Option<&Path>) -> bool {
+    let path = if let Some(rest) = token.strip_prefix("~/") {
+        dirs::home_dir().map(|h| h.join(rest))
+    } else {
+        let p = PathBuf::from(token);
+        if p.is_absolute() {
+            Some(p)
+        } else {
+            cwd.map(|base| base.join(&p)).or(Some(p))
+        }
+    };
+    let Some(path) = path else {
+        return false;
+    };
+    if path.is_file() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_owned());
+        for ext in pathext.split(';').filter(|e| !e.is_empty()) {
+            let mut candidate = path.as_os_str().to_os_string();
+            candidate.push(ext);
+            if Path::new(&candidate).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn normalize_command_key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn scan_path_env() -> HashSet<String> {
+    let mut set = HashSet::new();
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return set;
+    };
+
+    #[cfg(windows)]
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_owned())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+
+    for dir in std::env::split_paths(&path_var) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            #[cfg(windows)]
+            {
+                let lower = name_str.to_ascii_lowercase();
+                for ext in &exts {
+                    if let Some(stem) = lower.strip_suffix(ext.as_str()) {
+                        if !stem.is_empty() {
+                            set.insert(stem.to_owned());
+                        }
+                        set.insert(lower.clone());
+                        break;
+                    }
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = entry.metadata()
+                    && meta.is_file()
+                    && (meta.permissions().mode() & 0o111 != 0)
+                {
+                    set.insert(name_str.to_owned());
+                }
+            }
+        }
+    }
+
+    set
+}
+
+fn is_shell_builtin(token: &str, shell: ShellKind) -> bool {
+    match shell {
+        ShellKind::Pwsh | ShellKind::PowerShell => {
+            let lower = token.to_ascii_lowercase();
+            PWSH_BUILTINS.contains(&lower.as_str())
+        }
+        ShellKind::Bash => BASH_BUILTINS.contains(&token),
+        ShellKind::Zsh => BASH_BUILTINS.contains(&token) || ZSH_EXTRA_BUILTINS.contains(&token),
+        ShellKind::Fish => FISH_BUILTINS.contains(&token),
+        ShellKind::Other => false,
+    }
+}
+
+const PWSH_BUILTINS: &[&str] = &[
+    "alias",
+    "cat",
+    "cd",
+    "chdir",
+    "clear",
+    "clear-host",
+    "cls",
+    "copy",
+    "copy-item",
+    "cp",
+    "del",
+    "dir",
+    "echo",
+    "else",
+    "elseif",
+    "erase",
+    "exit",
+    "for",
+    "foreach",
+    "foreach-object",
+    "format-list",
+    "format-table",
+    "function",
+    "gc",
+    "gci",
+    "get-childitem",
+    "get-command",
+    "get-content",
+    "get-help",
+    "get-history",
+    "get-item",
+    "get-location",
+    "get-module",
+    "get-process",
+    "get-service",
+    "get-variable",
+    "gl",
+    "gm",
+    "gp",
+    "gps",
+    "group-object",
+    "help",
+    "if",
+    "import-module",
+    "invoke-command",
+    "invoke-expression",
+    "invoke-restmethod",
+    "invoke-webrequest",
+    "irm",
+    "iwr",
+    "kill",
+    "ls",
+    "man",
+    "md",
+    "measure-object",
+    "mkdir",
+    "move",
+    "move-item",
+    "mv",
+    "new-item",
+    "ni",
+    "out-file",
+    "out-null",
+    "out-string",
+    "popd",
+    "ps",
+    "pushd",
+    "pwd",
+    "rd",
+    "ren",
+    "rename-item",
+    "return",
+    "ri",
+    "rm",
+    "rmdir",
+    "select",
+    "select-object",
+    "select-string",
+    "set",
+    "set-content",
+    "set-location",
+    "set-variable",
+    "sl",
+    "sleep",
+    "sort",
+    "sort-object",
+    "start",
+    "start-process",
+    "start-sleep",
+    "stop-process",
+    "switch",
+    "tee-object",
+    "test-path",
+    "throw",
+    "try",
+    "type",
+    "where",
+    "where-object",
+    "while",
+    "write-error",
+    "write-host",
+    "write-output",
+    "write-warning",
+];
+
+const BASH_BUILTINS: &[&str] = &[
+    ".",
+    ":",
+    "[",
+    "[[",
+    "alias",
+    "bg",
+    "bind",
+    "break",
+    "builtin",
+    "caller",
+    "case",
+    "cd",
+    "command",
+    "compgen",
+    "complete",
+    "compopt",
+    "continue",
+    "declare",
+    "dirs",
+    "disown",
+    "echo",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "false",
+    "fc",
+    "fg",
+    "for",
+    "function",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "if",
+    "in",
+    "jobs",
+    "kill",
+    "let",
+    "local",
+    "logout",
+    "mapfile",
+    "popd",
+    "printf",
+    "pushd",
+    "pwd",
+    "read",
+    "readarray",
+    "readonly",
+    "return",
+    "select",
+    "set",
+    "shift",
+    "shopt",
+    "source",
+    "suspend",
+    "test",
+    "then",
+    "time",
+    "times",
+    "trap",
+    "true",
+    "type",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unset",
+    "until",
+    "wait",
+    "while",
+];
+
+const ZSH_EXTRA_BUILTINS: &[&str] = &[
+    "autoload", "chdir", "emulate", "noglob", "rehash", "setopt", "unsetopt", "vared", "whence",
+    "where", "which", "zmodload", "zstyle",
+];
+
+const FISH_BUILTINS: &[&str] = &[
+    ".",
+    "abbr",
+    "alias",
+    "and",
+    "argparse",
+    "begin",
+    "bg",
+    "bind",
+    "block",
+    "break",
+    "breakpoint",
+    "builtin",
+    "case",
+    "cd",
+    "command",
+    "commandline",
+    "complete",
+    "contains",
+    "continue",
+    "count",
+    "dirh",
+    "dirs",
+    "disown",
+    "echo",
+    "else",
+    "emit",
+    "end",
+    "eval",
+    "exec",
+    "exit",
+    "false",
+    "fg",
+    "for",
+    "function",
+    "functions",
+    "help",
+    "history",
+    "if",
+    "jobs",
+    "math",
+    "nextd",
+    "not",
+    "or",
+    "path",
+    "popd",
+    "prevd",
+    "printf",
+    "pushd",
+    "pwd",
+    "random",
+    "read",
+    "realpath",
+    "return",
+    "set",
+    "set_color",
+    "source",
+    "status",
+    "string",
+    "switch",
+    "test",
+    "time",
+    "true",
+    "type",
+    "ulimit",
+    "umask",
+    "wait",
+    "while",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds<'a>(
+        text: &'a str,
+        index: &CommandIndex,
+        shell: ShellKind,
+    ) -> Vec<(&'a str, TokenKind)> {
+        highlight_command(text, index, shell, None)
+            .into_iter()
+            .map(|s| (&text[s.byte_start..s.byte_end], s.kind))
+            .collect()
+    }
+
+    #[test]
+    fn highlights_commands_flags_strings_and_operators() {
+        let idx = CommandIndex::from_entries(["git", "rg", "cargo"]);
+        let text = r#"git commit -m "hello world" && rg --line-number 'foo' | nonexistent"#;
+        let result = kinds(text, &idx, ShellKind::Bash);
+        assert_eq!(
+            result,
+            vec![
+                ("git", TokenKind::CommandValid),
+                ("commit", TokenKind::Plain),
+                ("-m", TokenKind::Flag),
+                ("\"hello world\"", TokenKind::StringLiteral),
+                ("&&", TokenKind::Operator),
+                ("rg", TokenKind::CommandValid),
+                ("--line-number", TokenKind::Flag),
+                ("'foo'", TokenKind::StringLiteral),
+                ("|", TokenKind::Operator),
+                ("nonexistent", TokenKind::CommandInvalid),
+            ]
+        );
+    }
+
+    #[test]
+    fn recognizes_shell_builtins_and_env_prefix() {
+        let idx = CommandIndex::from_entries(["cargo"]);
+        let bash_res = kinds(
+            "RUST_LOG=debug cargo test --release; cd /tmp",
+            &idx,
+            ShellKind::Bash,
+        );
+        assert_eq!(
+            bash_res,
+            vec![
+                ("RUST_LOG=debug", TokenKind::Plain),
+                ("cargo", TokenKind::CommandValid),
+                ("test", TokenKind::Plain),
+                ("--release", TokenKind::Flag),
+                (";", TokenKind::Operator),
+                ("cd", TokenKind::CommandValid),
+                ("/tmp", TokenKind::Plain),
+            ]
+        );
+
+        let pwsh_res = kinds(
+            "Write-Output 'hi' | Select-Object -First 1",
+            &idx,
+            ShellKind::Pwsh,
+        );
+        assert_eq!(
+            pwsh_res,
+            vec![
+                ("Write-Output", TokenKind::CommandValid),
+                ("'hi'", TokenKind::StringLiteral),
+                ("|", TokenKind::Operator),
+                ("Select-Object", TokenKind::CommandValid),
+                ("-First", TokenKind::Flag),
+                ("1", TokenKind::Plain),
+            ]
+        );
+
+        let fish_res = kinds("string split / $PWD", &idx, ShellKind::Fish);
+        assert_eq!(fish_res[0], ("string", TokenKind::CommandValid));
+
+        let zsh_res = kinds("setopt prompt_subst", &idx, ShellKind::Zsh);
+        assert_eq!(zsh_res[0], ("setopt", TokenKind::CommandValid));
+    }
+
+    #[test]
+    fn unready_index_stays_plain_without_blocking() {
+        let idx = CommandIndex::unready();
+        assert!(!idx.is_ready());
+        let res = kinds("git status", &idx, ShellKind::Bash);
+        assert_eq!(
+            res,
+            vec![("git", TokenKind::Plain), ("status", TokenKind::Plain)]
+        );
+        // Builtins still resolve even before PATH scan finishes.
+        let builtin = kinds("cd /tmp", &idx, ShellKind::Bash);
+        assert_eq!(builtin[0], ("cd", TokenKind::CommandValid));
+    }
+
+    #[test]
+    fn multiline_and_redirections() {
+        let idx = CommandIndex::from_entries(["echo"]);
+        let text = "echo hi > out.txt\nunknown_cmd -v";
+        let res = kinds(text, &idx, ShellKind::Bash);
+        assert_eq!(
+            res,
+            vec![
+                ("echo", TokenKind::CommandValid),
+                ("hi", TokenKind::Plain),
+                (">", TokenKind::Operator),
+                ("out.txt", TokenKind::Plain),
+                ("unknown_cmd", TokenKind::CommandInvalid),
+                ("-v", TokenKind::Flag),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_path_checks_filesystem() {
+        let dir = std::env::temp_dir().join(format!("xlr8-hl-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").expect("write script");
+
+        let idx = CommandIndex::from_entries(Vec::<String>::new());
+        let ok = highlight_command("./run.sh --flag", &idx, ShellKind::Bash, Some(&dir));
+        assert_eq!(ok[0].kind, TokenKind::CommandValid);
+        assert_eq!(ok[1].kind, TokenKind::Flag);
+
+        let missing = highlight_command("./missing.sh", &idx, ShellKind::Bash, Some(&dir));
+        assert_eq!(missing[0].kind, TokenKind::CommandInvalid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_spawn_indexes_path_and_becomes_ready() {
+        let idx = CommandIndex::spawn();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !idx.is_ready() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(idx.is_ready(), "background PATH index did not finish");
+        // A guaranteed-missing command resolves to false in O(1).
+        assert_eq!(
+            idx.lookup("xlr8_definitely_not_a_command_9999", ShellKind::Bash, None),
+            Some(false)
+        );
+    }
+}

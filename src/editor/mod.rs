@@ -7,6 +7,8 @@
 //! bracketed paste for multiline commands), and the SPEC 09
 //! [`CompletionProvider`] extension point.
 
+pub mod highlight;
+
 use std::path::PathBuf;
 
 use crate::shell::profiles::ShellKind;
