@@ -83,8 +83,6 @@ pub struct App {
     git_worker: GitWorker,
     /// Latest git query generation accepted by the UI thread.
     git_generation: u64,
-    /// Last cwd sent to `git_worker`, to detect cwd changes.
-    last_git_cwd: Option<PathBuf>,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
     /// it restores the terminal cursor.
     pointer_over_chrome: bool,
@@ -144,7 +142,6 @@ impl App {
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             git_worker: GitWorker::spawn(proxy.clone()),
             git_generation: 0,
-            last_git_cwd: None,
             proxy,
             prompt: Prompt::None,
             hover_link: None,
@@ -477,17 +474,29 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Requests a debounced background git status refresh for the active tab's
-    /// current working directory (skipped in `--bench`).
-    fn request_git_refresh(&mut self) {
+    /// Requests a background git status lookup/refresh for `cwd` (skipped in `--bench`).
+    fn request_git_for(&self, cwd: PathBuf, force_refresh: bool) {
         if self.bench.is_some() {
             return;
         }
+        self.git_worker.request(cwd, force_refresh);
+    }
+
+    /// Requests a git status lookup for the active tab's cwd (using cache if warm).
+    fn request_git_refresh(&self) {
         let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
             return;
         };
-        self.last_git_cwd = Some(cwd.clone());
-        self.git_worker.request(cwd);
+        self.request_git_for(cwd, false);
+    }
+
+    /// Forces a deduplicated git status refresh across all open tabs' unique cwds.
+    fn refresh_all_git_statuses(&self) {
+        if self.bench.is_some() {
+            return;
+        }
+        let cwds = self.tabs.tabs().iter().filter_map(|t| t.cwd.clone());
+        self.git_worker.request_many(cwds);
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -1547,8 +1556,10 @@ impl ApplicationHandler<UserEvent> for App {
                             .set_background_activity(tab_id, TabActivity::Running);
                     }
                 }
-                if (cwd_changed || cmd_finished) && is_active {
-                    self.request_git_refresh();
+                if let Some(cwd) = cwd
+                    && (cwd_changed || cmd_finished)
+                {
+                    self.request_git_for(cwd, cmd_finished);
                 }
                 if chrome_changed {
                     self.schedule_redraw();
@@ -1743,7 +1754,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 if focused {
-                    self.request_git_refresh();
+                    self.refresh_all_git_statuses();
                 }
                 self.schedule_redraw();
             }

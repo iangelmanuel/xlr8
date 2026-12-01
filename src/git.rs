@@ -1,7 +1,8 @@
 //! Background git status worker using the `git` CLI (`git status
-//! --porcelain=v2 --branch` + `git diff --numstat HEAD`), with 150 ms
-//! debounce, generation-based cancellation, and a 2 s per-command timeout.
+//! --porcelain=v2 --branch` + `git diff --numstat HEAD`), with per-`cwd`
+//! caching, deduplication, 150 ms debounce, and a 2 s per-command timeout.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,7 +29,7 @@ const POLL_STEP: Duration = Duration::from_millis(10);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Repository status snapshot shown in the status bar.
+/// Repository status snapshot shown in the status bar and sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitStatus {
     /// Current branch name, or `"@<short-oid>"` in detached HEAD.
@@ -49,6 +50,7 @@ pub struct GitStatus {
 struct GitRequest {
     generation: u64,
     cwd: PathBuf,
+    force_refresh: bool,
 }
 
 /// Handle to the background `git-worker` thread.
@@ -60,13 +62,22 @@ pub struct GitWorker {
 impl GitWorker {
     /// Spawns the `git-worker` thread that delivers results via `proxy`.
     pub fn spawn(proxy: EventLoopProxy<UserEvent>) -> Self {
+        Self::spawn_with(DEBOUNCE, query_git_status, move |ev| {
+            let _ = proxy.send_event(ev);
+        })
+    }
+
+    fn spawn_with<Q, E>(debounce: Duration, query: Q, emit: E) -> Self
+    where
+        Q: FnMut(&Path) -> Option<GitStatus> + Send + 'static,
+        E: FnMut(UserEvent) + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel::<GitRequest>();
         let latest_gen = Arc::new(AtomicU64::new(0));
-        let worker_gen = Arc::clone(&latest_gen);
 
         let spawned = thread::Builder::new()
             .name("git-worker".into())
-            .spawn(move || worker_loop(rx, worker_gen, proxy));
+            .spawn(move || worker_loop(rx, debounce, query, emit));
         if let Err(err) = spawned {
             log::warn!("git-worker thread failed to start: {err}");
         }
@@ -74,46 +85,119 @@ impl GitWorker {
         Self { tx, latest_gen }
     }
 
-    /// Schedules a debounced git status refresh for `cwd`. Newer requests
-    /// supersede older ones. Returns the assigned generation.
-    pub fn request(&self, cwd: PathBuf) -> u64 {
+    /// Schedules a git status lookup for `cwd`.
+    ///
+    /// When `force_refresh` is `false` and `cwd` is already cached, the cached
+    /// snapshot is delivered immediately without spawning `git`. When
+    /// `force_refresh` is `true` (or on cache miss), requests for the same
+    /// `cwd` within the debounce window are deduplicated into a single query.
+    pub fn request(&self, cwd: PathBuf, force_refresh: bool) -> u64 {
         let generation = self.latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.tx.send(GitRequest { generation, cwd });
+        let _ = self.tx.send(GitRequest {
+            generation,
+            cwd,
+            force_refresh,
+        });
         generation
+    }
+
+    /// Schedules a forced refresh for each unique `cwd` in `cwds`.
+    pub fn request_many(&self, cwds: impl IntoIterator<Item = PathBuf>) {
+        let mut seen = Vec::<PathBuf>::new();
+        for cwd in cwds {
+            if !seen.contains(&cwd) {
+                seen.push(cwd.clone());
+                self.request(cwd, true);
+            }
+        }
     }
 }
 
-fn worker_loop(
-    rx: mpsc::Receiver<GitRequest>,
-    latest_gen: Arc<AtomicU64>,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    while let Ok(mut pending) = rx.recv() {
-        // Debounce: coalesce rapid triggers (e.g. command end + cwd + focus).
-        loop {
-            match rx.recv_timeout(DEBOUNCE) {
-                Ok(newer) => pending = newer,
+struct PendingEntry {
+    generation: u64,
+    force_refresh: bool,
+}
+
+fn worker_loop<Q, E>(rx: mpsc::Receiver<GitRequest>, debounce: Duration, mut query: Q, mut emit: E)
+where
+    Q: FnMut(&Path) -> Option<GitStatus>,
+    E: FnMut(UserEvent),
+{
+    let mut cache: HashMap<PathBuf, Option<GitStatus>> = HashMap::new();
+    let mut pending: HashMap<PathBuf, PendingEntry> = HashMap::new();
+    let mut order: VecDeque<PathBuf> = VecDeque::new();
+
+    let enqueue = |req: GitRequest,
+                   pending: &mut HashMap<PathBuf, PendingEntry>,
+                   order: &mut VecDeque<PathBuf>| {
+        match pending.get_mut(&req.cwd) {
+            Some(entry) => {
+                entry.generation = entry.generation.max(req.generation);
+                entry.force_refresh |= req.force_refresh;
+            }
+            None => {
+                order.push_back(req.cwd.clone());
+                pending.insert(
+                    req.cwd,
+                    PendingEntry {
+                        generation: req.generation,
+                        force_refresh: req.force_refresh,
+                    },
+                );
+            }
+        }
+    };
+
+    while let Ok(first) = rx.recv() {
+        // Fast path: non-forced request that already hits the cache emits
+        // immediately without waiting for the debounce window.
+        if !first.force_refresh
+            && let Some(cached) = cache.get(&first.cwd)
+        {
+            emit(UserEvent::GitStatusUpdated {
+                generation: first.generation,
+                cwd: first.cwd,
+                status: cached.clone(),
+            });
+            continue;
+        }
+
+        enqueue(first, &mut pending, &mut order);
+
+        // Debounce: coalesce rapid triggers across tabs and deduplicate by cwd.
+        let deadline = Instant::now() + debounce;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(remaining) {
+                Ok(req) => enqueue(req, &mut pending, &mut order),
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
 
-        if pending.generation != latest_gen.load(Ordering::Acquire) {
-            continue;
+        while let Some(cwd) = order.pop_front() {
+            // Drain any newly arrived requests before running the next query so
+            // repeated triggers for the same cwd collapse together.
+            while let Ok(req) = rx.try_recv() {
+                enqueue(req, &mut pending, &mut order);
+            }
+            let Some(entry) = pending.remove(&cwd) else {
+                continue;
+            };
+            let status = if !entry.force_refresh
+                && let Some(cached) = cache.get(&cwd)
+            {
+                cached.clone()
+            } else {
+                let fresh = query(&cwd);
+                cache.insert(cwd.clone(), fresh.clone());
+                fresh
+            };
+            emit(UserEvent::GitStatusUpdated {
+                generation: entry.generation,
+                cwd,
+                status,
+            });
         }
-
-        let status = query_git_status(&pending.cwd);
-
-        // Drop stale result if a newer request arrived while git was running.
-        if pending.generation != latest_gen.load(Ordering::Acquire) {
-            continue;
-        }
-
-        let _ = proxy.send_event(UserEvent::GitStatusUpdated {
-            generation: pending.generation,
-            cwd: pending.cwd,
-            status,
-        });
     }
 }
 
@@ -288,6 +372,71 @@ fn parse_numstat(stdout: &str) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn worker_deduplicates_bursts_and_caches_per_cwd() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_q = Arc::clone(&calls);
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let worker = GitWorker::spawn_with(
+            Duration::from_millis(20),
+            move |cwd| {
+                let n = calls_q.fetch_add(1, Ordering::AcqRel) + 1;
+                Some(GitStatus {
+                    branch: format!("{}-{n}", cwd.display()),
+                    detached: false,
+                    ahead: 0,
+                    behind: 0,
+                    dirty: false,
+                    added: 0,
+                    deleted: 0,
+                })
+            },
+            move |ev| {
+                let _ = ev_tx.send(ev);
+            },
+        );
+
+        let repo_a = PathBuf::from("/repo-a");
+        let repo_b = PathBuf::from("/repo-b");
+
+        // 10 requests for repo_a + 5 for repo_b in one burst -> 1 query each.
+        for _ in 0..10 {
+            worker.request(repo_a.clone(), true);
+        }
+        for _ in 0..5 {
+            worker.request(repo_b.clone(), true);
+        }
+
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let ev = ev_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("two updates");
+            if let UserEvent::GitStatusUpdated { cwd, status, .. } = ev {
+                got.push((cwd, status.unwrap().branch));
+            }
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+        assert_eq!(got.len(), 2);
+
+        // Non-forced request for cached repo_a returns immediately without running query.
+        worker.request(repo_a.clone(), false);
+        let ev = ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cached update");
+        assert!(matches!(ev, UserEvent::GitStatusUpdated { cwd, .. } if cwd == repo_a));
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+
+        // Forced refresh re-runs query and updates cache.
+        worker.request(repo_a.clone(), true);
+        let ev = ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("forced update");
+        assert!(matches!(ev, UserEvent::GitStatusUpdated { cwd, .. } if cwd == repo_a));
+        assert_eq!(calls.load(Ordering::Acquire), 3);
+    }
 
     #[test]
     fn parses_normal_branch_ahead_behind_and_dirty() {
