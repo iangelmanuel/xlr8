@@ -12,6 +12,7 @@ mod bench;
 mod bindings;
 mod clipboard;
 mod config;
+mod editor;
 mod event;
 mod git;
 mod input;
