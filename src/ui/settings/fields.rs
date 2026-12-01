@@ -2,6 +2,7 @@
 //! (SPEC 10). It drives the pages and the settings search; a test checks it
 //! against `config_schema()` so a new `Config` key cannot ship without its
 //! control.
+#![allow(dead_code)] // Rows are generated from FIELDS from SPEC 10 Step 6.
 
 use crate::config::{
     EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,

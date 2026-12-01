@@ -9,6 +9,8 @@ use crate::event::TabId;
 
 use super::anim::{AnimKey, AnimationMap};
 use super::layout::Rect;
+use super::settings::SettingsButton;
+use super::settings::fields::SettingsPage;
 
 /// Delay before a hovered widget's tooltip appears.
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
@@ -70,6 +72,12 @@ pub enum WidgetId {
     StatsPanel,
     /// `Statistics` entry at the foot of the sidebar (SPEC 09).
     SidebarStats,
+    /// Category of the settings screen (SPEC 10).
+    SettingsPage(SettingsPage),
+    /// Button of the settings screen not tied to a field (SPEC 10).
+    SettingsButton(SettingsButton),
+    /// Search box of the settings screen (SPEC 10).
+    SettingsSearch,
 }
 
 /// Hit-testable rectangle registered during UI layout.

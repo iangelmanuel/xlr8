@@ -11,6 +11,7 @@ use crate::renderer::Renderer;
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
+use super::settings::fields::SettingsPage;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
 
@@ -26,6 +27,8 @@ pub enum PaletteKind {
     Tab(TabId),
     Profile(String),
     Theme(String),
+    /// Opens the settings screen on a page (SPEC 10).
+    SettingsPage(SettingsPage),
 }
 
 /// One searchable entry in the command palette.

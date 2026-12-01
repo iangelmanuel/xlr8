@@ -8,6 +8,7 @@
 //! - Theme writes are debounced per file by [`THEME_DEBOUNCE`].
 //! - `Validate` runs `parse_config` (the reload rules) and answers with
 //!   diagnostics tagged with the request's `seq`.
+#![allow(dead_code)] // Jobs are sent by the settings pages from SPEC 10 Step 6.
 
 use std::io;
 use std::path::{Path, PathBuf};

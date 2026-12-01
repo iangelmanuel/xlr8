@@ -59,6 +59,8 @@ pub enum Action {
     ClearHistory,
     /// Reset the usage statistics (two-step confirmation in the palette).
     ResetStats,
+    /// Settings screen (SPEC 10).
+    OpenSettings,
     /// Reserved for SPEC 11.
     ToggleFiles,
     /// Reserved for SPEC 12.
@@ -69,7 +71,7 @@ pub enum Action {
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 35;
+    pub const COUNT: usize = 36;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -105,6 +107,7 @@ impl Action {
         Action::PauseHistory,
         Action::ClearHistory,
         Action::ResetStats,
+        Action::OpenSettings,
         Action::ToggleFiles,
         Action::OpenBrowser,
         Action::OpenInEditor,
@@ -145,6 +148,7 @@ impl Action {
             Action::PauseHistory => "pause_history",
             Action::ClearHistory => "clear_history",
             Action::ResetStats => "reset_stats",
+            Action::OpenSettings => "open_settings",
             Action::ToggleFiles => "toggle_files",
             Action::OpenBrowser => "open_browser",
             Action::OpenInEditor => "open_in_editor",
@@ -187,6 +191,7 @@ impl Action {
             Action::PauseHistory => "Pause history",
             Action::ClearHistory => "Clear history",
             Action::ResetStats => "Reset statistics",
+            Action::OpenSettings => "Settings",
             Action::ToggleFiles => "Toggle Files Panel",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
@@ -428,6 +433,10 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
     let shift = ModMask::SHIFT;
     let ctrl = ModMask::CTRL;
     let ctrl_shift = ModMask::CTRL.with(ModMask::SHIFT);
+    let primary_single = match platform {
+        Platform::Macos => ModMask::CMD,
+        Platform::Windows | Platform::Linux => ctrl,
+    };
     let (primary, secondary, copy_or_interrupt, tab_num_mod, rename_combo) = match platform {
         Platform::Macos => (
             ModMask::CMD,
@@ -482,6 +491,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         None,
         None,
         None,
+        // SPEC 10: settings screen
+        Some((ch(','), primary_single)),
         // Reserved for SPEC 11 & 12
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),

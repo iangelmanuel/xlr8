@@ -244,20 +244,28 @@ pub fn render_topbar(
         });
     }
 
-    // Right-aligned disabled placeholder action buttons (right-to-left order).
+    // Right-aligned action buttons (right-to-left order); Files and Browser
+    // are disabled placeholders until SPEC 11/12.
     let actions = [
+        (TopbarAction::Settings, Icon::Settings, "Settings", true),
         (
-            TopbarAction::Settings,
-            Icon::Settings,
-            "Settings — coming soon",
+            TopbarAction::Browser,
+            Icon::Globe,
+            "Browser — coming soon",
+            false,
         ),
-        (TopbarAction::Browser, Icon::Globe, "Browser — coming soon"),
-        (TopbarAction::Files, Icon::Folder, "Files — coming soon"),
+        (
+            TopbarAction::Files,
+            Icon::Folder,
+            "Files — coming soon",
+            false,
+        ),
     ];
     let disabled_fg = rgba(theme.ui.text_muted, 0.50);
+    let enabled_fg = rgba(theme.foreground, 0.80);
     let hover_bg = rgba(theme.foreground, 0.05);
 
-    for (action, icon, tooltip) in actions {
+    for (action, icon, tooltip, enabled) in actions {
         let slot = row.next_right(btn_size, btn_size);
         let id = WidgetId::TopbarAction(action);
         if ui_state.hovered == Some(id) {
@@ -278,7 +286,7 @@ pub fn render_topbar(
             icon,
             slot,
             icon_size,
-            disabled_fg,
+            if enabled { enabled_fg } else { disabled_fg },
             bar.clip_array(),
             renderer,
             text_cache,
@@ -287,9 +295,13 @@ pub fn render_topbar(
         hits.push(HitRegion {
             id,
             rect: slot,
-            cursor: CursorIcon::Default,
+            cursor: if enabled {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            },
             tooltip: Some(tooltip.into()),
-            enabled: false,
+            enabled,
         });
     }
 

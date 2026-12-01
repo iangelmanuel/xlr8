@@ -69,9 +69,11 @@ use crate::ui::layout::Rect;
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
+use crate::ui::settings::fields::SettingsPage;
 use crate::ui::settings::worker::SettingsWorker;
+use crate::ui::settings::{SettingsButton, SettingsState, render_settings};
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
-use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
+use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 use crate::ui::stats_panel::{StatsPanelState, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
@@ -176,8 +178,10 @@ pub struct App {
     history_store: Option<HistoryStore>,
     /// `settings-worker`: every settings-screen read/write of config.json
     /// and themes (SPEC 10). `None` without a config directory or in bench.
-    #[allow(dead_code)] // Used by the settings overlay from SPEC 10 Step 4.
+    #[allow(dead_code)] // Pages emit jobs from SPEC 10 Step 6.
     settings_worker: Option<SettingsWorker>,
+    /// The settings screen (SPEC 10); `None` while closed (no cost).
+    settings_ui: Option<SettingsState>,
     /// `HistoryLoaded` arrived; before that, recorded commands are also kept
     /// in `preload_records` and replayed over the loaded data.
     history_loaded: bool,
@@ -322,6 +326,7 @@ impl App {
             stats: Stats::default(),
             history_store,
             settings_worker,
+            settings_ui: None,
             history_loaded: false,
             preload_records: Vec::new(),
             active_timer: ActiveTimer::new(false),
@@ -577,6 +582,7 @@ impl App {
                 | Action::ClearHistory
                 | Action::ResetStats => Icon::Chart,
                 Action::HistorySearch => Icon::Search,
+                Action::OpenSettings => Icon::Settings,
                 _ => icon,
             };
             entries.push(PaletteEntry {
@@ -587,6 +593,14 @@ impl App {
                 icon,
             });
         }
+
+        entries.push(PaletteEntry {
+            kind: PaletteKind::SettingsPage(SettingsPage::Themes),
+            category: "Action",
+            title: "Theme gallery".to_owned(),
+            shortcut: None,
+            icon: Icon::Settings,
+        });
 
         // 2. Open tabs.
         let active_id = self.tabs.active_id();
@@ -668,6 +682,115 @@ impl App {
                 }
                 self.schedule_redraw();
             }
+            PaletteKind::SettingsPage(page) => self.open_settings(page),
+        }
+    }
+
+    /// Opens the settings screen on `page` (SPEC 10). Prompts and popups
+    /// close: the screen owns the keyboard and the mouse.
+    fn open_settings(&mut self, page: SettingsPage) {
+        let now = Instant::now();
+        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+            self.show_bar(None);
+        }
+        if matches!(self.prompt, Prompt::RenameTab { .. }) {
+            self.commit_rename_tab();
+        }
+        self.prompt = Prompt::None;
+        self.completion = None;
+        self.editor_dragging = false;
+        self.sidebar_resizing = false;
+        self.tab_drag = None;
+        self.sidebar_tab_drag = None;
+        self.ui_state.pressed = None;
+        match &mut self.settings_ui {
+            Some(state) => {
+                state.select_page(page);
+            }
+            None => self.settings_ui = Some(SettingsState::new(page, now)),
+        }
+        self.ui_state.focused = None;
+        self.schedule_redraw();
+    }
+
+    /// Closes the settings screen and frees its state; the terminal gets the
+    /// keyboard back and redraws what it missed.
+    fn close_settings(&mut self) {
+        if self.settings_ui.take().is_some() {
+            self.ui_state.focused = None;
+            self.schedule_redraw();
+        }
+    }
+
+    /// Keys while the settings screen is open: nothing reaches the PTY or
+    /// the input editor.
+    fn settings_key(&mut self, event: &KeyEvent) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        let line = (40.0 * self.effective_ui_scale()).round();
+        let mods = Mods::from_winit(&self.modifiers);
+        let Some(state) = &mut self.settings_ui else {
+            return;
+        };
+        let page = (state.content_rect.h * 0.8).max(line);
+        let changed = match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.close_settings();
+                return;
+            }
+            Key::Named(NamedKey::Tab) if mods.ctrl() => {
+                state.cycle_page(if mods.shift() { -1 } else { 1 })
+            }
+            Key::Named(NamedKey::ArrowDown) => state.scroll_by(line),
+            Key::Named(NamedKey::ArrowUp) => state.scroll_by(-line),
+            Key::Named(NamedKey::PageDown) => state.scroll_by(page),
+            Key::Named(NamedKey::PageUp) => state.scroll_by(-page),
+            Key::Named(NamedKey::Home) => state.scroll_by(-state.max_scroll),
+            Key::Named(NamedKey::End) => state.scroll_by(state.max_scroll),
+            _ => false,
+        };
+        if changed {
+            self.schedule_redraw();
+        }
+    }
+
+    /// Clicks while the settings screen is open; none reaches the terminal.
+    fn settings_mouse(&mut self, pressed: bool, button: MouseButton, pos: [f32; 2]) {
+        if !pressed || button != MouseButton::Left {
+            return;
+        }
+        let hit_id = self
+            .ui_state
+            .hit_test(pos[0], pos[1])
+            .filter(|h| h.enabled)
+            .map(|h| h.id);
+        let Some(state) = &mut self.settings_ui else {
+            return;
+        };
+        let changed = match hit_id {
+            Some(WidgetId::SettingsButton(SettingsButton::Close)) => {
+                self.close_settings();
+                return;
+            }
+            Some(WidgetId::SettingsPage(page)) => {
+                state.search.clear();
+                state.focus = None;
+                state.select_page(page)
+            }
+            Some(WidgetId::SettingsSearch) => {
+                let changed = state.focus != Some(WidgetId::SettingsSearch);
+                state.focus = Some(WidgetId::SettingsSearch);
+                changed
+            }
+            _ => {
+                let changed = state.focus.is_some();
+                state.focus = None;
+                changed
+            }
+        };
+        if changed {
+            self.schedule_redraw();
         }
     }
 
@@ -1164,6 +1287,10 @@ impl App {
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
+        }
+        if self.settings_ui.is_some() {
+            self.settings_key(event);
+            return;
         }
         if !matches!(self.prompt, Prompt::None) {
             self.prompt_key(event, event_loop);
@@ -1783,6 +1910,18 @@ impl App {
         if ui_out.redraw {
             self.schedule_redraw();
         }
+        if self.settings_ui.is_some() {
+            // The settings screen covers the window: no terminal hover.
+            self.pointer_over_chrome = true;
+            if let Some(window) = &self.window {
+                window.set_cursor(if ui_out.over_ui {
+                    ui_out.cursor
+                } else {
+                    CursorIcon::Default
+                });
+            }
+            return;
+        }
         if ui_out.over_ui || self.in_chrome_bars(position.x as f32, position.y as f32) {
             self.pointer_over_chrome = true;
             if let Some(window) = &self.window {
@@ -1911,6 +2050,10 @@ impl App {
             self.pointer.position.x as f32,
             self.pointer.position.y as f32,
         ];
+        if self.settings_ui.is_some() {
+            self.settings_mouse(pressed, button, pos);
+            return;
+        }
         if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.commit_rename_tab();
         }
@@ -2178,6 +2321,9 @@ impl App {
                                 self.toasts.dismiss(id);
                             }
                             WidgetId::SidebarToggle => self.toggle_sidebar(),
+                            WidgetId::TopbarAction(TopbarAction::Settings) => {
+                                self.perform(Action::OpenSettings, event_loop);
+                            }
                             WidgetId::SidebarStats => {
                                 self.perform(Action::OpenStats, event_loop);
                             }
@@ -2396,6 +2542,16 @@ impl App {
         let px = self.pointer.position.x as f32;
         let py = self.pointer.position.y as f32;
         let line = (40.0 * self.effective_ui_scale()).round();
+        if let Some(state) = &mut self.settings_ui {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * line,
+                MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+            };
+            if state.content_rect.contains(px, py) && state.scroll_by(dy) {
+                self.schedule_redraw();
+            }
+            return;
+        }
         if let Prompt::Stats(state) = &mut self.prompt {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * line,
@@ -3196,6 +3352,10 @@ impl App {
                 }
                 true
             }
+            Action::OpenSettings => {
+                self.open_settings(SettingsPage::Appearance);
+                true
+            }
             Action::ToggleFiles => {
                 self.push_toast(ToastKind::Info, "Files panel — coming soon".to_owned());
                 true
@@ -3640,8 +3800,10 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(renderer) = &mut self.renderer {
                         renderer.note_activity(Instant::now());
                     }
-                    // Output that changed nothing visible costs no frame.
-                    if has_damage(&mut tab.session.term().lock()) {
+                    // Output that changed nothing visible costs no frame;
+                    // under the opaque settings screen nothing is visible
+                    // (the damage stays for the frame after it closes).
+                    if self.settings_ui.is_none() && has_damage(&mut tab.session.term().lock()) {
                         self.schedule_redraw();
                     }
                 } else {
@@ -4511,6 +4673,19 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                if let Some(state) = &mut self.settings_ui {
+                    render_settings(
+                        state,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
                 render_toasts(
                     &self.toasts,
                     &self.ui_state,
@@ -4607,6 +4782,12 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Err(RenderError::OutOfMemory) = renderer.render(&mut self.ui_draw) {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
+                }
+                if let Some(opened) = self.settings_ui.as_mut().and_then(|s| s.opened_at.take()) {
+                    log::debug!(
+                        "settings opened in {} ms",
+                        opened.elapsed().as_secs_f64() * 1000.0
+                    );
                 }
             }
             _ => {}
