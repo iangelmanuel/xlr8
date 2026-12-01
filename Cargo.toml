@@ -25,7 +25,7 @@ pollster = "1.0.3"
 portable-pty = "0.9.0"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 swash = "0.2"
 wgpu = "25"
 winit = "0.30"

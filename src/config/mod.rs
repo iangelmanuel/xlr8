@@ -8,6 +8,7 @@
 //! rest of the file still applies.
 
 pub mod init;
+pub mod patch;
 pub mod paths;
 pub mod schema;
 pub mod theme;

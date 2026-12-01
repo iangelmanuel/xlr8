@@ -1,493 +1,493 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
   "additionalProperties": false,
-  "definitions": {
-    "BehaviorConfig": {
-      "additionalProperties": false,
-      "description": "Clipboard, paste and keyboard behavior.",
-      "properties": {
-        "copy_on_select": {
-          "default": false,
-          "description": "Copy the selection to the clipboard when the mouse button is released.",
-          "type": "boolean"
-        },
-        "option_as_meta": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/OptionAsMeta"
-            }
-          ],
-          "default": "none",
-          "description": "Which Option keys act as Meta/Alt (macOS only; ignored elsewhere)."
-        },
-        "paste_warn_multiline": {
-          "default": true,
-          "description": "Ask before pasting text with several lines.",
-          "type": "boolean"
-        },
-        "word_separators": {
-          "default": ",│`|:\"' ()[]{}<>\t",
-          "description": "Characters that end a word on double-click selection.",
-          "type": "string"
-        }
-      },
-      "type": "object"
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "description": "Format version of this file.",
+      "default": 1
     },
-    "BlocksConfig": {
-      "additionalProperties": false,
+    "font": {
+      "default": {
+        "family": null,
+        "size": 15.0,
+        "line_height": 1.2,
+        "weight": 400,
+        "bold_weight": 700
+      },
+      "description": "Terminal font.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/FontConfig"
+        }
+      ]
+    },
+    "ui_scale": {
+      "type": "number",
+      "format": "float",
+      "description": "Interface scale (validated and stored; used from xlr8 0.7).",
+      "minimum": 0.5,
+      "maximum": 3.0,
+      "default": 1.0
+    },
+    "padding": {
+      "type": "number",
+      "format": "float",
+      "description": "Space between the window edge and the grid, in logical pixels.",
+      "minimum": 0.0,
+      "maximum": 64.0,
+      "default": 4.0
+    },
+    "cursor": {
+      "default": {
+        "shape": "block",
+        "blink": false
+      },
+      "description": "Default cursor style. Applications can still change it (DECSCUSR).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/CursorConfig"
+        }
+      ]
+    },
+    "scrollback_lines": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "description": "Lines of history kept above the screen.",
+      "maximum": 100000,
+      "default": 10000
+    },
+    "theme": {
+      "type": "string",
+      "description": "Name of the active theme (bundled or in `themes/`), case-insensitive.",
+      "default": "xlr8 Dark"
+    },
+    "default_profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Name of the shell profile launched at startup (case-insensitive); `null` uses the platform default. `--profile` overrides it.",
+      "default": null
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ProfileConfig"
+      },
+      "description": "Shell profiles. One with the name of a detected profile replaces it; `\"hidden\": true` hides it.",
+      "default": []
+    },
+    "behavior": {
+      "default": {
+        "copy_on_select": false,
+        "paste_warn_multiline": true,
+        "option_as_meta": "none",
+        "word_separators": ",│`|:\"' ()[]{}<>\t"
+      },
+      "description": "Clipboard, paste and keyboard behavior.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorConfig"
+        }
+      ]
+    },
+    "layout": {
+      "default": {
+        "mode": "both",
+        "sidebar_width": 240.0,
+        "sidebar_open": true
+      },
+      "description": "Tabs and sidebar layout.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/LayoutConfig"
+        }
+      ]
+    },
+    "blocks": {
+      "default": {
+        "enabled": true
+      },
       "description": "Command blocks view preferences.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BlocksConfig"
+        }
+      ]
+    },
+    "editor": {
+      "default": {
+        "submit_on_enter": true,
+        "max_height_lines": 8
+      },
+      "description": "Built-in multiline input editor preferences.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/EditorConfig"
+        }
+      ]
+    },
+    "history": {
+      "default": {
+        "enabled": true,
+        "max_entries": 10000
+      },
+      "description": "Command history and usage statistics.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/HistoryConfig"
+        }
+      ]
+    },
+    "keybindings": {
+      "default": {},
+      "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/KeybindingsConfig"
+        }
+      ]
+    },
+    "$schema": {
+      "description": "Path of the JSON Schema used by editors.",
+      "type": "string"
+    }
+  },
+  "title": "xlr8 config.json",
+  "description": "xlr8 preferences (`config.json`). Every key is optional: missing keys use their default. Changes apply when the file is saved.",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "FontConfig": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Enable command blocks and the built-in input editor for integrated shells.",
-          "type": "boolean"
+        "family": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Installed font family; `null` uses the platform default (Cascadia Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).",
+          "default": null
+        },
+        "size": {
+          "type": "number",
+          "format": "float",
+          "description": "Size in logical pixels.",
+          "minimum": 6.0,
+          "maximum": 72.0,
+          "default": 15.0
+        },
+        "line_height": {
+          "type": "number",
+          "format": "float",
+          "description": "Line height as a multiple of the font size.",
+          "minimum": 1.0,
+          "maximum": 2.0,
+          "default": 1.2
+        },
+        "weight": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 100,
+          "maximum": 900,
+          "description": "Weight of regular text.",
+          "default": 400
+        },
+        "bold_weight": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 100,
+          "maximum": 900,
+          "description": "Weight of bold text.",
+          "default": 700
         }
       },
-      "type": "object"
+      "description": "Terminal font."
     },
     "CursorConfig": {
+      "type": "object",
       "additionalProperties": false,
-      "description": "Default cursor style.",
       "properties": {
-        "blink": {
-          "default": false,
-          "description": "Whether the cursor blinks.",
-          "type": "boolean"
-        },
         "shape": {
+          "default": "block",
+          "description": "Cursor shape.",
           "allOf": [
             {
               "$ref": "#/definitions/CursorShapeConfig"
             }
-          ],
-          "default": "block",
-          "description": "Cursor shape."
+          ]
+        },
+        "blink": {
+          "type": "boolean",
+          "description": "Whether the cursor blinks.",
+          "default": false
         }
       },
-      "type": "object"
+      "description": "Default cursor style."
     },
     "CursorShapeConfig": {
+      "type": "string",
       "enum": [
         "block",
         "beam",
         "underline"
-      ],
-      "type": "string"
+      ]
     },
-    "EditorConfig": {
+    "ProfileConfig": {
+      "type": "object",
       "additionalProperties": false,
-      "description": "Built-in multiline input editor preferences.",
       "properties": {
-        "max_height_lines": {
-          "default": 8,
-          "description": "Maximum visible lines before the editor scrolls internally (clamped to 2..=32).",
-          "format": "uint",
-          "maximum": 32,
-          "minimum": 2,
-          "type": "integer"
+        "name": {
+          "type": "string",
+          "description": "Profile name, unique without regard to case. Equal to a detected profile's name (`PowerShell`, `Git Bash`…), it replaces that profile.",
+          "minLength": 1
         },
-        "submit_on_enter": {
-          "default": true,
-          "description": "When true, Enter submits and Shift+Enter inserts a newline; false inverts both.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "FontConfig": {
-      "additionalProperties": false,
-      "description": "Terminal font.",
-      "properties": {
-        "bold_weight": {
-          "default": 700,
-          "description": "Weight of bold text.",
-          "format": "uint16",
-          "maximum": 900,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "family": {
-          "default": null,
-          "description": "Installed font family; `null` uses the platform default (Cascadia Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).",
+        "command": {
           "type": [
             "string",
             "null"
+          ],
+          "description": "Executable: a name looked up in `PATH` or a full path. Required, except to hide a detected profile.",
+          "default": null
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments. With arguments the profile runs without shell integration.",
+          "default": []
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Environment variables to set; `null` removes the variable.",
+          "default": {}
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Start directory; `null` is the home directory. `~` expands to it.",
+          "default": null
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Icon name (stored; drawn from xlr8 0.8).",
+          "default": null
+        },
+        "integration": {
+          "default": "auto",
+          "description": "`auto` injects the xlr8 integration script into pwsh, powershell, bash, zsh and fish; `off` launches the shell as is.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IntegrationMode"
+            }
           ]
         },
-        "line_height": {
-          "default": 1.2,
-          "description": "Line height as a multiple of the font size.",
-          "format": "float",
-          "maximum": 2.0,
-          "minimum": 1.0,
-          "type": "number"
-        },
-        "size": {
-          "default": 15.0,
-          "description": "Size in logical pixels.",
-          "format": "float",
-          "maximum": 72.0,
-          "minimum": 6.0,
-          "type": "number"
-        },
-        "weight": {
-          "default": 400,
-          "description": "Weight of regular text.",
-          "format": "uint16",
-          "maximum": 900,
-          "minimum": 100,
-          "type": "integer"
+        "hidden": {
+          "type": "boolean",
+          "description": "Hide the profile from the list without deleting it.",
+          "default": false
         }
       },
-      "type": "object"
-    },
-    "HistoryConfig": {
-      "additionalProperties": false,
-      "description": "Command history and usage statistics (SPEC 09).",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Record successful commands and usage statistics.",
-          "type": "boolean"
-        },
-        "max_entries": {
-          "default": 10000,
-          "description": "Maximum stored history entries (clamped to 100..=100000).",
-          "format": "uint",
-          "maximum": 100000,
-          "minimum": 100,
-          "type": "integer"
-        }
-      },
-      "type": "object"
+      "required": [
+        "name"
+      ],
+      "description": "A shell profile defined in `config.json`."
     },
     "IntegrationMode": {
-      "description": "Shell integration of a profile.",
+      "type": "string",
       "enum": [
         "auto",
         "off"
       ],
-      "type": "string"
+      "description": "Shell integration of a profile."
+    },
+    "BehaviorConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "copy_on_select": {
+          "type": "boolean",
+          "description": "Copy the selection to the clipboard when the mouse button is released.",
+          "default": false
+        },
+        "paste_warn_multiline": {
+          "type": "boolean",
+          "description": "Ask before pasting text with several lines.",
+          "default": true
+        },
+        "option_as_meta": {
+          "default": "none",
+          "description": "Which Option keys act as Meta/Alt (macOS only; ignored elsewhere).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OptionAsMeta"
+            }
+          ]
+        },
+        "word_separators": {
+          "type": "string",
+          "description": "Characters that end a word on double-click selection.",
+          "default": ",│`|:\"' ()[]{}<>\t"
+        }
+      },
+      "description": "Clipboard, paste and keyboard behavior."
+    },
+    "OptionAsMeta": {
+      "type": "string",
+      "enum": [
+        "none",
+        "both",
+        "left",
+        "right"
+      ]
+    },
+    "LayoutConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "both",
+          "description": "\"both\" (default), \"tabs\", or \"sidebar\".",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LayoutMode"
+            }
+          ]
+        },
+        "sidebar_width": {
+          "type": "number",
+          "format": "float",
+          "description": "Initial sidebar width in logical pixels (clamped to 160.0..=480.0).",
+          "minimum": 160.0,
+          "maximum": 480.0,
+          "default": 240.0
+        },
+        "sidebar_open": {
+          "type": "boolean",
+          "description": "Whether the sidebar starts open (used in \"both\" and \"sidebar\" modes).",
+          "default": true
+        }
+      },
+      "description": "Tabs and sidebar layout preferences."
+    },
+    "LayoutMode": {
+      "type": "string",
+      "enum": [
+        "tabs",
+        "sidebar",
+        "both"
+      ],
+      "description": "Session navigation layout mode."
+    },
+    "BlocksConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable command blocks and the built-in input editor for integrated shells.",
+          "default": true
+        }
+      },
+      "description": "Command blocks view preferences."
+    },
+    "EditorConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "submit_on_enter": {
+          "type": "boolean",
+          "description": "When true, Enter submits and Shift+Enter inserts a newline; false inverts both.",
+          "default": true
+        },
+        "max_height_lines": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 2,
+          "description": "Maximum visible lines before the editor scrolls internally (clamped to 2..=32).",
+          "maximum": 32,
+          "default": 8
+        }
+      },
+      "description": "Built-in multiline input editor preferences."
+    },
+    "HistoryConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Record successful commands and usage statistics.",
+          "default": true
+        },
+        "max_entries": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 100,
+          "description": "Maximum stored history entries (clamped to 100..=100000).",
+          "maximum": 100000,
+          "default": 10000
+        }
+      },
+      "description": "Command history and usage statistics (SPEC 09)."
     },
     "KeybindingsConfig": {
+      "type": "object",
       "additionalProperties": {
         "type": [
           "string",
           "null"
         ]
       },
-      "description": "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it.",
       "properties": {
-        "linux": {
+        "windows": {
+          "type": "object",
           "additionalProperties": {
             "type": [
               "string",
               "null"
             ]
           },
-          "description": "Overrides used only on Linux.",
-          "type": "object"
+          "description": "Overrides used only on Windows."
+        },
+        "linux": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Overrides used only on Linux."
         },
         "macos": {
+          "type": "object",
           "additionalProperties": {
             "type": [
               "string",
               "null"
             ]
           },
-          "description": "Overrides used only on macOS.",
-          "type": "object"
-        },
-        "windows": {
-          "additionalProperties": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "description": "Overrides used only on Windows.",
-          "type": "object"
+          "description": "Overrides used only on macOS."
         }
       },
-      "type": "object"
-    },
-    "LayoutConfig": {
-      "additionalProperties": false,
-      "description": "Tabs and sidebar layout preferences.",
-      "properties": {
-        "mode": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/LayoutMode"
-            }
-          ],
-          "default": "both",
-          "description": "\"both\" (default), \"tabs\", or \"sidebar\"."
-        },
-        "sidebar_open": {
-          "default": true,
-          "description": "Whether the sidebar starts open (used in \"both\" and \"sidebar\" modes).",
-          "type": "boolean"
-        },
-        "sidebar_width": {
-          "default": 240.0,
-          "description": "Initial sidebar width in logical pixels (clamped to 160.0..=480.0).",
-          "format": "float",
-          "maximum": 480.0,
-          "minimum": 160.0,
-          "type": "number"
-        }
-      },
-      "type": "object"
-    },
-    "LayoutMode": {
-      "description": "Session navigation layout mode.",
-      "enum": [
-        "tabs",
-        "sidebar",
-        "both"
-      ],
-      "type": "string"
-    },
-    "OptionAsMeta": {
-      "enum": [
-        "none",
-        "both",
-        "left",
-        "right"
-      ],
-      "type": "string"
-    },
-    "ProfileConfig": {
-      "additionalProperties": false,
-      "description": "A shell profile defined in `config.json`.",
-      "properties": {
-        "args": {
-          "default": [],
-          "description": "Arguments. With arguments the profile runs without shell integration.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "command": {
-          "default": null,
-          "description": "Executable: a name looked up in `PATH` or a full path. Required, except to hide a detected profile.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "cwd": {
-          "default": null,
-          "description": "Start directory; `null` is the home directory. `~` expands to it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "env": {
-          "additionalProperties": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "default": {},
-          "description": "Environment variables to set; `null` removes the variable.",
-          "type": "object"
-        },
-        "hidden": {
-          "default": false,
-          "description": "Hide the profile from the list without deleting it.",
-          "type": "boolean"
-        },
-        "icon": {
-          "default": null,
-          "description": "Icon name (stored; drawn from xlr8 0.8).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "integration": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/IntegrationMode"
-            }
-          ],
-          "default": "auto",
-          "description": "`auto` injects the xlr8 integration script into pwsh, powershell, bash, zsh and fish; `off` launches the shell as is."
-        },
-        "name": {
-          "description": "Profile name, unique without regard to case. Equal to a detected profile's name (`PowerShell`, `Git Bash`…), it replaces that profile.",
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "type": "object"
+      "description": "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it."
     }
-  },
-  "description": "xlr8 preferences (`config.json`). Every key is optional: missing keys use their default. Changes apply when the file is saved.",
-  "properties": {
-    "$schema": {
-      "description": "Path of the JSON Schema used by editors.",
-      "type": "string"
-    },
-    "behavior": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/BehaviorConfig"
-        }
-      ],
-      "default": {
-        "copy_on_select": false,
-        "option_as_meta": "none",
-        "paste_warn_multiline": true,
-        "word_separators": ",│`|:\"' ()[]{}<>\t"
-      },
-      "description": "Clipboard, paste and keyboard behavior."
-    },
-    "blocks": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/BlocksConfig"
-        }
-      ],
-      "default": {
-        "enabled": true
-      },
-      "description": "Command blocks view preferences."
-    },
-    "cursor": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/CursorConfig"
-        }
-      ],
-      "default": {
-        "blink": false,
-        "shape": "block"
-      },
-      "description": "Default cursor style. Applications can still change it (DECSCUSR)."
-    },
-    "default_profile": {
-      "default": null,
-      "description": "Name of the shell profile launched at startup (case-insensitive); `null` uses the platform default. `--profile` overrides it.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "editor": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/EditorConfig"
-        }
-      ],
-      "default": {
-        "max_height_lines": 8,
-        "submit_on_enter": true
-      },
-      "description": "Built-in multiline input editor preferences."
-    },
-    "font": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/FontConfig"
-        }
-      ],
-      "default": {
-        "bold_weight": 700,
-        "family": null,
-        "line_height": 1.2,
-        "size": 15.0,
-        "weight": 400
-      },
-      "description": "Terminal font."
-    },
-    "history": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/HistoryConfig"
-        }
-      ],
-      "default": {
-        "enabled": true,
-        "max_entries": 10000
-      },
-      "description": "Command history and usage statistics."
-    },
-    "keybindings": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/KeybindingsConfig"
-        }
-      ],
-      "default": {},
-      "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS."
-    },
-    "layout": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/LayoutConfig"
-        }
-      ],
-      "default": {
-        "mode": "both",
-        "sidebar_open": true,
-        "sidebar_width": 240.0
-      },
-      "description": "Tabs and sidebar layout."
-    },
-    "padding": {
-      "default": 4.0,
-      "description": "Space between the window edge and the grid, in logical pixels.",
-      "format": "float",
-      "maximum": 64.0,
-      "minimum": 0.0,
-      "type": "number"
-    },
-    "profiles": {
-      "default": [],
-      "description": "Shell profiles. One with the name of a detected profile replaces it; `\"hidden\": true` hides it.",
-      "items": {
-        "$ref": "#/definitions/ProfileConfig"
-      },
-      "type": "array"
-    },
-    "scrollback_lines": {
-      "default": 10000,
-      "description": "Lines of history kept above the screen.",
-      "format": "uint",
-      "maximum": 100000,
-      "minimum": 0,
-      "type": "integer"
-    },
-    "theme": {
-      "default": "xlr8 Dark",
-      "description": "Name of the active theme (bundled or in `themes/`), case-insensitive.",
-      "type": "string"
-    },
-    "ui_scale": {
-      "default": 1.0,
-      "description": "Interface scale (validated and stored; used from xlr8 0.7).",
-      "format": "float",
-      "maximum": 3.0,
-      "minimum": 0.5,
-      "type": "number"
-    },
-    "version": {
-      "default": 1,
-      "description": "Format version of this file.",
-      "format": "uint32",
-      "minimum": 1,
-      "type": "integer"
-    }
-  },
-  "title": "xlr8 config.json",
-  "type": "object"
+  }
 }
