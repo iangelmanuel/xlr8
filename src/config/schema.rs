@@ -153,6 +153,13 @@ mod tests {
         let shapes = &schema["definitions"]["CursorShapeConfig"]["enum"];
         assert_eq!(*shapes, json!(["block", "beam", "underline"]));
         assert!(schema.get("required").is_none());
+        let profile = &schema["definitions"]["ProfileConfig"];
+        assert_eq!(profile["required"], json!(["name"]));
+        assert_eq!(profile["additionalProperties"], false);
+        assert_eq!(
+            schema["definitions"]["IntegrationMode"]["enum"],
+            json!(["auto", "off"])
+        );
     }
 
     #[test]

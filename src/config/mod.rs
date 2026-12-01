@@ -44,6 +44,7 @@ const CONFIG_KEYS: &[&str] = &[
     "scrollback_lines",
     "theme",
     "default_profile",
+    "profiles",
     "behavior",
     "keybindings",
 ];
@@ -82,8 +83,12 @@ pub struct Config {
     pub scrollback_lines: usize,
     /// Name of the active theme (bundled or in `themes/`), case-insensitive.
     pub theme: String,
-    /// Default shell profile (validated and stored; used from xlr8 0.6).
+    /// Name of the shell profile launched at startup (case-insensitive);
+    /// `null` uses the platform default. `--profile` overrides it.
     pub default_profile: Option<String>,
+    /// Shell profiles. One with the name of a detected profile replaces it;
+    /// `"hidden": true` hides it.
+    pub profiles: Vec<ProfileConfig>,
     /// Clipboard, paste and keyboard behavior.
     pub behavior: BehaviorConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
@@ -103,6 +108,7 @@ impl Default for Config {
             scrollback_lines: 10_000,
             theme: DEFAULT_THEME.to_owned(),
             default_profile: None,
+            profiles: Vec::new(),
             behavior: BehaviorConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
@@ -141,6 +147,49 @@ impl Default for FontConfig {
             bold_weight: 700,
         }
     }
+}
+
+/// A shell profile defined in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ProfileConfig {
+    /// Profile name, unique without regard to case. Equal to a detected
+    /// profile's name (`PowerShell`, `Git Bash`…), it replaces that profile.
+    #[schemars(length(min = 1))]
+    pub name: String,
+    /// Executable: a name looked up in `PATH` or a full path. Required,
+    /// except to hide a detected profile.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Arguments. With arguments the profile runs without shell
+    /// integration.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables to set; `null` removes the variable.
+    #[serde(default)]
+    pub env: BTreeMap<String, Option<String>>,
+    /// Start directory; `null` is the home directory. `~` expands to it.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Icon name (stored; drawn from xlr8 0.8).
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// `auto` injects the xlr8 integration script into pwsh, powershell,
+    /// bash, zsh and fish; `off` launches the shell as is.
+    #[serde(default)]
+    pub integration: IntegrationMode,
+    /// Hide the profile from the list without deleting it.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// Shell integration of a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IntegrationMode {
+    #[default]
+    Auto,
+    Off,
 }
 
 /// Default cursor style.
@@ -487,6 +536,11 @@ pub fn parse_config(
         None => d.behavior.clone(),
     };
 
+    let profiles = match root.get("profiles") {
+        Some(value) => r.profiles(value),
+        None => d.profiles.clone(),
+    };
+
     let keybindings = match r.section(root, "keybindings", "") {
         Some(obj) => r.keybindings(obj),
         None => d.keybindings.clone(),
@@ -507,6 +561,7 @@ pub fn parse_config(
         ) as usize,
         theme: r.string(root, "theme", "", d.theme.clone()),
         default_profile: r.opt_string(root, "default_profile", "", d.default_profile.clone()),
+        profiles,
         behavior,
         keybindings,
     })
@@ -811,6 +866,183 @@ impl Reader<'_> {
         map
     }
 
+    /// `profiles`: a list of objects. A profile without `name` or with a
+    /// field of the wrong type is dropped (warned); an unknown `integration`
+    /// falls back to `auto`; a repeated name keeps the first.
+    fn profiles(&mut self, value: &Value) -> Vec<ProfileConfig> {
+        let Value::Array(items) = value else {
+            self.warn(
+                "profiles".to_owned(),
+                format!("expected a list, found {}; ignored", kind(value)),
+            );
+            return Vec::new();
+        };
+        let mut profiles: Vec<ProfileConfig> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let path = format!("profiles[{i}]");
+            let Some(profile) = self.profile(item, &path) else {
+                continue;
+            };
+            if profiles
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&profile.name))
+            {
+                self.warn(
+                    path,
+                    format!(
+                        "profile {:?} is defined twice; the first one is used",
+                        profile.name
+                    ),
+                );
+                continue;
+            }
+            profiles.push(profile);
+        }
+        profiles
+    }
+
+    fn profile(&mut self, value: &Value, path: &str) -> Option<ProfileConfig> {
+        let Value::Object(obj) = value else {
+            self.warn(
+                path.to_owned(),
+                format!("expected an object, found {}; profile ignored", kind(value)),
+            );
+            return None;
+        };
+        self.unknown_keys(
+            obj,
+            path,
+            &[
+                "name",
+                "command",
+                "args",
+                "env",
+                "cwd",
+                "icon",
+                "integration",
+                "hidden",
+            ],
+        );
+        let name = match obj.get("name") {
+            Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
+            Some(other) if !other.is_string() => {
+                return self.drop_profile(path, "name", "a string", other);
+            }
+            _ => {
+                self.warn(
+                    path.to_owned(),
+                    "profile without a name; ignored".to_owned(),
+                );
+                return None;
+            }
+        };
+        let opt_string = |key: &str| -> Result<Option<String>, &Value> {
+            match obj.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(other) => Err(other),
+            }
+        };
+        let command = match opt_string("command") {
+            Ok(v) => v,
+            Err(v) => return self.drop_profile(path, "command", "a string or null", v),
+        };
+        let cwd = match opt_string("cwd") {
+            Ok(v) => v,
+            Err(v) => return self.drop_profile(path, "cwd", "a string or null", v),
+        };
+        let icon = match opt_string("icon") {
+            Ok(v) => v,
+            Err(v) => return self.drop_profile(path, "icon", "a string or null", v),
+        };
+        let args = match obj.get("args") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut args = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        Value::String(arg) => args.push(arg.clone()),
+                        other => {
+                            return self.drop_profile(path, "args", "a list of strings", other);
+                        }
+                    }
+                }
+                args
+            }
+            Some(other) => return self.drop_profile(path, "args", "a list of strings", other),
+        };
+        let env = match obj.get("env") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(vars)) => {
+                let mut env = BTreeMap::new();
+                for (key, v) in vars {
+                    match v {
+                        Value::String(s) => {
+                            env.insert(key.clone(), Some(s.clone()));
+                        }
+                        Value::Null => {
+                            env.insert(key.clone(), None);
+                        }
+                        other => {
+                            return self.drop_profile(
+                                path,
+                                &format!("env.{key}"),
+                                "a string or null",
+                                other,
+                            );
+                        }
+                    }
+                }
+                env
+            }
+            Some(other) => return self.drop_profile(path, "env", "an object", other),
+        };
+        let hidden = match obj.get("hidden") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return self.drop_profile(path, "hidden", "true or false", other),
+        };
+        let integration = self.choice(
+            obj,
+            "integration",
+            path,
+            IntegrationMode::Auto,
+            &[
+                ("auto", IntegrationMode::Auto),
+                ("off", IntegrationMode::Off),
+            ],
+        );
+        Some(ProfileConfig {
+            name,
+            command,
+            args,
+            env,
+            cwd,
+            icon,
+            integration,
+            hidden,
+        })
+    }
+
+    /// Warns that the profile at `path` is dropped for a field of the wrong
+    /// type.
+    fn drop_profile<T>(
+        &mut self,
+        path: &str,
+        key: &str,
+        expected: &str,
+        found: &Value,
+    ) -> Option<T> {
+        self.warn(
+            join(path, key),
+            format!(
+                "expected {expected}, found {}; profile ignored",
+                kind(found)
+            ),
+        );
+        None
+    }
+
     fn keybindings(&mut self, obj: &Map<String, Value>) -> KeybindingsConfig {
         let p = "keybindings";
         let mut general = obj.clone();
@@ -849,6 +1081,122 @@ mod tests {
         let mut warnings = Vec::new();
         let cfg = parse_config(text, &mut warnings).expect("valid syntax");
         (cfg, warnings)
+    }
+
+    fn warned(warnings: &[ConfigWarning], path: &str) -> bool {
+        warnings.iter().any(|w| w.path == path)
+    }
+
+    #[test]
+    fn profiles_parse_with_defaults() {
+        let (cfg, warnings) = parse(
+            r#"{"profiles": [
+                {"name": "Dev pwsh", "command": "pwsh.exe", "cwd": "~/dev",
+                 "env": {"RUST_LOG": "debug", "NO_COLOR": null}, "icon": "terminal"},
+                {"name": "Ubuntu zsh", "command": "wsl.exe",
+                 "args": ["-d", "Ubuntu", "--", "zsh"], "integration": "off"}
+            ]}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let [dev, wsl] = cfg.profiles.as_slice() else {
+            panic!("two profiles: {:?}", cfg.profiles);
+        };
+        assert_eq!(dev.name, "Dev pwsh");
+        assert_eq!(dev.command.as_deref(), Some("pwsh.exe"));
+        assert!(dev.args.is_empty());
+        assert_eq!(dev.cwd.as_deref(), Some("~/dev"));
+        assert_eq!(dev.icon.as_deref(), Some("terminal"));
+        assert_eq!(dev.env.get("RUST_LOG"), Some(&Some("debug".to_owned())));
+        assert_eq!(dev.env.get("NO_COLOR"), Some(&None));
+        assert_eq!(dev.integration, IntegrationMode::Auto);
+        assert!(!dev.hidden);
+        assert_eq!(wsl.args, ["-d", "Ubuntu", "--", "zsh"]);
+        assert_eq!(wsl.integration, IntegrationMode::Off);
+    }
+
+    #[test]
+    fn profile_without_name_is_dropped() {
+        let (cfg, warnings) = parse(
+            r#"{"profiles": [
+                {"command": "bash"},
+                {"name": "  ", "command": "bash"},
+                {"name": 3, "command": "bash"},
+                "bash",
+                {"name": "ok", "command": "bash"}
+            ]}"#,
+        );
+        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(cfg.profiles[0].name, "ok");
+        for path in [
+            "profiles[0]",
+            "profiles[1]",
+            "profiles[2].name",
+            "profiles[3]",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn profile_with_wrong_types_is_dropped() {
+        let (cfg, warnings) = parse(
+            r#"{"default_profile": "ok", "profiles": [
+                {"name": "a", "command": 1},
+                {"name": "b", "command": "x", "args": "-l"},
+                {"name": "c", "command": "x", "args": ["-l", 2]},
+                {"name": "d", "command": "x", "env": {"A": 1}},
+                {"name": "e", "command": "x", "hidden": "yes"},
+                {"name": "f", "command": "x", "cwd": []},
+                {"name": "ok", "command": "x"}
+            ]}"#,
+        );
+        assert_eq!(cfg.profiles.len(), 1);
+        // The rest of the file still applies.
+        assert_eq!(cfg.default_profile.as_deref(), Some("ok"));
+        for path in [
+            "profiles[0].command",
+            "profiles[1].args",
+            "profiles[2].args",
+            "profiles[3].env.A",
+            "profiles[4].hidden",
+            "profiles[5].cwd",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_integration_falls_back_to_auto() {
+        let (cfg, warnings) =
+            parse(r#"{"profiles": [{"name": "a", "command": "bash", "integration": "on"}]}"#);
+        assert_eq!(cfg.profiles[0].integration, IntegrationMode::Auto);
+        assert!(warned(&warnings, "profiles[0].integration"));
+    }
+
+    #[test]
+    fn hidden_profile_needs_no_command() {
+        let (cfg, warnings) =
+            parse(r#"{"profiles": [{"name": "Command Prompt", "hidden": true}]}"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.profiles[0].command, None);
+        assert!(cfg.profiles[0].hidden);
+    }
+
+    #[test]
+    fn profiles_other_problems() {
+        let (cfg, warnings) = parse(r#"{"profiles": {"name": "a"}}"#);
+        assert!(cfg.profiles.is_empty());
+        assert!(warned(&warnings, "profiles"));
+        let (cfg, warnings) = parse(
+            r#"{"profiles": [
+                {"name": "Dup", "command": "a", "colour": "red"},
+                {"name": "dup", "command": "b"}
+            ]}"#,
+        );
+        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(cfg.profiles[0].command.as_deref(), Some("a"));
+        assert!(warned(&warnings, "profiles[0].colour"));
+        assert!(warned(&warnings, "profiles[1]"));
     }
 
     #[test]

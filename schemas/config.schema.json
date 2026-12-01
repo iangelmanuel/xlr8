@@ -109,6 +109,14 @@
       },
       "type": "object"
     },
+    "IntegrationMode": {
+      "description": "Shell integration of a profile.",
+      "enum": [
+        "auto",
+        "off"
+      ],
+      "type": "string"
+    },
     "KeybindingsConfig": {
       "additionalProperties": {
         "type": [
@@ -159,6 +167,78 @@
         "right"
       ],
       "type": "string"
+    },
+    "ProfileConfig": {
+      "additionalProperties": false,
+      "description": "A shell profile defined in `config.json`.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments. With arguments the profile runs without shell integration.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "default": null,
+          "description": "Executable: a name looked up in `PATH` or a full path. Required, except to hide a detected profile.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "default": null,
+          "description": "Start directory; `null` is the home directory. `~` expands to it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": {},
+          "description": "Environment variables to set; `null` removes the variable.",
+          "type": "object"
+        },
+        "hidden": {
+          "default": false,
+          "description": "Hide the profile from the list without deleting it.",
+          "type": "boolean"
+        },
+        "icon": {
+          "default": null,
+          "description": "Icon name (stored; drawn from xlr8 0.8).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "integration": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/IntegrationMode"
+            }
+          ],
+          "default": "auto",
+          "description": "`auto` injects the xlr8 integration script into pwsh, powershell, bash, zsh and fish; `off` launches the shell as is."
+        },
+        "name": {
+          "description": "Profile name, unique without regard to case. Equal to a detected profile's name (`PowerShell`, `Git Bash`…), it replaces that profile.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     }
   },
   "description": "xlr8 preferences (`config.json`). Every key is optional: missing keys use their default. Changes apply when the file is saved.",
@@ -195,7 +275,7 @@
     },
     "default_profile": {
       "default": null,
-      "description": "Default shell profile (validated and stored; used from xlr8 0.6).",
+      "description": "Name of the shell profile launched at startup (case-insensitive); `null` uses the platform default. `--profile` overrides it.",
       "type": [
         "string",
         "null"
@@ -232,6 +312,14 @@
       "maximum": 64.0,
       "minimum": 0.0,
       "type": "number"
+    },
+    "profiles": {
+      "default": [],
+      "description": "Shell profiles. One with the name of a detected profile replaces it; `\"hidden\": true` hides it.",
+      "items": {
+        "$ref": "#/definitions/ProfileConfig"
+      },
+      "type": "array"
     },
     "scrollback_lines": {
       "default": 10000,
