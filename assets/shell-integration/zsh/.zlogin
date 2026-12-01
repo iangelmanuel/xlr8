@@ -1,1 +1,7 @@
-# xlr8 shell integration (SPEC 05). Script added in a later step.
+# xlr8: the user's .zlogin with their ZDOTDIR, the last file of a login
+# shell: ZDOTDIR stays theirs from here on (see .zshenv).
+ZDOTDIR=$__xlr8_user_zdotdir
+if [[ -r $ZDOTDIR/.zlogin ]]; then
+    source "$ZDOTDIR/.zlogin"
+fi
+__xlr8_restore_zdotdir

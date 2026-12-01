@@ -369,3 +369,82 @@ fn bash_integration() {
         check_posix(&profile);
     }
 }
+
+/// Hash of a file's bytes, `None` if it cannot be read.
+fn file_hash(path: &Path) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Starts `profile` with `HOME` at a temporary directory holding `files`
+/// (path relative to it, content), runs each check (a command that must
+/// exit 0) and verifies that no file changed.
+pub(crate) fn check_dotfiles(
+    profile: &Profile,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    checks: &[&str],
+) {
+    let home = TempDir::new("dothome");
+    for (name, content) in files {
+        let path = home.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("dotfile dir");
+        }
+        std::fs::write(&path, content).expect("write dotfile");
+    }
+    let hashes = |home: &Path| -> Vec<Option<u64>> {
+        files
+            .iter()
+            .map(|(name, _)| file_hash(&home.join(name)))
+            .collect()
+    };
+    let before = hashes(&home.0);
+    let home_text = home.0.to_string_lossy().into_owned();
+    let mut all_env = vec![("HOME", home_text.as_str())];
+    all_env.extend_from_slice(env);
+    {
+        let live = Live::start(profile, &all_env, &home.0);
+        for check in checks {
+            let record = live.run(check);
+            assert_eq!(
+                record.exit_code,
+                Some(0),
+                "`{check}` failed\nscreen:\n{}",
+                live.screen()
+            );
+        }
+    }
+    assert_eq!(hashes(&home.0), before, "a dotfile changed");
+}
+
+#[test]
+fn zsh_integration() {
+    let Some(profile) = detected("zsh") else {
+        return;
+    };
+    check_posix(&profile);
+    let mut checks = vec![
+        r#"[ "$XLR8_T_ENV$XLR8_T_RC" = 11 ]"#,
+        // ZDOTDIR is the user's again, and nothing of xlr8 is exported.
+        r#"[ -z "${ZDOTDIR-}" ] && [ -z "${XLR8_USER_ZDOTDIR-}" ] && [ -z "${XLR8_NONCE-}" ]"#,
+    ];
+    if cfg!(target_os = "macos") {
+        // A login shell on macOS also reads .zprofile and .zlogin.
+        checks.push(r#"[ "$XLR8_T_PROFILE$XLR8_T_LOGIN" = 11 ]"#);
+    }
+    check_dotfiles(
+        &profile,
+        &[
+            (".zshenv", "export XLR8_T_ENV=1\n"),
+            (".zprofile", "export XLR8_T_PROFILE=1\n"),
+            (".zshrc", "export XLR8_T_RC=1\nPS1='mine> '\n"),
+            (".zlogin", "export XLR8_T_LOGIN=1\n"),
+        ],
+        &[],
+        &checks,
+    );
+}

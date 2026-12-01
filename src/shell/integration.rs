@@ -117,9 +117,14 @@ pub fn build_command(
             cmd.args(["--rcfile", &script, "-i"]);
         }
         ShellKind::Zsh => {
-            let user_zdotdir = std::env::var_os("ZDOTDIR")
+            // The profile's own env wins over xlr8's (`null` removes).
+            let var = |key: &str| match profile.env.get(key) {
+                Some(value) => value.clone().map(std::ffi::OsString::from),
+                None => std::env::var_os(key),
+            };
+            let user_zdotdir = var("ZDOTDIR")
                 .filter(|dir| !dir.is_empty())
-                .or_else(|| std::env::var_os("HOME"));
+                .or_else(|| var("HOME"));
             if let Some(user_zdotdir) = user_zdotdir {
                 cmd.env("XLR8_USER_ZDOTDIR", user_zdotdir);
             }
