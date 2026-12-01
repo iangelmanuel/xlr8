@@ -28,6 +28,7 @@ mod scroll;
 mod search;
 mod session;
 mod shell;
+#[allow(dead_code)] // The Tab providers that read the caches arrive in SPEC 09 step 9.
 mod suggest;
 mod tabs;
 mod ui;

@@ -1,6 +1,6 @@
 //! Application state and winit event handling.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,7 @@ use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::shell::record::{AbsLine, CommandState};
+use crate::suggest::worker::{SuggestWorker, WorkerEvent};
 use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
@@ -212,6 +213,21 @@ impl App {
         history_store: Option<HistoryStore>,
     ) -> Self {
         let max_entries = settings.config.history.max_entries;
+        let command_index = CommandIndex::spawn();
+        // Listings, project files and project roots for suggestions, off the
+        // UI thread (SPEC 09). Not needed by `--bench`.
+        let suggest_worker = bench.is_none().then(|| {
+            let proxy = proxy.clone();
+            SuggestWorker::spawn(move |event| {
+                let event = match event {
+                    WorkerEvent::CacheUpdated(path) => UserEvent::SuggestCacheUpdated { path },
+                    WorkerEvent::ProjectRoot { cwd, root } => {
+                        UserEvent::ProjectRootResolved { cwd, root }
+                    }
+                };
+                let _ = proxy.send_event(event);
+            })
+        });
         let profiles = spawn_profile_detection(&settings.config);
         let layout_mode = settings.config.layout.mode;
         let sidebar_open = settings.config.layout.sidebar_open;
@@ -275,8 +291,12 @@ impl App {
             requested_profile,
             data_dir,
             themes_dir,
-            command_index: CommandIndex::spawn(),
-            suggest: SuggestionEngine::new(History::new(max_entries)),
+            command_index: command_index.clone(),
+            suggest: SuggestionEngine::with_sources(
+                History::new(max_entries),
+                command_index.clone(),
+                suggest_worker,
+            ),
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
@@ -3255,6 +3275,15 @@ impl ApplicationHandler<UserEvent> for App {
                 let cwd_changed = cwd.is_some() && cwd != tab.cwd;
                 if cwd_changed {
                     tab.cwd = cwd.clone();
+                    // New cwd (`OSC 7`): known project root right away,
+                    // otherwise resolved by the suggest worker.
+                    if let Some(cwd) = &cwd {
+                        match self.suggest.project_root_of(cwd) {
+                            Some(root) => tab.project_root = root.map(Path::to_path_buf),
+                            None => tab.project_root = None,
+                        }
+                        self.suggest.preload(cwd);
+                    }
                 }
                 let finished_id = finished.map(|(id, _)| id);
                 let cmd_finished = finished_id.is_some() && finished_id != tab.last_finished_cmd_id;
@@ -3409,10 +3438,34 @@ impl ApplicationHandler<UserEvent> for App {
                 if generation >= self.git_generation {
                     self.git_generation = generation;
                 }
+                // Branches for completion follow every status refresh.
+                let in_repo = status.is_some();
                 if self.tabs.update_git_status_for_cwd(&cwd, status) {
                     self.schedule_redraw();
                 }
+                if in_repo
+                    && self.bench.is_none()
+                    && let Some(Some(root)) = self.suggest.project_root_of(&cwd)
+                {
+                    self.git_worker.request_refs(root.to_path_buf());
+                }
             }
+            UserEvent::ProjectRootResolved { cwd, root } => {
+                for tab in self.tabs.tabs_mut() {
+                    if tab.cwd.as_deref() == Some(cwd.as_path()) {
+                        tab.project_root.clone_from(&root);
+                    }
+                }
+                if let Some(root) = &root
+                    && self.bench.is_none()
+                {
+                    self.git_worker.request_refs(root.clone());
+                }
+                self.suggest.set_project_root(cwd, root);
+            }
+            UserEvent::GitRefsUpdated { root, refs } => self.suggest.set_git_refs(root, refs),
+            // The completion popup refreshes from the cache (SPEC 09 step 10).
+            UserEvent::SuggestCacheUpdated { .. } => {}
             UserEvent::TabSpawned {
                 id,
                 profile,

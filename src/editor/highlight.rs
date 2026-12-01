@@ -41,6 +41,8 @@ pub struct HighlightSpan {
 #[allow(dead_code)]
 pub struct CommandIndex {
     executables: Arc<RwLock<HashSet<String>>>,
+    /// The same names sorted, for prefix search (SPEC 09 completion).
+    sorted: Arc<RwLock<Vec<String>>>,
     ready: Arc<AtomicBool>,
 }
 
@@ -50,19 +52,29 @@ impl CommandIndex {
     /// Until the first scan completes, lookups return `None` without blocking.
     pub fn spawn() -> Self {
         let executables = Arc::new(RwLock::new(HashSet::new()));
+        let sorted = Arc::new(RwLock::new(Vec::new()));
         let ready = Arc::new(AtomicBool::new(false));
         let exec_bg = Arc::clone(&executables);
+        let sorted_bg = Arc::clone(&sorted);
         let ready_bg = Arc::clone(&ready);
         let _ = std::thread::Builder::new()
             .name("path-index".to_owned())
             .spawn(move || {
                 let indexed = scan_path_env();
+                let names = sorted_names(&indexed);
                 if let Ok(mut guard) = exec_bg.write() {
                     *guard = indexed;
                 }
+                if let Ok(mut guard) = sorted_bg.write() {
+                    *guard = names;
+                }
                 ready_bg.store(true, Ordering::Release);
             });
-        Self { executables, ready }
+        Self {
+            executables,
+            sorted,
+            ready,
+        }
     }
 
     /// Creates a pre-populated index immediately ready (for tests).
@@ -72,6 +84,7 @@ impl CommandIndex {
             .map(|e| normalize_command_key(&e.into()))
             .collect();
         Self {
+            sorted: Arc::new(RwLock::new(sorted_names(&set))),
             executables: Arc::new(RwLock::new(set)),
             ready: Arc::new(AtomicBool::new(true)),
         }
@@ -81,8 +94,30 @@ impl CommandIndex {
     pub fn unready() -> Self {
         Self {
             executables: Arc::new(RwLock::new(HashSet::new())),
+            sorted: Arc::new(RwLock::new(Vec::new())),
             ready: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Indexed executables starting with `prefix` (case-insensitive on
+    /// Windows, where names are stored lowercase), in order, at most
+    /// `limit`. Empty while the index is not ready or the lock is busy:
+    /// never blocks.
+    pub fn names_with_prefix(&self, prefix: &str, limit: usize) -> Vec<String> {
+        if !self.is_ready() {
+            return Vec::new();
+        }
+        let Ok(names) = self.sorted.try_read() else {
+            return Vec::new();
+        };
+        let key = normalize_command_key(prefix);
+        let start = names.partition_point(|n| n.as_str() < key.as_str());
+        names[start..]
+            .iter()
+            .take_while(|n| n.starts_with(&key))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     /// Whether the initial background `PATH` scan has completed.
@@ -310,6 +345,12 @@ fn check_explicit_path(token: &str, cwd: Option<&Path>) -> bool {
         }
     }
     false
+}
+
+fn sorted_names(set: &HashSet<String>) -> Vec<String> {
+    let mut names: Vec<String> = set.iter().cloned().collect();
+    names.sort_unstable();
+    names
 }
 
 fn normalize_command_key(name: &str) -> String {
@@ -786,5 +827,22 @@ mod tests {
             idx.lookup("xlr8_definitely_not_a_command_9999", ShellKind::Bash, None),
             Some(false)
         );
+    }
+
+    #[test]
+    fn names_with_prefix_uses_the_sorted_list() {
+        let idx = CommandIndex::from_entries(["git", "gitk", "go", "cargo", "git-lfs"]);
+        assert_eq!(idx.names_with_prefix("git", 10), ["git", "git-lfs", "gitk"]);
+        assert_eq!(idx.names_with_prefix("git", 1), ["git"]);
+        assert_eq!(idx.names_with_prefix("g", 10).len(), 4);
+        assert!(idx.names_with_prefix("zz", 10).is_empty());
+        assert!(
+            CommandIndex::unready()
+                .names_with_prefix("g", 10)
+                .is_empty()
+        );
+        if cfg!(windows) {
+            assert_eq!(idx.names_with_prefix("GO", 10), ["go"]);
+        }
     }
 }

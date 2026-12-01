@@ -77,6 +77,14 @@ pub enum UserEvent {
         stats: Box<Stats>,
         warnings: Vec<String>,
     },
+    /// The `suggest-worker` refreshed the listing or project files of
+    /// `path` in the shared suggestion cache.
+    SuggestCacheUpdated { path: PathBuf },
+    /// The `suggest-worker` found the git root containing `cwd` (`None`
+    /// outside a repo).
+    ProjectRootResolved { cwd: PathBuf, root: Option<PathBuf> },
+    /// Branches of the repo at `root` listed by the git worker.
+    GitRefsUpdated { root: PathBuf, refs: Vec<String> },
 }
 
 impl fmt::Debug for UserEvent {
@@ -150,6 +158,20 @@ impl fmt::Debug for UserEvent {
                 .field("entries", &history.len())
                 .field("executed", &stats.totals.executed)
                 .field("warnings", warnings)
+                .finish(),
+            Self::SuggestCacheUpdated { path } => f
+                .debug_struct("SuggestCacheUpdated")
+                .field("path", path)
+                .finish(),
+            Self::ProjectRootResolved { cwd, root } => f
+                .debug_struct("ProjectRootResolved")
+                .field("cwd", cwd)
+                .field("root", root)
+                .finish(),
+            Self::GitRefsUpdated { root, refs } => f
+                .debug_struct("GitRefsUpdated")
+                .field("root", root)
+                .field("refs", &refs.len())
                 .finish(),
         }
     }

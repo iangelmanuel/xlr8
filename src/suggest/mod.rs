@@ -2,23 +2,101 @@
 //! and, from the following steps, the `Tab` completion popup.
 //!
 //! [`SuggestionEngine`] owns the UI thread's [`History`] and answers from
-//! memory only: it never reads the disk nor runs processes.
+//! memory only: it never reads the disk nor runs processes. Directory
+//! listings and project files come from the `suggest-worker` thread
+//! ([`worker`]), branches from the git worker, both through caches.
 
-use std::collections::HashSet;
-use std::path::Path;
+pub mod worker;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use self::worker::{SuggestCache, SuggestWorker};
+use crate::editor::highlight::CommandIndex;
 use crate::editor::{CompletionItem, CompletionProvider, EditorSnapshot};
 use crate::history::{History, unix_secs};
 
-/// Completion provider backed by the persistent history.
+/// Completion provider backed by the persistent history, the `PATH` index
+/// and the background caches.
 pub struct SuggestionEngine {
     history: History,
+    index: CommandIndex,
+    /// `None` in tests and in `--bench`.
+    worker: Option<SuggestWorker>,
+    /// Git root of each `cwd` seen (`None`: not in a repo).
+    project_roots: HashMap<PathBuf, Option<PathBuf>>,
+    /// Branches per repo root.
+    git_refs: HashMap<PathBuf, Vec<String>>,
 }
 
 impl SuggestionEngine {
+    /// History only (tests).
     pub fn new(history: History) -> Self {
-        Self { history }
+        Self::with_sources(history, CommandIndex::unready(), None)
+    }
+
+    pub fn with_sources(
+        history: History,
+        index: CommandIndex,
+        worker: Option<SuggestWorker>,
+    ) -> Self {
+        Self {
+            history,
+            index,
+            worker,
+            project_roots: HashMap::new(),
+            git_refs: HashMap::new(),
+        }
+    }
+
+    pub fn index(&self) -> &CommandIndex {
+        &self.index
+    }
+
+    /// Shared listings and project files (read with `try_read`).
+    pub fn cache(&self) -> Option<&SuggestCache> {
+        self.worker.as_ref().map(SuggestWorker::cache)
+    }
+
+    /// The tab moved to `cwd` (`OSC 7`): resolve its project root and warm
+    /// up its listing and project files in the background.
+    pub fn preload(&self, cwd: &Path) {
+        if let Some(worker) = &self.worker {
+            worker.preload(cwd.to_path_buf());
+        }
+    }
+
+    /// Asks the worker for a listing missing from the cache.
+    pub fn request_dir(&self, dir: &Path) {
+        if let Some(worker) = &self.worker {
+            worker.list_dir(dir.to_path_buf());
+        }
+    }
+
+    /// Asks the worker for project files missing from the cache.
+    pub fn request_project_files(&self, cwd: &Path) {
+        if let Some(worker) = &self.worker {
+            worker.project_files(cwd.to_path_buf());
+        }
+    }
+
+    pub fn set_project_root(&mut self, cwd: PathBuf, root: Option<PathBuf>) {
+        self.project_roots.insert(cwd, root);
+    }
+
+    /// Known git root of `cwd`: `None` when not resolved yet.
+    pub fn project_root_of(&self, cwd: &Path) -> Option<Option<&Path>> {
+        self.project_roots.get(cwd).map(Option::as_deref)
+    }
+
+    pub fn set_git_refs(&mut self, root: PathBuf, refs: Vec<String>) {
+        self.git_refs.insert(root, refs);
+    }
+
+    /// Cached branches of the repo at `root` (empty until listed).
+    pub fn git_refs(&self, root: &Path) -> &[String] {
+        self.git_refs.get(root).map_or(&[], Vec::as_slice)
     }
 
     pub fn history(&self) -> &History {
