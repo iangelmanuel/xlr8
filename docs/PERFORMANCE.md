@@ -179,3 +179,53 @@ calls `SHGetKnownFolderPath`, which loads shell32 (~4 ms). xlr8 now reads
 `%APPDATA%` and `%LOCALAPPDATA%` and only looks up the home directory when they
 are missing. Reading and parsing a reload (`config: reloaded in …`) takes 2–16 ms
 on the watcher thread; the UI thread only compares and applies.
+
+## Results (v0.6.0, Windows)
+
+SPEC 05 adds shell integration: the reader thread scans every PTY read for
+OSC 133/633/7 marks (`memchr` jumps between `ESC` bytes) and feeds vte through
+a `LineTracker` that counts the lines entering the history. Same machine and
+method, measured on 2026-11-30 before the version bump (the report still says
+`0.5.0`). The v0.5.0 build was rebuilt from the same tree without SPEC 05 and
+run in the same session, alternating with the new one.
+
+xlr8 `--bench`, two runs each, Mailbox present mode, grid 112×35:
+
+| Build | Run | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| ----- | --- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| v0.5.0 | 1 | 124.2 | 0.805 | 20,093 | 1.15 ms | 1.69 ms | 101.1 ms |
+| v0.5.0 | 2 | 124.6 | 0.803 | 20,190 | 1.15 ms | 1.70 ms | 16.5 ms |
+| SPEC 05 | 1 | 122.9 | 0.814 | 19,920 | 1.16 ms | 1.73 ms | 17.8 ms |
+| SPEC 05 | 2 | 124.6 | 0.802 | 20,199 | 1.15 ms | 1.72 ms | 17.9 ms |
+
+No-regression criterion of SPEC 05 (`mb_per_s` ≥ 95 % and `frame_p99_ms`
+≤ 105 % of v0.5.0): met. Mean throughput 0.808 MB/s against 0.804 (100.5 %),
+mean p99 1.72 ms against 1.70 ms (101.6 %), both within run-to-run noise. The
+bench output has no marks, so the scan finds no `ESC ]` worth decoding and vte
+gets each read in one piece, as before.
+
+Shell integration overhead per prompt (SPEC 05 budget: < 5 ms):
+`cargo test --release -- --ignored shell_integration_overhead --nocapture`
+types 50 no-op commands (`true`, `$null = 1`) in one go into each installed
+shell, with and without the integration, and times them until a sentinel
+printed after them is on screen; best of 5 rounds, divided by the prompts.
+Each shell runs with a minimal home (plain `PS1`) and the same login flags in
+both modes, so only the xlr8 script differs. Three runs:
+
+| Shell | Without | With | Difference |
+| ----- | ------- | ---- | ---------- |
+| PowerShell 7.7 | 8.9–9.2 ms | 10.8–11.4 ms | +1.8 to +2.2 ms |
+| Windows PowerShell 5.1 | 8.3–9.4 ms | 10.6–11.0 ms | +1.2 to +2.7 ms |
+| Git Bash (bash 5.2) | 3.9–4.2 ms | 5.8–6.2 ms | +1.9 to +2.0 ms |
+
+zsh and fish are not installed on the reference machine; CI runs their
+integration tests, the overhead test is manual.
+
+What made Git Bash fit the budget: every `$(…)` forks, and an MSYS fork costs
+~35 ms, so the bash script never forks on the prompt path. It reads the
+output of `history 1` and `pwd -W` back through a file instead, and opening a
+file on MSYS still costs ~1 ms, so on Git Bash that file stays open on two
+descriptors (appended and read, reopened empty every 64 KiB). `D` and OSC 7
+are written inside `PS1`, in the same write as the prompt, and `E` + `C` in a
+single `printf`: every extra write goes through ConPTY. The first version,
+with one file open per command and four separate writes, added 5–15 ms.

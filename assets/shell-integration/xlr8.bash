@@ -65,10 +65,26 @@ __xlr8_status() {
 
 # Builtin output into a variable without a fork: run the builtin with
 # stdout to the per-shell file and read it back. Sets __xlr8_out.
+#
+# On Git Bash opening a file costs ~1 ms, so the file stays open on two
+# descriptors (37 appends, 38 reads what was appended) and is only reopened,
+# empty, every 64 KiB. Elsewhere it is opened per call: cheap, and nothing
+# leaks into child processes.
+__xlr8_bytes=-1
 __xlr8_capture() {
     __xlr8_out=""
-    "$@" >"$__xlr8_tmp" 2>/dev/null || return 1
-    IFS= read -r -d '' __xlr8_out <"$__xlr8_tmp"
+    if [ -z "${MSYSTEM-}" ]; then
+        "$@" >"$__xlr8_tmp" 2>/dev/null || return 1
+        IFS= read -r -d '' __xlr8_out <"$__xlr8_tmp"
+        return 0
+    fi
+    if [ "$__xlr8_bytes" -lt 0 ] || [ "$__xlr8_bytes" -gt 65536 ]; then
+        exec 37>"$__xlr8_tmp" 38<"$__xlr8_tmp" || return 1
+        __xlr8_bytes=0
+    fi
+    "$@" >&37 2>/dev/null || return 1
+    IFS= read -r -d '' __xlr8_out <&38
+    __xlr8_bytes=$((__xlr8_bytes + ${#__xlr8_out}))
     return 0
 }
 
@@ -94,14 +110,15 @@ __xlr8_command_text() {
 # VS Code escaping: `\` -> `\\`, `;` and bytes below 0x20 -> `\xHH`.
 # Sets __xlr8_out.
 __xlr8_escape() {
-    local LC_ALL=C s="$1" out="" c i
-    case $s in
+    case $1 in
         *['\;']* | *[[:cntrl:]]*) ;;
         *)
-            __xlr8_out=$s
+            __xlr8_out=$1
             return 0
             ;;
     esac
+    # Bytes, not characters (changing the locale costs: only here).
+    local LC_ALL=C s="$1" out="" c i
     for ((i = 0; i < ${#s}; i++)); do
         c="${s:i:1}"
         case $c in
@@ -119,14 +136,14 @@ __xlr8_escape() {
 
 # Percent-encodes a path for OSC 7. Sets __xlr8_out.
 __xlr8_urlencode() {
-    local LC_ALL=C s="$1" out="" c i
-    case $s in
+    case $1 in
         *[!A-Za-z0-9/._~:-]*) ;;
         *)
-            __xlr8_out=$s
+            __xlr8_out=$1
             return 0
             ;;
     esac
+    local LC_ALL=C s="$1" out="" c i
     for ((i = 0; i < ${#s}; i++)); do
         c="${s:i:1}"
         case $c in
@@ -140,7 +157,7 @@ __xlr8_urlencode() {
     __xlr8_out=$out
 }
 
-# OSC 7, computed again only when $PWD changes.
+# The OSC 7 URL, computed again only when $PWD changes.
 __xlr8_cwd() {
     if [ "$PWD" != "$__xlr8_pwd" ]; then
         local path=$PWD
@@ -156,17 +173,17 @@ __xlr8_cwd() {
         __xlr8_url="file://${HOSTNAME-}$__xlr8_out"
         __xlr8_pwd=$PWD
     fi
-    printf '\033]7;%s\007' "$__xlr8_url"
 }
 
-# E (when the nonce is known) and C for the line being run.
+# E (when the nonce is known) and C for the line being run, in one write.
 __xlr8_start_marks() {
     __xlr8_command_text "$1"
     if [ -n "$__xlr8_nonce" ] && [ -n "$__xlr8_text" ]; then
         __xlr8_escape "$__xlr8_text"
-        printf '\033]633;E;%s;%s\007' "$__xlr8_out" "$__xlr8_nonce"
+        printf '\033]633;E;%s;%s\007\033]133;C\007' "$__xlr8_out" "$__xlr8_nonce"
+    else
+        printf '\033]133;C\007'
     fi
-    printf '\033]133;C\007'
 }
 
 # DEBUG trap: the first command after the prompt starts the output.
@@ -188,25 +205,35 @@ __xlr8_debug() {
     fi
 }
 
-# First in PROMPT_COMMAND: D for the command that ended, then OSC 7.
+# First in PROMPT_COMMAND: D for the command that ended, then OSC 7. They
+# go out inside PS1 (__xlr8_prefix), in the same write as the prompt: every
+# extra write costs on ConPTY.
 __xlr8_precmd() {
     local status=$?
     __xlr8_at_prompt=0
+    __xlr8_prefix=""
     if [ "$__xlr8_running" = 1 ]; then
-        printf '\033]133;D;%s\007' "$status"
+        printf -v __xlr8_prefix '\033]133;D;%s\007' "$status"
         __xlr8_running=0
     elif [ -n "$__xlr8_histcmd" ] && [ "${HISTCMD-}" != "$__xlr8_histcmd" ]; then
         # A line reached the history without a DEBUG trap (`( … )` runs in
         # a subshell): its marks, late.
         __xlr8_start_marks ""
-        printf '\033]133;D;%s\007' "$status"
+        printf -v __xlr8_prefix '\033]133;D;%s\007' "$status"
     fi
     __xlr8_histcmd=${HISTCMD-}
     __xlr8_cwd
+    printf -v __xlr8_prefix '%s\033]7;%s\007' "$__xlr8_prefix" "$__xlr8_url"
+    if ! shopt -q promptvars; then
+        # PS1 is not expanded: write the marks now.
+        printf '%s' "$__xlr8_prefix"
+        __xlr8_prefix=""
+    fi
     return "$status"
 }
 
-__xlr8_ps1_a='\[\033]133;A\007\]'
+__xlr8_prefix=""
+__xlr8_ps1_a='\[${__xlr8_prefix}\033]133;A\007\]'
 __xlr8_ps1_b='\[\033]133;B\007\]'
 
 # Last in PROMPT_COMMAND: wrap PS1 again if the user's prompt code rebuilt it.

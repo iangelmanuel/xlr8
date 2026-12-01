@@ -77,16 +77,28 @@ impl Live {
     /// Starts `profile` integrated (the test fails if it is not), in
     /// `start_dir`, with `env` added, and waits for its first prompt.
     pub fn start(profile: &Profile, env: &[(&str, &str)], start_dir: &Path) -> Self {
+        let live = Self::spawn(profile, env, start_dir, true);
+        live.wait("the first prompt", START_TIMEOUT, |live| {
+            live.with_log(|log| log.is_integrated())
+        });
+        live
+    }
+
+    /// Starts `profile` with or without the integration, without waiting.
+    fn spawn(profile: &Profile, env: &[(&str, &str)], start_dir: &Path, integrate: bool) -> Self {
         let data = TempDir::new("data");
         let nonce = new_nonce();
         let mut profile = profile.clone();
+        if !integrate {
+            profile.integration = crate::config::IntegrationMode::Off;
+        }
         for (key, value) in env {
             profile
                 .env
                 .insert((*key).to_owned(), Some((*value).to_owned()));
         }
         let (command, integrated) = build_command(&profile, Some(&data.0), &nonce, Some(start_dir));
-        assert!(integrated, "{} is not integrated", profile.name);
+        assert_eq!(integrated, integrate, "{} integration", profile.name);
         let (tx, rx) = channel();
         let session = TermSession::spawn(
             Launch {
@@ -102,16 +114,17 @@ impl Live {
             &Config::default(),
         )
         .expect("shell starts");
-        let live = Self {
+        Self {
             session,
             rx,
             exited: std::cell::Cell::new(false),
             _data: data,
-        };
-        live.wait("the first prompt", START_TIMEOUT, |live| {
-            live.with_log(|log| log.is_integrated())
-        });
-        live
+        }
+    }
+
+    /// Whether `text` is on the visible screen.
+    pub fn shows(&self, text: &str) -> bool {
+        self.screen().contains(text)
     }
 
     pub fn with_log<T>(&self, f: impl FnOnce(&crate::shell::record::CommandLog) -> T) -> T {
@@ -749,4 +762,131 @@ fn pty_close_leaves_no_orphans() {
     }
     assert!(!alive(shell), "the shell ({shell}) is still running");
     assert!(!alive(child), "the child ({child}) is still running");
+}
+
+// --- Overhead ---------------------------------------------------------------
+
+/// Commands per measured round.
+const OVERHEAD_COMMANDS: usize = 50;
+
+/// A command with no effect, and a command that prints `XLR8-<n>-DONE`
+/// without that text appearing in the typed line.
+fn overhead_commands(profile: &Profile) -> (&'static str, fn(u32) -> String) {
+    use crate::shell::profiles::ShellKind;
+    match profile.kind() {
+        ShellKind::Pwsh | ShellKind::PowerShell => ("$null = 1", |n| {
+            format!("Write-Output \"XLR8-$({n}-1+1)-DONE\"")
+        }),
+        ShellKind::Fish => ("true", |n| format!("echo XLR8-(math {n}-1+1)-DONE")),
+        _ => ("true", |n| format!("echo XLR8-$(({n}-1+1))-DONE")),
+    }
+}
+
+/// The login flags `build_command` implies for `profile` on this OS.
+fn login_args(profile: &Profile) -> Vec<String> {
+    use crate::shell::profiles::ShellKind;
+    let mac = cfg!(target_os = "macos");
+    let args: &[&str] = match profile.kind() {
+        ShellKind::Pwsh | ShellKind::PowerShell if cfg!(unix) => &["-Login"],
+        ShellKind::Bash if mac || cfg!(windows) => &["--login", "-i"],
+        ShellKind::Zsh | ShellKind::Fish if mac => &["-l"],
+        _ => &[],
+    };
+    args.iter().map(|a| (*a).to_owned()).collect()
+}
+
+/// Mean time per prompt over `OVERHEAD_COMMANDS` no-op commands typed in
+/// one go, until the sentinel after them is on screen; best of `rounds`.
+fn time_per_prompt(profile: &Profile, integrate: bool, rounds: u32) -> Duration {
+    // A minimal home: the user's own prompt (Git Bash's runs `git` on every
+    // prompt) would bury the difference in its noise.
+    let home = TempDir::new("overhead");
+    for (name, content) in [
+        (".bashrc", "PS1='$ '\n"),
+        (".bash_profile", "PS1='$ '\n"),
+        (".zshrc", "PS1='$ '\n"),
+        (
+            ".config/fish/config.fish",
+            "function fish_prompt; echo -n '$ '; end\n",
+        ),
+    ] {
+        let path = home.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("dir");
+        }
+        std::fs::write(path, content).expect("dotfile");
+    }
+    let home_text = home.0.to_string_lossy().into_owned();
+    let env = [("HOME", home_text.as_str()), ("XDG_CONFIG_HOME", "")];
+    let mut profile = profile.clone();
+    if !integrate {
+        // Same startup files as the integrated launch, so only the script
+        // differs: login where xlr8 makes the shell a login shell.
+        profile.args = login_args(&profile);
+    }
+    let xdg = format!("{home_text}/.config");
+    let env = [env[0], ("XDG_CONFIG_HOME", xdg.as_str())];
+    let live = Live::spawn(&profile, &env, &home.0, integrate);
+    let (noop, sentinel) = overhead_commands(&profile);
+    // Startup: wait for the shell to answer at all.
+    live.type_line(&sentinel(1));
+    live.wait("the shell to start", START_TIMEOUT, |live| {
+        live.shows("XLR8-1-DONE")
+    });
+    let mut best = Duration::MAX;
+    for round in 0..rounds {
+        let marker = round + 2;
+        let mut input = String::new();
+        for _ in 0..OVERHEAD_COMMANDS {
+            input.push_str(noop);
+            input.push('\r');
+        }
+        input.push_str(&sentinel(marker));
+        input.push('\r');
+        let started = Instant::now();
+        live.session.write(input.as_bytes());
+        let done = format!("XLR8-{marker}-DONE");
+        live.wait("the round to finish", Duration::from_secs(120), |live| {
+            live.shows(&done)
+        });
+        best = best.min(started.elapsed());
+    }
+    best / (OVERHEAD_COMMANDS as u32 + 1)
+}
+
+/// SPEC 05 budget: the integration adds < 5 ms per prompt on average.
+/// Run with `cargo test --release -- --ignored shell_integration_overhead
+/// --nocapture`.
+#[test]
+#[ignore]
+fn shell_integration_overhead() {
+    let mut shells: Vec<Profile> = pwsh().into_iter().collect();
+    for name in ["Windows PowerShell", "Git Bash", "bash", "zsh", "fish"] {
+        if let Some(found) = detect::detect(&RealSystem)
+            .into_iter()
+            .find(|p| p.name == name)
+        {
+            shells.push(found);
+        }
+    }
+    let mut over_budget = Vec::new();
+    for profile in &shells {
+        let without = time_per_prompt(profile, false, 5);
+        let with = time_per_prompt(profile, true, 5);
+        let diff = with.as_secs_f64() * 1000.0 - without.as_secs_f64() * 1000.0;
+        println!(
+            "overhead {:<20} without {:>7.2} ms  with {:>7.2} ms  diff {:>+6.2} ms",
+            profile.name,
+            without.as_secs_f64() * 1000.0,
+            with.as_secs_f64() * 1000.0,
+            diff
+        );
+        if diff >= 5.0 {
+            over_budget.push(profile.name.clone());
+        }
+    }
+    assert!(
+        over_budget.is_empty(),
+        "over 5 ms per prompt: {over_budget:?}"
+    );
 }
