@@ -17,9 +17,11 @@
 if (Test-Path Variable:global:__xlr8_loaded) { return }
 $global:__xlr8_loaded = $true
 
-# The nonce moves to a shell variable: child processes do not inherit it.
+# The nonce and blocks flag move to shell variables: child processes do not inherit them.
 $global:__xlr8_nonce = $env:XLR8_NONCE
 Remove-Item Env:XLR8_NONCE -ErrorAction SilentlyContinue
+$global:__xlr8_blocks = ($env:XLR8_BLOCKS -eq '1')
+Remove-Item Env:XLR8_BLOCKS -ErrorAction SilentlyContinue
 
 $global:__xlr8_esc = [char]0x1b
 $global:__xlr8_bel = [char]0x07
@@ -93,6 +95,10 @@ function global:prompt {
     }
     $marks += __xlr8_cwd
     $marks += __xlr8_osc '133;A'
+
+    if ($global:__xlr8_blocks) {
+        return $marks + (__xlr8_osc '133;B')
+    }
 
     # Give the user's prompt the same $? it would have seen.
     if (-not $ok) { Write-Error 'xlr8' -ErrorAction Ignore }

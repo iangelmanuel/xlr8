@@ -37,10 +37,15 @@ fi
 if [[ -o interactive ]] && (( ! ${+__xlr8_loaded} )); then
     typeset -g __xlr8_loaded=1
 
-    # The nonce moves to an unexported variable: child processes do not
-    # see it.
+    # The nonce and blocks flag move to unexported variables: child processes
+    # do not see them.
     typeset -g __xlr8_nonce=${XLR8_NONCE-}
     unset XLR8_NONCE
+    typeset -gi __xlr8_blocks=0
+    if [[ ${XLR8_BLOCKS-} == 1 ]]; then
+        __xlr8_blocks=1
+    fi
+    unset XLR8_BLOCKS
     typeset -gi __xlr8_running=0
     typeset -g __xlr8_pwd="" __xlr8_url=""
     typeset -g __xlr8_ps1_a=$'%{\e]133;A\a%}' __xlr8_ps1_b=$'%{\e]133;B\a%}'
@@ -109,9 +114,14 @@ if [[ -o interactive ]] && (( ! ${+__xlr8_loaded} )); then
         return $ret
     }
 
-    # Last precmd hook: wrap the prompt again if a theme rebuilt it.
+    # Last precmd hook: wrap the prompt again if a theme rebuilt it
+    # (or replace it with the minimal prompt in blocks mode).
     __xlr8_wrap_prompt() {
-        if [[ $PS1 != "$__xlr8_ps1_a"* ]]; then
+        if (( __xlr8_blocks )); then
+            PS1="$__xlr8_ps1_a$__xlr8_ps1_b"
+            RPROMPT=""
+            RPS1=""
+        elif [[ $PS1 != "$__xlr8_ps1_a"* ]]; then
             PS1="$__xlr8_ps1_a$PS1$__xlr8_ps1_b"
         fi
     }

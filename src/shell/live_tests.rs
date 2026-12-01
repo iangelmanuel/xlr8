@@ -77,7 +77,17 @@ impl Live {
     /// Starts `profile` integrated (the test fails if it is not), in
     /// `start_dir`, with `env` added, and waits for its first prompt.
     pub fn start(profile: &Profile, env: &[(&str, &str)], start_dir: &Path) -> Self {
-        let live = Self::spawn(profile, env, start_dir, true);
+        Self::start_with_blocks(profile, env, start_dir, false)
+    }
+
+    /// Starts `profile` integrated with `blocks_enabled` controlling `XLR8_BLOCKS=1`.
+    pub fn start_with_blocks(
+        profile: &Profile,
+        env: &[(&str, &str)],
+        start_dir: &Path,
+        blocks_enabled: bool,
+    ) -> Self {
+        let live = Self::spawn(profile, env, start_dir, true, blocks_enabled);
         live.wait("the first prompt", START_TIMEOUT, |live| {
             live.with_log(|log| log.is_integrated())
         });
@@ -85,7 +95,13 @@ impl Live {
     }
 
     /// Starts `profile` with or without the integration, without waiting.
-    fn spawn(profile: &Profile, env: &[(&str, &str)], start_dir: &Path, integrate: bool) -> Self {
+    fn spawn(
+        profile: &Profile,
+        env: &[(&str, &str)],
+        start_dir: &Path,
+        integrate: bool,
+        blocks_enabled: bool,
+    ) -> Self {
         let data = TempDir::new("data");
         let nonce = new_nonce();
         let mut profile = profile.clone();
@@ -97,7 +113,13 @@ impl Live {
                 .env
                 .insert((*key).to_owned(), Some((*value).to_owned()));
         }
-        let (command, integrated) = build_command(&profile, Some(&data.0), &nonce, Some(start_dir));
+        let (command, integrated) = build_command(
+            &profile,
+            Some(&data.0),
+            &nonce,
+            Some(start_dir),
+            blocks_enabled,
+        );
         assert_eq!(integrated, integrate, "{} integration", profile.name);
         let (tx, rx) = channel();
         let session = TermSession::spawn(
@@ -827,7 +849,7 @@ fn time_per_prompt(profile: &Profile, integrate: bool, rounds: u32) -> Duration 
     }
     let xdg = format!("{home_text}/.config");
     let env = [env[0], ("XDG_CONFIG_HOME", xdg.as_str())];
-    let live = Live::spawn(&profile, &env, &home.0, integrate);
+    let live = Live::spawn(&profile, &env, &home.0, integrate, false);
     let (noop, sentinel) = overhead_commands(&profile);
     // Startup: wait for the shell to answer at all.
     live.type_line(&sentinel(1));
@@ -890,4 +912,94 @@ fn shell_integration_overhead() {
         over_budget.is_empty(),
         "over 5 ms per prompt: {over_budget:?}"
     );
+}
+
+fn check_blocks_minimal_prompt(profile: &Profile) {
+    let home = TempDir::new("blocks-prompt");
+    let sentinel = "XLR8_CUSTOM_PROMPT_SENTINEL>";
+    for (name, content) in [
+        (".bashrc", format!("PS1='{sentinel} '\n")),
+        (".bash_profile", format!("PS1='{sentinel} '\n")),
+        (".zshrc", format!("PS1='{sentinel} '\n")),
+        (
+            ".config/fish/config.fish",
+            format!("function fish_prompt; echo -n '{sentinel} '; end\n"),
+        ),
+    ] {
+        let path = home.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("dir");
+        }
+        std::fs::write(path, content).expect("dotfile");
+    }
+    let home_text = home.0.to_string_lossy().into_owned();
+    let xdg = format!("{home_text}/.config");
+    let env = [
+        ("HOME", home_text.as_str()),
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+    ];
+
+    let live = Live::start_with_blocks(profile, &env, &home.0, true);
+    let check_env = if is_pwsh(profile) {
+        r#"if ($env:XLR8_BLOCKS) { throw 'XLR8_BLOCKS leaked' }"#
+    } else {
+        r#"[ -z "${XLR8_BLOCKS-}" ]"#
+    };
+    let rec = live.run(check_env);
+    assert_eq!(
+        rec.exit_code,
+        Some(0),
+        "{}: XLR8_BLOCKS leaked to child\nscreen:\n{}",
+        profile.name,
+        live.screen()
+    );
+    assert!(
+        !live.shows(sentinel),
+        "{}: custom prompt should be suppressed in blocks mode\nscreen:\n{}",
+        profile.name,
+        live.screen()
+    );
+    assert!(
+        live.session
+            .cwd()
+            .is_some_and(|cwd| same_dir(&cwd, &home.0)),
+        "{}: OSC 7 cwd missing in blocks mode",
+        profile.name
+    );
+}
+
+#[test]
+fn blocks_minimal_prompt_pwsh() {
+    if let Some(profile) = pwsh() {
+        check_blocks_minimal_prompt(&profile);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn blocks_minimal_prompt_windows_powershell() {
+    if let Some(profile) = detected("Windows PowerShell") {
+        check_blocks_minimal_prompt(&profile);
+    }
+}
+
+#[test]
+fn blocks_minimal_prompt_bash() {
+    if let Some(profile) = bash() {
+        check_blocks_minimal_prompt(&profile);
+    }
+}
+
+#[test]
+fn blocks_minimal_prompt_zsh() {
+    if let Some(profile) = detected("zsh") {
+        check_blocks_minimal_prompt(&profile);
+    }
+}
+
+#[test]
+fn blocks_minimal_prompt_fish() {
+    if let Some(profile) = detected("fish") {
+        check_blocks_minimal_prompt(&profile);
+    }
 }

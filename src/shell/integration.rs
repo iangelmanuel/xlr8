@@ -66,12 +66,15 @@ pub fn new_nonce() -> String {
 
 /// The command for `profile`, started in `start_dir`: with the integration
 /// injected when the profile integrates and its script could be written to
-/// `data_dir`, else classic. Returns whether it is integrated.
+/// `data_dir`, else classic. When `blocks_enabled` is true, `XLR8_BLOCKS=1` is
+/// passed so the script uses a minimal single-line prompt. Returns whether it
+/// is integrated.
 pub fn build_command(
     profile: &Profile,
     data_dir: Option<&Path>,
     nonce: &str,
     start_dir: Option<&Path>,
+    blocks_enabled: bool,
 ) -> (CommandBuilder, bool) {
     let mut cmd = profile.command_builder(start_dir);
     if !profile.integrates() || is_wsl_bash(profile) {
@@ -91,6 +94,9 @@ pub fn build_command(
         return (cmd, false);
     }
     cmd.env("XLR8_NONCE", nonce);
+    if blocks_enabled {
+        cmd.env("XLR8_BLOCKS", "1");
+    }
     let mac = cfg!(target_os = "macos");
     match kind {
         ShellKind::Pwsh | ShellKind::PowerShell => {
@@ -257,12 +263,12 @@ mod tests {
         );
         assert!(!dir.join("xlr8.bash.tmp").exists());
         // Two builds in a row do not rewrite either.
-        let (_, integrated) = build_command(&profile("pwsh"), Some(&data), "n", None);
+        let (_, integrated) = build_command(&profile("pwsh"), Some(&data), "n", None, true);
         assert!(integrated);
         let before = std::fs::metadata(dir.join("xlr8.ps1"))
             .and_then(|m| m.modified())
             .ok();
-        let (_, integrated) = build_command(&profile("pwsh"), Some(&data), "n", None);
+        let (_, integrated) = build_command(&profile("pwsh"), Some(&data), "n", None, true);
         assert!(integrated);
         let after = std::fs::metadata(dir.join("xlr8.ps1"))
             .and_then(|m| m.modified())
@@ -273,10 +279,11 @@ mod tests {
 
     #[test]
     fn without_data_dir_the_shell_is_classic() {
-        let (cmd, integrated) = build_command(&profile("pwsh"), None, "n", None);
+        let (cmd, integrated) = build_command(&profile("pwsh"), None, "n", None, true);
         assert!(!integrated);
         assert_eq!(argv(&cmd), ["pwsh"]);
         assert_eq!(cmd.get_env("XLR8_NONCE"), None);
+        assert_eq!(cmd.get_env("XLR8_BLOCKS"), None);
     }
 
     #[test]
@@ -284,7 +291,7 @@ mod tests {
         let data = temp_dir("ro");
         // A file where the script directory should be.
         std::fs::write(data.join(SCRIPT_DIR), "not a dir").expect("file");
-        let (_, integrated) = build_command(&profile("bash"), Some(&data), "n", None);
+        let (_, integrated) = build_command(&profile("bash"), Some(&data), "n", None, true);
         assert!(!integrated);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -295,9 +302,10 @@ mod tests {
         let mut own_args = profile("pwsh");
         own_args.args = vec!["-NoProfile".to_owned()];
         for p in [profile("cmd.exe"), profile("nu"), own_args] {
-            let (cmd, integrated) = build_command(&p, Some(&data), "n", None);
+            let (cmd, integrated) = build_command(&p, Some(&data), "n", None, true);
             assert!(!integrated, "{}", p.command.display());
             assert_eq!(cmd.get_env("XLR8_NONCE"), None);
+            assert_eq!(cmd.get_env("XLR8_BLOCKS"), None);
         }
         assert!(!data.join(SCRIPT_DIR).exists());
         let _ = std::fs::remove_dir_all(&data);
@@ -309,7 +317,7 @@ mod tests {
         let dir = data.join(SCRIPT_DIR);
         let start = data.join("start");
 
-        let (cmd, _) = build_command(&profile("pwsh"), Some(&data), "abc", Some(&start));
+        let (cmd, _) = build_command(&profile("pwsh"), Some(&data), "abc", Some(&start), true);
         let script = dir.join("xlr8.ps1").to_string_lossy().replace('\'', "''");
         let mut expected = vec!["pwsh".to_owned()];
         if cfg!(unix) {
@@ -319,12 +327,14 @@ mod tests {
         expected.push(format!(". '{script}'"));
         assert_eq!(argv(&cmd), expected);
         assert_eq!(cmd.get_env("XLR8_NONCE"), Some("abc".as_ref()));
+        assert_eq!(cmd.get_env("XLR8_BLOCKS"), Some("1".as_ref()));
         assert_eq!(cmd.get_cwd().map(PathBuf::from), Some(start.clone()));
 
-        let (cmd, _) = build_command(&profile("bash"), Some(&data), "abc", None);
+        let (cmd, _) = build_command(&profile("bash"), Some(&data), "abc", None, false);
         let args = argv(&cmd);
         assert_eq!(args[1], "--rcfile");
         assert_eq!(args[3], "-i");
+        assert_eq!(cmd.get_env("XLR8_BLOCKS"), None);
         if cfg!(windows) {
             assert!(
                 args[2].starts_with('/') && args[2].ends_with("/xlr8.bash"),
@@ -336,19 +346,21 @@ mod tests {
             assert_eq!(PathBuf::from(&args[2]), dir.join("xlr8.bash"));
         }
 
-        let (cmd, _) = build_command(&profile("zsh"), Some(&data), "abc", None);
+        let (cmd, _) = build_command(&profile("zsh"), Some(&data), "abc", None, true);
         assert_eq!(
             cmd.get_env("ZDOTDIR").map(PathBuf::from),
             Some(dir.join("zsh"))
         );
+        assert_eq!(cmd.get_env("XLR8_BLOCKS"), Some("1".as_ref()));
 
-        let (cmd, _) = build_command(&profile("fish"), Some(&data), "abc", None);
+        let (cmd, _) = build_command(&profile("fish"), Some(&data), "abc", None, true);
         let args = argv(&cmd);
         let init = args
             .iter()
             .position(|a| a == "--init-command")
             .expect("flag");
         assert!(args[init + 1].starts_with("source '"));
+        assert_eq!(cmd.get_env("XLR8_BLOCKS"), Some("1".as_ref()));
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -366,7 +378,7 @@ mod tests {
     fn wsl_bash_launcher_is_classic() {
         let data = temp_dir("wslbash");
         let p = profile(r"C:\Windows\System32\bash.exe");
-        let (_, integrated) = build_command(&p, Some(&data), "n", None);
+        let (_, integrated) = build_command(&p, Some(&data), "n", None, true);
         assert!(!integrated);
         let _ = std::fs::remove_dir_all(&data);
     }

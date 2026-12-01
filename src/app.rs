@@ -383,6 +383,7 @@ impl App {
             self.data_dir.as_deref(),
             &nonce,
             start_dir.as_deref(),
+            self.settings.config.blocks.enabled,
         );
         log::info!(
             "shell integration: {}",

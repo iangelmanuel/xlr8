@@ -20,10 +20,15 @@ status is-interactive; or exit
 if not set -q __xlr8_loaded
     set -g __xlr8_loaded 1
 
-    # The nonce moves to a global, unexported variable: child processes do
-    # not see it.
+    # The nonce and blocks flag move to global, unexported variables: child
+    # processes do not see them.
     set -g __xlr8_nonce "$XLR8_NONCE"
     set -e XLR8_NONCE
+    set -g __xlr8_blocks 0
+    if test "$XLR8_BLOCKS" = 1
+        set -g __xlr8_blocks 1
+    end
+    set -e XLR8_BLOCKS
 
     # VS Code escaping: `\` -> `\\`, `;` and characters below 0x20 ->
     # `\xHH`.
@@ -63,13 +68,18 @@ if not set -q __xlr8_loaded
     functions -q fish_prompt
     and functions -c fish_prompt __xlr8_user_prompt
 
+    if test "$__xlr8_blocks" = 1
+        function fish_right_prompt
+        end
+    end
+
     function fish_prompt
         set -l last $status
         # Each path segment escaped on its own: `/` must stay as is.
         set -l path (string split -- / $PWD | string escape --style=url | string join /)
         printf '\e]7;file://%s%s\a' $hostname $path
         printf '\e]133;A\a'
-        if functions -q __xlr8_user_prompt
+        if test "$__xlr8_blocks" != 1; and functions -q __xlr8_user_prompt
             # The user's prompt sees the status of their command.
             __xlr8_return $last
             __xlr8_user_prompt

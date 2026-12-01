@@ -48,9 +48,14 @@ case $- in
 esac
 
 # --- State ----------------------------------------------------------------
-# The nonce moves to an unexported variable: child processes do not see it.
+# The nonce and blocks flag move to unexported variables: child processes do not see them.
 __xlr8_nonce="${XLR8_NONCE-}"
 unset XLR8_NONCE
+__xlr8_blocks=0
+if [ "${XLR8_BLOCKS-}" = 1 ]; then
+    __xlr8_blocks=1
+fi
+unset XLR8_BLOCKS
 __xlr8_tmp="${BASH_SOURCE[0]%/*}/bash-cmd-$$"
 __xlr8_at_prompt=0    # 1 between the prompt and the first command
 __xlr8_running=0      # 1 after C, until D
@@ -236,13 +241,18 @@ __xlr8_prefix=""
 __xlr8_ps1_a='\[${__xlr8_prefix}\033]133;A\007\]'
 __xlr8_ps1_b='\[\033]133;B\007\]'
 
-# Last in PROMPT_COMMAND: wrap PS1 again if the user's prompt code rebuilt it.
+# Last in PROMPT_COMMAND: wrap PS1 again if the user's prompt code rebuilt it
+# (or replace it with the minimal prompt in blocks mode).
 __xlr8_postcmd() {
     local status=$?
-    case $PS1 in
-        "$__xlr8_ps1_a"*) ;;
-        *) PS1="$__xlr8_ps1_a$PS1$__xlr8_ps1_b" ;;
-    esac
+    if [ "$__xlr8_blocks" = 1 ]; then
+        PS1="$__xlr8_ps1_a$__xlr8_ps1_b"
+    else
+        case $PS1 in
+            "$__xlr8_ps1_a"*) ;;
+            *) PS1="$__xlr8_ps1_a$PS1$__xlr8_ps1_b" ;;
+        esac
+    fi
     __xlr8_at_prompt=1
     return "$status"
 }
