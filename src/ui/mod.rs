@@ -7,6 +7,7 @@ pub mod primitives;
 pub mod state;
 pub mod text;
 pub mod toast;
+pub mod topbar;
 
 use std::time::Instant;
 

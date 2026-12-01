@@ -31,7 +31,7 @@ use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
 use crate::pointer::{PointerState, pixel_to_cell};
 use crate::renderer::{
-    BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, has_damage,
+    BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, ViewportInsets, has_damage,
 };
 use crate::scroll::{
     BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed, WheelAccel, alternate_scroll_bytes,
@@ -46,6 +46,7 @@ use crate::ui::primitives::UiDrawList;
 use crate::ui::state::{UiState, WidgetId};
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
+use crate::ui::topbar;
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -77,6 +78,13 @@ pub struct App {
     toasts: ToastManager,
     /// Reusable UI draw list for the current frame.
     ui_draw: UiDrawList,
+    /// Active shell profile launched for this session (None in `--bench`).
+    active_profile: Option<Profile>,
+    /// Title set by the child shell via OSC 0/2 (`None` when unset/reset).
+    osc_title: Option<String>,
+    /// Whether the pointer is currently over chrome (bars/toasts), so leaving
+    /// it restores the terminal cursor.
+    pointer_over_chrome: bool,
     /// Current window title.
     title: String,
     /// Minimum time between two frames: one monitor refresh interval.
@@ -143,6 +151,9 @@ impl App {
             text_cache: TextCache::new(),
             toasts: ToastManager::new(),
             ui_draw: UiDrawList::default(),
+            active_profile: None,
+            osc_title: None,
+            pointer_over_chrome: false,
             title: APP_NAME.to_owned(),
             frame_interval: refresh_interval(None),
             last_frame: None,
@@ -157,8 +168,9 @@ impl App {
 
     /// The shell to launch: the profile resolved from `--profile` and
     /// `config.json`, started in its directory (home by default). Also the
-    /// overlay notice when the requested profile does not exist.
-    fn startup_launch(&self) -> (Launch, Option<String>) {
+    /// toast warning when the requested profile does not exist, and the
+    /// resolved profile for the chrome bars.
+    fn startup_launch(&self) -> (Launch, Option<String>, Profile) {
         let mut warnings = Vec::new();
         let profile = resolve_startup(
             self.requested_profile.as_deref(),
@@ -192,7 +204,30 @@ impl App {
             nonce: if integrated { nonce } else { String::new() },
             cwd: start_dir,
         };
-        (launch, notice)
+        (launch, notice, profile)
+    }
+
+    /// Physical pixel insets reserved for chrome bars, clamped so the terminal
+    /// viewport keeps at least 1 px height.
+    fn chrome_insets(ui_scale: f32, window_scale: f32, surface_h: u32) -> ViewportInsets {
+        let eff = ui_scale * window_scale;
+        let top = topbar::height_px(eff);
+        let max_total = (surface_h as f32 - 1.0).max(0.0);
+        ViewportInsets {
+            top: top.min(max_total),
+            bottom: 0.0,
+        }
+    }
+
+    /// Whether physical coordinate `y` lies inside the top or bottom chrome
+    /// bars.
+    fn in_chrome_bars(&self, y: f32) -> bool {
+        let Some(renderer) = &self.renderer else {
+            return false;
+        };
+        let insets = renderer.insets();
+        let h = renderer.surface_size()[1] as f32;
+        y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
     }
 
     /// Ends `--bench`: writes the report, logs it and exits.
@@ -465,11 +500,26 @@ impl App {
         if ui_out.redraw {
             self.schedule_redraw();
         }
-        if ui_out.over_ui {
+        if ui_out.over_ui || self.in_chrome_bars(position.y as f32) {
+            self.pointer_over_chrome = true;
             if let Some(window) = &self.window {
-                window.set_cursor(ui_out.cursor);
+                window.set_cursor(if ui_out.over_ui {
+                    ui_out.cursor
+                } else {
+                    CursorIcon::Default
+                });
             }
             return;
+        }
+        if self.pointer_over_chrome {
+            self.pointer_over_chrome = false;
+            if let Some(window) = &self.window {
+                window.set_cursor(if self.hover_link.is_some() {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Text
+                });
+            }
         }
         let (Some(session), Some(renderer)) = (&self.session, &self.renderer) else {
             return;
@@ -533,13 +583,27 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
+                if self.in_chrome_bars(pos[1]) {
+                    #[cfg(target_os = "macos")]
+                    if let Some(renderer) = &self.renderer
+                        && pos[1] < renderer.insets().top
+                        && let Some(window) = &self.window
+                    {
+                        let _ = window.drag_window();
+                    }
+                    return;
+                }
             } else if self.ui_state.pressed.is_some() {
                 if let Some(WidgetId::ToastClose(id)) = self.ui_state.on_mouse_up(pos) {
                     self.toasts.dismiss(id);
                 }
                 self.schedule_redraw();
                 return;
+            } else if self.in_chrome_bars(pos[1]) && self.pointer.pressed.is_none() {
+                return;
             }
+        } else if self.in_chrome_bars(self.pointer.position.y as f32) {
+            return;
         }
         // Ctrl+click (Cmd+click) on a link opens it; the click is not
         // reported to the app and does not select.
@@ -1097,7 +1161,11 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs.with_option_as_alt(option_as_alt(self.settings.config.behavior.option_as_meta))
+            attrs
+                .with_option_as_alt(option_as_alt(self.settings.config.behavior.option_as_meta))
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true)
         };
         let window = match event_loop.create_window(attrs) {
             Ok(window) => {
@@ -1110,7 +1178,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
-        let renderer = match Renderer::new(
+        let mut renderer = match Renderer::new(
             Arc::clone(&window),
             &self.settings.theme,
             &FontParams::from(&self.settings.config.font),
@@ -1124,6 +1192,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
+        let insets =
+            Self::chrome_insets(self.settings.config.ui_scale, renderer.scale(), px.height);
+        renderer.set_insets(insets);
         let size = TermSize::from_pixels(
             px.width,
             px.height,
@@ -1133,7 +1204,11 @@ impl ApplicationHandler<UserEvent> for App {
         );
         let (launch, notice) = match &self.bench {
             Some(run) => (Launch::classic(bench::command(&run.file)), None),
-            None => self.startup_launch(),
+            None => {
+                let (launch, notice, profile) = self.startup_launch();
+                self.active_profile = Some(profile);
+                (launch, notice)
+            }
         };
         match TermSession::spawn(launch, size, self.proxy.clone(), &self.settings.config) {
             Ok(session) => self.session = Some(session),
@@ -1143,7 +1218,6 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
-        let mut renderer = renderer;
         if let Some(run) = &mut self.bench {
             renderer.enable_stats();
             run.started = Some(Instant::now());
@@ -1193,8 +1267,16 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PtyExited => event_loop.exit(),
             UserEvent::BenchDone if self.bench.is_some() => self.finish_bench(event_loop),
             UserEvent::BenchDone => log::debug!("bench sentinel title outside --bench"),
-            UserEvent::Title(title) => self.set_title(window_title(&title)),
-            UserEvent::ResetTitle => self.set_title(APP_NAME),
+            UserEvent::Title(title) => {
+                self.osc_title = (!title.trim().is_empty()).then_some(title.clone());
+                self.set_title(window_title(&title));
+                self.schedule_redraw();
+            }
+            UserEvent::ResetTitle => {
+                self.osc_title = None;
+                self.set_title(APP_NAME);
+                self.schedule_redraw();
+            }
             UserEvent::Bell => {
                 // A bell during the flash restarts it.
                 self.bell.show(Instant::now());
@@ -1310,15 +1392,22 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button),
             WindowEvent::Resized(size) => {
+                let ui_scale = self.settings.config.ui_scale;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
+                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), size.height);
+                    renderer.set_insets(insets);
                 }
                 self.resize_session(size);
                 self.schedule_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let ui_scale = self.settings.config.ui_scale;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale(scale_factor as f32);
+                    let h = renderer.surface_size()[1];
+                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), h);
+                    renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.
                 // winit sends `Resized` next if the window size changes too.
@@ -1359,14 +1448,41 @@ impl ApplicationHandler<UserEvent> for App {
                 let [w, h] = renderer.surface_size();
                 let viewport = Rect::new(0.0, 0.0, w as f32, h as f32);
                 let ui_scale = self.settings.config.ui_scale * renderer.scale();
+                let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
+                let cwd_str = self
+                    .session
+                    .as_ref()
+                    .and_then(TermSession::cwd)
+                    .map(|p| p.to_string_lossy().into_owned());
+                let profile_name = self
+                    .active_profile
+                    .as_ref()
+                    .map_or(APP_NAME, |p| p.name.as_str());
+                let bar_title = topbar::resolve_title(
+                    self.osc_title.as_deref(),
+                    cwd_str.as_deref(),
+                    profile_name,
+                );
+                topbar::render_topbar(
+                    &bar_title,
+                    &self.ui_state,
+                    &self.settings.theme,
+                    viewport.w,
+                    insets.top,
+                    ui_scale,
+                    renderer,
+                    &mut self.text_cache,
+                    &mut self.ui_draw,
+                    &mut hits,
+                );
                 render_toasts(
                     &self.toasts,
                     &self.ui_state,
                     &self.settings.theme,
                     viewport,
-                    renderer.insets().bottom,
+                    insets.bottom,
                     ui_scale,
                     now,
                     renderer,
