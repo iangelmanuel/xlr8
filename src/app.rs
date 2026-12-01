@@ -40,6 +40,7 @@ use crate::scroll::{
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
+use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
 
 const APP_NAME: &str = "xlr8";
@@ -84,6 +85,9 @@ pub struct App {
     profiles: Arc<Mutex<Option<Vec<Profile>>>>,
     /// `--profile <name>`.
     requested_profile: Option<String>,
+    /// Where the shell integration scripts are written; `None` runs every
+    /// shell in classic mode.
+    data_dir: Option<PathBuf>,
 }
 
 /// State of an `xlr8 --bench` run.
@@ -109,6 +113,7 @@ impl App {
         bench: Option<BenchRun>,
         settings: Settings,
         requested_profile: Option<String>,
+        data_dir: Option<PathBuf>,
     ) -> Self {
         let profiles = spawn_profile_detection(&settings.config);
         Self {
@@ -133,6 +138,7 @@ impl App {
             settings,
             profiles,
             requested_profile,
+            data_dir,
         }
     }
 
@@ -152,19 +158,25 @@ impl App {
         let notice = warnings.first().map(ToString::to_string);
         let start_dir = profile.start_dir(&RealSystem);
         log::info!(
-            "profile: {:?} ({}) in {:?}, integration {}",
+            "profile: {:?} ({}) in {:?}",
             profile.name,
             profile.command_line(),
             start_dir,
-            if profile.integrates() {
-                "auto (not injected yet)"
-            } else {
-                "off"
-            }
+        );
+        let nonce = new_nonce();
+        let (command, integrated) = build_command(
+            &profile,
+            self.data_dir.as_deref(),
+            &nonce,
+            start_dir.as_deref(),
+        );
+        log::info!(
+            "shell integration: {}",
+            if integrated { "on" } else { "off" }
         );
         let launch = Launch {
-            command: profile.command_builder(start_dir.as_deref()),
-            nonce: String::new(),
+            command,
+            nonce: if integrated { nonce } else { String::new() },
             cwd: start_dir,
         };
         (launch, notice)

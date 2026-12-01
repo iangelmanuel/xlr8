@@ -70,12 +70,19 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     if let Some(paths) = &paths {
         config::init::spawn(paths.clone());
     }
+    let data_dir = paths.as_ref().map(|paths| paths.data_dir.clone());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(event_loop.create_proxy(), bench, settings, profile);
+    let mut app = App::new(
+        event_loop.create_proxy(),
+        bench,
+        settings,
+        profile,
+        data_dir,
+    );
     event_loop.run_app(&mut app)
 }
 

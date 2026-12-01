@@ -3,6 +3,7 @@
 //! session reports to whoever owns it.
 
 pub mod detect;
+pub mod integration;
 pub mod marks;
 pub mod profiles;
 pub mod record;
