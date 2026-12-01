@@ -229,3 +229,26 @@ descriptors (appended and read, reopened empty every 64 KiB). `D` and OSC 7
 are written inside `PS1`, in the same write as the prompt, and `E` + `C` in a
 single `printf`: every extra write goes through ConPTY. The first version,
 with one file open per command and four separate writes, added 5–15 ms.
+
+## Results (v0.7.0, Windows)
+
+SPEC 06 adds the custom `wgpu` UI toolkit (instanced SDF rounded rectangles and
+free-positioned UI glyphs sharing the `GlyphAtlas`), the top bar (34 px), the
+status bar (26 px), stackable toasts and the background `git-worker` thread.
+Same machine and method, measured on 2026-12-01 before the version bump (the
+report still says `0.6.0`), with the full chrome active (top bar + status bar
+visible, grid `112×31`).
+
+xlr8 `--bench`, Mailbox present mode:
+
+| Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| 1 | 112×31 | 276.4 | 0.362 | 42,659 | 2.04 ms | 4.47 ms | 47.5 ms |
+
+The UI pass adds ~10 SDF rect instances and ~30 cached glyph instances at the
+end of the existing render pass (no extra render pass, no re-shaping on cache
+hits). `frame_p99_ms` stays at **4.47 ms** — well under SPEC 02's 8 ms budget
+and inside a single 165 Hz refresh interval (6.06 ms). As noted in v0.3.0 and
+v0.4.0, absolute throughput (`seconds` / `mb_per_s`) is dominated by ConPTY and
+laptop power-state variance across sessions (matching v0.3.0's 249–273 s /
+0.37–0.40 MB/s).

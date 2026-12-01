@@ -170,7 +170,10 @@ impl App {
             toasts: ToastManager::new(),
             ui_draw: UiDrawList::default(),
             active_profile: None,
-            home_dir: dirs::home_dir(),
+            home_dir: std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir),
             git_status: None,
             osc_title: None,
             pointer_over_chrome: false,
@@ -327,7 +330,14 @@ impl App {
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
             if diff.font {
-                resized = renderer.set_font(&FontParams::from(&config.font), config.padding);
+                resized |= renderer.set_font(&FontParams::from(&config.font), config.padding);
+                self.text_cache.clear();
+            }
+            if diff.ui_scale {
+                let h = renderer.surface_size()[1];
+                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), h);
+                resized |= renderer.set_insets(insets);
+                self.text_cache.clear();
             }
             if diff.theme {
                 renderer.set_theme(&self.settings.theme);
@@ -1051,11 +1061,13 @@ fn notice_text(warnings: &[ConfigWarning]) -> Option<String> {
 struct SettingsDiff {
     /// Font or padding: new metrics, atlas, resize.
     font: bool,
+    /// `ui_scale`: chrome insets, UI text cache, resize.
+    ui_scale: bool,
     theme: bool,
     /// Cursor style, scrollback or word separators: `Term::set_options`.
     term: bool,
     option_as_meta: bool,
-    /// Anything else (keymap, behavior flags, ui_scale, default_profile…):
+    /// Anything else (keymap, behavior flags, default_profile…):
     /// stored, no work and no frame.
     other: bool,
 }
@@ -1064,6 +1076,7 @@ impl SettingsDiff {
     fn new(old: &Settings, new: &Settings) -> Self {
         let (a, b) = (&old.config, &new.config);
         let font = a.font != b.font || a.padding != b.padding;
+        let ui_scale = a.ui_scale != b.ui_scale;
         let theme = old.theme != new.theme;
         let term = a.cursor != b.cursor
             || a.scrollback_lines != b.scrollback_lines
@@ -1071,10 +1084,11 @@ impl SettingsDiff {
         let option_as_meta = a.behavior.option_as_meta != b.behavior.option_as_meta;
         Self {
             font,
+            ui_scale,
             theme,
             term,
             option_as_meta,
-            other: old != new && !(font || theme || term || option_as_meta),
+            other: old != new && !(font || ui_scale || theme || term || option_as_meta),
         }
     }
 
@@ -1084,7 +1098,7 @@ impl SettingsDiff {
 
     /// Whether the window content changes: a frame is needed.
     fn visible(self) -> bool {
-        self.font || self.theme || self.term
+        self.font || self.ui_scale || self.theme || self.term
     }
 }
 
@@ -1701,6 +1715,11 @@ mod tests {
         let mut s = base.clone();
         s.config.padding = 8.0;
         assert!(SettingsDiff::new(&base, &s).font);
+
+        let mut s = base.clone();
+        s.config.ui_scale = 1.5;
+        let d = SettingsDiff::new(&base, &s);
+        assert!(d.ui_scale && !d.font && d.visible());
 
         let mut s = base.clone();
         s.theme = crate::config::theme::Theme::base(crate::config::theme::Variant::Light);
