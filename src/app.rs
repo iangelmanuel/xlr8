@@ -1026,6 +1026,35 @@ impl App {
                 self.show_bar(Some(bar));
                 true
             }
+            Action::ToggleFiles => {
+                self.push_toast(ToastKind::Info, "Files panel — coming soon".to_owned());
+                true
+            }
+            Action::OpenBrowser => {
+                self.push_toast(ToastKind::Info, "Browser preview — coming soon".to_owned());
+                true
+            }
+            Action::OpenInEditor => {
+                self.push_toast(ToastKind::Info, "Open in editor — coming soon".to_owned());
+                true
+            }
+            Action::NewTab
+            | Action::NewTabWithProfile
+            | Action::CloseTab
+            | Action::NextTab
+            | Action::PrevTab
+            | Action::SelectTab1
+            | Action::SelectTab2
+            | Action::SelectTab3
+            | Action::SelectTab4
+            | Action::SelectTab5
+            | Action::SelectTab6
+            | Action::SelectTab7
+            | Action::SelectTab8
+            | Action::SelectTab9
+            | Action::RenameTab
+            | Action::ToggleSidebar
+            | Action::OpenPalette => true,
         }
     }
 }

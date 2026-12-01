@@ -26,11 +26,37 @@ pub enum Action {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    NewTab,
+    NewTabWithProfile,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    SelectTab1,
+    SelectTab2,
+    SelectTab3,
+    SelectTab4,
+    SelectTab5,
+    SelectTab6,
+    SelectTab7,
+    SelectTab8,
+    SelectTab9,
+    RenameTab,
+    ToggleSidebar,
+    OpenPalette,
+    /// Reserved for SPEC 11.
+    ToggleFiles,
+    /// Reserved for SPEC 12.
+    OpenBrowser,
+    /// Reserved for SPEC 11.
+    OpenInEditor,
 }
 
 impl Action {
+    /// Total number of actions.
+    pub const COUNT: usize = 28;
+
     /// Every action, in priority order: on a conflict the first one wins.
-    pub const ALL: [Action; 8] = [
+    pub const ALL: [Action; Self::COUNT] = [
         Action::Copy,
         Action::Paste,
         Action::CopyOrInterrupt,
@@ -39,6 +65,26 @@ impl Action {
         Action::ScrollPageDown,
         Action::ScrollTop,
         Action::ScrollBottom,
+        Action::NewTab,
+        Action::NewTabWithProfile,
+        Action::CloseTab,
+        Action::NextTab,
+        Action::PrevTab,
+        Action::SelectTab1,
+        Action::SelectTab2,
+        Action::SelectTab3,
+        Action::SelectTab4,
+        Action::SelectTab5,
+        Action::SelectTab6,
+        Action::SelectTab7,
+        Action::SelectTab8,
+        Action::SelectTab9,
+        Action::RenameTab,
+        Action::ToggleSidebar,
+        Action::OpenPalette,
+        Action::ToggleFiles,
+        Action::OpenBrowser,
+        Action::OpenInEditor,
     ];
 
     /// Name in `config.json`.
@@ -52,6 +98,78 @@ impl Action {
             Action::ScrollPageDown => "scroll_page_down",
             Action::ScrollTop => "scroll_top",
             Action::ScrollBottom => "scroll_bottom",
+            Action::NewTab => "new_tab",
+            Action::NewTabWithProfile => "new_tab_with_profile",
+            Action::CloseTab => "close_tab",
+            Action::NextTab => "next_tab",
+            Action::PrevTab => "prev_tab",
+            Action::SelectTab1 => "select_tab_1",
+            Action::SelectTab2 => "select_tab_2",
+            Action::SelectTab3 => "select_tab_3",
+            Action::SelectTab4 => "select_tab_4",
+            Action::SelectTab5 => "select_tab_5",
+            Action::SelectTab6 => "select_tab_6",
+            Action::SelectTab7 => "select_tab_7",
+            Action::SelectTab8 => "select_tab_8",
+            Action::SelectTab9 => "select_tab_9",
+            Action::RenameTab => "rename_tab",
+            Action::ToggleSidebar => "toggle_sidebar",
+            Action::OpenPalette => "open_palette",
+            Action::ToggleFiles => "toggle_files",
+            Action::OpenBrowser => "open_browser",
+            Action::OpenInEditor => "open_in_editor",
+        }
+    }
+
+    /// Human-readable title for the command palette.
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Copy => "Copy",
+            Action::Paste => "Paste",
+            Action::CopyOrInterrupt => "Copy or Interrupt",
+            Action::OpenSearch => "Find in Terminal",
+            Action::ScrollPageUp => "Scroll Page Up",
+            Action::ScrollPageDown => "Scroll Page Down",
+            Action::ScrollTop => "Scroll to Top",
+            Action::ScrollBottom => "Scroll to Bottom",
+            Action::NewTab => "New Tab",
+            Action::NewTabWithProfile => "New Tab with Profile...",
+            Action::CloseTab => "Close Tab",
+            Action::NextTab => "Next Tab",
+            Action::PrevTab => "Previous Tab",
+            Action::SelectTab1 => "Go to Tab 1",
+            Action::SelectTab2 => "Go to Tab 2",
+            Action::SelectTab3 => "Go to Tab 3",
+            Action::SelectTab4 => "Go to Tab 4",
+            Action::SelectTab5 => "Go to Tab 5",
+            Action::SelectTab6 => "Go to Tab 6",
+            Action::SelectTab7 => "Go to Tab 7",
+            Action::SelectTab8 => "Go to Tab 8",
+            Action::SelectTab9 => "Go to Last Tab (9)",
+            Action::RenameTab => "Rename Tab",
+            Action::ToggleSidebar => "Toggle Sidebar",
+            Action::OpenPalette => "Command Palette",
+            Action::ToggleFiles => "Toggle Files Panel",
+            Action::OpenBrowser => "Open in Browser",
+            Action::OpenInEditor => "Open in Editor",
+        }
+    }
+
+    /// 0-based tab index for `SelectTab1..=SelectTab9`.
+    #[allow(dead_code)]
+    pub fn select_tab_index(self) -> Option<usize> {
+        match self {
+            Action::SelectTab1 => Some(0),
+            Action::SelectTab2 => Some(1),
+            Action::SelectTab3 => Some(2),
+            Action::SelectTab4 => Some(3),
+            Action::SelectTab5 => Some(4),
+            Action::SelectTab6 => Some(5),
+            Action::SelectTab7 => Some(6),
+            Action::SelectTab8 => Some(7),
+            Action::SelectTab9 => Some(8),
+            _ => None,
         }
     }
 
@@ -213,7 +331,7 @@ impl Keymap {
 
     /// Map from `combos[i]` (the combination of `Action::ALL[i]`); on a
     /// conflict the earlier action keeps the combination.
-    fn build(combos: &[Option<Combo>; 8], warnings: &mut Vec<ConfigWarning>) -> Self {
+    fn build(combos: &[Option<Combo>; Action::COUNT], warnings: &mut Vec<ConfigWarning>) -> Self {
         let mut map = HashMap::with_capacity(combos.len());
         for (action, combo) in Action::ALL.into_iter().zip(combos) {
             let Some(combo) = *combo else {
@@ -242,6 +360,15 @@ impl Keymap {
         let key = KeyId::from_key(key)?;
         self.map.get(&(key, ModMask::from_mods(mods))).copied()
     }
+
+    /// Human-readable label of the shortcut currently bound to `action` for
+    /// display in UI surfaces such as the command palette (e.g. `Ctrl+Shift+T`
+    /// on Windows/Linux or `⌘T` on macOS).
+    #[allow(dead_code)]
+    pub fn combo_label(&self, action: Action, platform: Platform) -> Option<String> {
+        let (&combo, _) = self.map.iter().find(|&(_, &a)| a == action)?;
+        Some(format_combo_label(combo, platform))
+    }
 }
 
 impl Default for Keymap {
@@ -257,27 +384,61 @@ fn action_index(action: Action) -> usize {
         .unwrap_or_default()
 }
 
-/// The SPEC 03 shortcuts, indexed like [`Action::ALL`].
-fn default_combos(platform: Platform) -> [Option<Combo>; 8] {
+/// Default shortcuts, indexed like [`Action::ALL`].
+fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
     let ch = |c| KeyId::Char(c);
     let named = KeyId::Named;
     let shift = ModMask::SHIFT;
-    let (command, copy_or_interrupt) = match platform {
-        Platform::Macos => (ModMask::CMD, None),
+    let ctrl = ModMask::CTRL;
+    let ctrl_shift = ModMask::CTRL.with(ModMask::SHIFT);
+    let (primary, secondary, copy_or_interrupt, tab_num_mod, rename_combo) = match platform {
+        Platform::Macos => (
+            ModMask::CMD,
+            ModMask::CMD.with(ModMask::SHIFT),
+            None,
+            ModMask::CMD,
+            (ch('r'), ModMask::CMD.with(ModMask::SHIFT)),
+        ),
         Platform::Windows | Platform::Linux => (
-            ModMask::CTRL.with(ModMask::SHIFT),
-            Some((ch('c'), ModMask::CTRL)),
+            ctrl_shift,
+            ctrl_shift,
+            Some((ch('c'), ctrl)),
+            ctrl,
+            (named(NamedKey::F2), ModMask::NONE),
         ),
     };
     [
-        Some((ch('c'), command)),
-        Some((ch('v'), command)),
+        // SPEC 03/04
+        Some((ch('c'), primary)),
+        Some((ch('v'), primary)),
         copy_or_interrupt,
-        Some((ch('f'), command)),
+        Some((ch('f'), primary)),
         Some((named(NamedKey::PageUp), shift)),
         Some((named(NamedKey::PageDown), shift)),
         Some((named(NamedKey::Home), shift)),
         Some((named(NamedKey::End), shift)),
+        // SPEC 07: tabs, sidebar, palette
+        Some((ch('t'), primary)),
+        Some((ch('n'), secondary)),
+        Some((ch('w'), primary)),
+        Some((named(NamedKey::Tab), ctrl)),
+        Some((named(NamedKey::Tab), ctrl_shift)),
+        Some((ch('1'), tab_num_mod)),
+        Some((ch('2'), tab_num_mod)),
+        Some((ch('3'), tab_num_mod)),
+        Some((ch('4'), tab_num_mod)),
+        Some((ch('5'), tab_num_mod)),
+        Some((ch('6'), tab_num_mod)),
+        Some((ch('7'), tab_num_mod)),
+        Some((ch('8'), tab_num_mod)),
+        Some((ch('9'), tab_num_mod)),
+        Some(rename_combo),
+        Some((ch('s'), secondary)),
+        Some((ch('p'), secondary)),
+        // Reserved for SPEC 11 & 12
+        Some((ch('e'), secondary)),
+        Some((ch('b'), secondary)),
+        Some((ch('o'), secondary)),
     ]
 }
 
@@ -352,6 +513,66 @@ fn function_key(n: u8) -> Option<NamedKey> {
         F21, F22, F23, F24,
     ];
     KEYS.get(usize::from(n).checked_sub(1)?).copied()
+}
+
+/// Formats `combo` for UI display (`Ctrl+Shift+T` on Windows/Linux, `⌘T` on macOS).
+fn format_combo_label(combo: Combo, platform: Platform) -> String {
+    let (key, mods) = combo;
+    let mut out = String::new();
+    match platform {
+        Platform::Macos => {
+            for (bit, sym) in [
+                (ModMask::CTRL, "⌃"),
+                (ModMask::ALT, "⌥"),
+                (ModMask::SHIFT, "⇧"),
+                (ModMask::CMD, "⌘"),
+            ] {
+                if mods.0 & bit.0 != 0 {
+                    out.push_str(sym);
+                }
+            }
+        }
+        Platform::Windows | Platform::Linux => {
+            for (bit, name) in [
+                (ModMask::CTRL, "Ctrl+"),
+                (ModMask::SHIFT, "Shift+"),
+                (ModMask::ALT, "Alt+"),
+                (ModMask::CMD, "Super+"),
+            ] {
+                if mods.0 & bit.0 != 0 {
+                    out.push_str(name);
+                }
+            }
+        }
+    }
+    match key {
+        KeyId::Char(c) => out.push(c.to_ascii_uppercase()),
+        KeyId::Named(named) => {
+            let label = match named {
+                NamedKey::PageUp => "PgUp",
+                NamedKey::PageDown => "PgDn",
+                NamedKey::Home => "Home",
+                NamedKey::End => "End",
+                NamedKey::Insert => "Ins",
+                NamedKey::Delete => "Del",
+                NamedKey::ArrowUp => "Up",
+                NamedKey::ArrowDown => "Down",
+                NamedKey::ArrowLeft => "Left",
+                NamedKey::ArrowRight => "Right",
+                NamedKey::Enter => "Enter",
+                NamedKey::Tab => "Tab",
+                NamedKey::Escape => "Esc",
+                NamedKey::Space => "Space",
+                NamedKey::Backspace => "Backspace",
+                other => {
+                    out.push_str(&format!("{other:?}"));
+                    return out;
+                }
+            };
+            out.push_str(label);
+        }
+    }
+    out
 }
 
 /// A combination written back as text, for warnings.
@@ -539,11 +760,11 @@ mod tests {
     #[test]
     fn unknown_action_warns() {
         let (map, warnings) = keymap(
-            r#"{ "keybindings": { "new_tab": "ctrl+t" } }"#,
+            r#"{ "keybindings": { "fly_to_moon": "ctrl+t" } }"#,
             Platform::Windows,
         );
         assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].path, "keybindings.new_tab");
+        assert_eq!(warnings[0].path, "keybindings.fly_to_moon");
         assert_eq!(map, Keymap::defaults(Platform::Windows));
     }
 
@@ -620,5 +841,153 @@ mod tests {
         for action in Action::ALL {
             assert_eq!(Action::from_name(action.name()), Some(action));
         }
+    }
+
+    #[test]
+    fn default_keymaps_have_zero_conflicts_on_all_platforms() {
+        for platform in [Platform::Windows, Platform::Linux, Platform::Macos] {
+            let mut warnings = Vec::new();
+            let map = Keymap::build(&default_combos(platform), &mut warnings);
+            assert!(
+                warnings.is_empty(),
+                "{platform:?} defaults had conflicts: {warnings:?}"
+            );
+            let expected = match platform {
+                Platform::Macos => Action::COUNT - 1, // copy_or_interrupt is None on macOS
+                Platform::Windows | Platform::Linux => Action::COUNT,
+            };
+            assert_eq!(map.map.len(), expected, "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn spec_07_defaults_pc_and_macos() {
+        let ctrl = mods(false, true, false, false);
+        let ctrl_shift = mods(true, true, false, false);
+        let cmd = mods(false, false, false, true);
+        let cmd_shift = mods(true, false, false, true);
+
+        for platform in [Platform::Windows, Platform::Linux] {
+            let map = Keymap::defaults(platform);
+            assert_eq!(map.lookup(&ch("t"), ctrl_shift), Some(Action::NewTab));
+            assert_eq!(
+                map.lookup(&ch("n"), ctrl_shift),
+                Some(Action::NewTabWithProfile)
+            );
+            assert_eq!(map.lookup(&ch("w"), ctrl_shift), Some(Action::CloseTab));
+            assert_eq!(
+                map.lookup(&Key::Named(NamedKey::Tab), ctrl),
+                Some(Action::NextTab)
+            );
+            assert_eq!(
+                map.lookup(&Key::Named(NamedKey::Tab), ctrl_shift),
+                Some(Action::PrevTab)
+            );
+            assert_eq!(map.lookup(&ch("1"), ctrl), Some(Action::SelectTab1));
+            assert_eq!(map.lookup(&ch("9"), ctrl), Some(Action::SelectTab9));
+            assert_eq!(
+                map.lookup(&Key::Named(NamedKey::F2), NONE),
+                Some(Action::RenameTab)
+            );
+            assert_eq!(
+                map.lookup(&ch("s"), ctrl_shift),
+                Some(Action::ToggleSidebar)
+            );
+            assert_eq!(map.lookup(&ch("p"), ctrl_shift), Some(Action::OpenPalette));
+            assert_eq!(map.lookup(&ch("e"), ctrl_shift), Some(Action::ToggleFiles));
+            assert_eq!(map.lookup(&ch("b"), ctrl_shift), Some(Action::OpenBrowser));
+            assert_eq!(map.lookup(&ch("o"), ctrl_shift), Some(Action::OpenInEditor));
+        }
+
+        let mac = Keymap::defaults(Platform::Macos);
+        assert_eq!(mac.lookup(&ch("t"), cmd), Some(Action::NewTab));
+        assert_eq!(
+            mac.lookup(&ch("n"), cmd_shift),
+            Some(Action::NewTabWithProfile)
+        );
+        assert_eq!(mac.lookup(&ch("w"), cmd), Some(Action::CloseTab));
+        assert_eq!(
+            mac.lookup(&Key::Named(NamedKey::Tab), ctrl),
+            Some(Action::NextTab)
+        );
+        assert_eq!(
+            mac.lookup(&Key::Named(NamedKey::Tab), ctrl_shift),
+            Some(Action::PrevTab)
+        );
+        assert_eq!(mac.lookup(&ch("1"), cmd), Some(Action::SelectTab1));
+        assert_eq!(mac.lookup(&ch("9"), cmd), Some(Action::SelectTab9));
+        assert_eq!(mac.lookup(&ch("r"), cmd_shift), Some(Action::RenameTab));
+        assert_eq!(mac.lookup(&ch("s"), cmd_shift), Some(Action::ToggleSidebar));
+        assert_eq!(mac.lookup(&ch("p"), cmd_shift), Some(Action::OpenPalette));
+        assert_eq!(mac.lookup(&ch("e"), cmd_shift), Some(Action::ToggleFiles));
+        assert_eq!(mac.lookup(&ch("b"), cmd_shift), Some(Action::OpenBrowser));
+        assert_eq!(mac.lookup(&ch("o"), cmd_shift), Some(Action::OpenInEditor));
+    }
+
+    #[test]
+    fn combo_label_formats_per_platform_and_respects_null() {
+        let win = Keymap::defaults(Platform::Windows);
+        assert_eq!(
+            win.combo_label(Action::NewTab, Platform::Windows)
+                .as_deref(),
+            Some("Ctrl+Shift+T")
+        );
+        assert_eq!(
+            win.combo_label(Action::RenameTab, Platform::Windows)
+                .as_deref(),
+            Some("F2")
+        );
+        assert_eq!(
+            win.combo_label(Action::NextTab, Platform::Windows)
+                .as_deref(),
+            Some("Ctrl+Tab")
+        );
+        assert_eq!(
+            win.combo_label(Action::ScrollPageUp, Platform::Windows)
+                .as_deref(),
+            Some("Shift+PgUp")
+        );
+
+        let mac = Keymap::defaults(Platform::Macos);
+        assert_eq!(
+            mac.combo_label(Action::NewTab, Platform::Macos).as_deref(),
+            Some("⌘T")
+        );
+        assert_eq!(
+            mac.combo_label(Action::OpenPalette, Platform::Macos)
+                .as_deref(),
+            Some("⇧⌘P")
+        );
+        assert_eq!(
+            mac.combo_label(Action::CopyOrInterrupt, Platform::Macos),
+            None
+        );
+
+        let (disabled, warnings) = keymap(
+            r#"{ "keybindings": { "open_palette": null } }"#,
+            Platform::Windows,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            disabled.combo_label(Action::OpenPalette, Platform::Windows),
+            None
+        );
+    }
+
+    #[test]
+    fn conflict_between_new_actions_warns_and_drops_lower_priority() {
+        // new_tab comes before close_tab in Action::ALL.
+        let (map, warnings) = keymap(
+            r#"{ "keybindings": { "close_tab": "ctrl+shift+t" } }"#,
+            Platform::Windows,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "keybindings.close_tab");
+        assert!(warnings[0].message.contains("new_tab"), "{}", warnings[0]);
+        assert_eq!(
+            map.lookup(&ch("t"), mods(true, true, false, false)),
+            Some(Action::NewTab)
+        );
+        assert_eq!(map.combo_label(Action::CloseTab, Platform::Windows), None);
     }
 }
