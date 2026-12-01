@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
 
+use crate::event::TabId;
+
 use super::anim::{AnimKey, AnimationMap};
 use super::layout::Rect;
 
@@ -26,11 +28,29 @@ pub enum TopbarAction {
     Settings,
 }
 
+/// Extensible section identifiers inside the left sidebar (SPEC 11 adds Files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum SidebarSectionId {
+    Sessions,
+}
+
 /// Stable identifier of an interactive UI region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // Variants used across topbar, statusbar and toasts.
+#[allow(dead_code)] // Variants used across topbar, sidebar, overlays, statusbar and toasts.
 pub enum WidgetId {
     TopbarAction(TopbarAction),
+    SidebarToggle,
+    Tab(TabId),
+    TabClose(TabId),
+    NewTab,
+    NewTabMenu,
+    ProfileMenuItem(usize),
+    SidebarResizeHandle,
+    SidebarSectionHeader(SidebarSectionId),
+    SidebarTab(TabId),
+    SidebarTabClose(TabId),
+    PaletteItem(usize),
     StatusCwd,
     StatusGit,
     ToastBody(u64),
@@ -87,6 +107,12 @@ impl UiState {
     /// Finds the topmost hit region under `(x, y)`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitRegion> {
         self.hits.iter().rev().find(|h| h.rect.contains(x, y))
+    }
+
+    /// Returns the rectangle of the topmost registered hit region matching `id`.
+    #[allow(dead_code)]
+    pub fn rect_of(&self, id: WidgetId) -> Option<Rect> {
+        self.hits.iter().rev().find(|h| h.id == id).map(|h| h.rect)
     }
 
     /// Updates hover state on pointer motion.

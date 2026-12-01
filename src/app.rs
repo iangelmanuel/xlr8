@@ -24,13 +24,13 @@ use crate::bindings::Action;
 use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
-use crate::config::{ConfigWarning, Settings};
+use crate::config::{ConfigWarning, LayoutMode, Settings};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
-use crate::pointer::{PointerState, pixel_to_cell};
+use crate::pointer::{MULTI_CLICK_MS, PointerState, pixel_to_cell};
 use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, ViewportInsets, has_damage,
 };
@@ -42,13 +42,14 @@ use crate::shell::integration::{build_command, new_nonce};
 use crate::shell::profiles::{Profile, list_all, resolve_startup};
 use crate::shell::record::CommandState;
 use crate::tabs::{Tab, TabActivity, TabManager};
+use crate::ui::anim::AnimKey;
 use crate::ui::layout::Rect;
 use crate::ui::primitives::UiDrawList;
-use crate::ui::state::{UiState, WidgetId};
+use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
-use crate::ui::topbar;
+use crate::ui::topbar::{self, TabBarLayout, TabItem, TopbarParams};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -98,6 +99,17 @@ pub struct App {
     bench: Option<BenchRun>,
     /// Applied settings: config.json and the active theme.
     settings: Settings,
+    /// In-memory layout state (initialized from `config.json`, updated on hot-reload).
+    layout_mode: LayoutMode,
+    sidebar_open: bool,
+    #[allow(dead_code)] // Used by sidebar in Step 8.
+    sidebar_width_logical: f32,
+    /// Horizontal tab bar scroll/hit layout.
+    tab_bar: TabBarLayout,
+    /// Active horizontal tab drag-to-reorder state.
+    tab_drag: Option<TabDrag>,
+    /// Last left-click on a tab, for double-click inline rename.
+    last_tab_click: Option<(Instant, TabId)>,
     /// Every profile (WSL included), filled by the `profile-detect` thread;
     /// `None` until it finishes.
     #[allow(dead_code)] // Read by the profile menu (SPEC 07).
@@ -107,6 +119,13 @@ pub struct App {
     /// Where the shell integration scripts are written; `None` runs every
     /// shell in classic mode.
     data_dir: Option<PathBuf>,
+}
+
+/// Horizontal drag-to-reorder state for the top bar tab strip.
+struct TabDrag {
+    id: TabId,
+    start_x: f32,
+    active: bool,
 }
 
 /// State of an `xlr8 --bench` run.
@@ -135,6 +154,17 @@ impl App {
         data_dir: Option<PathBuf>,
     ) -> Self {
         let profiles = spawn_profile_detection(&settings.config);
+        let layout_mode = settings.config.layout.mode;
+        let sidebar_open = settings.config.layout.sidebar_open;
+        let sidebar_width_logical = settings.config.layout.sidebar_width;
+        let mut ui_state = UiState::new();
+        let initial_tabs_visible =
+            layout_mode == LayoutMode::Tabs || (layout_mode == LayoutMode::Both && !sidebar_open);
+        ui_state.anims.set_immediate(
+            AnimKey::TabBarOpacity,
+            if initial_tabs_visible { 1.0 } else { 0.0 },
+            Instant::now(),
+        );
         Self {
             window: None,
             renderer: None,
@@ -148,7 +178,7 @@ impl App {
             modifiers: Modifiers::default(),
             wheel: WheelAccel::default(),
             pointer: PointerState::default(),
-            ui_state: UiState::new(),
+            ui_state,
             text_cache: TextCache::new(),
             toasts: ToastManager::new(),
             ui_draw: UiDrawList::default(),
@@ -163,6 +193,12 @@ impl App {
             redraw_at: None,
             bench,
             settings,
+            layout_mode,
+            sidebar_open,
+            sidebar_width_logical,
+            tab_bar: TabBarLayout::default(),
+            tab_drag: None,
+            last_tab_click: None,
             profiles,
             requested_profile,
             data_dir,
@@ -179,6 +215,61 @@ impl App {
 
     fn active_session(&self) -> Option<&TermSession> {
         self.tabs.active().map(|t| &t.session)
+    }
+
+    fn effective_ui_scale(&self) -> f32 {
+        let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
+        self.settings.config.ui_scale * win_scale
+    }
+
+    /// Whether the horizontal tab bar should be visible under the current
+    /// layout mode and sidebar open state.
+    fn show_tabs(&self) -> bool {
+        self.layout_mode == LayoutMode::Tabs
+            || (self.layout_mode == LayoutMode::Both && !self.sidebar_open)
+    }
+
+    /// Retargets the horizontal tab bar opacity animation to match `show_tabs()`.
+    fn sync_tab_bar_anim(&mut self) {
+        let target = if self.show_tabs() { 1.0 } else { 0.0 };
+        self.ui_state.anims.set_target(
+            AnimKey::TabBarOpacity,
+            target,
+            FADE_ANIM_DURATION,
+            Instant::now(),
+        );
+    }
+
+    /// Toggles the sidebar in memory (no-op in `LayoutMode::Tabs`).
+    fn toggle_sidebar(&mut self) {
+        if self.layout_mode == LayoutMode::Tabs {
+            return;
+        }
+        self.sidebar_open = !self.sidebar_open;
+        self.sync_tab_bar_anim();
+        self.schedule_redraw();
+    }
+
+    /// Begins inline renaming of `id`.
+    fn start_rename_tab(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get(id) else {
+            return;
+        };
+        let initial = tab.display_title(self.home_dir.as_deref());
+        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+            self.show_bar(None);
+        }
+        self.prompt = Prompt::RenameTab { id, text: initial };
+        self.schedule_redraw();
+    }
+
+    /// Commits an active inline tab rename, if any.
+    fn commit_rename_tab(&mut self) {
+        if let Prompt::RenameTab { id, text } = std::mem::replace(&mut self.prompt, Prompt::None) {
+            self.tabs.rename(id, Some(text));
+            self.sync_window_title();
+            self.schedule_redraw();
+        }
     }
 
     /// Current terminal grid dimensions for the window, or 80×24 before layout.
@@ -269,12 +360,20 @@ impl App {
     fn on_active_tab_changed(&mut self) {
         self.hover_link = None;
         if !matches!(self.prompt, Prompt::None) {
-            self.prompt = Prompt::None;
-            self.show_bar(None);
+            if matches!(self.prompt, Prompt::RenameTab { .. }) {
+                self.commit_rename_tab();
+            } else {
+                self.prompt = Prompt::None;
+                self.show_bar(None);
+            }
         }
         let size = self.current_term_size();
         if let Some(tab) = self.active_tab_mut() {
             tab.session.resize(size);
+        }
+        if let Some(idx) = self.tabs.active_index() {
+            let scale = self.effective_ui_scale();
+            self.tab_bar.ensure_visible(idx, self.tabs.len(), scale);
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.damage_all();
@@ -460,6 +559,12 @@ impl App {
                 use winit::platform::macos::WindowExtMacOS;
                 window.set_option_as_alt(option_as_alt(config.behavior.option_as_meta));
             }
+        }
+        if diff.layout {
+            self.layout_mode = self.settings.config.layout.mode;
+            self.sidebar_open = self.settings.config.layout.sidebar_open;
+            self.sidebar_width_logical = self.settings.config.layout.sidebar_width;
+            self.sync_tab_bar_anim();
         }
         // Keymap and behavior flags are read from `self.settings` directly.
         if resized {
@@ -650,6 +755,23 @@ impl App {
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.pointer.position = position;
         let now = Instant::now();
+        let drag_threshold = 6.0 * self.effective_ui_scale();
+        if let Some(drag) = &mut self.tab_drag {
+            let x = position.x as f32;
+            if !drag.active && (x - drag.start_x).abs() >= drag_threshold {
+                drag.active = true;
+            }
+            if drag.active {
+                let drag_id = drag.id;
+                if let (Some(from), Some(to)) =
+                    (self.tabs.index_of(drag_id), self.tab_bar.drop_index_at(x))
+                    && self.tabs.reorder(from, to)
+                {
+                    self.schedule_redraw();
+                }
+                return;
+            }
+        }
         let ui_out = self
             .ui_state
             .on_cursor_move([position.x as f32, position.y as f32], now);
@@ -726,7 +848,12 @@ impl App {
     /// Mouse buttons: reported to the app when it has the mouse; otherwise
     /// the left button selects, the right one copies or pastes and, on
     /// Linux, the middle one pastes PRIMARY.
-    fn mouse_input(&mut self, state: ElementState, button: WinitMouseButton) {
+    fn mouse_input(
+        &mut self,
+        state: ElementState,
+        button: WinitMouseButton,
+        event_loop: &ActiveEventLoop,
+    ) {
         let button = match button {
             WinitMouseButton::Left => MouseButton::Left,
             WinitMouseButton::Middle => MouseButton::Middle,
@@ -734,13 +861,68 @@ impl App {
             _ => return,
         };
         let pressed = state == ElementState::Pressed;
+        let pos = [
+            self.pointer.position.x as f32,
+            self.pointer.position.y as f32,
+        ];
+        if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
+            self.commit_rename_tab();
+        }
+        // Middle-click on a tab closes it immediately.
+        if pressed && button == MouseButton::Middle {
+            if let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]) {
+                match hit.id {
+                    WidgetId::Tab(id) | WidgetId::TabClose(id) => {
+                        self.close_tab(id, event_loop);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Right-click on `+` / `▾` opens the profile menu (wired in Step 9).
+        if pressed
+            && button == MouseButton::Right
+            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1])
+            && matches!(hit.id, WidgetId::NewTab | WidgetId::NewTabMenu)
+        {
+            self.push_toast(
+                ToastKind::Info,
+                "Profile menu — coming in Step 9".to_owned(),
+            );
+            return;
+        }
         if button == MouseButton::Left {
-            let pos = [
-                self.pointer.position.x as f32,
-                self.pointer.position.y as f32,
-            ];
             if pressed {
-                if self.ui_state.on_mouse_down(pos, Instant::now()) {
+                let now = Instant::now();
+                let hit_id = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if self.ui_state.on_mouse_down(pos, now) {
+                    if let Some(WidgetId::Tab(id)) = hit_id {
+                        let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
+                            last_id == id
+                                && now.saturating_duration_since(t)
+                                    < Duration::from_millis(MULTI_CLICK_MS)
+                        });
+                        if is_double {
+                            self.last_tab_click = None;
+                            self.tab_drag = None;
+                            self.start_rename_tab(id);
+                            return;
+                        }
+                        self.last_tab_click = Some((now, id));
+                        if self.tabs.activate_id(id) {
+                            self.on_active_tab_changed();
+                        }
+                        self.tab_drag = Some(TabDrag {
+                            id,
+                            start_x: pos[0],
+                            active: false,
+                        });
+                    }
                     self.schedule_redraw();
                     return;
                 }
@@ -754,19 +936,39 @@ impl App {
                     }
                     return;
                 }
-            } else if self.ui_state.pressed.is_some() {
-                if let Some(WidgetId::ToastClose(id)) = self.ui_state.on_mouse_up(pos) {
-                    self.toasts.dismiss(id);
+            } else {
+                let was_dragging = self.tab_drag.take().is_some_and(|d| d.active);
+                if self.ui_state.pressed.is_some() || was_dragging {
+                    if let Some(clicked) = self.ui_state.on_mouse_up(pos)
+                        && !was_dragging
+                    {
+                        match clicked {
+                            WidgetId::ToastClose(id) => {
+                                self.toasts.dismiss(id);
+                            }
+                            WidgetId::SidebarToggle => self.toggle_sidebar(),
+                            WidgetId::TabClose(id) => self.close_tab(id, event_loop),
+                            WidgetId::NewTab => {
+                                let profile = self.default_profile();
+                                self.spawn_tab(profile);
+                            }
+                            WidgetId::NewTabMenu => {
+                                self.push_toast(
+                                    ToastKind::Info,
+                                    "Profile menu — coming in Step 9".to_owned(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.schedule_redraw();
+                    return;
                 }
-                self.schedule_redraw();
-                return;
-            } else if self.in_chrome_bars(pos[0], pos[1]) && self.pointer.pressed.is_none() {
-                return;
+                if self.in_chrome_bars(pos[0], pos[1]) && self.pointer.pressed.is_none() {
+                    return;
+                }
             }
-        } else if self.in_chrome_bars(
-            self.pointer.position.x as f32,
-            self.pointer.position.y as f32,
-        ) {
+        } else if self.in_chrome_bars(pos[0], pos[1]) {
             return;
         }
         // Ctrl+click (Cmd+click) on a link opens it; the click is not
@@ -866,6 +1068,26 @@ impl App {
     /// per line); otherwise scrolls the scrollback, or sends arrow keys in
     /// the alternate screen when the app asked for `ALTERNATE_SCROLL`.
     fn handle_wheel(&mut self, delta: MouseScrollDelta) {
+        // Horizontal scroll over the tab strip when tabs overflow.
+        let px = self.pointer.position.x as f32;
+        let py = self.pointer.position.y as f32;
+        if self.show_tabs() && self.tab_bar.strip_rect.contains(px, py) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(x, y) => {
+                    let v = if x.abs() > y.abs() { -x } else { -y };
+                    v * 40.0 * scale
+                }
+                MouseScrollDelta::PixelDelta(p) => {
+                    let v = if p.x.abs() > p.y.abs() { -p.x } else { -p.y };
+                    v as f32
+                }
+            };
+            if self.tab_bar.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
         let Some(renderer) = &self.renderer else {
             return;
         };
@@ -983,6 +1205,10 @@ impl App {
             self.search_key(event);
             return;
         }
+        if matches!(self.prompt, Prompt::RenameTab { .. }) {
+            self.rename_key(event);
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Enter) => {
                 if let Prompt::PasteConfirm(text) =
@@ -997,6 +1223,43 @@ impl App {
                 self.show_bar(None);
             }
             _ => {}
+        }
+    }
+
+    /// Keys while renaming a tab inline (`Enter` commits, `Esc` cancels,
+    /// empty string restores automatic title).
+    fn rename_key(&mut self, event: &KeyEvent) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let base = event.key_without_modifiers();
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => self.commit_rename_tab(),
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Prompt::RenameTab { text, .. } = &mut self.prompt {
+                    text.pop();
+                    self.schedule_redraw();
+                }
+            }
+            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
+            }
+            _ => {
+                let input = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+                if let Some(s) = input
+                    && (!mods.ctrl() || mods.alt())
+                    && let Prompt::RenameTab { text, .. } = &mut self.prompt
+                {
+                    text.push_str(s);
+                    self.schedule_redraw();
+                }
+            }
         }
     }
 
@@ -1209,10 +1472,17 @@ impl App {
                 self.push_toast(ToastKind::Info, "Open in editor — coming soon".to_owned());
                 true
             }
-            Action::NewTabWithProfile
-            | Action::RenameTab
-            | Action::ToggleSidebar
-            | Action::OpenPalette => true,
+            Action::RenameTab => {
+                if let Some(id) = self.tabs.active_id() {
+                    self.start_rename_tab(id);
+                }
+                true
+            }
+            Action::ToggleSidebar => {
+                self.toggle_sidebar();
+                true
+            }
+            Action::NewTabWithProfile | Action::OpenPalette => true,
         }
     }
 }
@@ -1250,6 +1520,7 @@ struct SettingsDiff {
     font: bool,
     /// `ui_scale`: chrome insets, UI text cache, resize.
     ui_scale: bool,
+    layout: bool,
     theme: bool,
     /// Cursor style, scrollback or word separators: `Term::set_options`.
     term: bool,
@@ -1264,6 +1535,7 @@ impl SettingsDiff {
         let (a, b) = (&old.config, &new.config);
         let font = a.font != b.font || a.padding != b.padding;
         let ui_scale = a.ui_scale != b.ui_scale;
+        let layout = a.layout != b.layout;
         let theme = old.theme != new.theme;
         let term = a.cursor != b.cursor
             || a.scrollback_lines != b.scrollback_lines
@@ -1272,10 +1544,11 @@ impl SettingsDiff {
         Self {
             font,
             ui_scale,
+            layout,
             theme,
             term,
             option_as_meta,
-            other: old != new && !(font || ui_scale || theme || term || option_as_meta),
+            other: old != new && !(font || ui_scale || layout || theme || term || option_as_meta),
         }
     }
 
@@ -1285,7 +1558,7 @@ impl SettingsDiff {
 
     /// Whether the window content changes: a frame is needed.
     fn visible(self) -> bool {
-        self.font || self.ui_scale || self.theme || self.term
+        self.font || self.ui_scale || self.layout || self.theme || self.term
     }
 }
 
@@ -1312,13 +1585,18 @@ fn open_link(uri: &str) {
     }
 }
 
-/// A prompt in the overlay row that takes the keyboard.
+/// A prompt in the overlay row or inline editor that takes the keyboard.
 enum Prompt {
     None,
     /// Waiting for Enter (paste) or Esc (cancel) on a multi-line paste.
     PasteConfirm(String),
     /// The search bar (state lives on the active [`Tab::search`]).
     Search,
+    /// Inline tab title editor (`Enter` saves, `Esc` cancels).
+    RenameTab {
+        id: TabId,
+        text: String,
+    },
 }
 
 /// What a key in the search bar asks for.
@@ -1632,13 +1910,19 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
             UserEvent::Paste(PasteTarget::SearchQuery, text) => {
-                if matches!(self.prompt, Prompt::Search)
-                    && let Some(tab) = self.tabs.active_mut()
-                {
-                    tab.search
-                        .query
-                        .push_str(text.lines().next().unwrap_or_default());
-                    self.run_search(SearchStep::Query);
+                let first_line = text.lines().next().unwrap_or_default();
+                match &mut self.prompt {
+                    Prompt::Search => {
+                        if let Some(tab) = self.tabs.active_mut() {
+                            tab.search.query.push_str(first_line);
+                            self.run_search(SearchStep::Query);
+                        }
+                    }
+                    Prompt::RenameTab { text: buf, .. } => {
+                        buf.push_str(first_line);
+                        self.schedule_redraw();
+                    }
+                    _ => {}
                 }
             }
             // OSC 52 copy from the app (write-only: reads are ignored).
@@ -1785,7 +2069,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.schedule_redraw();
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button),
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.mouse_input(state, button, event_loop)
+            }
             WindowEvent::Resized(size) => {
                 let ui_scale = self.settings.config.ui_scale;
                 if let Some(renderer) = &mut self.renderer {
@@ -1869,8 +2155,50 @@ impl ApplicationHandler<UserEvent> for App {
                     |t| t.display_title(self.home_dir.as_deref()),
                 );
                 let git_status = active_tab.and_then(|t| t.git_status.as_ref());
+                let active_id = self.tabs.active_id();
+                let tab_titles: Vec<String> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|t| t.display_title(self.home_dir.as_deref()))
+                    .collect();
+                let renaming = match &self.prompt {
+                    Prompt::RenameTab { id, text } => Some((*id, text.as_str())),
+                    _ => None,
+                };
+                let tab_items: Vec<TabItem<'_>> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .zip(tab_titles.iter())
+                    .map(|(t, title)| TabItem {
+                        id: t.id,
+                        title: title.as_str(),
+                        icon: statusbar::profile_icon(Some(&t.profile)),
+                        activity: t.activity,
+                        active: Some(t.id) == active_id,
+                        renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
+                    })
+                    .collect();
+                let tabs_visible = self.layout_mode == LayoutMode::Tabs
+                    || (self.layout_mode == LayoutMode::Both && !self.sidebar_open);
+                let tab_bar_opacity = self.ui_state.anims.value(
+                    AnimKey::TabBarOpacity,
+                    if tabs_visible { 1.0 } else { 0.0 },
+                    now,
+                );
+                let topbar_params = TopbarParams {
+                    title: &bar_title,
+                    tabs: &tab_items,
+                    show_sidebar_toggle: self.layout_mode != LayoutMode::Tabs,
+                    sidebar_open: self.sidebar_open,
+                    tab_bar_opacity,
+                    dragging_tab: self.tab_drag.as_ref().filter(|d| d.active).map(|d| d.id),
+                    now,
+                };
                 topbar::render_topbar(
-                    &bar_title,
+                    &topbar_params,
+                    &mut self.tab_bar,
                     &self.ui_state,
                     &self.settings.theme,
                     viewport.w,

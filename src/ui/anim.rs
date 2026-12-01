@@ -11,11 +11,14 @@ use super::state::WidgetId;
 
 /// Identifies one animated scalar channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // Variants used across hover, tooltips and toasts.
+#[allow(dead_code)] // Variants used across hover, tooltips, toasts, sidebar and overlays.
 pub enum AnimKey {
     Hover(WidgetId),
     TooltipFade,
     ToastFade(u64),
+    SidebarWidth,
+    TabBarOpacity,
+    OverlayFade,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +86,19 @@ impl AnimationMap {
                 },
             );
         }
+    }
+
+    /// Sets `key` immediately to `value` without animating.
+    pub fn set_immediate(&mut self, key: AnimKey, value: f32, now: Instant) {
+        self.items.insert(
+            key,
+            Anim {
+                from: value,
+                to: value,
+                start: now,
+                duration: Duration::ZERO,
+            },
+        );
     }
 
     /// Evaluates the current value of `key`, or `default` if never started.

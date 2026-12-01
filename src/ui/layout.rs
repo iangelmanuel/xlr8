@@ -42,6 +42,18 @@ impl Rect {
     pub fn clip_array(self) -> [f32; 4] {
         [self.x, self.y, self.w, self.h]
     }
+
+    pub fn is_empty(self) -> bool {
+        self.w <= 0.0 || self.h <= 0.0
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        Self::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    }
 }
 
 /// Inner spacing in physical pixels.
