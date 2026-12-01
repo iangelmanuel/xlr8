@@ -66,6 +66,10 @@ pub enum WidgetId {
     CompletionItem(usize),
     /// Visible row of the `Ctrl+R` history search (SPEC 09).
     HistorySearchItem(usize),
+    /// The statistics modal (SPEC 09).
+    StatsPanel,
+    /// `Statistics` entry at the foot of the sidebar (SPEC 09).
+    SidebarStats,
 }
 
 /// Hit-testable rectangle registered during UI layout.

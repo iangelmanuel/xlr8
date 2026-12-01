@@ -71,6 +71,7 @@ use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
+use crate::ui::stats_panel::{StatsPanelState, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
@@ -558,10 +559,22 @@ impl App {
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
                 _ => Icon::Terminal,
             };
+            let title = match action {
+                Action::PauseHistory if self.suggest.history().is_paused() => "Resume history",
+                _ => action.label(),
+            };
+            let icon = match action {
+                Action::OpenStats
+                | Action::PauseHistory
+                | Action::ClearHistory
+                | Action::ResetStats => Icon::Chart,
+                Action::HistorySearch => Icon::Search,
+                _ => icon,
+            };
             entries.push(PaletteEntry {
                 kind: PaletteKind::Action(action),
                 category: "Action",
-                title: action.label().to_owned(),
+                title: title.to_owned(),
                 shortcut: self.settings.keymap.combo_label(action, platform),
                 icon,
             });
@@ -1941,6 +1954,13 @@ impl App {
                 self.schedule_redraw();
             }
         }
+        if pressed && let Prompt::Stats(state) = &self.prompt {
+            if !state.modal_rect.contains(pos[0], pos[1]) {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            return;
+        }
         if pressed && let Prompt::HistorySearch(state) = &self.prompt {
             let hit_id = self
                 .ui_state
@@ -1975,6 +1995,12 @@ impl App {
             if button == MouseButton::Left
                 && let Some(WidgetId::PaletteItem(idx)) = hit_id
             {
+                if let Prompt::Palette(palette) = &mut self.prompt {
+                    palette.select(idx);
+                }
+                if self.palette_needs_confirm() {
+                    return;
+                }
                 let kind = if let Prompt::Palette(palette) =
                     std::mem::replace(&mut self.prompt, Prompt::None)
                 {
@@ -2144,6 +2170,9 @@ impl App {
                                 self.toasts.dismiss(id);
                             }
                             WidgetId::SidebarToggle => self.toggle_sidebar(),
+                            WidgetId::SidebarStats => {
+                                self.perform(Action::OpenStats, event_loop);
+                            }
                             WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
                                 self.close_tab(id, event_loop)
                             }
@@ -2358,6 +2387,17 @@ impl App {
     fn handle_wheel(&mut self, delta: MouseScrollDelta) {
         let px = self.pointer.position.x as f32;
         let py = self.pointer.position.y as f32;
+        let line = (40.0 * self.effective_ui_scale()).round();
+        if let Prompt::Stats(state) = &mut self.prompt {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * line,
+                MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+            };
+            if state.scroll_by(dy) {
+                self.schedule_redraw();
+            }
+            return;
+        }
         if let Prompt::Palette(palette) = &mut self.prompt {
             if palette.list_rect.contains(px, py) {
                 let rows = match delta {
@@ -2597,6 +2637,10 @@ impl App {
             self.history_search_key(event);
             return;
         }
+        if matches!(self.prompt, Prompt::Stats(_)) {
+            self.stats_key(event);
+            return;
+        }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
             match &event.logical_key {
                 Key::Named(NamedKey::ArrowUp) => {
@@ -2720,6 +2764,57 @@ impl App {
         self.schedule_redraw();
     }
 
+    /// First `Enter` on `Clear history` / `Reset statistics`: the row asks
+    /// for confirmation and the palette stays open (returns `true`). The
+    /// second `Enter` on the same row runs it.
+    fn palette_needs_confirm(&mut self) -> bool {
+        let entries = self.suggest.history().len();
+        let Prompt::Palette(p) = &mut self.prompt else {
+            return false;
+        };
+        let text = match p.selected_entry().map(|e| &e.kind) {
+            Some(PaletteKind::Action(Action::ClearHistory)) => {
+                format!("Confirm: clear {entries} entries?")
+            }
+            Some(PaletteKind::Action(Action::ResetStats)) => {
+                "Confirm: reset statistics?".to_owned()
+            }
+            _ => return false,
+        };
+        if p.confirming_selected() {
+            return false;
+        }
+        p.ask_confirm(text);
+        self.schedule_redraw();
+        true
+    }
+
+    /// Keys of the statistics panel: `Esc` closes, arrows and page keys
+    /// scroll.
+    fn stats_key(&mut self, event: &KeyEvent) {
+        let line = (40.0 * self.effective_ui_scale()).round();
+        let Prompt::Stats(state) = &mut self.prompt else {
+            return;
+        };
+        let page = (state.modal_rect.h * 0.8).max(line);
+        let moved = match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                true
+            }
+            Key::Named(NamedKey::ArrowDown) => state.scroll_by(line),
+            Key::Named(NamedKey::ArrowUp) => state.scroll_by(-line),
+            Key::Named(NamedKey::PageDown) => state.scroll_by(page),
+            Key::Named(NamedKey::PageUp) => state.scroll_by(-page),
+            Key::Named(NamedKey::Home) => state.scroll_by(-state.max_scroll),
+            Key::Named(NamedKey::End) => state.scroll_by(state.max_scroll),
+            _ => false,
+        };
+        if moved {
+            self.schedule_redraw();
+        }
+    }
+
     fn palette_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
@@ -2741,6 +2836,9 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Enter) => {
+                if self.palette_needs_confirm() {
+                    return;
+                }
                 let kind =
                     if let Prompt::Palette(p) = std::mem::replace(&mut self.prompt, Prompt::None) {
                         p.selected_entry().map(|e| e.kind.clone())
@@ -3154,6 +3252,52 @@ impl App {
                 self.open_history_search();
                 true
             }
+            Action::OpenStats => {
+                self.completion = None;
+                self.prompt = Prompt::Stats(StatsPanelState::default());
+                self.schedule_redraw();
+                true
+            }
+            Action::PauseHistory => {
+                let paused = !self.suggest.history().is_paused();
+                if paused {
+                    // Time used until now still counts.
+                    self.flush_active_time();
+                }
+                self.suggest.history_mut().set_paused(paused);
+                self.active_timer.discard();
+                let text = if paused {
+                    "History paused until you resume it or restart xlr8"
+                } else {
+                    "History resumed"
+                };
+                self.push_toast(ToastKind::Info, text.to_owned());
+                true
+            }
+            Action::ClearHistory => {
+                let removed = self.suggest.history().len();
+                self.suggest.history_mut().clear();
+                if let Some(store) = &self.history_store {
+                    store.send(StoreEvent::ClearHistory);
+                }
+                for tab in self.tabs.tabs_mut() {
+                    tab.history_nav.clear();
+                }
+                self.reset_history_search();
+                self.push_toast(
+                    ToastKind::Info,
+                    format!("History cleared ({removed} entries)"),
+                );
+                true
+            }
+            Action::ResetStats => {
+                self.stats = Stats::default();
+                if let Some(store) = &self.history_store {
+                    store.send(StoreEvent::ResetStats);
+                }
+                self.push_toast(ToastKind::Info, "Statistics reset".to_owned());
+                true
+            }
         }
     }
 }
@@ -3289,6 +3433,8 @@ enum Prompt {
     Palette(PaletteState),
     /// `Ctrl+R` fuzzy history search above the input editor (SPEC 09).
     HistorySearch(Box<HistorySearchState>),
+    /// Usage statistics modal (SPEC 09).
+    Stats(StatsPanelState),
 }
 
 /// What a key in the search bar asks for.
@@ -4390,6 +4536,23 @@ impl ApplicationHandler<UserEvent> for App {
                         bounds,
                         &self.ui_state,
                         &self.settings.theme,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
+                if let Prompt::Stats(state) = &mut self.prompt {
+                    let wall = std::time::SystemTime::now();
+                    render_stats_panel(
+                        state,
+                        &self.stats,
+                        self.home_dir.as_deref(),
+                        i64::try_from(unix_secs(wall)).unwrap_or(i64::MAX),
+                        crate::localtime::local_offset_secs(wall),
+                        &self.settings.theme,
+                        viewport,
                         ui_scale,
                         renderer,
                         &mut self.text_cache,

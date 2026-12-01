@@ -16,7 +16,6 @@ mod config;
 mod editor;
 mod event;
 mod git;
-#[allow(dead_code)] // Queries, palette actions and the stats panel arrive in SPEC 09 steps 7-12.
 mod history;
 mod input;
 mod links;

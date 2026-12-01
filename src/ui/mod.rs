@@ -10,6 +10,7 @@ pub mod primitives;
 pub mod profile_menu;
 pub mod sidebar;
 pub mod state;
+pub mod stats_panel;
 pub mod statusbar;
 pub mod text;
 pub mod toast;

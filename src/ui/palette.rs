@@ -168,6 +168,9 @@ pub struct PaletteState {
     pub scroll: usize,
     pub modal_rect: Rect,
     pub list_rect: Rect,
+    /// Entry waiting for its second `Enter` (SPEC 09 two-step actions) and
+    /// its original title.
+    confirming: Option<(usize, String)>,
 }
 
 impl PaletteState {
@@ -180,6 +183,7 @@ impl PaletteState {
             scroll: 0,
             modal_rect: Rect::default(),
             list_rect: Rect::default(),
+            confirming: None,
         };
         state.refilter();
         state
@@ -187,6 +191,7 @@ impl PaletteState {
 
     /// Recomputes `filtered` using [`fuzzy_score`] over `category` + `title`.
     pub fn refilter(&mut self) {
+        self.cancel_confirm();
         if self.query.trim().is_empty() {
             self.filtered = (0..self.entries.len()).collect();
         } else {
@@ -215,6 +220,7 @@ impl PaletteState {
     }
 
     pub fn move_up(&mut self) {
+        self.cancel_confirm();
         if self.filtered.is_empty() {
             return;
         }
@@ -227,6 +233,7 @@ impl PaletteState {
     }
 
     pub fn move_down(&mut self) {
+        self.cancel_confirm();
         if self.filtered.is_empty() {
             return;
         }
@@ -242,6 +249,46 @@ impl PaletteState {
         }
         self.scroll = next;
         true
+    }
+
+    /// Selects the `filtered_idx`-th visible entry (a click); a different
+    /// entry cancels a pending confirmation.
+    pub fn select(&mut self, filtered_idx: usize) {
+        if filtered_idx < self.filtered.len() && filtered_idx != self.selected {
+            self.cancel_confirm();
+            self.selected = filtered_idx;
+            self.ensure_selected_visible();
+        }
+    }
+
+    /// Whether the selected entry already asked for confirmation.
+    pub fn confirming_selected(&self) -> bool {
+        let selected = self.filtered.get(self.selected).copied();
+        self.confirming
+            .as_ref()
+            .is_some_and(|(idx, _)| Some(*idx) == selected)
+    }
+
+    /// First step of a two-step action: the selected row shows `text` and
+    /// the palette stays open until a second `Enter`.
+    pub fn ask_confirm(&mut self, text: String) {
+        self.cancel_confirm();
+        let Some(&idx) = self.filtered.get(self.selected) else {
+            return;
+        };
+        if let Some(entry) = self.entries.get_mut(idx) {
+            let original = std::mem::replace(&mut entry.title, text);
+            self.confirming = Some((idx, original));
+        }
+    }
+
+    /// Moving the selection (or typing) cancels a pending confirmation.
+    fn cancel_confirm(&mut self) {
+        if let Some((idx, title)) = self.confirming.take()
+            && let Some(entry) = self.entries.get_mut(idx)
+        {
+            entry.title = title;
+        }
     }
 
     pub fn selected_entry(&self) -> Option<&PaletteEntry> {
@@ -669,5 +716,38 @@ mod tests {
             p.selected_entry().map(|e| &e.kind),
             Some(&PaletteKind::Theme("Tokyo Night".to_owned()))
         );
+    }
+
+    #[test]
+    fn two_step_confirmation_and_cancel() {
+        let entry = |title: &str| PaletteEntry {
+            kind: PaletteKind::Theme(title.to_owned()),
+            category: "Action",
+            title: title.to_owned(),
+            shortcut: None,
+            icon: Icon::Terminal,
+        };
+        let mut p = PaletteState::new(vec![entry("Clear history"), entry("Other")]);
+        assert!(!p.confirming_selected());
+        p.ask_confirm("Confirm: clear 3 entries?".to_owned());
+        assert!(p.confirming_selected());
+        assert_eq!(
+            p.selected_entry().map(|e| e.title.as_str()),
+            Some("Confirm: clear 3 entries?")
+        );
+        // Moving the selection cancels and restores the title.
+        p.move_down();
+        p.move_up();
+        assert!(!p.confirming_selected());
+        assert_eq!(
+            p.selected_entry().map(|e| e.title.as_str()),
+            Some("Clear history")
+        );
+        // Typing cancels too.
+        p.ask_confirm("Confirm?".to_owned());
+        p.query.push('c');
+        p.refilter();
+        assert!(!p.confirming_selected());
+        assert!(p.entries.iter().all(|e| !e.title.starts_with("Confirm")));
     }
 }

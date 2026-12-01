@@ -1,6 +1,6 @@
 # Lucide Icon Font Subset
 
-`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~7.6 KiB, family name `"lucide"`).
+`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~8.1 KiB, family name `"lucide"`).
 
 ## Included glyphs
 
@@ -30,6 +30,7 @@
 | Code file | `file-code` | `U+E0C3` |
 | Copy | `copy` | `U+E09E` |
 | Check | `check` | `U+E06C` |
+| Chart | `chart-column` | `U+E2A3` |
 
 ## Regenerating the subset
 
@@ -51,6 +52,7 @@ subsetter.populate(unicodes=[
     0xE0E2, 0xE04A, 0xE042, 0xE1B2, 0xE0F9, 0xE193,
     0xE077, 0xE084, 0xE226, 0xE13D, 0xE151, 0xE12A,
     0xE06F, 0xE06D, 0xE0C0, 0xE0C3, 0xE09E, 0xE06C,
+    0xE2A3,
 ])
 subsetter.subset(font)
 font.save("assets/icons/lucide-subset.ttf")

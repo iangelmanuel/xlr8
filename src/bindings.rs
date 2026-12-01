@@ -50,6 +50,15 @@ pub enum Action {
     /// Fuzzy search of the persistent history (SPEC 09); only in the input
     /// editor, elsewhere the key goes to the PTY.
     HistorySearch,
+    /// Usage statistics panel (SPEC 09); palette and sidebar, no default
+    /// shortcut.
+    OpenStats,
+    /// Pause/resume recording history and statistics for this session.
+    PauseHistory,
+    /// Empty the history (two-step confirmation in the palette).
+    ClearHistory,
+    /// Reset the usage statistics (two-step confirmation in the palette).
+    ResetStats,
     /// Reserved for SPEC 11.
     ToggleFiles,
     /// Reserved for SPEC 12.
@@ -60,7 +69,7 @@ pub enum Action {
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 31;
+    pub const COUNT: usize = 35;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -92,6 +101,10 @@ impl Action {
         Action::PrevBlock,
         Action::NextBlock,
         Action::HistorySearch,
+        Action::OpenStats,
+        Action::PauseHistory,
+        Action::ClearHistory,
+        Action::ResetStats,
         Action::ToggleFiles,
         Action::OpenBrowser,
         Action::OpenInEditor,
@@ -128,6 +141,10 @@ impl Action {
             Action::PrevBlock => "prev_block",
             Action::NextBlock => "next_block",
             Action::HistorySearch => "history_search",
+            Action::OpenStats => "open_stats",
+            Action::PauseHistory => "pause_history",
+            Action::ClearHistory => "clear_history",
+            Action::ResetStats => "reset_stats",
             Action::ToggleFiles => "toggle_files",
             Action::OpenBrowser => "open_browser",
             Action::OpenInEditor => "open_in_editor",
@@ -166,6 +183,10 @@ impl Action {
             Action::PrevBlock => "Previous Block",
             Action::NextBlock => "Next Block",
             Action::HistorySearch => "Search History",
+            Action::OpenStats => "Statistics",
+            Action::PauseHistory => "Pause history",
+            Action::ClearHistory => "Clear history",
+            Action::ResetStats => "Reset statistics",
             Action::ToggleFiles => "Toggle Files Panel",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
@@ -456,6 +477,11 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some((named(NamedKey::ArrowDown), tab_num_mod)),
         // SPEC 09: history search (Ctrl+R on every platform)
         Some((ch('r'), ctrl)),
+        // SPEC 09: statistics and history actions (palette/sidebar only)
+        None,
+        None,
+        None,
+        None,
         // Reserved for SPEC 11 & 12
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),
@@ -873,9 +899,12 @@ mod tests {
                 warnings.is_empty(),
                 "{platform:?} defaults had conflicts: {warnings:?}"
             );
+            // SPEC 09: open_stats, pause_history, clear_history and
+            // reset_stats have no default shortcut.
+            let unbound = 4;
             let expected = match platform {
-                Platform::Macos => Action::COUNT - 1, // copy_or_interrupt is None on macOS
-                Platform::Windows | Platform::Linux => Action::COUNT,
+                Platform::Macos => Action::COUNT - unbound - 1, // copy_or_interrupt is None on macOS
+                Platform::Windows | Platform::Linux => Action::COUNT - unbound,
             };
             assert_eq!(map.map.len(), expected, "{platform:?}");
         }

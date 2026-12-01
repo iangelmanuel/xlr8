@@ -35,6 +35,8 @@ pub enum Icon {
     FileCode,
     Copy,
     Check,
+    /// Statistics panel (SPEC 09).
+    Chart,
 }
 
 impl Icon {
@@ -66,6 +68,7 @@ impl Icon {
             Self::FileCode => '\u{E0C3}',
             Self::Copy => '\u{E09E}',
             Self::Check => '\u{E06C}',
+            Self::Chart => '\u{E2A3}',
         }
     }
 
@@ -98,6 +101,7 @@ impl Icon {
             "file-code" | "code" => Some(Self::FileCode),
             "copy" => Some(Self::Copy),
             "check" => Some(Self::Check),
+            "chart" | "chart-column" => Some(Self::Chart),
             _ => None,
         }
     }

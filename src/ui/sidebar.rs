@@ -154,6 +154,100 @@ pub struct SidebarParams<'a> {
     pub now: Instant,
 }
 
+/// `Statistics` row at the foot of the sidebar: chart icon and label.
+#[allow(clippy::too_many_arguments)]
+fn render_stats_entry(
+    footer: Rect,
+    ui_state: &UiState,
+    theme: &Theme,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    if footer.h <= 0.0 || footer.w <= 0.0 {
+        return;
+    }
+    let border_w = (1.0 * scale).round().max(1.0);
+    out.push_rect(RectInstance::solid(
+        [footer.x, footer.y],
+        [footer.w, border_w],
+        rgba(theme.ui.border, 1.0),
+    ));
+    let pad = (6.0 * scale).round();
+    let row = Rect::new(
+        footer.x + pad,
+        footer.y + pad * 0.5 + border_w,
+        (footer.w - pad * 2.0).max(0.0),
+        (footer.h - pad - border_w).max(0.0),
+    );
+    let hovered = ui_state.hovered == Some(WidgetId::SidebarStats);
+    if hovered {
+        out.push_rect(RectInstance {
+            pos: [row.x, row.y],
+            size: [row.w, row.h],
+            color: rgba(theme.ui.accent, 0.12),
+            border_color: [0.0; 4],
+            clip: footer.clip_array(),
+            radius: [(6.0 * scale).round(); 4],
+            border_width: 0.0,
+            shadow_blur: 0.0,
+            shadow_offset: [0.0; 2],
+            shadow_color: [0.0; 4],
+        });
+    }
+    let color = if hovered {
+        rgba(theme.foreground, 1.0)
+    } else {
+        rgba(theme.ui.text_muted, 1.0)
+    };
+    let icon_sz = (13.0 * scale).round().max(9.0);
+    let icon_x = row.x + (8.0 * scale).round();
+    emit_icon(
+        Icon::Chart,
+        Rect::new(
+            icon_x,
+            row.y + ((row.h - icon_sz) * 0.5).floor(),
+            icon_sz,
+            icon_sz,
+        ),
+        icon_sz,
+        color,
+        footer.clip_array(),
+        renderer,
+        text_cache,
+        out,
+    );
+    let label = text_cache
+        .shape(
+            renderer.fonts_mut(),
+            "Statistics",
+            UiFont::Sans,
+            (12.5 * scale).round().max(9.0),
+            400,
+            Some((row.right() - icon_x - icon_sz - (16.0 * scale).round()).max(8.0)),
+        )
+        .clone();
+    renderer.emit_ui_text(
+        &label,
+        [
+            icon_x + icon_sz + (8.0 * scale).round(),
+            row.y + ((row.h - label.height) * 0.5).floor(),
+        ],
+        color,
+        footer.clip_array(),
+        out,
+    );
+    hits.push(HitRegion {
+        id: WidgetId::SidebarStats,
+        rect: row,
+        cursor: CursorIcon::Pointer,
+        tooltip: None,
+        enabled: true,
+    });
+}
+
 /// Renders the left sidebar panel into `out`, updates `state`, and appends
 /// hit regions to `hits`.
 #[allow(clippy::too_many_arguments)]
@@ -374,9 +468,21 @@ pub fn render_sidebar(
 
     cursor_y = header_rect.bottom() + (2.0 * scale).round();
 
+    // `Statistics` entry at the foot (SPEC 09).
+    let footer_h = (34.0 * scale).round();
+    let footer = Rect::new(
+        panel.x,
+        (panel.bottom() - footer_h).max(cursor_y),
+        content_w,
+        footer_h,
+    );
+    render_stats_entry(
+        footer, ui_state, theme, scale, renderer, text_cache, out, hits,
+    );
+
     // Vertical session list.
     if !sections_collapsed {
-        let list_h = (panel.bottom() - cursor_y - (6.0 * scale).round()).max(0.0);
+        let list_h = (footer.y - cursor_y - (6.0 * scale).round()).max(0.0);
         let list_rect = Rect::new(panel.x, cursor_y, content_w, list_h);
         state.list_rect = list_rect;
 

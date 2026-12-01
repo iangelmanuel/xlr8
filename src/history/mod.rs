@@ -326,6 +326,7 @@ impl History {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -334,14 +335,11 @@ impl History {
         &self.entries
     }
 
+    #[cfg(test)]
     pub fn get(&self, command: &str) -> Option<&HistoryEntry> {
         self.by_command
             .get(command)
             .map(|&i| &self.entries[i as usize])
-    }
-
-    pub fn max_entries(&self) -> usize {
-        self.max_entries
     }
 
     pub fn is_paused(&self) -> bool {
