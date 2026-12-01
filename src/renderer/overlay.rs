@@ -161,15 +161,21 @@ impl Overlay {
         if let Some(geom) = self.scrollbar {
             let width = (SCROLLBAR_WIDTH * scale).round().max(1.0);
             out.push(DecoInstance {
-                rect: [width_px - width, insets.top + geom.y, width, geom.height],
+                rect: [
+                    (width_px - width).max(insets.left),
+                    insets.top + geom.y,
+                    width,
+                    geom.height,
+                ],
                 color: palette.scrollbar,
                 kind: DecoKind::Solid as u32,
             });
         }
         if self.bell {
+            let w = (width_px - insets.left).max(0.0);
             let h = (height_px - insets.top - insets.bottom).max(0.0);
             out.push(DecoInstance {
-                rect: [0.0, insets.top, width_px, h],
+                rect: [insets.left, insets.top, w, h],
                 color: palette.bell_flash,
                 kind: DecoKind::Solid as u32,
             });
@@ -272,6 +278,7 @@ mod tests {
             800.0,
             600.0,
             ViewportInsets {
+                left: 240.0,
                 top: 34.0,
                 bottom: 26.0,
             },
@@ -280,7 +287,7 @@ mod tests {
         );
         assert_eq!(deco.len(), 2);
         assert_eq!(deco[0].rect, [797.0, 34.0, 3.0, 10.0]);
-        assert_eq!(deco[1].rect, [0.0, 34.0, 800.0, 540.0]);
+        assert_eq!(deco[1].rect, [240.0, 34.0, 560.0, 540.0]);
         assert_eq!(deco[1].color, Palette::default().bell_flash);
     }
 

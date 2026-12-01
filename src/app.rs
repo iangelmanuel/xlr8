@@ -321,30 +321,39 @@ impl App {
         (launch, notice, profile)
     }
 
-    /// Physical pixel insets reserved for chrome bars, clamped so the terminal
-    /// viewport keeps at least 1 px height.
-    fn chrome_insets(ui_scale: f32, window_scale: f32, surface_h: u32) -> ViewportInsets {
+    /// Physical pixel insets reserved for chrome bars and sidebar, clamped so
+    /// the terminal viewport keeps at least 1×1 px.
+    fn chrome_insets(
+        ui_scale: f32,
+        window_scale: f32,
+        surface_w: u32,
+        surface_h: u32,
+        sidebar_width_px: f32,
+    ) -> ViewportInsets {
         let eff = ui_scale * window_scale;
         let top = topbar::height_px(eff);
         let bottom = statusbar::height_px(eff);
-        let max_total = (surface_h as f32 - 1.0).max(0.0);
-        let top_clamped = top.min(max_total);
-        let bottom_clamped = bottom.min((max_total - top_clamped).max(0.0));
+        let max_h = (surface_h as f32 - 1.0).max(0.0);
+        let top_clamped = top.min(max_h);
+        let bottom_clamped = bottom.min((max_h - top_clamped).max(0.0));
+        let max_w = (surface_w as f32 - 1.0).max(0.0);
+        let left_clamped = sidebar_width_px.clamp(0.0, max_w);
         ViewportInsets {
+            left: left_clamped,
             top: top_clamped,
             bottom: bottom_clamped,
         }
     }
 
-    /// Whether physical coordinate `y` lies inside the top or bottom chrome
-    /// bars.
-    fn in_chrome_bars(&self, y: f32) -> bool {
+    /// Whether physical coordinate `(x, y)` lies inside the chrome bars or
+    /// sidebar.
+    fn in_chrome_bars(&self, x: f32, y: f32) -> bool {
         let Some(renderer) = &self.renderer else {
             return false;
         };
         let insets = renderer.insets();
         let h = renderer.surface_size()[1] as f32;
-        y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
+        x < insets.left || y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
     }
 
     /// Ends `--bench`: writes the report, logs it and exits.
@@ -428,8 +437,8 @@ impl App {
                 self.text_cache.clear();
             }
             if diff.ui_scale {
-                let h = renderer.surface_size()[1];
-                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), h);
+                let [w, h] = renderer.surface_size();
+                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, 0.0);
                 resized |= renderer.set_insets(insets);
                 self.text_cache.clear();
             }
@@ -652,7 +661,7 @@ impl App {
         if ui_out.redraw {
             self.schedule_redraw();
         }
-        if ui_out.over_ui || self.in_chrome_bars(position.y as f32) {
+        if ui_out.over_ui || self.in_chrome_bars(position.x as f32, position.y as f32) {
             self.pointer_over_chrome = true;
             if let Some(window) = &self.window {
                 window.set_cursor(if ui_out.over_ui {
@@ -735,7 +744,7 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
-                if self.in_chrome_bars(pos[1]) {
+                if self.in_chrome_bars(pos[0], pos[1]) {
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = &self.renderer
                         && pos[1] < renderer.insets().top
@@ -751,10 +760,13 @@ impl App {
                 }
                 self.schedule_redraw();
                 return;
-            } else if self.in_chrome_bars(pos[1]) && self.pointer.pressed.is_none() {
+            } else if self.in_chrome_bars(pos[0], pos[1]) && self.pointer.pressed.is_none() {
                 return;
             }
-        } else if self.in_chrome_bars(self.pointer.position.y as f32) {
+        } else if self.in_chrome_bars(
+            self.pointer.position.x as f32,
+            self.pointer.position.y as f32,
+        ) {
             return;
         }
         // Ctrl+click (Cmd+click) on a link opens it; the click is not
@@ -1417,8 +1429,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
-        let insets =
-            Self::chrome_insets(self.settings.config.ui_scale, renderer.scale(), px.height);
+        let insets = Self::chrome_insets(
+            self.settings.config.ui_scale,
+            renderer.scale(),
+            px.width,
+            px.height,
+            0.0,
+        );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
             px.width,
@@ -1773,7 +1790,13 @@ impl ApplicationHandler<UserEvent> for App {
                 let ui_scale = self.settings.config.ui_scale;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
-                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), size.height);
+                    let insets = Self::chrome_insets(
+                        ui_scale,
+                        renderer.scale(),
+                        size.width,
+                        size.height,
+                        0.0,
+                    );
                     renderer.set_insets(insets);
                 }
                 self.resize_session(size);
@@ -1783,8 +1806,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let ui_scale = self.settings.config.ui_scale;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale(scale_factor as f32);
-                    let h = renderer.surface_size()[1];
-                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), h);
+                    let [w, h] = renderer.surface_size();
+                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), w, h, 0.0);
                     renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.

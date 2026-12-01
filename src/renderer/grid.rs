@@ -120,10 +120,11 @@ pub trait GlyphSource {
     fn glyph(&mut self, cluster: &str, style: FontStyle) -> Option<AtlasEntry>;
 }
 
-/// Space reserved for chrome bars outside the terminal viewport, in physical
-/// pixels.
+/// Space reserved for chrome bars and sidebar outside the terminal viewport,
+/// in physical pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ViewportInsets {
+    pub left: f32,
     pub top: f32,
     pub bottom: f32,
 }
@@ -133,7 +134,7 @@ pub struct ViewportInsets {
 pub struct GridLayout {
     pub cell: CellMetrics,
     /// Top-left corner of cell `(0, 0)` in physical pixels
-    /// (`[padding, insets.top + padding]`).
+    /// (`[insets.left + padding, insets.top + padding]`).
     pub origin: [f32; 2],
 }
 

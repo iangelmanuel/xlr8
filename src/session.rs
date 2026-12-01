@@ -79,7 +79,7 @@ impl TermSize {
             }
         };
         Self {
-            cols: fit(width as f32 - 2.0 * padding, cell.width),
+            cols: fit(width as f32 - insets.left - 2.0 * padding, cell.width),
             rows: fit(
                 height as f32 - insets.top - insets.bottom - 2.0 * padding,
                 cell.height,
@@ -1240,21 +1240,19 @@ mod tests {
     #[test]
     fn term_size_subtracts_viewport_insets() {
         let insets = ViewportInsets {
+            left: 240.0,
             top: 34.0,
             bottom: 26.0,
         };
-        // 1024 - 8 = 1016 → 112 cols; 640 - 60 - 8 = 572 / 18 → 31 rows.
+        // 1024 - 240 - 8 = 776 / 9 → 86 cols; 640 - 60 - 8 = 572 / 18 → 31 rows.
         assert_eq!(
             TermSize::from_pixels(1024, 640, CELL, 4.0, insets),
-            TermSize {
-                cols: 112,
-                rows: 31
-            }
+            TermSize { cols: 86, rows: 31 }
         );
-        // Insets exceeding window height clamp to at least 1 row.
+        // Insets exceeding window dimensions clamp to at least 1×1.
         assert_eq!(
-            TermSize::from_pixels(1024, 50, CELL, 4.0, insets),
-            TermSize { cols: 112, rows: 1 }
+            TermSize::from_pixels(200, 50, CELL, 4.0, insets),
+            TermSize { cols: 1, rows: 1 }
         );
     }
 }

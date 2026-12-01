@@ -79,7 +79,7 @@ struct Globals {
     screen: [f32; 2],
     /// Cell size in physical pixels.
     cell: [f32; 2],
-    /// Grid top-left offset in physical pixels (`[padding, insets.top + padding]`).
+    /// Grid top-left offset in physical pixels (`[insets.left + padding, insets.top + padding]`).
     origin: [f32; 2],
     /// Block cursor cell (col, row), or `[-1, -1]` without one.
     cursor: [i32; 2],
@@ -401,7 +401,7 @@ impl Renderer {
         let padding = padding_px(self.padding, self.scale);
         GridLayout {
             cell: self.cell,
-            origin: [padding, self.insets.top + padding],
+            origin: [self.insets.left + padding, self.insets.top + padding],
         }
     }
 

@@ -115,17 +115,17 @@ mod tests {
     }
 
     #[test]
-    fn pixel_to_cell_subtracts_top_inset() {
+    fn pixel_to_cell_subtracts_left_and_top_insets() {
         let layout = GridLayout {
             cell: CELL,
-            origin: [4.0, 38.0],
+            origin: [244.0, 38.0],
         };
         assert_eq!(
-            pixel_to_cell(PhysicalPosition::new(14.0, 58.0), layout, SIZE, 0),
+            pixel_to_cell(PhysicalPosition::new(254.0, 58.0), layout, SIZE, 0),
             (Point::new(Line(1), Column(1)), Side::Left)
         );
         assert_eq!(
-            pixel_to_cell(PhysicalPosition::new(4.0, 10.0), layout, SIZE, 0),
+            pixel_to_cell(PhysicalPosition::new(100.0, 10.0), layout, SIZE, 0),
             (Point::new(Line(0), Column(0)), Side::Left)
         );
     }
