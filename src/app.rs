@@ -1,7 +1,7 @@
 //! Application state and winit event handling.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -40,7 +40,7 @@ use crate::scroll::{
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
-use crate::shell::profiles::resolve_startup;
+use crate::shell::profiles::{Profile, list_all, resolve_startup};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -78,6 +78,10 @@ pub struct App {
     bench: Option<BenchRun>,
     /// Applied settings: config.json and the active theme.
     settings: Settings,
+    /// Every profile (WSL included), filled by the `profile-detect` thread;
+    /// `None` until it finishes.
+    #[allow(dead_code)] // Read by the profile menu (SPEC 07).
+    profiles: Arc<Mutex<Option<Vec<Profile>>>>,
 }
 
 /// State of an `xlr8 --bench` run.
@@ -103,6 +107,7 @@ impl App {
         bench: Option<BenchRun>,
         settings: Settings,
     ) -> Self {
+        let profiles = spawn_profile_detection(&settings.config);
         Self {
             window: None,
             renderer: None,
@@ -123,6 +128,7 @@ impl App {
             redraw_at: None,
             bench,
             settings,
+            profiles,
         }
     }
 
@@ -1277,6 +1283,34 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
     }
+}
+
+/// Detects every profile (WSL needs `wsl.exe -l -q`, hundreds of ms) on the
+/// `profile-detect` thread, so the first frame never waits for it. The list
+/// follows the config of this startup; later edits apply on the next one.
+fn spawn_profile_detection(config: &crate::config::Config) -> Arc<Mutex<Option<Vec<Profile>>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let config = config.clone();
+    let filled = Arc::clone(&slot);
+    let spawned = std::thread::Builder::new()
+        .name("profile-detect".into())
+        .spawn(move || {
+            let started = Instant::now();
+            let profiles = list_all(&config);
+            log::debug!(
+                "profile-detect: {} profiles in {:?}: {:?}",
+                profiles.len(),
+                started.elapsed(),
+                profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()
+            );
+            *filled
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(profiles);
+        });
+    if let Err(err) = spawned {
+        log::warn!("profile-detect thread failed to start: {err}");
+    }
+    slot
 }
 
 /// Logs the last command record at `debug`. Nothing consumes the command

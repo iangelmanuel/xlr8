@@ -197,6 +197,27 @@ pub fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Every profile, for the profile list: detected (WSL included), merged
+/// with the user's, without hidden ones. Runs `wsl.exe`: call it off the UI
+/// thread.
+pub fn list_all(config: &Config) -> Vec<Profile> {
+    let sys = RealSystem;
+    let mut detected = detect::detect(&sys);
+    detected.extend(detect::detect_wsl(&sys));
+    let mut warnings = Vec::new();
+    let mut profiles = merge(
+        detected,
+        &config.profiles,
+        sys.home().as_deref(),
+        &mut warnings,
+    );
+    for warning in &warnings {
+        log::debug!("profiles: {warning}");
+    }
+    profiles.retain(|p| !p.hidden);
+    profiles
+}
+
 /// The profile to launch at startup, without external processes:
 /// `requested` (`--profile`) > `default_profile` > the platform rule. A name
 /// that matches no profile is warned and the platform rule applies.
@@ -233,6 +254,9 @@ pub(crate) fn resolve_with(
         if let Some(profile) = visible.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
             return (*profile).clone();
         }
+        if let Some(profile) = wsl_by_name(sys, name) {
+            return profile;
+        }
         let fallback = platform_default(sys, &visible);
         warnings.push(ConfigWarning::new(
             source,
@@ -241,6 +265,24 @@ pub(crate) fn resolve_with(
         return fallback;
     }
     platform_default(sys, &visible)
+}
+
+/// `WSL: <distro>` launches `wsl.exe -d <distro>` without checking that the
+/// distribution exists (listing them takes a process).
+#[cfg(windows)]
+fn wsl_by_name(sys: &dyn System, name: &str) -> Option<Profile> {
+    let prefix = detect::WSL_PREFIX;
+    let distro = name
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| name[prefix.len()..].trim())
+        .filter(|distro| !distro.is_empty())?;
+    Some(detect::wsl_profile(&detect::wsl_exe(sys)?, distro))
+}
+
+#[cfg(not(windows))]
+fn wsl_by_name(_sys: &dyn System, _name: &str) -> Option<Profile> {
+    None
 }
 
 /// Windows: `PowerShell` → `Windows PowerShell` → `Command Prompt`
@@ -482,6 +524,26 @@ mod tests {
             };
             let (_, warnings) = resolve(&sys(), None, &config);
             assert_eq!(warnings[0].path, "default_profile");
+        }
+
+        #[test]
+        fn wsl_profile_by_name_without_listing() {
+            let with_wsl = sys().file(r"C:\Windows\System32\wsl.exe");
+            let config = Config {
+                default_profile: Some("wsl: Ubuntu".to_owned()),
+                ..Config::default()
+            };
+            let mut warnings = Vec::new();
+            let p = resolve_with(&with_wsl, None, &config, &mut warnings);
+            assert!(warnings.is_empty());
+            assert_eq!(p.name, "WSL: Ubuntu");
+            assert_eq!(p.command, PathBuf::from(r"C:\Windows\System32\wsl.exe"));
+            assert_eq!(p.args, ["-d", "Ubuntu"]);
+            assert!(!p.integrates());
+            // Without wsl.exe the name is unknown.
+            let (name, warnings) = resolve(&sys(), None, &config);
+            assert_eq!(name, "PowerShell");
+            assert_eq!(warnings.len(), 1);
         }
 
         #[test]

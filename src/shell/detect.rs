@@ -1,6 +1,7 @@
 //! Shell detection per OS, with only `PATH` lookups and `stat` (no
 //! processes): cheap enough for the startup path. WSL distributions need
-//! `wsl.exe` and are detected separately, off the startup path.
+//! `wsl.exe -l -q` and are detected separately ([`detect_wsl`]) on the
+//! `profile-detect` thread, never on the startup path.
 //!
 //! The system is reached through [`System`] so the detection is a pure
 //! function of the environment and the file system in tests.
@@ -127,6 +128,131 @@ fn git_bash_near_git(sys: &dyn System) -> Option<PathBuf> {
         .take(3)
         .map(|dir| dir.join(r"bin\bash.exe"))
         .find(|bash| sys.is_file(bash))
+}
+
+/// Longest wait for `wsl.exe -l -q`; after it the process is killed and
+/// there are no WSL profiles.
+#[cfg(windows)]
+const WSL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Prefix of the WSL profile names (`WSL: Ubuntu`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const WSL_PREFIX: &str = "WSL: ";
+
+/// `%SystemRoot%\System32\wsl.exe`, if WSL is installed.
+#[cfg(windows)]
+pub fn wsl_exe(sys: &dyn System) -> Option<PathBuf> {
+    let path = var(sys, "SystemRoot")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join(r"System32\wsl.exe");
+    sys.is_file(&path).then_some(path)
+}
+
+/// The profile of WSL distribution `distro`: `wsl.exe -d <distro>`.
+#[cfg(windows)]
+pub fn wsl_profile(wsl: &Path, distro: &str) -> Profile {
+    let mut profile = Profile::detected(&format!("{WSL_PREFIX}{distro}"), wsl.to_path_buf());
+    profile.args = vec!["-d".to_owned(), distro.to_owned()];
+    profile
+}
+
+/// One profile per WSL distribution (`wsl.exe -l -q`), without the
+/// `docker-desktop*` ones. Runs a process: call it off the UI thread. A
+/// failure or a run longer than [`WSL_TIMEOUT`] gives no profiles.
+pub fn detect_wsl(sys: &dyn System) -> Vec<Profile> {
+    #[cfg(windows)]
+    {
+        let Some(wsl) = wsl_exe(sys) else {
+            return Vec::new();
+        };
+        match run_wsl_list(&wsl) {
+            Some(output) => parse_wsl_list(&output)
+                .iter()
+                .map(|distro| wsl_profile(&wsl, distro))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sys;
+        Vec::new()
+    }
+}
+
+/// Stdout of `wsl.exe -l -q`, or `None` on error, failure or timeout.
+#[cfg(windows)]
+fn run_wsl_list(wsl: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    /// No console window flashing for the child.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let started = Instant::now();
+    let mut child = Command::new(wsl)
+        .args(["-l", "-q"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|err| log::debug!("wsl: cannot run {}: {err}", wsl.display()))
+        .ok()?;
+    // The list is a few hundred bytes: read it on a helper thread so a full
+    // pipe cannot block the child while this thread waits with a timeout.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::Builder::new()
+        .name("wsl-list".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            stdout.read_to_end(&mut out).map(|_| out)
+        })
+        .ok()?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= WSL_TIMEOUT => {
+                log::warn!(
+                    "wsl: `wsl.exe -l -q` took over {WSL_TIMEOUT:?}; killed, no WSL profiles"
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(err) => {
+                log::debug!("wsl: wait failed: {err}");
+                return None;
+            }
+        }
+    };
+    let output = reader.join().ok()?.ok()?;
+    log::debug!(
+        "wsl: `wsl.exe -l -q` took {:?} ({status})",
+        started.elapsed()
+    );
+    // Without distributions (or WSL not set up) it prints help and fails.
+    status.success().then_some(output)
+}
+
+/// Distribution names from the UTF-16LE output of `wsl.exe -l -q`: BOM,
+/// blank lines, NULs and `docker-desktop*` dropped.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_wsl_list(output: &[u8]) -> Vec<String> {
+    let units: Vec<u16> = output
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace() || c == '\0'))
+        .filter(|name| !name.is_empty() && !name.starts_with("docker-desktop"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Names of the detected Windows profiles.
@@ -261,6 +387,34 @@ pub(crate) mod tests {
 
     pub(crate) fn names(profiles: &[Profile]) -> Vec<&str> {
         profiles.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    fn utf16le(text: &str, bom: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if bom {
+            bytes.extend_from_slice(&0xFEFFu16.to_le_bytes());
+        }
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn wsl_list_parsing() {
+        let text = "Ubuntu-22.04\r\n\r\ndocker-desktop\r\ndocker-desktop-data\r\n  Debian \r\n\0";
+        for bom in [false, true] {
+            assert_eq!(
+                parse_wsl_list(&utf16le(text, bom)),
+                ["Ubuntu-22.04", "Debian"]
+            );
+        }
+        assert!(parse_wsl_list(&[]).is_empty());
+        assert!(parse_wsl_list(&utf16le("\r\n\r\n", true)).is_empty());
+        // An odd trailing byte is ignored.
+        let mut odd = utf16le("Alpine\r\n", false);
+        odd.push(0x41);
+        assert_eq!(parse_wsl_list(&odd), ["Alpine"]);
     }
 
     #[test]
