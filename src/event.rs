@@ -1,10 +1,12 @@
 //! Events sent from background threads (PTY reader, clipboard, config
 //! watcher) to the event loop.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::{ConfigWarning, Settings};
+use crate::git::GitStatus;
 
 /// Custom winit user event.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,4 +40,10 @@ pub enum UserEvent {
     /// config.json could not be read (syntax or I/O): the last valid
     /// settings stay.
     SettingsError(String),
+    /// Background git status query completed for `cwd`.
+    GitStatusUpdated {
+        generation: u64,
+        cwd: PathBuf,
+        status: Option<GitStatus>,
+    },
 }

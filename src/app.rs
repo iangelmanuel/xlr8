@@ -26,7 +26,7 @@ use crate::clipboard::{
 };
 use crate::config::{ConfigWarning, Settings};
 use crate::event::UserEvent;
-use crate::git::GitStatus;
+use crate::git::{GitStatus, GitWorker};
 use crate::input::mouse::{MouseAction, MouseButton, MouseReport, encode_mouse};
 use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
@@ -86,6 +86,14 @@ pub struct App {
     home_dir: Option<PathBuf>,
     /// Latest git status snapshot for the status bar (`None` outside repos).
     git_status: Option<GitStatus>,
+    /// Background git status worker.
+    git_worker: GitWorker,
+    /// Latest git query generation accepted by the UI thread.
+    git_generation: u64,
+    /// Last cwd sent to `git_worker`, to detect cwd changes.
+    last_git_cwd: Option<PathBuf>,
+    /// Id of the most recently finished command record, to detect `OSC 133;D`.
+    last_finished_cmd_id: Option<u64>,
     /// Title set by the child shell via OSC 0/2 (`None` when unset/reset).
     osc_title: Option<String>,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
@@ -145,6 +153,10 @@ impl App {
             renderer: None,
             session: None,
             clipboard: ClipboardWorker::spawn(proxy.clone()),
+            git_worker: GitWorker::spawn(proxy.clone()),
+            git_generation: 0,
+            last_git_cwd: None,
+            last_finished_cmd_id: None,
             proxy,
             prompt: Prompt::None,
             hover_link: None,
@@ -356,6 +368,19 @@ impl App {
     fn push_toast(&mut self, kind: ToastKind, text: String) {
         self.toasts.push(kind, text, Instant::now());
         self.schedule_redraw();
+    }
+
+    /// Requests a debounced background git status refresh for the session's
+    /// current working directory (skipped in `--bench`).
+    fn request_git_refresh(&mut self) {
+        if self.bench.is_some() {
+            return;
+        }
+        let Some(cwd) = self.session.as_ref().and_then(TermSession::cwd) else {
+            return;
+        };
+        self.last_git_cwd = Some(cwd.clone());
+        self.git_worker.request(cwd);
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -1244,6 +1269,7 @@ impl ApplicationHandler<UserEvent> for App {
         );
         window.request_redraw();
         self.window = Some(window);
+        self.request_git_refresh();
         if let Some(text) = notice {
             self.push_toast(ToastKind::Warning, text);
         }
@@ -1268,6 +1294,27 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(session) = &self.session {
                     session.ack_command_log();
                     log_command_log(session);
+                    let cwd = session.cwd();
+                    let finished_id = {
+                        let log = session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        log.records()
+                            .iter()
+                            .rev()
+                            .find(|r| r.finished_at.is_some())
+                            .map(|r| r.id)
+                    };
+                    let cwd_changed = cwd.is_some() && cwd != self.last_git_cwd;
+                    let cmd_finished =
+                        finished_id.is_some() && finished_id != self.last_finished_cmd_id;
+                    if cmd_finished {
+                        self.last_finished_cmd_id = finished_id;
+                    }
+                    if cwd_changed || cmd_finished {
+                        self.request_git_refresh();
+                    }
                     self.schedule_redraw();
                 }
             }
@@ -1322,6 +1369,19 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::SettingsError(err) => {
                 log::warn!("config: {err}; keeping the previous settings");
                 self.push_toast(ToastKind::Error, err);
+            }
+            UserEvent::GitStatusUpdated {
+                generation,
+                cwd: _,
+                status,
+            } => {
+                if generation >= self.git_generation {
+                    self.git_generation = generation;
+                    if self.git_status != status {
+                        self.git_status = status;
+                        self.schedule_redraw();
+                    }
+                }
             }
         }
     }
@@ -1389,6 +1449,9 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(bytes) = focus_report(focused, focus_in_out) {
                         session.write(bytes);
                     }
+                }
+                if focused {
+                    self.request_git_refresh();
                 }
                 self.schedule_redraw();
             }
