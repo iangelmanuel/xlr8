@@ -310,9 +310,10 @@ pub(crate) fn shell_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// `true`, `false`, `(exit 7)`, `cd`, an empty line and a command whose
+/// `true`, `false`, `exit7` (a command that exits with 7), `cd`, an empty
+/// line and a command whose
 /// text has `;`, `\` and quotes, in a POSIX-like shell.
-pub(crate) fn check_posix(profile: &Profile) {
+pub(crate) fn check_posix(profile: &Profile, exit7: &str) {
     let home = TempDir::new("home");
     let target = TempDir::new("cd");
     let live = Live::start(profile, &[], &home.0);
@@ -328,8 +329,8 @@ pub(crate) fn check_posix(profile: &Profile) {
         (Some(1), CommandState::Failed)
     );
 
-    let sub = live.run("(exit 7)");
-    assert_eq!(sub.command.as_deref(), Some("(exit 7)"));
+    let sub = live.run(exit7);
+    assert_eq!(sub.command.as_deref(), Some(exit7));
     assert_eq!((sub.exit_code, sub.state), (Some(7), CommandState::Failed));
 
     let cd = format!("cd '{}'", shell_path(&target.0));
@@ -359,15 +360,39 @@ pub(crate) fn check_posix(profile: &Profile) {
         .iter()
         .map(|r| r.command.clone().unwrap_or_default())
         .collect();
-    assert_eq!(texts, ["true", "false", "(exit 7)", cd.as_str(), text]);
+    assert_eq!(texts, ["true", "false", exit7, cd.as_str(), text]);
     assert!(ok.lines.output > ok.lines.prompt);
 }
 
 #[test]
 fn bash_integration() {
     if let Some(profile) = bash() {
-        check_posix(&profile);
+        check_posix(&profile, "(exit 7)");
+        check_bash_dotfiles(&profile);
     }
+}
+
+/// `.bashrc` in a plain interactive bash; `.bash_profile` where bash is a
+/// login shell (macOS, Git Bash).
+fn check_bash_dotfiles(profile: &Profile) {
+    let login = cfg!(any(windows, target_os = "macos"));
+    let check = if login {
+        r#"[ "$XLR8_T_PROFILE" = 1 ]"#
+    } else {
+        r#"[ "$XLR8_T_RC" = 1 ]"#
+    };
+    check_dotfiles(
+        profile,
+        &[
+            (".bashrc", "export XLR8_T_RC=1\n"),
+            (".bash_profile", "export XLR8_T_PROFILE=1\n"),
+        ],
+        &[],
+        &[
+            check,
+            r#"[ -z "${XLR8_NONCE-}" ] && [ -z "${XLR8_BASH_LOGIN-}" ]"#,
+        ],
+    );
 }
 
 /// Hash of a file's bytes, `None` if it cannot be read.
@@ -403,9 +428,14 @@ pub(crate) fn check_dotfiles(
             .collect()
     };
     let before = hashes(&home.0);
+    // `{home}` in a value is the temporary home.
     let home_text = home.0.to_string_lossy().into_owned();
+    let env: Vec<(&str, String)> = env
+        .iter()
+        .map(|(key, value)| (*key, value.replace("{home}", &home_text)))
+        .collect();
     let mut all_env = vec![("HOME", home_text.as_str())];
-    all_env.extend_from_slice(env);
+    all_env.extend(env.iter().map(|(key, value)| (*key, value.as_str())));
     {
         let live = Live::start(profile, &all_env, &home.0);
         for check in checks {
@@ -426,7 +456,7 @@ fn zsh_integration() {
     let Some(profile) = detected("zsh") else {
         return;
     };
-    check_posix(&profile);
+    check_posix(&profile, "(exit 7)");
     let mut checks = vec![
         r#"[ "$XLR8_T_ENV$XLR8_T_RC" = 11 ]"#,
         // ZDOTDIR is the user's again, and nothing of xlr8 is exported.
@@ -446,5 +476,69 @@ fn zsh_integration() {
         ],
         &[],
         &checks,
+    );
+}
+
+#[test]
+fn fish_integration() {
+    let Some(profile) = detected("fish") else {
+        return;
+    };
+    check_posix(&profile, "sh -c 'exit 7'");
+    check_dotfiles(
+        &profile,
+        &[(
+            ".config/fish/config.fish",
+            "set -gx XLR8_T_RC 1\nfunction fish_prompt; echo -n 'mine> '; end\n",
+        )],
+        &[("XDG_CONFIG_HOME", "{home}/.config")],
+        &[
+            r#"test "$XLR8_T_RC" = 1"#,
+            r#"functions -q __xlr8_user_prompt; and not set -q XLR8_NONCE"#,
+        ],
+    );
+}
+
+/// The `$PROFILE` of pwsh: a temporary one on Unix (`HOME` and
+/// `XDG_CONFIG_HOME` move it). On Windows it lives in the Documents known
+/// folder, which no variable moves: the user's own profile files, if any,
+/// must stay unchanged.
+#[test]
+fn pwsh_profile_untouched() {
+    let Some(profile) = pwsh() else {
+        return;
+    };
+    let checks = [
+        r#"if (-not (Test-Path Variable:global:__xlr8_loaded)) { throw 'check failed' }"#,
+        r#"if ($env:XLR8_NONCE) { throw 'check failed' }"#,
+    ];
+    if cfg!(windows) {
+        let documents = dirs::document_dir().unwrap_or_default();
+        let files = [
+            documents.join(r"PowerShell\Microsoft.PowerShell_profile.ps1"),
+            documents.join(r"PowerShell\profile.ps1"),
+        ];
+        let before: Vec<_> = files.iter().map(|f| file_hash(f)).collect();
+        let home = TempDir::new("pwsh");
+        {
+            let live = Live::start(&profile, &[], &home.0);
+            for check in checks {
+                assert_eq!(live.run(check).exit_code, Some(0), "{check}");
+            }
+        }
+        let after: Vec<_> = files.iter().map(|f| file_hash(f)).collect();
+        assert_eq!(before, after, "the user's $PROFILE changed");
+        return;
+    }
+    let mut all_checks = vec![r#"if ($env:XLR8_T_RC -ne '1') { throw 'check failed' }"#];
+    all_checks.extend(checks);
+    check_dotfiles(
+        &profile,
+        &[(
+            ".config/powershell/Microsoft.PowerShell_profile.ps1",
+            "$env:XLR8_T_RC = '1'\nfunction prompt { 'mine> ' }\n",
+        )],
+        &[("XDG_CONFIG_HOME", "{home}/.config")],
+        &all_checks,
     );
 }
