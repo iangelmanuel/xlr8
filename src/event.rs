@@ -12,6 +12,7 @@ use crate::history::History;
 use crate::history::stats::Stats;
 use crate::session::TermSession;
 use crate::shell::profiles::Profile;
+use crate::ui::settings::Diagnostic;
 
 /// Monotonically increasing identifier of a tab within the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +86,15 @@ pub enum UserEvent {
     ProjectRootResolved { cwd: PathBuf, root: Option<PathBuf> },
     /// Branches of the repo at `root` listed by the git worker.
     GitRefsUpdated { root: PathBuf, refs: Vec<String> },
+    /// `settings-worker` validated the config.json editor text. Ignored
+    /// unless `seq` is the last one sent.
+    SettingsValidated {
+        seq: u64,
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// A `settings-worker` job finished with something to tell the user
+    /// (shown as a toast).
+    SettingsJobDone { message: String, error: bool },
 }
 
 impl fmt::Debug for UserEvent {
@@ -172,6 +182,16 @@ impl fmt::Debug for UserEvent {
                 .debug_struct("GitRefsUpdated")
                 .field("root", root)
                 .field("refs", &refs.len())
+                .finish(),
+            Self::SettingsValidated { seq, diagnostics } => f
+                .debug_struct("SettingsValidated")
+                .field("seq", seq)
+                .field("diagnostics", &diagnostics.len())
+                .finish(),
+            Self::SettingsJobDone { message, error } => f
+                .debug_struct("SettingsJobDone")
+                .field("message", message)
+                .field("error", error)
                 .finish(),
         }
     }

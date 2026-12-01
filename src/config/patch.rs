@@ -3,7 +3,7 @@
 //! The file belongs to the user: a patch touches only the key it names, keeps
 //! the order of every other key (`serde_json` with `preserve_order`) and never
 //! dumps defaults. A value equal to its default removes the key instead.
-#![allow(dead_code)] // Wired into settings-worker in SPEC 10 Step 3.
+#![allow(dead_code)] // Patches are emitted by the settings pages from SPEC 10 Step 6.
 
 use std::fmt;
 use std::sync::OnceLock;

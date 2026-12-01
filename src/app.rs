@@ -69,6 +69,7 @@ use crate::ui::layout::Rect;
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
+use crate::ui::settings::worker::SettingsWorker;
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
 use crate::ui::stats_panel::{StatsPanelState, render_stats_panel};
@@ -173,6 +174,10 @@ pub struct App {
     /// Background writer of `history.json`/`stats.json` (mirror of
     /// `history` and `stats`); `None` without a data directory or in bench.
     history_store: Option<HistoryStore>,
+    /// `settings-worker`: every settings-screen read/write of config.json
+    /// and themes (SPEC 10). `None` without a config directory or in bench.
+    #[allow(dead_code)] // Used by the settings overlay from SPEC 10 Step 4.
+    settings_worker: Option<SettingsWorker>,
     /// `HistoryLoaded` arrived; before that, recorded commands are also kept
     /// in `preload_records` and replayed over the loaded data.
     history_loaded: bool,
@@ -213,6 +218,7 @@ impl BenchRun {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         proxy: EventLoopProxy<UserEvent>,
         bench: Option<BenchRun>,
@@ -221,6 +227,7 @@ impl App {
         data_dir: Option<PathBuf>,
         themes_dir: Option<PathBuf>,
         history_store: Option<HistoryStore>,
+        settings_worker: Option<SettingsWorker>,
     ) -> Self {
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
@@ -314,6 +321,7 @@ impl App {
             copied_feedback: None,
             stats: Stats::default(),
             history_store,
+            settings_worker,
             history_loaded: false,
             preload_records: Vec::new(),
             active_timer: ActiveTimer::new(false),
@@ -3883,6 +3891,16 @@ impl ApplicationHandler<UserEvent> for App {
                 self.suggest.set_project_root(cwd, root);
             }
             UserEvent::GitRefsUpdated { root, refs } => self.suggest.set_git_refs(root, refs),
+            // The config.json page consumes validations (SPEC 10 Step 13).
+            UserEvent::SettingsValidated { .. } => {}
+            UserEvent::SettingsJobDone { message, error } => {
+                let kind = if error {
+                    ToastKind::Error
+                } else {
+                    ToastKind::Info
+                };
+                self.push_toast(kind, message);
+            }
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {

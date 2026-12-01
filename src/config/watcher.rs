@@ -24,6 +24,15 @@ pub const DEBOUNCE: Duration = Duration::from_millis(25);
 /// Starts the `config-watch` thread. `None` (logged) when the thread or the
 /// watcher cannot start: xlr8 then runs without hot reload.
 pub fn spawn(paths: Paths, proxy: EventLoopProxy<UserEvent>) -> Option<JoinHandle<()>> {
+    spawn_with(paths, move |event| proxy.send_event(event).is_ok())
+}
+
+/// [`spawn`] with any event sink; `send` returns `false` once nobody listens
+/// (tests use a channel instead of the event loop).
+pub fn spawn_with(
+    paths: Paths,
+    send: impl Fn(UserEvent) -> bool + Send + 'static,
+) -> Option<JoinHandle<()>> {
     // The directories may not exist yet (config-init creates them in
     // parallel); creating them here is idempotent.
     if let Err(err) = std::fs::create_dir_all(paths.themes_dir()) {
@@ -75,7 +84,7 @@ pub fn spawn(paths: Paths, proxy: EventLoopProxy<UserEvent>) -> Option<JoinHandl
                 }
                 if let Some(changed_at) = debounce.poll(Instant::now()) {
                     let event = reload(&paths, changed_at);
-                    if proxy.send_event(event).is_err() {
+                    if !send(event) {
                         break; // The event loop is gone.
                     }
                 }

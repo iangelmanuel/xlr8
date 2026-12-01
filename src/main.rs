@@ -40,6 +40,7 @@ use crate::app::{App, BenchRun};
 use crate::config::Settings;
 use crate::config::paths::Paths;
 use crate::event::UserEvent;
+use crate::ui::settings::worker::SettingsWorker;
 
 fn main() -> Result<(), winit::error::EventLoopError> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,xlr8=info"))
@@ -90,6 +91,14 @@ fn main() -> Result<(), winit::error::EventLoopError> {
             event_loop.create_proxy(),
         )
     });
+    // Writes from the settings screen (SPEC 10) never run on the UI thread.
+    let settings_worker = paths
+        .as_ref()
+        .filter(|_| bench.is_none())
+        .and_then(|paths| {
+            let proxy = event_loop.create_proxy();
+            SettingsWorker::spawn(paths.clone(), move |event| proxy.send_event(event).is_ok())
+        });
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
@@ -102,6 +111,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         data_dir,
         themes_dir,
         history_store,
+        settings_worker,
     );
     event_loop.run_app(&mut app)
 }
