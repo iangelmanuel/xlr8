@@ -25,13 +25,13 @@ use alacritty_terminal::term::{Config, Osc52, TermMode};
 
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use winit::event_loop::EventLoopProxy;
 
 use crate::clipboard::ClipboardKind;
 use crate::config::{self as settings, CursorShapeConfig};
 use crate::event::UserEvent;
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::CellMetrics;
+use crate::shell::SessionNotifier;
 
 /// Bytes written per writer lock by [`TermSession::write_in_background`].
 const PASTE_CHUNK_BYTES: usize = 4 * 1024;
@@ -97,6 +97,43 @@ impl Dimensions for TermSize {
 /// cannot mark the end.
 pub const BENCH_DONE_TITLE: &str = "xlr8-bench-done";
 
+/// A [`SessionNotifier`] with its type erased, so [`TermSession`] and
+/// `Term<EventProxy>` do not become generic over it.
+pub struct Notifier(Box<dyn ErasedNotifier>);
+
+impl Notifier {
+    fn new<N: SessionNotifier>(notifier: N) -> Self {
+        Self(Box::new(notifier))
+    }
+
+    /// Delivers `event`; `false` if nobody is listening.
+    fn notify(&self, event: UserEvent) -> bool {
+        self.0.notify_erased(event)
+    }
+}
+
+impl Clone for Notifier {
+    fn clone(&self) -> Self {
+        Self(self.0.clone_erased())
+    }
+}
+
+/// Object-safe form of [`SessionNotifier`] (which is `Clone`).
+trait ErasedNotifier: Send {
+    fn notify_erased(&self, event: UserEvent) -> bool;
+    fn clone_erased(&self) -> Box<dyn ErasedNotifier>;
+}
+
+impl<N: SessionNotifier> ErasedNotifier for N {
+    fn notify_erased(&self, event: UserEvent) -> bool {
+        self.notify(event)
+    }
+
+    fn clone_erased(&self) -> Box<dyn ErasedNotifier> {
+        Box::new(self.clone())
+    }
+}
+
 /// Receives events from `Term`: replies to terminal queries (`PtyWrite`) go
 /// back to the PTY; title, bell and OSC 52 copy requests go to the event
 /// loop, with the bench sentinel title as [`UserEvent::BenchDone`]. The rest
@@ -104,7 +141,7 @@ pub const BENCH_DONE_TITLE: &str = "xlr8-bench-done";
 #[derive(Clone)]
 pub struct EventProxy {
     writer: SharedWriter,
-    proxy: EventLoopProxy<UserEvent>,
+    notifier: Notifier,
 }
 
 impl EventListener for EventProxy {
@@ -131,7 +168,7 @@ impl EventListener for EventProxy {
             }
             _ => return,
         };
-        if self.proxy.send_event(user_event).is_err() {
+        if !self.notifier.notify(user_event) {
             log::debug!("event loop closed; terminal event dropped");
         }
     }
@@ -180,13 +217,14 @@ pub fn term_config(settings: &settings::Config) -> Config {
 
 impl TermSession {
     /// Opens a PTY of `size`, spawns `command` in it and starts the reader
-    /// and waiter threads.
-    pub fn spawn(
+    /// and waiter threads, which report through `notifier`.
+    pub fn spawn<N: SessionNotifier>(
         command: CommandBuilder,
         size: TermSize,
-        proxy: EventLoopProxy<UserEvent>,
+        notifier: N,
         settings: &settings::Config,
     ) -> Result<Self, Box<dyn Error>> {
+        let notifier = Notifier::new(notifier);
         let pair = native_pty_system().openpty(size.pty_size())?;
         let mut child = pair.slave.spawn_command(command)?;
         // The slave end belongs to the child now; holding it would delay EOF.
@@ -200,7 +238,7 @@ impl TermSession {
             &size,
             EventProxy {
                 writer: Arc::clone(&writer),
-                proxy: proxy.clone(),
+                notifier: notifier.clone(),
             },
         )));
         let output_pending = Arc::new(AtomicBool::new(false));
@@ -212,10 +250,10 @@ impl TermSession {
                 pending: Arc::clone(&output_pending),
                 win32_input: Arc::clone(&win32_input),
             };
-            let proxy = proxy.clone();
+            let notifier = notifier.clone();
             thread::Builder::new()
                 .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &term, &flags, &proxy))?;
+                .spawn(move || read_loop(reader, &term, &flags, &notifier))?;
         }
         thread::Builder::new()
             .name("pty-waiter".into())
@@ -224,7 +262,7 @@ impl TermSession {
                     Ok(status) => log::info!("shell exited: {status:?}"),
                     Err(err) => log::warn!("waiting for shell failed: {err}"),
                 }
-                let _ = proxy.send_event(UserEvent::PtyExited);
+                notifier.notify(UserEvent::PtyExited);
             })?;
 
         log::info!("session started: {}x{}", size.cols, size.rows);
@@ -341,7 +379,7 @@ fn read_loop(
     mut reader: Box<dyn Read + Send>,
     term: &FairMutex<Term<EventProxy>>,
     flags: &ReaderFlags,
-    proxy: &EventLoopProxy<UserEvent>,
+    notifier: &Notifier,
 ) {
     let mut processor: Processor = Processor::new();
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
@@ -380,15 +418,13 @@ fn read_loop(
                 kitty_mode = kitty;
             }
         }
-        if !flags.pending.swap(true, Ordering::AcqRel)
-            && proxy.send_event(UserEvent::PtyOutput).is_err()
-        {
+        if !flags.pending.swap(true, Ordering::AcqRel) && !notifier.notify(UserEvent::PtyOutput) {
             // Event loop is gone; nobody is listening.
             return;
         }
     }
     log::info!("PTY reader reached EOF");
-    let _ = proxy.send_event(UserEvent::PtyExited);
+    notifier.notify(UserEvent::PtyExited);
 }
 
 /// `CSI ?9001h`: ConPTY asks for keys as win32 `INPUT_RECORD` sequences.
@@ -636,6 +672,36 @@ mod tests {
         assert!(!is_bench_done("xlr8-bench-done "));
         assert!(!is_bench_done("pwsh"));
         assert!(!is_bench_done(""));
+    }
+
+    /// Waits up to 10 s for `wanted` on `rx`, skipping other events.
+    fn wait_for(rx: &std::sync::mpsc::Receiver<UserEvent>, wanted: &UserEvent) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(event) if event == *wanted => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn session_runs_without_a_window_and_reports_exit() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let size = TermSize { cols: 80, rows: 24 };
+        let mut session = TermSession::spawn(
+            crate::shell::default_shell(),
+            size,
+            tx,
+            &settings::Config::default(),
+        )
+        .expect("default shell starts");
+        session.write(b"exit\r");
+        let exited = wait_for(&rx, &UserEvent::PtyExited);
+        session.kill();
+        assert!(exited, "no PtyExited within 10 s");
     }
 
     #[test]
