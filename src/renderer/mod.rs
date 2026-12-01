@@ -31,6 +31,7 @@ pub use self::overlay::{BarStyle, OverlayBar};
 use self::palette::Palette;
 use crate::bench::FrameStats;
 use crate::config::theme::Theme;
+use crate::ui::primitives::{RectInstance, UiDrawList, UiGlyphInstance};
 
 /// Background pass shader.
 const BG_SHADER: &str = include_str!("shaders/bg.wgsl");
@@ -40,6 +41,12 @@ const GLYPH_SHADER: &str = include_str!("shaders/glyph.wgsl");
 
 /// Decoration pass shader (underlines, strikethrough).
 const DECO_SHADER: &str = include_str!("shaders/deco.wgsl");
+
+/// UI SDF rounded rectangle pass shader.
+const UI_RECT_SHADER: &str = include_str!("shaders/ui_rect.wgsl");
+
+/// UI free-positioned glyph pass shader.
+const UI_GLYPH_SHADER: &str = include_str!("shaders/ui_glyph.wgsl");
 
 /// Environment variable that forces a present mode: `mailbox`, `fifo` or
 /// `immediate`.
@@ -91,6 +98,10 @@ struct Pipelines {
     glyph: wgpu::RenderPipeline,
     /// Uses `bg_bind_group` (globals only).
     deco: wgpu::RenderPipeline,
+    /// Uses `bg_bind_group` (globals only).
+    ui_rect: wgpu::RenderPipeline,
+    /// Uses `glyph_bind_group` (globals + shared atlas).
+    ui_glyph: wgpu::RenderPipeline,
     glyph_layout: wgpu::BindGroupLayout,
     glyph_bind_group: wgpu::BindGroup,
 }
@@ -159,6 +170,9 @@ pub struct Renderer {
     bar: Option<BarInstances>,
     /// Whether the scrollbar is shown (recent scrolling).
     scrollbar_visible: bool,
+    /// Growing vertex buffers for the UI pass (rects and glyphs).
+    ui_rects: Option<wgpu::Buffer>,
+    ui_glyphs: Option<wgpu::Buffer>,
 }
 
 impl Renderer {
@@ -269,6 +283,8 @@ impl Renderer {
             overlay_glyphs: None,
             bar: None,
             scrollbar_visible: false,
+            ui_rects: None,
+            ui_glyphs: None,
             config,
             fonts,
             atlas,
@@ -558,8 +574,9 @@ impl Renderer {
         Some(first..end)
     }
 
-    /// Draws one frame.
-    pub fn render(&mut self) -> Result<(), RenderError> {
+    /// Draws one frame, including any UI primitives in `ui` at the end of the
+    /// same render pass.
+    pub fn render(&mut self, ui: &mut UiDrawList) -> Result<(), RenderError> {
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -609,6 +626,25 @@ impl Renderer {
             .block_cell()
             .filter(|&(_, row)| self.bar.as_ref().is_none_or(|bar| bar.row != row));
         let bar_slots = self.upload_bar();
+        if !ui.rects.is_empty() {
+            upload_growing(
+                &self.device,
+                &self.queue,
+                &mut self.ui_rects,
+                &ui.rects,
+                "xlr8 ui rects",
+            );
+        }
+        if !ui.glyphs.is_empty() {
+            upload_growing(
+                &self.device,
+                &self.queue,
+                &mut self.ui_glyphs,
+                &ui.glyphs,
+                "xlr8 ui glyphs",
+            );
+        }
+        let ui_layers = if ui.is_empty() { &[][..] } else { ui.layers() };
         let globals = globals(
             [self.config.width, self.config.height],
             self.cell,
@@ -689,6 +725,24 @@ impl Renderer {
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
                 pass.draw(0..4, 0..count);
+            }
+            for layer in ui_layers {
+                if !layer.rects.is_empty()
+                    && let Some(buf) = &self.ui_rects
+                {
+                    pass.set_pipeline(&self.pipelines.ui_rect);
+                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, layer.rects.clone());
+                }
+                if !layer.glyphs.is_empty()
+                    && let Some(buf) = &self.ui_glyphs
+                {
+                    pass.set_pipeline(&self.pipelines.ui_glyph);
+                    pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, layer.glyphs.clone());
+                }
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -777,6 +831,24 @@ impl Pipelines {
             DecoInstance::layout(),
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
+        let ui_rect = cell_pipeline(
+            device,
+            format,
+            "xlr8 ui rect",
+            UI_RECT_SHADER,
+            &bg_layout,
+            RectInstance::layout(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+        let ui_glyph = cell_pipeline(
+            device,
+            format,
+            "xlr8 ui glyph",
+            UI_GLYPH_SHADER,
+            &glyph_layout,
+            UiGlyphInstance::layout(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         Self {
             globals,
             bg,
@@ -785,12 +857,42 @@ impl Pipelines {
             glyph_layout,
             glyph_bind_group,
             deco,
+            ui_rect,
+            ui_glyph,
         }
     }
 
     /// Points the glyph pass at the current atlas texture (after it grew).
     fn rebind_atlas(&mut self, device: &wgpu::Device, atlas: &GlyphAtlas) {
         self.glyph_bind_group = glyph_bind_group(device, &self.glyph_layout, &self.globals, atlas);
+    }
+}
+
+/// Uploads `items` into a growing GPU vertex buffer, reallocating only when
+/// the buffer is too small.
+fn upload_growing<I: Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buf: &mut Option<wgpu::Buffer>,
+    items: &[I],
+    label: &str,
+) {
+    let bytes: &[u8] = bytemuck::cast_slice(items);
+    let needed = bytes.len() as wgpu::BufferAddress;
+    if needed == 0 {
+        return;
+    }
+    if buf.as_ref().is_none_or(|b| b.size() < needed) {
+        let cap = needed.next_power_of_two().max(1024);
+        *buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: cap,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+    }
+    if let Some(buf) = buf.as_ref() {
+        queue.write_buffer(buf, 0, bytes);
     }
 }
 

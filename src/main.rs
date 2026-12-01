@@ -21,6 +21,7 @@ mod scroll;
 mod search;
 mod session;
 mod shell;
+mod ui;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

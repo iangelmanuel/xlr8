@@ -1308,7 +1308,8 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     renderer.update_grid(&mut term, &highlights);
                 }
-                if let Err(RenderError::OutOfMemory) = renderer.render() {
+                let mut ui = crate::ui::primitives::UiDrawList::default();
+                if let Err(RenderError::OutOfMemory) = renderer.render(&mut ui) {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
                 }
