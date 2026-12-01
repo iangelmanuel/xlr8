@@ -41,7 +41,8 @@ impl Os {
 pub struct Paths {
     /// `config.json`, `themes/` and the `*.schema.json` files.
     pub config_dir: PathBuf,
-    /// session/history/stats (future specs). Only defined, never created here.
+    /// `history.json`, `stats.json` and the session (SPEC 12). Only defined,
+    /// never created here: the writers create it when they first save.
     pub data_dir: PathBuf,
 }
 
@@ -102,6 +103,18 @@ impl Paths {
     /// `config_dir/themes`.
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
+    }
+
+    /// `data_dir/history.json` (SPEC 09).
+    #[allow(dead_code)] // Used by the history store from SPEC 09 step 4.
+    pub fn history_file(&self) -> PathBuf {
+        self.data_dir.join("history.json")
+    }
+
+    /// `data_dir/stats.json` (SPEC 09).
+    #[allow(dead_code)] // Used by the history store from SPEC 09 step 4.
+    pub fn stats_file(&self) -> PathBuf {
+        self.data_dir.join("stats.json")
     }
 }
 
@@ -201,5 +214,7 @@ mod tests {
         let p = Paths::resolve(Os::Linux, env_of(&[]), Path::new("/home/u"));
         assert_eq!(p.config_file(), p.config_dir.join("config.json"));
         assert_eq!(p.themes_dir(), p.config_dir.join("themes"));
+        assert_eq!(p.history_file(), p.data_dir.join("history.json"));
+        assert_eq!(p.stats_file(), p.data_dir.join("stats.json"));
     }
 }

@@ -32,11 +32,13 @@ winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
 # Same version winit already pulls in; MapVirtualKeyW for win32-input-mode,
-# AttachConsole for the --export-settings/--import-settings output.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse"] }
+# AttachConsole for the --export-settings/--import-settings output,
+# GetTimeZoneInformation for the local day of the usage statistics.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(unix)'.dependencies]
-# Already in the tree via portable-pty; gethostname for the OSC 7 host check.
+# Already in the tree via portable-pty; gethostname for the OSC 7 host check,
+# localtime_r for the local day of the usage statistics.
 libc = "0.2.191"
 
 [profile.release]

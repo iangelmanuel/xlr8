@@ -49,6 +49,7 @@ const CONFIG_KEYS: &[&str] = &[
     "layout",
     "blocks",
     "editor",
+    "history",
     "keybindings",
 ];
 
@@ -60,6 +61,7 @@ pub const PADDING_RANGE: (f32, f32) = (0.0, 64.0);
 pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
 pub const SIDEBAR_WIDTH_RANGE: (f32, f32) = (160.0, 480.0);
 pub const EDITOR_MAX_HEIGHT_RANGE: (u64, u64) = (2, 32);
+pub const HISTORY_MAX_ENTRIES_RANGE: (u64, u64) = (100, 100_000);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -102,6 +104,8 @@ pub struct Config {
     pub blocks: BlocksConfig,
     /// Built-in multiline input editor preferences.
     pub editor: EditorConfig,
+    /// Command history and usage statistics.
+    pub history: HistoryConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -124,6 +128,7 @@ impl Default for Config {
             layout: LayoutConfig::default(),
             blocks: BlocksConfig::default(),
             editor: EditorConfig::default(),
+            history: HistoryConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -328,6 +333,27 @@ impl Default for EditorConfig {
         Self {
             submit_on_enter: true,
             max_height_lines: 8,
+        }
+    }
+}
+
+/// Command history and usage statistics (SPEC 09).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct HistoryConfig {
+    /// Record successful commands and usage statistics.
+    pub enabled: bool,
+    /// Maximum stored history entries (clamped to 100..=100000).
+    #[schemars(range(min = 100, max = 100000))]
+    pub max_entries: usize,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 10_000,
         }
     }
 }
@@ -678,6 +704,24 @@ pub fn parse_config(
         None => d.editor.clone(),
     };
 
+    let history = match r.section(root, "history", "") {
+        Some(obj) => {
+            let p = "history";
+            r.unknown_keys(obj, p, &["enabled", "max_entries"]);
+            HistoryConfig {
+                enabled: r.boolean(obj, "enabled", p, d.history.enabled),
+                max_entries: r.int(
+                    obj,
+                    "max_entries",
+                    p,
+                    d.history.max_entries as u64,
+                    HISTORY_MAX_ENTRIES_RANGE,
+                ) as usize,
+            }
+        }
+        None => d.history.clone(),
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -708,6 +752,7 @@ pub fn parse_config(
         layout,
         blocks,
         editor,
+        history,
         keybindings,
     })
 }
@@ -1788,6 +1833,63 @@ mod tests {
         assert!(second.config.blocks.enabled);
         assert!(second.config.editor.submit_on_enter);
         assert_eq!(second.config.editor.max_height_lines, 6);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn history_defaults_and_valid_values() {
+        let d = Config::default();
+        assert!(d.history.enabled);
+        assert_eq!(d.history.max_entries, 10_000);
+
+        let (cfg, warnings) = parse(r#"{"history": {"enabled": false, "max_entries": 500}}"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.history.enabled);
+        assert_eq!(cfg.history.max_entries, 500);
+    }
+
+    #[test]
+    fn history_clamps_and_handles_invalid_values() {
+        let (cfg, warnings) = parse(r#"{"history": {"max_entries": 5}}"#);
+        assert_eq!(cfg.history.max_entries, 100);
+        assert!(warned(&warnings, "history.max_entries"));
+
+        let (cfg, warnings) = parse(r#"{"history": {"max_entries": 1000000}}"#);
+        assert_eq!(cfg.history.max_entries, 100_000);
+        assert!(warned(&warnings, "history.max_entries"));
+
+        let (cfg, warnings) =
+            parse(r#"{"history": {"enabled": "no", "max_entries": 1.5, "extra": 1}}"#);
+        assert_eq!(cfg.history, HistoryConfig::default());
+        for path in ["history.enabled", "history.max_entries", "history.extra"] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, warnings) = parse(r#"{"history": false}"#);
+        assert_eq!(cfg.history, HistoryConfig::default());
+        assert!(warned(&warnings, "history"));
+    }
+
+    #[test]
+    fn load_reloads_history_changes() {
+        let paths = temp_paths("history-reload");
+        std::fs::create_dir_all(&paths.config_dir).expect("create dirs");
+        std::fs::write(
+            paths.config_file(),
+            r#"{"history": {"enabled": false, "max_entries": 2000}}"#,
+        )
+        .expect("write config");
+        let (first, warnings) = load(&paths).expect("load");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!first.config.history.enabled);
+        assert_eq!(first.config.history.max_entries, 2000);
+
+        std::fs::write(paths.config_file(), r#"{"history": {"max_entries": 300}}"#)
+            .expect("rewrite config");
+        let (second, warnings) = load(&paths).expect("reload");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(second.config.history.enabled);
+        assert_eq!(second.config.history.max_entries, 300);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
     }
 }

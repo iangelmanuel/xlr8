@@ -141,6 +141,26 @@
       },
       "type": "object"
     },
+    "HistoryConfig": {
+      "additionalProperties": false,
+      "description": "Command history and usage statistics (SPEC 09).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Record successful commands and usage statistics.",
+          "type": "boolean"
+        },
+        "max_entries": {
+          "default": 10000,
+          "description": "Maximum stored history entries (clamped to 100..=100000).",
+          "format": "uint",
+          "maximum": 100000,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "IntegrationMode": {
       "description": "Shell integration of a profile.",
       "enum": [
@@ -388,6 +408,18 @@
         "weight": 400
       },
       "description": "Terminal font."
+    },
+    "history": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/HistoryConfig"
+        }
+      ],
+      "default": {
+        "enabled": true,
+        "max_entries": 10000
+      },
+      "description": "Command history and usage statistics."
     },
     "keybindings": {
       "allOf": [

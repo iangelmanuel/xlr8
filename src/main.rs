@@ -18,6 +18,8 @@ mod event;
 mod git;
 mod input;
 mod links;
+#[allow(dead_code)] // Used by the usage statistics from SPEC 09 step 3.
+mod localtime;
 mod pointer;
 mod renderer;
 mod scroll;
