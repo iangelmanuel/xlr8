@@ -45,6 +45,7 @@ use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::layout::Rect;
 use crate::ui::primitives::UiDrawList;
+use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, UiState, WidgetId};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
@@ -102,12 +103,19 @@ pub struct App {
     /// In-memory layout state (initialized from `config.json`, updated on hot-reload).
     layout_mode: LayoutMode,
     sidebar_open: bool,
-    #[allow(dead_code)] // Used by sidebar in Step 8.
     sidebar_width_logical: f32,
     /// Horizontal tab bar scroll/hit layout.
     tab_bar: TabBarLayout,
+    /// Left sidebar sections, scroll and hit layout.
+    sidebar: SidebarState,
+    /// Whether the user is actively dragging the sidebar right border.
+    sidebar_resizing: bool,
+    /// Deferred PTY resize once the sidebar animation or drag finishes.
+    sidebar_resize_pending: bool,
     /// Active horizontal tab drag-to-reorder state.
     tab_drag: Option<TabDrag>,
+    /// Active vertical sidebar tab drag-to-reorder state.
+    sidebar_tab_drag: Option<SidebarTabDrag>,
     /// Last left-click on a tab, for double-click inline rename.
     last_tab_click: Option<(Instant, TabId)>,
     /// Every profile (WSL included), filled by the `profile-detect` thread;
@@ -125,6 +133,13 @@ pub struct App {
 struct TabDrag {
     id: TabId,
     start_x: f32,
+    active: bool,
+}
+
+/// Vertical drag-to-reorder state for the sidebar session list.
+struct SidebarTabDrag {
+    id: TabId,
+    start_y: f32,
     active: bool,
 }
 
@@ -158,13 +173,22 @@ impl App {
         let sidebar_open = settings.config.layout.sidebar_open;
         let sidebar_width_logical = settings.config.layout.sidebar_width;
         let mut ui_state = UiState::new();
+        let now = Instant::now();
         let initial_tabs_visible =
             layout_mode == LayoutMode::Tabs || (layout_mode == LayoutMode::Both && !sidebar_open);
+        let initial_sidebar_w = if layout_mode != LayoutMode::Tabs && sidebar_open {
+            sidebar_width_logical
+        } else {
+            0.0
+        };
         ui_state.anims.set_immediate(
             AnimKey::TabBarOpacity,
             if initial_tabs_visible { 1.0 } else { 0.0 },
-            Instant::now(),
+            now,
         );
+        ui_state
+            .anims
+            .set_immediate(AnimKey::SidebarWidth, initial_sidebar_w, now);
         Self {
             window: None,
             renderer: None,
@@ -197,7 +221,11 @@ impl App {
             sidebar_open,
             sidebar_width_logical,
             tab_bar: TabBarLayout::default(),
+            sidebar: SidebarState::default(),
+            sidebar_resizing: false,
+            sidebar_resize_pending: false,
             tab_drag: None,
+            sidebar_tab_drag: None,
             last_tab_click: None,
             profiles,
             requested_profile,
@@ -229,15 +257,50 @@ impl App {
             || (self.layout_mode == LayoutMode::Both && !self.sidebar_open)
     }
 
-    /// Retargets the horizontal tab bar opacity animation to match `show_tabs()`.
-    fn sync_tab_bar_anim(&mut self) {
-        let target = if self.show_tabs() { 1.0 } else { 0.0 };
+    /// Target logical width of the sidebar under the current layout state.
+    fn target_sidebar_width_logical(&self, surface_w: u32, eff_scale: f32) -> f32 {
+        if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+            0.0
+        } else {
+            sidebar::clamp_width_logical(self.sidebar_width_logical, surface_w as f32, eff_scale)
+        }
+    }
+
+    /// Current animated physical pixel width of the sidebar at `now`.
+    fn sidebar_width_px(&self, surface_w: u32, eff_scale: f32, now: Instant) -> f32 {
+        if self.layout_mode == LayoutMode::Tabs {
+            return 0.0;
+        }
+        let target = self.target_sidebar_width_logical(surface_w, eff_scale);
+        let logical = self
+            .ui_state
+            .anims
+            .value(AnimKey::SidebarWidth, target, now);
+        (logical * eff_scale).round().max(0.0)
+    }
+
+    /// Retargets both the horizontal tab bar opacity and sidebar width
+    /// animations to match the current layout state.
+    fn sync_layout_anims(&mut self) {
+        let now = Instant::now();
+        let tab_target = if self.show_tabs() { 1.0 } else { 0.0 };
+        self.ui_state
+            .anims
+            .set_target(AnimKey::TabBarOpacity, tab_target, FADE_ANIM_DURATION, now);
+        let (surface_w, eff_scale) = self.renderer.as_ref().map_or((1024, 1.0), |r| {
+            (
+                r.surface_size()[0],
+                self.settings.config.ui_scale * r.scale(),
+            )
+        });
+        let sidebar_target = self.target_sidebar_width_logical(surface_w, eff_scale);
         self.ui_state.anims.set_target(
-            AnimKey::TabBarOpacity,
-            target,
+            AnimKey::SidebarWidth,
+            sidebar_target,
             FADE_ANIM_DURATION,
-            Instant::now(),
+            now,
         );
+        self.sidebar_resize_pending = true;
     }
 
     /// Toggles the sidebar in memory (no-op in `LayoutMode::Tabs`).
@@ -246,7 +309,7 @@ impl App {
             return;
         }
         self.sidebar_open = !self.sidebar_open;
-        self.sync_tab_bar_anim();
+        self.sync_layout_anims();
         self.schedule_redraw();
     }
 
@@ -374,6 +437,7 @@ impl App {
         if let Some(idx) = self.tabs.active_index() {
             let scale = self.effective_ui_scale();
             self.tab_bar.ensure_visible(idx, self.tabs.len(), scale);
+            self.sidebar.ensure_visible(idx, self.tabs.len(), scale);
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.damage_all();
@@ -537,7 +601,21 @@ impl App {
             }
             if diff.ui_scale {
                 let [w, h] = renderer.surface_size();
-                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, 0.0);
+                let eff = config.ui_scale * renderer.scale();
+                let target = if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+                    0.0
+                } else {
+                    sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
+                };
+                let sb_w =
+                    (self
+                        .ui_state
+                        .anims
+                        .value(AnimKey::SidebarWidth, target, Instant::now())
+                        * eff)
+                        .round()
+                        .max(0.0);
+                let insets = Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, sb_w);
                 resized |= renderer.set_insets(insets);
                 self.text_cache.clear();
             }
@@ -564,7 +642,7 @@ impl App {
             self.layout_mode = self.settings.config.layout.mode;
             self.sidebar_open = self.settings.config.layout.sidebar_open;
             self.sidebar_width_logical = self.settings.config.layout.sidebar_width;
-            self.sync_tab_bar_anim();
+            self.sync_layout_anims();
         }
         // Keymap and behavior flags are read from `self.settings` directly.
         if resized {
@@ -755,6 +833,38 @@ impl App {
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.pointer.position = position;
         let now = Instant::now();
+        if self.sidebar_resizing {
+            let eff_scale = self.effective_ui_scale();
+            let (surface_w, surface_h, win_scale) =
+                self.renderer.as_ref().map_or((1024, 640, 1.0), |r| {
+                    let [w, h] = r.surface_size();
+                    (w, h, r.scale())
+                });
+            let desired_logical = position.x as f32 / eff_scale.max(0.1);
+            let clamped =
+                sidebar::clamp_width_logical(desired_logical, surface_w as f32, eff_scale);
+            self.sidebar_width_logical = clamped;
+            self.ui_state
+                .anims
+                .set_immediate(AnimKey::SidebarWidth, clamped, now);
+            let sb_w_px = (clamped * eff_scale).round();
+            if let Some(renderer) = &mut self.renderer {
+                let insets = Self::chrome_insets(
+                    self.settings.config.ui_scale,
+                    win_scale,
+                    surface_w,
+                    surface_h,
+                    sb_w_px,
+                );
+                renderer.set_insets(insets);
+            }
+            self.sidebar_resize_pending = true;
+            if let Some(window) = &self.window {
+                window.set_cursor(CursorIcon::ColResize);
+            }
+            self.schedule_redraw();
+            return;
+        }
         let drag_threshold = 6.0 * self.effective_ui_scale();
         if let Some(drag) = &mut self.tab_drag {
             let x = position.x as f32;
@@ -765,6 +875,22 @@ impl App {
                 let drag_id = drag.id;
                 if let (Some(from), Some(to)) =
                     (self.tabs.index_of(drag_id), self.tab_bar.drop_index_at(x))
+                    && self.tabs.reorder(from, to)
+                {
+                    self.schedule_redraw();
+                }
+                return;
+            }
+        }
+        if let Some(drag) = &mut self.sidebar_tab_drag {
+            let y = position.y as f32;
+            if !drag.active && (y - drag.start_y).abs() >= drag_threshold {
+                drag.active = true;
+            }
+            if drag.active {
+                let drag_id = drag.id;
+                if let (Some(from), Some(to)) =
+                    (self.tabs.index_of(drag_id), self.sidebar.drop_index_at(y))
                     && self.tabs.reorder(from, to)
                 {
                     self.schedule_redraw();
@@ -872,7 +998,10 @@ impl App {
         if pressed && button == MouseButton::Middle {
             if let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]) {
                 match hit.id {
-                    WidgetId::Tab(id) | WidgetId::TabClose(id) => {
+                    WidgetId::Tab(id)
+                    | WidgetId::TabClose(id)
+                    | WidgetId::SidebarTab(id)
+                    | WidgetId::SidebarTabClose(id) => {
                         self.close_tab(id, event_loop);
                         return;
                     }
@@ -901,27 +1030,55 @@ impl App {
                     .filter(|h| h.enabled)
                     .map(|h| h.id);
                 if self.ui_state.on_mouse_down(pos, now) {
-                    if let Some(WidgetId::Tab(id)) = hit_id {
-                        let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
-                            last_id == id
-                                && now.saturating_duration_since(t)
-                                    < Duration::from_millis(MULTI_CLICK_MS)
-                        });
-                        if is_double {
-                            self.last_tab_click = None;
-                            self.tab_drag = None;
-                            self.start_rename_tab(id);
-                            return;
+                    match hit_id {
+                        Some(WidgetId::SidebarResizeHandle) => {
+                            self.sidebar_resizing = true;
                         }
-                        self.last_tab_click = Some((now, id));
-                        if self.tabs.activate_id(id) {
-                            self.on_active_tab_changed();
+                        Some(WidgetId::Tab(id)) => {
+                            let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
+                                last_id == id
+                                    && now.saturating_duration_since(t)
+                                        < Duration::from_millis(MULTI_CLICK_MS)
+                            });
+                            if is_double {
+                                self.last_tab_click = None;
+                                self.tab_drag = None;
+                                self.start_rename_tab(id);
+                                return;
+                            }
+                            self.last_tab_click = Some((now, id));
+                            if self.tabs.activate_id(id) {
+                                self.on_active_tab_changed();
+                            }
+                            self.tab_drag = Some(TabDrag {
+                                id,
+                                start_x: pos[0],
+                                active: false,
+                            });
                         }
-                        self.tab_drag = Some(TabDrag {
-                            id,
-                            start_x: pos[0],
-                            active: false,
-                        });
+                        Some(WidgetId::SidebarTab(id)) => {
+                            let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
+                                last_id == id
+                                    && now.saturating_duration_since(t)
+                                        < Duration::from_millis(MULTI_CLICK_MS)
+                            });
+                            if is_double {
+                                self.last_tab_click = None;
+                                self.sidebar_tab_drag = None;
+                                self.start_rename_tab(id);
+                                return;
+                            }
+                            self.last_tab_click = Some((now, id));
+                            if self.tabs.activate_id(id) {
+                                self.on_active_tab_changed();
+                            }
+                            self.sidebar_tab_drag = Some(SidebarTabDrag {
+                                id,
+                                start_y: pos[1],
+                                active: false,
+                            });
+                        }
+                        _ => {}
                     }
                     self.schedule_redraw();
                     return;
@@ -937,7 +1094,18 @@ impl App {
                     return;
                 }
             } else {
-                let was_dragging = self.tab_drag.take().is_some_and(|d| d.active);
+                if self.sidebar_resizing {
+                    self.sidebar_resizing = false;
+                    self.ui_state.pressed = None;
+                    if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                        self.resize_session(size);
+                    }
+                    self.sidebar_resize_pending = false;
+                    self.schedule_redraw();
+                    return;
+                }
+                let was_dragging = self.tab_drag.take().is_some_and(|d| d.active)
+                    || self.sidebar_tab_drag.take().is_some_and(|d| d.active);
                 if self.ui_state.pressed.is_some() || was_dragging {
                     if let Some(clicked) = self.ui_state.on_mouse_up(pos)
                         && !was_dragging
@@ -947,7 +1115,12 @@ impl App {
                                 self.toasts.dismiss(id);
                             }
                             WidgetId::SidebarToggle => self.toggle_sidebar(),
-                            WidgetId::TabClose(id) => self.close_tab(id, event_loop),
+                            WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
+                                self.close_tab(id, event_loop)
+                            }
+                            WidgetId::SidebarSectionHeader(section) => {
+                                self.sidebar.toggle_section(section);
+                            }
                             WidgetId::NewTab => {
                                 let profile = self.default_profile();
                                 self.spawn_tab(profile);
@@ -1084,6 +1257,17 @@ impl App {
                 }
             };
             if self.tab_bar.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if self.sidebar.list_rect.contains(px, py) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            if self.sidebar.scroll_by(shift_px) {
                 self.schedule_redraw();
             }
             return;
@@ -1707,12 +1891,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
+        let eff_scale = self.settings.config.ui_scale * renderer.scale();
+        let sb_w = self.sidebar_width_px(px.width, eff_scale, Instant::now());
         let insets = Self::chrome_insets(
             self.settings.config.ui_scale,
             renderer.scale(),
             px.width,
             px.height,
-            0.0,
+            sb_w,
         );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
@@ -1987,6 +2173,39 @@ impl ApplicationHandler<UserEvent> for App {
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
         let now = Instant::now();
+        // Once the sidebar collapse/expand animation finishes, resize PTYs once
+        // instead of spamming SIGWINCH on every intermediate frame.
+        if !self.sidebar_resizing
+            && self.sidebar_resize_pending
+            && !self
+                .ui_state
+                .anims
+                .is_key_active(AnimKey::SidebarWidth, now)
+        {
+            if let Some(renderer) = &mut self.renderer {
+                let [w, h] = renderer.surface_size();
+                let eff = self.settings.config.ui_scale * renderer.scale();
+                let target = if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+                    0.0
+                } else {
+                    sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
+                };
+                let sb_w = (target * eff).round().max(0.0);
+                let insets = Self::chrome_insets(
+                    self.settings.config.ui_scale,
+                    renderer.scale(),
+                    w,
+                    h,
+                    sb_w,
+                );
+                renderer.set_insets(insets);
+            }
+            if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                self.resize_session(size);
+            }
+            self.sidebar_resize_pending = false;
+            self.schedule_redraw();
+        }
         let tab_expired = self
             .tabs
             .active_mut()
@@ -2074,6 +2293,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(size) => {
                 let ui_scale = self.settings.config.ui_scale;
+                let now = Instant::now();
+                let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
+                let eff = ui_scale * win_scale;
+                let sb_w = self.sidebar_width_px(size.width, eff, now);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
                     let insets = Self::chrome_insets(
@@ -2081,7 +2304,7 @@ impl ApplicationHandler<UserEvent> for App {
                         renderer.scale(),
                         size.width,
                         size.height,
-                        0.0,
+                        sb_w,
                     );
                     renderer.set_insets(insets);
                 }
@@ -2090,10 +2313,17 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let ui_scale = self.settings.config.ui_scale;
+                let now = Instant::now();
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale(scale_factor as f32);
-                    let [w, h] = renderer.surface_size();
-                    let insets = Self::chrome_insets(ui_scale, renderer.scale(), w, h, 0.0);
+                }
+                let (w, h, win_scale) = self.renderer.as_ref().map_or((0, 0, 1.0), |r| {
+                    let [w, h] = r.surface_size();
+                    (w, h, r.scale())
+                });
+                let sb_w = self.sidebar_width_px(w, ui_scale * win_scale, now);
+                if let Some(renderer) = &mut self.renderer {
+                    let insets = Self::chrome_insets(ui_scale, win_scale, w, h, sb_w);
                     renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.
@@ -2106,10 +2336,29 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::RedrawRequested => {
                 self.last_frame = Some(Instant::now());
                 self.redraw_at = None;
+                let now = Instant::now();
+                // Keep ViewportInsets.left synced with the animated sidebar width
+                // on every frame (PTY resize itself is deferred until settled).
+                let (surface_w, surface_h, win_scale) = match &self.renderer {
+                    Some(r) => {
+                        let [w, h] = r.surface_size();
+                        (w, h, r.scale())
+                    }
+                    None => return,
+                };
+                let ui_scale = self.settings.config.ui_scale * win_scale;
+                let sb_w_px = self.sidebar_width_px(surface_w, ui_scale, now);
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                let now = Instant::now();
+                let insets = Self::chrome_insets(
+                    self.settings.config.ui_scale,
+                    win_scale,
+                    surface_w,
+                    surface_h,
+                    sb_w_px,
+                );
+                renderer.set_insets(insets);
                 let (scrollbar_visible, bell_visible) =
                     self.tabs.active().map_or((false, false), |tab| {
                         (tab.scrollbar.visible(now), tab.bell.visible(now))
@@ -2203,6 +2452,58 @@ impl ApplicationHandler<UserEvent> for App {
                     &self.settings.theme,
                     viewport.w,
                     insets.top,
+                    ui_scale,
+                    renderer,
+                    &mut self.text_cache,
+                    &mut self.ui_draw,
+                    &mut hits,
+                );
+                let tab_cwds: Vec<Option<String>> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|t| {
+                        t.cwd
+                            .as_deref()
+                            .map(|p| statusbar::abbreviate_cwd(p, self.home_dir.as_deref(), 28))
+                    })
+                    .collect();
+                let sidebar_items: Vec<SidebarTabItem<'_>> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .zip(tab_titles.iter())
+                    .zip(tab_cwds.iter())
+                    .map(|((t, title), cwd_short)| SidebarTabItem {
+                        id: t.id,
+                        title: title.as_str(),
+                        cwd: cwd_short.as_deref(),
+                        git_branch: t.git_status.as_ref().map(|g| g.branch.as_str()),
+                        git_dirty: t.git_status.as_ref().is_some_and(|g| g.dirty),
+                        icon: statusbar::profile_icon(Some(&t.profile)),
+                        activity: t.activity,
+                        active: Some(t.id) == active_id,
+                        renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
+                    })
+                    .collect();
+                let sidebar_params = SidebarParams {
+                    tabs: &sidebar_items,
+                    width_px: insets.left,
+                    top_y: insets.top,
+                    bottom_y: viewport.h - insets.bottom,
+                    resizing: self.sidebar_resizing,
+                    dragging_tab: self
+                        .sidebar_tab_drag
+                        .as_ref()
+                        .filter(|d| d.active)
+                        .map(|d| d.id),
+                    now,
+                };
+                sidebar::render_sidebar(
+                    &sidebar_params,
+                    &mut self.sidebar,
+                    &self.ui_state,
+                    &self.settings.theme,
                     ui_scale,
                     renderer,
                     &mut self.text_cache,

@@ -4,6 +4,7 @@ pub mod anim;
 pub mod icons;
 pub mod layout;
 pub mod primitives;
+pub mod sidebar;
 pub mod state;
 pub mod statusbar;
 pub mod text;

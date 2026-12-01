@@ -116,6 +116,11 @@ impl AnimationMap {
     pub fn is_active(&self, now: Instant) -> bool {
         self.items.values().any(|a| !a.is_done(now))
     }
+
+    /// `true` while the specific animation `key` is still in progress.
+    pub fn is_key_active(&self, key: AnimKey, now: Instant) -> bool {
+        self.items.get(&key).is_some_and(|a| !a.is_done(now))
+    }
 }
 
 #[cfg(test)]
