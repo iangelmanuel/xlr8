@@ -83,6 +83,31 @@ color and shows a warning; JSON syntax errors make xlr8 skip the file.
 | `ui.text_muted` | Secondary text; the scrollbar uses it at 50 % opacity. |
 | `ui.success`, `ui.error`, `ui.warning` | States; error text in the overlay row uses `ui.error`. |
 | `ui.git_added`, `ui.git_deleted` | Git changes (used from xlr8 0.7). |
+| `ui.surface_overlay` | Optional. Surface of the palette and dialogs (level 3). |
+| `ui.scrim` | Optional. Veil behind the palette and dialogs, drawn at 50 % opacity. |
+| `ui.shadow` | Optional. Shadow color of floating surfaces. |
+| `ui.focus` | Optional. Keyboard focus ring and border of selected items. |
+| `ui.accent_soft` | Optional. Background of selected rows and blocks. |
+| `ui.on_accent` | Optional. Text drawn on `ui.accent`. |
+
+### Optional interface tokens
+
+The last six `ui` tokens (added in xlr8 0.13) are optional and do not change the theme
+`version`, so older themes load unchanged. When one is missing or `null`, it is derived
+from the theme's own colors (never from the base theme), mixing linearly in sRGB:
+
+| Token | Derived as |
+| --- | --- |
+| `ui.surface_overlay` | `ui.surface_elevated` with 4 % of `foreground` |
+| `ui.scrim` | `background` in a dark theme, `#000000` in a light one |
+| `ui.shadow` | `#000000` |
+| `ui.focus` | `ui.accent` |
+| `ui.accent_soft` | `ui.surface` with 18 % of `ui.accent` |
+| `ui.on_accent` | `#ffffff` or `#000000`, whichever has more contrast with `ui.accent` |
+
+A malformed value is reported and derived as if missing. In the theme editor these
+rows show `auto` and their derived color; `Set color` starts from that color and
+`Set auto` goes back to deriving it.
 
 Derived colors (no token of their own): the overlay row is `ui.surface_elevated` with
 `foreground` text, the scrollbar is `ui.text_muted` at 50 %, and the visual bell

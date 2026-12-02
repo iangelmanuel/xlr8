@@ -7,6 +7,7 @@
 //! unknown key is ignored; each correction becomes a [`ConfigWarning`] and the
 //! rest of the file still applies.
 
+pub mod contrast;
 pub mod init;
 pub mod patch;
 pub mod paths;

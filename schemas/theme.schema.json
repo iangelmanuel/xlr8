@@ -287,6 +287,72 @@
               "$ref": "#/definitions/Color"
             }
           ]
+        },
+        "surface_overlay": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Level 3 surface (palette, dialogs)."
+        },
+        "scrim": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Veil behind dialogs (used at 50 % alpha)."
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Shadow color."
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Focus ring and border of selected items."
+        },
+        "accent_soft": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Background of selected items (rows, blocks)."
+        },
+        "on_accent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text on `accent`."
         }
       },
       "description": "Interface colors."

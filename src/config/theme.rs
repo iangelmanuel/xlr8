@@ -15,6 +15,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use super::contrast::contrast_ratio;
 use super::{ConfigError, ConfigWarning, DEFAULT_THEME, Reader, join, kind, migrate};
 
 /// Current theme format version.
@@ -296,9 +297,118 @@ pub struct UiTokens {
     pub git_added: Rgb,
     /// Deleted lines (git).
     pub git_deleted: Rgb,
+    /// Level 3 surface (palette, dialogs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_overlay: Option<Rgb>,
+    /// Veil behind dialogs (used at 50 % alpha).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrim: Option<Rgb>,
+    /// Shadow color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Rgb>,
+    /// Focus ring and border of selected items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Rgb>,
+    /// Background of selected items (rows, blocks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_soft: Option<Rgb>,
+    /// Text on `accent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_accent: Option<Rgb>,
 }
 
-const UI_KEYS: [&str; 10] = [
+/// Interface colors with the optional tokens resolved (see [`resolve_ui`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedUiTokens {
+    pub surface: Rgb,
+    pub surface_elevated: Rgb,
+    pub border: Rgb,
+    pub accent: Rgb,
+    pub text_muted: Rgb,
+    pub success: Rgb,
+    pub error: Rgb,
+    pub warning: Rgb,
+    pub git_added: Rgb,
+    pub git_deleted: Rgb,
+    pub surface_overlay: Rgb,
+    pub scrim: Rgb,
+    pub shadow: Rgb,
+    pub focus: Rgb,
+    pub accent_soft: Rgb,
+    pub on_accent: Rgb,
+}
+
+/// Linear mix of `a` and `b` in sRGB: `t = 0` is `a`, `t = 1` is `b`.
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Rgb(ch(a.0, b.0), ch(a.1, b.1), ch(a.2, b.2))
+}
+
+/// The interface colors of `theme`, deriving each optional token it leaves
+/// out (SPEC 12):
+///
+/// | Token | Derivation |
+/// | ----- | ---------- |
+/// | `surface_overlay` | `mix(surface_elevated, foreground, 0.04)` |
+/// | `scrim` | `background` (dark) or `#000000` (light) |
+/// | `shadow` | `#000000` |
+/// | `focus` | `accent` |
+/// | `accent_soft` | `mix(surface, accent, 0.18)` |
+/// | `on_accent` | `#ffffff` or `#000000`, whichever contrasts more with `accent` |
+pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
+    let u = &theme.ui;
+    const BLACK: Rgb = Rgb(0, 0, 0);
+    const WHITE: Rgb = Rgb(0xff, 0xff, 0xff);
+    let on_accent = || {
+        if contrast_ratio(WHITE, u.accent) >= contrast_ratio(BLACK, u.accent) {
+            WHITE
+        } else {
+            BLACK
+        }
+    };
+    ResolvedUiTokens {
+        surface: u.surface,
+        surface_elevated: u.surface_elevated,
+        border: u.border,
+        accent: u.accent,
+        text_muted: u.text_muted,
+        success: u.success,
+        error: u.error,
+        warning: u.warning,
+        git_added: u.git_added,
+        git_deleted: u.git_deleted,
+        surface_overlay: u
+            .surface_overlay
+            .unwrap_or_else(|| mix(u.surface_elevated, theme.foreground, 0.04)),
+        scrim: u.scrim.unwrap_or(match theme.variant {
+            Variant::Dark => theme.background,
+            Variant::Light => BLACK,
+        }),
+        shadow: u.shadow.unwrap_or(BLACK),
+        focus: u.focus.unwrap_or(u.accent),
+        accent_soft: u
+            .accent_soft
+            .unwrap_or_else(|| mix(u.surface, u.accent, 0.18)),
+        on_accent: u.on_accent.unwrap_or_else(on_accent),
+    }
+}
+
+/// Optional `ui` tokens (SPEC 12): derived by [`resolve_ui`] when missing.
+pub const UI_OPTIONAL_KEYS: [&str; 6] = [
+    "surface_overlay",
+    "scrim",
+    "shadow",
+    "focus",
+    "accent_soft",
+    "on_accent",
+];
+
+const UI_KEYS: [&str; 16] = [
     "surface",
     "surface_elevated",
     "border",
@@ -309,6 +419,12 @@ const UI_KEYS: [&str; 10] = [
     "warning",
     "git_added",
     "git_deleted",
+    "surface_overlay",
+    "scrim",
+    "shadow",
+    "focus",
+    "accent_soft",
+    "on_accent",
 ];
 
 impl Theme {
@@ -366,6 +482,12 @@ impl Theme {
                 warning: fg,
                 git_added: fg,
                 git_deleted: fg,
+                surface_overlay: None,
+                scrim: None,
+                shadow: None,
+                focus: None,
+                accent_soft: None,
+                on_accent: None,
             },
         }
     }
@@ -453,6 +575,12 @@ fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
                 warning: c("warning", b.warning),
                 git_added: c("git_added", b.git_added),
                 git_deleted: c("git_deleted", b.git_deleted),
+                surface_overlay: opt_color(&mut r, obj, "surface_overlay", "ui"),
+                scrim: opt_color(&mut r, obj, "scrim", "ui"),
+                shadow: opt_color(&mut r, obj, "shadow", "ui"),
+                focus: opt_color(&mut r, obj, "focus", "ui"),
+                accent_soft: opt_color(&mut r, obj, "accent_soft", "ui"),
+                on_accent: opt_color(&mut r, obj, "on_accent", "ui"),
             }
         }
         None => base.ui,
@@ -505,6 +633,25 @@ fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
             base.search_current_text,
         ),
         ui,
+    }
+}
+
+/// An optional `"#rrggbb"` field: `None` when missing or `null` (derived by
+/// [`resolve_ui`]) and when malformed (warned). Never taken from the base
+/// theme, so a theme's own colors drive the derivation.
+fn opt_color(r: &mut Reader<'_>, obj: &Map<String, Value>, key: &str, prefix: &str) -> Option<Rgb> {
+    match obj.get(key) {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let parsed = v.as_str().and_then(Rgb::parse);
+            if parsed.is_none() {
+                r.warn(
+                    join(prefix, key),
+                    format!("expected a color \"#rrggbb\" or null, found {v}; deriving it"),
+                );
+            }
+            parsed
+        }
     }
 }
 
@@ -770,6 +917,127 @@ fn join_file(file: &str, path: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn parse_clean(text: &str) -> Theme {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(text, &mut warnings).expect("valid JSON");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        theme
+    }
+
+    #[test]
+    fn mix_is_linear_in_srgb() {
+        let (a, b) = (Rgb(0, 100, 200), Rgb(100, 200, 0));
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+        assert_eq!(mix(a, b, 0.5), Rgb(50, 150, 100));
+        assert_eq!(mix(a, b, 2.0), b);
+    }
+
+    #[test]
+    fn missing_optional_ui_tokens_are_derived_without_warnings() {
+        for (variant, scrim_is_background) in [("dark", true), ("light", false)] {
+            let theme = parse_clean(&format!(
+                r##"{{ "name": "T", "variant": "{variant}", "foreground": "#ffffff", "background": "#101010",
+                    "ui": {{ "surface": "#000000", "surface_elevated": "#202020", "accent": "#3080ff" }} }}"##
+            ));
+            assert_eq!(theme.ui.surface_overlay, None);
+            assert_eq!(theme.ui.on_accent, None);
+            let r = resolve_ui(&theme);
+            let fg = Rgb(0xff, 0xff, 0xff);
+            assert_eq!(r.surface_overlay, mix(Rgb(0x20, 0x20, 0x20), fg, 0.04));
+            assert_eq!(r.surface_overlay, Rgb(0x29, 0x29, 0x29));
+            let scrim = if scrim_is_background {
+                Rgb(0x10, 0x10, 0x10)
+            } else {
+                Rgb(0, 0, 0)
+            };
+            assert_eq!(r.scrim, scrim, "{variant}");
+            assert_eq!(r.shadow, Rgb(0, 0, 0));
+            assert_eq!(r.focus, Rgb(0x30, 0x80, 0xff));
+            assert_eq!(
+                r.accent_soft,
+                mix(Rgb(0, 0, 0), Rgb(0x30, 0x80, 0xff), 0.18)
+            );
+            // #3080ff: black text contrasts more than white.
+            assert_eq!(r.on_accent, Rgb(0, 0, 0));
+            assert_eq!(r.surface, theme.ui.surface);
+            assert_eq!(r.git_deleted, theme.ui.git_deleted);
+        }
+        // A dark accent gets white text.
+        let theme = parse_clean(r##"{ "name": "T", "ui": { "accent": "#203060" } }"##);
+        assert_eq!(resolve_ui(&theme).on_accent, Rgb(0xff, 0xff, 0xff));
+    }
+
+    #[test]
+    fn defined_optional_ui_tokens_are_used_as_is() {
+        let theme = parse_clean(
+            r##"{ "name": "T", "ui": {
+                "surface_overlay": "#010101", "scrim": "#020202", "shadow": "#030303",
+                "focus": "#040404", "accent_soft": "#050505", "on_accent": "#060606" } }"##,
+        );
+        let r = resolve_ui(&theme);
+        assert_eq!(
+            [
+                r.surface_overlay,
+                r.scrim,
+                r.shadow,
+                r.focus,
+                r.accent_soft,
+                r.on_accent
+            ],
+            [1, 2, 3, 4, 5, 6].map(|v| Rgb(v, v, v))
+        );
+        // `null` means derived, with no warning.
+        let theme = parse_clean(r##"{ "name": "T", "ui": { "focus": null } }"##);
+        assert_eq!(resolve_ui(&theme).focus, theme.ui.accent);
+    }
+
+    #[test]
+    fn malformed_optional_ui_token_warns_and_is_derived() {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(
+            r##"{ "name": "T", "ui": { "accent_soft": "teal", "focus": 3 } }"##,
+            &mut warnings,
+        )
+        .expect("valid JSON");
+        assert_eq!(theme.ui.accent_soft, None);
+        assert_eq!(theme.ui.focus, None);
+        let paths: Vec<_> = warnings.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(paths, ["ui.focus", "ui.accent_soft"]);
+    }
+
+    #[test]
+    fn unset_optional_ui_tokens_are_not_written() {
+        let theme = Theme::base(Variant::Dark);
+        let json = serde_json::to_string(&theme).expect("serialize");
+        for key in UI_OPTIONAL_KEYS {
+            assert_eq!(
+                json.contains(&format!("\"{key}\"")),
+                theme_has(&theme, key),
+                "{key}"
+            );
+        }
+        let mut with = theme.clone();
+        with.ui.focus = Some(Rgb(1, 2, 3));
+        let json = serde_json::to_string(&with).expect("serialize");
+        assert!(json.contains(r##""focus":"#010203""##), "{json}");
+        let back = parse_clean(&json);
+        assert_eq!(back.ui, with.ui);
+    }
+
+    fn theme_has(theme: &Theme, key: &str) -> bool {
+        let u = &theme.ui;
+        match key {
+            "surface_overlay" => u.surface_overlay.is_some(),
+            "scrim" => u.scrim.is_some(),
+            "shadow" => u.shadow.is_some(),
+            "focus" => u.focus.is_some(),
+            "accent_soft" => u.accent_soft.is_some(),
+            "on_accent" => u.on_accent.is_some(),
+            _ => false,
+        }
+    }
 
     #[test]
     fn unique_names_get_a_number() {

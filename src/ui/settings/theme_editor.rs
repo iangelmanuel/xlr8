@@ -180,7 +180,9 @@ pub fn press(
             let Some(i) = color_of(id) else {
                 return;
             };
-            let current = color_picker::get(&editor.theme, i).unwrap_or(editor.theme.foreground);
+            let current = color_picker::get(&editor.theme, i)
+                .or_else(|| color_picker::fallback(&editor.theme, i))
+                .unwrap_or(editor.theme.foreground);
             if let Some(editor) = &mut state.theme_editor {
                 if editor.open == Some(i) {
                     editor.open = None;
@@ -191,11 +193,12 @@ pub fn press(
             }
         }
         (id, Some(ControlPart::Clear)) => {
-            // `selection_foreground`: none ↔ a color.
+            // Optional colors: none (or derived) ↔ a color, starting from
+            // what the unset color shows.
             if let Some(i) = color_of(id).filter(|&i| color_picker::optional(i)) {
                 let next = match color_picker::get(&editor.theme, i) {
                     Some(_) => None,
-                    None => Some(editor.theme.foreground),
+                    None => color_picker::fallback(&editor.theme, i),
                 };
                 set_color(state, i, next, out);
             }
@@ -487,7 +490,8 @@ pub fn render(
         // Swatch (opens the sliders), then the hex field.
         let swatch = Rect::new(row.control.x, row.control.y, sw, sw);
         let r = p.s(6.0);
-        let fill = color.map_or(rgba(theme.background, 1.0), |c| rgba(c, 1.0));
+        let shown = color.or_else(|| color_picker::fallback(&editor.theme, i));
+        let fill = shown.map_or(rgba(theme.background, 1.0), |c| rgba(c, 1.0));
         let edge = if editor.open == Some(i) {
             theme.ui.accent
         } else {
@@ -511,17 +515,17 @@ pub fn render(
             field,
             &text,
             e.as_ref(),
-            "none",
+            color_picker::unset_label(i),
             error(id),
             WidgetId::SettingsField(id),
             clip,
         );
         if color_picker::optional(i) {
             field_w += p.s(8.0);
-            let label = if color.is_some() {
-                "Set none"
-            } else {
-                "Set color"
+            let label = match (color.is_some(), i == 5) {
+                (true, true) => "Set none",
+                (true, false) => "Set auto",
+                (false, _) => "Set color",
             };
             controls::draw_button(
                 p,

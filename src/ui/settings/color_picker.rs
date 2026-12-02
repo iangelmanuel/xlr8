@@ -4,7 +4,7 @@
 
 use winit::window::CursorIcon;
 
-use crate::config::theme::{ANSI_NAMES, Rgb, Theme};
+use crate::config::theme::{ANSI_NAMES, Rgb, Theme, UI_OPTIONAL_KEYS, resolve_ui};
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState};
 use crate::ui::text::UiFont;
@@ -64,7 +64,9 @@ pub const CHANNEL_MAX: [f32; 3] = [360.0, 1.0, 1.0];
 pub const CHANNEL_NAMES: [&str; 3] = ["H", "S", "V"];
 
 /// Number of editable colors of a theme.
-pub const COLOR_COUNT: usize = 36;
+pub const COLOR_COUNT: usize = 42;
+/// Index of the first optional `ui` token (SPEC 12).
+const FIRST_OPTIONAL_UI: usize = 36;
 
 /// JSON key of color `i` (`ansi.red`, `ui.accent`…).
 pub fn color_key(i: usize) -> String {
@@ -80,7 +82,14 @@ pub fn color_key(i: usize) -> String {
         8 => "search_current".into(),
         9 => "search_current_text".into(),
         10..26 => format!("ansi.{}", ANSI_NAMES[i - 10]),
-        _ => format!("ui.{}", UI_NAMES.get(i - 26).copied().unwrap_or("?")),
+        26..FIRST_OPTIONAL_UI => format!("ui.{}", UI_NAMES.get(i - 26).copied().unwrap_or("?")),
+        _ => format!(
+            "ui.{}",
+            UI_OPTIONAL_KEYS
+                .get(i - FIRST_OPTIONAL_UI)
+                .copied()
+                .unwrap_or("?")
+        ),
     }
 }
 
@@ -107,12 +116,35 @@ pub fn color_section(i: usize) -> &'static str {
     }
 }
 
-/// Only `selection_foreground` may be `none`.
+/// `selection_foreground` may be `none`, and the SPEC 12 `ui` tokens may be
+/// left out (derived).
 pub fn optional(i: usize) -> bool {
-    i == 5
+    i == 5 || (FIRST_OPTIONAL_UI..COLOR_COUNT).contains(&i)
 }
 
-/// Color `i` of `t` (`None` only for an unset `selection_foreground`).
+/// What an unset optional color `i` shows and starts from when set: the
+/// text color for `selection_foreground`, the derived value for a `ui`
+/// token (`None` for a color that is never unset).
+pub fn fallback(t: &Theme, i: usize) -> Option<Rgb> {
+    let r = resolve_ui(t);
+    Some(match i {
+        5 => t.foreground,
+        36 => r.surface_overlay,
+        37 => r.scrim,
+        38 => r.shadow,
+        39 => r.focus,
+        40 => r.accent_soft,
+        41 => r.on_accent,
+        _ => return None,
+    })
+}
+
+/// Placeholder of the hex field of an unset optional color.
+pub fn unset_label(i: usize) -> &'static str {
+    if i == 5 { "none" } else { "auto" }
+}
+
+/// Color `i` of `t` (`None` for an unset optional color).
 pub fn get(t: &Theme, i: usize) -> Option<Rgb> {
     let a = &t.ansi;
     let u = &t.ui;
@@ -138,15 +170,31 @@ pub fn get(t: &Theme, i: usize) -> Option<Rgb> {
         33 => u.warning,
         34 => u.git_added,
         35 => u.git_deleted,
+        36 => return u.surface_overlay,
+        37 => return u.scrim,
+        38 => return u.shadow,
+        39 => return u.focus,
+        40 => return u.accent_soft,
+        41 => return u.on_accent,
         _ => return None,
     })
 }
 
-/// Sets color `i` of `t`. `None` is only accepted for
-/// `selection_foreground`.
+/// Sets color `i` of `t`. `None` is only accepted for the optional colors.
 pub fn set(t: &mut Theme, i: usize, c: Option<Rgb>) {
-    if i == 5 {
-        t.selection_foreground = c;
+    let u = &mut t.ui;
+    let optional = match i {
+        5 => Some(&mut t.selection_foreground),
+        36 => Some(&mut u.surface_overlay),
+        37 => Some(&mut u.scrim),
+        38 => Some(&mut u.shadow),
+        39 => Some(&mut u.focus),
+        40 => Some(&mut u.accent_soft),
+        41 => Some(&mut u.on_accent),
+        _ => None,
+    };
+    if let Some(slot) = optional {
+        *slot = c;
         return;
     }
     let Some(c) = c else {
@@ -335,12 +383,41 @@ mod tests {
             set(&mut t, i, Some(c));
             assert_eq!(get(&t, i), Some(c), "{}", color_key(i));
         }
-        set(&mut t, 5, None);
-        assert_eq!(get(&t, 5), None);
+        for i in (0..COLOR_COUNT).filter(|&i| optional(i)) {
+            set(&mut t, i, None);
+            assert_eq!(get(&t, i), None, "{}", color_key(i));
+            assert!(fallback(&t, i).is_some(), "{}", color_key(i));
+        }
         // `None` is ignored for any other color.
         set(&mut t, 0, None);
         assert_eq!(get(&t, 0), Some(Rgb(0, 1, 2)));
+        assert_eq!(fallback(&t, 0), None);
         assert_eq!(color_key(10), "ansi.black");
         assert_eq!(color_key(35), "ui.git_deleted");
+        assert_eq!(color_key(36), "ui.surface_overlay");
+        assert_eq!(color_key(41), "ui.on_accent");
+        assert_eq!(color_section(41), "Interface");
+    }
+
+    #[test]
+    fn optional_colors_are_selection_foreground_and_the_new_ui_tokens() {
+        let optional: Vec<_> = (0..COLOR_COUNT)
+            .filter(|&i| optional(i))
+            .map(color_key)
+            .collect();
+        assert_eq!(
+            optional,
+            [
+                "selection_foreground",
+                "ui.surface_overlay",
+                "ui.scrim",
+                "ui.shadow",
+                "ui.focus",
+                "ui.accent_soft",
+                "ui.on_accent",
+            ]
+        );
+        assert_eq!(unset_label(5), "none");
+        assert_eq!(unset_label(40), "auto");
     }
 }
