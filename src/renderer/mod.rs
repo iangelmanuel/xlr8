@@ -330,6 +330,10 @@ impl Renderer {
         clip: [f32; 4],
         out: &mut UiDrawList,
     ) {
+        // Whole-pixel origin: with the whole-pixel glyph positions of
+        // `ShapedText`, every glyph, its baseline and an icon's box land on
+        // the pixel grid (SPEC 11).
+        let pos = [pos[0].round(), pos[1].round()];
         for g in &shaped.glyphs {
             let Some(entry) = self.fonts.ui_glyph(
                 &mut self.atlas,

@@ -143,8 +143,9 @@ impl UiDrawList {
     }
 
     #[allow(dead_code)] // Used by chrome bars, toasts and tooltips.
+    /// Pushes `rect` aligned to physical pixels (see [`snap_rect`]).
     pub fn push_rect(&mut self, rect: RectInstance) {
-        self.rects.push(rect);
+        self.rects.push(snap_rect(rect));
     }
 
     #[allow(dead_code)] // Used by UI text and icons.
@@ -179,9 +180,74 @@ impl UiDrawList {
     }
 }
 
+/// Aligns `rect` to physical pixels (SPEC 11): its edges round to whole
+/// pixels (`x0 = round(x)`, `x1 = round(x + w)`, same in y) and a non-zero
+/// border to at least 1 px, so straight edges draw fully opaque at any
+/// scale. Radii, shadow blur and shadow offset are kept.
+pub fn snap_rect(mut rect: RectInstance) -> RectInstance {
+    let [x, y] = rect.pos;
+    let [w, h] = rect.size;
+    let (x0, y0) = (x.round(), y.round());
+    rect.pos = [x0, y0];
+    rect.size = [(x + w).round() - x0, (y + h).round() - y0];
+    if rect.border_width > 0.0 {
+        rect.border_width = rect.border_width.round().max(1.0);
+    }
+    rect
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rects_snap_to_whole_pixels() {
+        let mut rect = RectInstance::solid([10.4, 3.6], [20.3, 1.25], [1.0; 4]);
+        rect.border_width = 0.6;
+        rect.radius = [4.5; 4];
+        rect.shadow_blur = 2.5;
+        rect.shadow_offset = [0.5, 1.5];
+        let s = snap_rect(rect);
+        assert_eq!(s.pos, [10.0, 4.0]);
+        // Right edge round(30.7) = 31, bottom edge round(4.85) = 5.
+        assert_eq!(s.size, [21.0, 1.0]);
+        assert_eq!(s.border_width, 1.0);
+        assert_eq!(s.radius, [4.5; 4]);
+        assert_eq!((s.shadow_blur, s.shadow_offset), (2.5, [0.5, 1.5]));
+        for v in s.pos.into_iter().chain(s.size) {
+            assert_eq!(v, v.round());
+        }
+        // No border stays without one; thick borders round.
+        let mut plain = RectInstance::solid([0.0; 2], [5.0; 2], [1.0; 4]);
+        assert_eq!(snap_rect(plain).border_width, 0.0);
+        plain.border_width = 1.6;
+        assert_eq!(snap_rect(plain).border_width, 2.0);
+    }
+
+    #[test]
+    fn neighbouring_rects_share_edges_at_fractional_scales() {
+        // Two rects laid side by side at scale 1.25: no gap, no overlap.
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let a = snap_rect(RectInstance::solid(
+                [3.0 * scale, 0.0],
+                [7.0 * scale, 1.0],
+                [1.0; 4],
+            ));
+            let b = snap_rect(RectInstance::solid(
+                [10.0 * scale, 0.0],
+                [5.0 * scale, 1.0],
+                [1.0; 4],
+            ));
+            assert_eq!(a.pos[0] + a.size[0], b.pos[0], "{scale}");
+        }
+    }
+
+    #[test]
+    fn pushed_rects_are_snapped() {
+        let mut list = UiDrawList::default();
+        list.push_rect(RectInstance::solid([0.5, 0.25], [9.3, 9.3], [1.0; 4]));
+        assert_eq!(list.rects[0].pos, [1.0, 0.0]);
+    }
 
     #[test]
     fn rect_instance_layout_matches_pod_size() {

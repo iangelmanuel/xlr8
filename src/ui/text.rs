@@ -29,13 +29,15 @@ pub enum UiFont {
 }
 
 /// One shaped glyph positioned relative to the text run's top-left corner.
+/// Positions are whole physical pixels (SPEC 11), so text drawn at a whole
+/// pixel origin keeps every glyph and its baseline on the pixel grid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionedGlyph {
     pub font_id: fontdb::ID,
     pub glyph_id: u16,
-    /// Pen X offset from the text origin, in physical pixels.
+    /// Pen X offset from the text origin, in whole physical pixels.
     pub x: f32,
-    /// Baseline Y offset from the text origin, in physical pixels.
+    /// Baseline Y offset from the text origin, in whole physical pixels.
     pub y: f32,
     /// Font size in physical pixels.
     pub size_px: f32,
@@ -239,8 +241,8 @@ fn shape_raw(
             glyphs.push(PositionedGlyph {
                 font_id: g.font_id,
                 glyph_id: g.glyph_id,
-                x: g.x,
-                y: run.line_y + g.y,
+                x: g.x.round(),
+                y: (run.line_y + g.y).round(),
                 size_px,
             });
         }
@@ -321,6 +323,20 @@ mod tests {
         cache.set_scale(1.5);
         cache.shape(&mut fonts, "main", UiFont::Sans, 13.0, 400, None);
         assert_eq!(cache.shape_calls, 2);
+    }
+
+    #[test]
+    fn glyphs_and_baseline_are_whole_pixels() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        // 13.75 px: fractional advances and line height (scale 1.25).
+        for font in [UiFont::Sans, UiFont::Mono, UiFont::Icon] {
+            let shaped = cache.shape(&mut fonts, "Wil fx 01", font, 13.75, 400, None);
+            for g in &shaped.glyphs {
+                assert_eq!(g.x, g.x.round(), "{font:?}");
+                assert_eq!(g.y, g.y.round(), "{font:?}");
+            }
+        }
     }
 
     #[test]

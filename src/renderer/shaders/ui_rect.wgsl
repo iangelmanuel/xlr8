@@ -113,7 +113,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let shadow_blur = max(in.stroke_shadow.y, 0.0);
     let shadow_offset = in.stroke_shadow.zw;
 
-    // Shape fill + border (straight alpha).
+    // Shape fill + border (straight alpha). Fragments sit at pixel centres
+    // and rects are snapped to whole pixels (`snap_rect`), so a straight
+    // edge has d = -0.5 inside (coverage 1) and +0.5 outside (coverage 0);
+    // only rounded corners get the 1 px antialiased ramp. The border's
+    // inner edge (`d + border_width`, border also whole pixels) lands on a
+    // pixel boundary the same way: a 1 px border is one row of opaque
+    // pixels.
     let outer_cov = clamp(0.5 - d, 0.0, 1.0);
     var shape = vec4<f32>(in.color.rgb, in.color.a * outer_cov);
 
