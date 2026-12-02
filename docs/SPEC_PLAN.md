@@ -407,50 +407,26 @@ Spec escrita: [`specs/11-caracteres-de-dibujo-y-calidad-de-render.md`](../specs/
 - **Resumen:** sistema de diseño (tokens de espaciado, radios, elevación, tipografía y movimiento), rediseño de todas las superficies existentes, microinteracciones y decoraciones de ventana propias. Todo dentro del presupuesto de rendimiento de SPEC 02.
 - **Decisiones ya cerradas (al partir SPEC 11):** fuente de UI del sistema (sin fuente embebida); claves nuevas `ui { animations }` y `window { decorations }`, con `ui_scale` en la raíz; tokens de tema nuevos opcionales y derivados de los existentes cuando faltan, sin subir la versión del tema.
 
-**Prompt:**
+Spec escrita: [`specs/12-sistema-de-diseno-y-pulido-visual.md`](../specs/12-sistema-de-diseno-y-pulido-visual.md). Recoge el resto del SPEC 11 original (pulido visual completo).
 
-```text
-SPEC 12 de xlr8 — Sistema de diseño y pulido visual. Versión objetivo v0.13.0. Depende de SPEC 06 (toolkit de UI), SPEC 07 (pestañas y menú lateral), SPEC 08 (bloques y editor), SPEC 09 (popups de sugerencias y estadísticas), SPEC 10 (centro de configuración) y SPEC 11 (caracteres de dibujo, corrección de cobertura del texto y alineación a píxel de la UI).
+**Decisiones tomadas al escribir la spec:**
 
-Contexto: xlr8 es una terminal en Rust cuya prioridad número uno es la velocidad, con UI propia dibujada sobre wgpu (rects SDF con borde y sombra, texto con cosmic-text en un atlas propio, iconos Lucide embebidos, AnimationMap). Ya tiene barra superior, pestañas, menú lateral, bloques por comando, editor de entrada, paleta, popups, toasts, barra de estado y pantalla de ajustes. SPEC 11 ya alinea rects y texto a píxel físico y corrige el peso del texto. Funciona, pero se ve triste y de baja calidad: jerarquía visual débil, espaciados irregulares, poco contraste entre superficies, sin profundidad ni movimiento, y aspecto de "terminal con paneles". El usuario quiere una interfaz buena, atractiva, minimalista, interactiva y bien definida, más visual que una terminal convencional, con identidad propia (sin copiar a otros productos ni nombrarlos).
-
-Decisiones cerradas: fuente de UI del sistema (Segoe UI / SF / la sans del sistema en Linux), sin fuente embebida; claves nuevas en `ui { animations }` y `window { decorations }`, `ui_scale` se queda en la raíz; los tokens de tema nuevos son opcionales y se derivan de background/foreground/accent cuando faltan, sin subir la versión del tema (los temas compartidos siguen cargando).
-
-Objetivo: dar a xlr8 un lenguaje visual propio, coherente y pulido en todas sus superficies, sin perder ni un milisegundo del presupuesto de rendimiento.
-
-Alcance:
-- Auditoría inicial: capturas de cada superficie actual (barra superior, pestañas, menú lateral, bloques, editor, paleta, popups de sugerencias e historial, estadísticas, toasts, barra de estado, ajustes) en tema claro y oscuro, con la lista de problemas concretos (jerarquía, alineación, contraste, densidad, estados). La spec registra el antes y el después.
-- Sistema de diseño en código y documentado en docs/design.md:
-  - Escala de espaciado (base 4 px), radios (pequeño/medio/grande), 3 niveles de elevación (sombra + borde + superficie), grosores de borde y opacidades de estado (hover, pressed, disabled, selected).
-  - Tipografía de UI con la fuente del sistema: jerarquía de tamaños y pesos (título, cuerpo, etiqueta, monoespaciada) y métricas que cuadren en la retícula en los 3 SO.
-  - Movimiento: duraciones y curvas estándar (entrada, salida, hover) en un solo módulo.
-  - Tokens de tema ampliados (superficies por nivel, overlay, sombra, foco, acento suave), opcionales y derivados cuando faltan.
-  - Iconos con tamaños ópticos coherentes.
-- Rediseño de superficies con ese sistema:
-  - Ventana: decoraciones propias (decorations(false)) en Windows y Linux con las pestañas integradas en la barra de título, botones de ventana, arrastre, doble clic para maximizar, bordes de redimensionado y snap de Windows 11; en macOS se mantiene la barra transparente de SPEC 06. `window.decorations` para volver a la barra nativa (y fallback automático en Wayland sin soporte).
-  - Pestañas y menú lateral: pestaña activa inequívoca, indicadores de actividad más claros, hover y cierre limpios, transiciones al abrir/cerrar/reordenar.
-  - Bloques: cabecera más limpia (cwd, rama, hora local, duración, insignia de estado), acento lateral para fallidos, acciones flotantes al pasar el ratón, separación por espacio y superficie en vez de líneas, seleccionado y colapsado evidentes. La hora pasa a hora local (usa src/localtime.rs; cierra el fix pendiente del ROADMAP).
-  - Editor de entrada: tarjeta flotante con prompt propio (cwd, rama, estado del último comando como chips), foco visible, modo directo distinguible.
-  - Paleta, popups, menús, tooltips y toasts: elevación, aparición animada, estado seleccionado claro, atajos como "teclas".
-  - Barra de estado, estadísticas y ajustes: misma retícula, controles consistentes, estados vacíos con ilustración o mensaje útil.
-  - Scrollbar fina con hover y arrastrable.
-  - Pantalla de bienvenida mínima en la primera ejecución (atajos clave), descartable.
-- Microinteracciones: hover/press en todo lo clicable, anillos de foco para teclado, feedback al copiar, cambio de pestaña y apertura de paneles animados, scroll suave opcional, cursor con animación suave opcional. Todo respeta `ui.animations` ("on" / "reduced" / "off").
-- Temas incluidos: revisar "xlr8 Dark" y "xlr8 Light" con la nueva paleta de superficies; contraste WCAG AA para el texto de UI en todos los temas incluidos (test automatizado de contraste).
-- Configuración: las claves nuevas (`ui.animations`, `window.decorations`, densidad si se decide) entran en el esquema, en el JSON Schema y en la pantalla de ajustes de SPEC 10. docs/configuration.md y docs/themes.md actualizados.
-
-Fuera de alcance: caracteres de dibujo y calidad de render (SPEC 11), ligaduras y emoji a color, splits, explorador/visor/diff (SPEC 13), efectos de fondo del SO (Mica, acrylic, vibrancy: idea futura si no cuestan rendimiento), temas nuevos más allá de ajustar los existentes.
-
-Rendimiento (criterios de aceptación cuantificables, medidos antes y después y publicados en docs/PERFORMANCE.md):
-- CPU 0 % en reposo: las animaciones solo piden frames mientras animan; ninguna animación en bucle permanente.
-- Frame time p99 dentro del presupuesto de SPEC 02 (< 8 ms con la grid llena) con todas las superficies visibles, y sin regresión del throughput de `cat` de 100 MB.
-- Teclear sigue repintando solo lo afectado; la latencia de tecla a píxel no empeora.
-- El arranque no crece más de 10 ms y el binario no más de 1 MB.
-
-Criterios: todas las superficies usan los tokens del sistema de diseño (sin colores ni medidas sueltas en código); las decoraciones propias permiten mover, maximizar, minimizar, redimensionar y snap en Windows y Linux; `ui.animations: "off"` elimina todo movimiento; tests de la derivación de tokens de tema y de contraste.
-
-Debe funcionar en Windows, Linux (X11 y Wayland) y macOS. Al cerrar: versión 0.13.0, CHANGELOG, README (con capturas antes/después) y ROADMAP.
-```
+- **Una sola spec**, con un plan de 16 pasos: las decoraciones de ventana y el rediseño de pestañas van juntos, porque las pestañas pasan a la barra de título.
+- **Densidad cómoda única**, sin clave `ui.density` ni modo compacto.
+- **Identidad visual:** superficies neutras derivadas del fondo; el acento solo en foco, pestaña activa, selección y chips.
+- **Fuente de UI del sistema**, sin fuente embebida. Escala tipográfica `TITLE` / `BODY` / `LABEL` / `CAPTION` / `MONO`.
+- **Sistema de diseño en `src/ui/design.rs`:** espaciado base 4 px, radios 4/6/10, 3 niveles de elevación, opacidades de estado y alturas de cromo. Documentado en `docs/design.md`.
+- **Tokens de tema nuevos y opcionales:** `surface_overlay`, `scrim`, `shadow`, `focus`, `accent_soft` y `on_accent`. Se derivan cuando faltan y la versión del tema no sube.
+- **Contraste WCAG AA (≥ 4,5:1)** en todos los temas incluidos, también los de terceros, con un test automatizado. En los de terceros solo se corrigen sus tokens `ui`; los 16 ANSI, `foreground` y `background` no se tocan.
+- **Decoraciones propias** en Windows, X11 y Wayland con `window.decorations: "custom"` (por defecto) o `"native"`. Si el compositor no deja arrastrar o redimensionar, se pasa solo a las nativas. macOS mantiene la barra transparente.
+- **Snap layouts de Windows 11:** una subclase de la ventana responde `HTMAXBUTTON`.
+- **Movimiento:** `ui.animations` admite `"on"`, `"reduced"` y `"off"`. `ui.smooth_scroll` está activado y `ui.smooth_cursor` desactivado por defecto. La salida del PTY nunca anima el scroll.
+- **Sin spinners ni animaciones en bucle** (CPU 0 % en reposo). El feedback al copiar usa un solo wakeup programado.
+- **Pantalla de bienvenida:** se marca como vista en `state.json` (directorio de datos), que no se exporta.
+- **Estados vacíos** con icono Lucide y mensaje, sin imágenes.
+- **Una sola scrollbar** en `src/ui/widgets.rs` para la grid, los bloques y las listas.
+- **Medidas nuevas:** `xlr8 --bench typing` (latencia de tecla a present) y `first_frame_ms` en el informe de `--bench`.
+- **Fuera de alcance:** `ui.density`, decoraciones propias en macOS, Mica/acrylic/vibrancy, fundido cruzado al cambiar de pestaña e imágenes en estados vacíos.
 
 ---
 
