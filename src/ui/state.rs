@@ -82,6 +82,8 @@ pub enum WidgetId {
     /// Main area of a settings control (index in `FIELDS`, or a form id
     /// from `controls::FORM_BASE`).
     SettingsField(u16),
+    /// Row of the settings profile list (SPEC 10).
+    ProfileRow(usize),
     /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).
     SettingsPart(u16, ControlPart),
 }

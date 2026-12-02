@@ -197,13 +197,21 @@ pub fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Profiles found on the system (WSL included). Runs `wsl.exe`: call it
+/// off the UI thread.
+pub fn detect_all() -> Vec<Profile> {
+    let sys = RealSystem;
+    let mut detected = detect::detect(&sys);
+    detected.extend(detect::detect_wsl(&sys));
+    detected
+}
+
 /// Every profile, for the profile list: detected (WSL included), merged
 /// with the user's, without hidden ones. Runs `wsl.exe`: call it off the UI
 /// thread.
 pub fn list_all(config: &Config) -> Vec<Profile> {
     let sys = RealSystem;
-    let mut detected = detect::detect(&sys);
-    detected.extend(detect::detect_wsl(&sys));
+    let detected = detect_all();
     let mut warnings = Vec::new();
     let mut profiles = merge(
         detected,

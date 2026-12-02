@@ -12,6 +12,7 @@ pub mod fields;
 pub mod font_picker;
 mod interact;
 mod pages;
+pub mod profiles;
 pub mod worker;
 
 use std::sync::Arc;
@@ -65,6 +66,9 @@ pub enum SettingsButton {
     ClearHistory,
     ResetStats,
     OpenStats,
+    NewProfile,
+    /// Operation on a row of the profile list.
+    Profile(u16, profiles::ProfileOp),
 }
 
 /// Destructive buttons waiting for their second click.
@@ -72,6 +76,21 @@ pub enum SettingsButton {
 pub enum ConfirmTarget {
     ClearHistory,
     ResetStats,
+    /// Row of the profile list.
+    DeleteProfile(u16),
+}
+
+impl ConfirmTarget {
+    /// The button that confirms this target with its second click.
+    pub fn button(self) -> SettingsButton {
+        match self {
+            ConfirmTarget::ClearHistory => SettingsButton::ClearHistory,
+            ConfirmTarget::ResetStats => SettingsButton::ResetStats,
+            ConfirmTarget::DeleteProfile(row) => {
+                SettingsButton::Profile(row, profiles::ProfileOp::Delete)
+            }
+        }
+    }
 }
 
 /// What the settings screen asks `App` to do.
@@ -111,6 +130,12 @@ pub struct PageContext {
     /// Visible shell profiles for `default_profile`.
     pub profile_names: Vec<String>,
     pub history_paused: bool,
+    /// Profiles found on the system (SPEC 05).
+    pub detected_profiles: Vec<profiles::DetectedProfile>,
+    /// Detection finished.
+    pub profiles_ready: bool,
+    /// Command of the platform default profile (prefills `New profile`).
+    pub default_command: String,
 }
 
 /// A slider being dragged: its value is shown live and written on release.
@@ -151,6 +176,9 @@ pub struct SettingsState {
     /// Installed monospace families (cached by `FontSet` until restart).
     pub fonts: Option<Arc<[String]>>,
     pub font_picker: Option<FontPicker>,
+    /// Profile selected in the `Profiles` page (by name, stable across
+    /// reloads).
+    pub profile_sel: Option<String>,
 }
 
 impl SettingsState {
@@ -172,6 +200,7 @@ impl SettingsState {
             confirm: None,
             fonts: None,
             font_picker: None,
+            profile_sel: None,
         }
     }
 

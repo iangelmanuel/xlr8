@@ -54,7 +54,7 @@ use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
 use crate::shell::detect::RealSystem;
 use crate::shell::integration::{build_command, new_nonce};
-use crate::shell::profiles::{Profile, list_all, resolve_startup};
+use crate::shell::profiles::{Profile, detect_all, merge, resolve_startup};
 use crate::shell::record::{AbsLine, CommandState};
 use crate::suggest::context::analyze as analyze_token;
 use crate::suggest::providers::common_insertion;
@@ -147,8 +147,9 @@ pub struct App {
     sidebar_tab_drag: Option<SidebarTabDrag>,
     /// Last left-click on a tab, for double-click inline rename.
     last_tab_click: Option<(Instant, TabId)>,
-    /// Every profile (WSL included), filled by the `profile-detect` thread;
-    /// `None` until it finishes.
+    /// Profiles found on the system (WSL included), filled by the
+    /// `profile-detect` thread; `None` until it finishes. Merged with the
+    /// config on use (`merged_profiles`).
     profiles: Arc<Mutex<Option<Vec<Profile>>>>,
     /// `--profile <name>`.
     requested_profile: Option<String>,
@@ -249,7 +250,7 @@ impl App {
                 let _ = proxy.send_event(event);
             })
         });
-        let profiles = spawn_profile_detection(&settings.config);
+        let profiles = spawn_profile_detection();
         let layout_mode = settings.config.layout.mode;
         let sidebar_open = settings.config.layout.sidebar_open;
         let sidebar_width_logical = settings.config.layout.sidebar_width;
@@ -510,15 +511,29 @@ impl App {
         resolve_startup(None, &self.settings.config, &mut Vec::new())
     }
 
-    /// Visible shell profiles (detected + custom, excluding `hidden: true`).
-    /// Falls back to the default profile if background detection has not finished.
-    fn visible_profiles(&self) -> Vec<Profile> {
+    /// Detected profiles merged with the `profiles` of the current config
+    /// (hidden ones included). `None` until background detection finishes.
+    /// The merge is cheap: config edits show up at once (SPEC 10).
+    fn merged_profiles(&self) -> Option<Vec<Profile>> {
         let guard = self
             .profiles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match guard.as_ref() {
-            Some(all) => all.iter().filter(|p| !p.hidden).cloned().collect(),
+        let detected = guard.as_ref()?.clone();
+        drop(guard);
+        Some(merge(
+            detected,
+            &self.settings.config.profiles,
+            self.home_dir.as_deref(),
+            &mut Vec::new(),
+        ))
+    }
+
+    /// Visible shell profiles (detected + custom, excluding `hidden: true`).
+    /// Falls back to the default profile if background detection has not finished.
+    fn visible_profiles(&self) -> Vec<Profile> {
+        match self.merged_profiles() {
+            Some(all) => all.into_iter().filter(|p| !p.hidden).collect(),
             None => vec![self.default_profile()],
         }
     }
@@ -733,11 +748,12 @@ impl App {
         }
         let line = (40.0 * self.effective_ui_scale()).round();
         let mods = Mods::from_winit(&self.modifiers);
+        let ctx = self.settings_page_context();
         let Some(state) = &mut self.settings_ui else {
             return;
         };
         let text = event.text.as_ref().map(|t| t.as_str());
-        if let Some(outcome) = state.key(&event.logical_key, text, mods) {
+        if let Some(outcome) = state.key(&event.logical_key, text, mods, &ctx) {
             self.run_settings_outcome(outcome, event_loop);
             return;
         }
@@ -804,6 +820,25 @@ impl App {
         if !theme_names.iter().any(|n| n.eq_ignore_ascii_case(current)) {
             theme_names.push(current.clone());
         }
+        let (detected_profiles, profiles_ready) = {
+            let guard = self
+                .profiles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(list) => (
+                    list.iter()
+                        .map(|p| crate::ui::settings::profiles::DetectedProfile {
+                            name: p.name.clone(),
+                            command: p.command.display().to_string(),
+                            icon: p.icon.clone(),
+                        })
+                        .collect(),
+                    true,
+                ),
+                None => (Vec::new(), false),
+            }
+        };
         PageContext {
             theme_names,
             profile_names: self
@@ -812,6 +847,9 @@ impl App {
                 .map(|p| p.name)
                 .collect(),
             history_paused: self.suggest.history().is_paused(),
+            detected_profiles,
+            profiles_ready,
+            default_command: self.default_profile().command.display().to_string(),
         }
     }
 
@@ -4883,17 +4921,17 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 /// Detects every profile (WSL needs `wsl.exe -l -q`, hundreds of ms) on the
-/// `profile-detect` thread, so the first frame never waits for it. The list
-/// follows the config of this startup; later edits apply on the next one.
-fn spawn_profile_detection(config: &crate::config::Config) -> Arc<Mutex<Option<Vec<Profile>>>> {
+/// `profile-detect` thread, so the first frame never waits for it. Only the
+/// detected profiles are kept: `App::merged_profiles` merges them with the
+/// current config, so later edits apply at once.
+fn spawn_profile_detection() -> Arc<Mutex<Option<Vec<Profile>>>> {
     let slot = Arc::new(Mutex::new(None));
-    let config = config.clone();
     let filled = Arc::clone(&slot);
     let spawned = std::thread::Builder::new()
         .name("profile-detect".into())
         .spawn(move || {
             let started = Instant::now();
-            let profiles = list_all(&config);
+            let profiles = detect_all();
             log::debug!(
                 "profile-detect: {} profiles in {:?}: {:?}",
                 profiles.len(),

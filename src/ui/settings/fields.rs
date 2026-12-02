@@ -51,7 +51,6 @@ impl SettingsPage {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)] // `OptText` is used by the profile form from SPEC 10 Step 8.
 pub enum FieldKind {
     Bool,
     Int {
@@ -67,6 +66,7 @@ pub enum FieldKind {
     },
     Choice(&'static [&'static str]),
     Text,
+    #[allow(dead_code)] // Part of the SPEC 10 model; no current key is an optional text.
     OptText, // empty = null
     FontFamily,
     Theme,

@@ -17,6 +17,7 @@ use super::controls::{
 };
 use super::fields::{FIELDS, FieldKind, SettingsPage};
 use super::font_picker;
+use super::profiles;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
 };
@@ -102,7 +103,7 @@ fn set_local(root: &mut Value, path: &[String], value: Value) {
 impl SettingsState {
     /// Patches the local values (so the control shows its new state at
     /// once) and queues the patch for `settings-worker`.
-    fn emit_patch(&mut self, patch: ConfigPatch, out: &mut Outcome) {
+    pub(super) fn emit_patch(&mut self, patch: ConfigPatch, out: &mut Outcome) {
         match &patch {
             ConfigPatch::Set { path, value } => set_local(&mut self.values, path, value.clone()),
             ConfigPatch::Remove { path } => {
@@ -110,10 +111,26 @@ impl SettingsState {
                     set_local(&mut self.values, path, default.clone());
                 }
             }
-            ConfigPatch::SetProfiles(_) | ConfigPatch::ResetAll => {}
+            ConfigPatch::SetProfiles(items) => {
+                set_local(
+                    &mut self.values,
+                    &["profiles".to_owned()],
+                    Value::Array(items.clone()),
+                );
+            }
+            ConfigPatch::ResetAll => {}
         }
         out.actions.push(SettingsAction::Patch(patch));
         out.redraw = true;
+    }
+
+    /// An option of the dropdown owned by `owner` was picked.
+    fn pick_option(&mut self, owner: u16, value: Value, ctx: &PageContext, out: &mut Outcome) {
+        if profiles::owns(owner) {
+            profiles::pick(self, owner, value, ctx, out);
+        } else {
+            self.emit_field(owner as usize, value, out);
+        }
     }
 
     fn emit_field(&mut self, field: usize, value: Value, out: &mut Outcome) {
@@ -123,10 +140,19 @@ impl SettingsState {
 
     /// Commits the text field being edited. An unparsable number keeps the
     /// edit open in error and returns `false`.
-    pub fn commit_edit(&mut self, out: &mut Outcome) -> bool {
+    pub fn commit_edit(&mut self, out: &mut Outcome, ctx: &PageContext) -> bool {
         let Some((id, edit)) = self.edit.take() else {
             return true;
         };
+        if let WidgetId::SettingsField(i) | WidgetId::SettingsPart(i, _) = id
+            && profiles::owns(i)
+        {
+            let ok = profiles::commit(self, id, edit, ctx, out);
+            if ok {
+                self.edit_error = false;
+            }
+            return ok;
+        }
         let WidgetId::SettingsField(i) = id else {
             return true;
         };
@@ -196,7 +222,7 @@ impl SettingsState {
                 && owner == dropdown.owner
                 && let Some(value) = values.get(i as usize).cloned()
             {
-                self.emit_field(owner as usize, value, &mut out);
+                self.pick_option(owner, value, ctx, &mut out);
             }
             out.redraw = true;
             return out;
@@ -206,18 +232,15 @@ impl SettingsState {
         // it does not parse).
         if let Some((edit_id, _)) = &self.edit
             && id != Some(*edit_id)
-            && !self.commit_edit(&mut out)
+            && !self.commit_edit(&mut out, ctx)
         {
             self.edit = None;
             self.edit_error = false;
         }
 
-        let confirm_button = match self.confirm {
-            Some(ConfirmTarget::ClearHistory) => SettingsButton::ClearHistory,
-            Some(ConfirmTarget::ResetStats) => SettingsButton::ResetStats,
-            None => SettingsButton::Close,
-        };
-        if self.confirm.is_some() && id != Some(WidgetId::SettingsButton(confirm_button)) {
+        if let Some(target) = self.confirm
+            && id != Some(WidgetId::SettingsButton(target.button()))
+        {
             self.confirm = None;
             out.redraw = true;
         }
@@ -238,7 +261,24 @@ impl SettingsState {
                 self.focus = Some(WidgetId::SettingsSearch);
                 out.redraw = true;
             }
+            WidgetId::ProfileRow(row) => {
+                let user = profiles::config_profiles(&self.values);
+                if let Some(r) = profiles::rows(&ctx.detected_profiles, &user).get(row) {
+                    self.profile_sel = Some(r.name.clone());
+                    self.edit = None;
+                    out.redraw = true;
+                }
+            }
+            WidgetId::SettingsButton(
+                button @ (SettingsButton::NewProfile | SettingsButton::Profile(..)),
+            ) => profiles::press_button(self, button, ctx, &mut out),
             WidgetId::SettingsButton(button) => self.press_button(button, &mut out),
+            WidgetId::SettingsField(i) if profiles::owns(i) => {
+                profiles::press(self, i, None, rect, ctx, &mut out);
+            }
+            WidgetId::SettingsPart(i, part) if profiles::owns(i) => {
+                profiles::press(self, i, Some(part), rect, ctx, &mut out);
+            }
             WidgetId::SettingsField(i) => self.press_field(i, rect, ctx, &mut out),
             WidgetId::SettingsPart(i, part) => self.press_part(i, part, x, &mut out),
             _ => {}
@@ -267,6 +307,8 @@ impl SettingsState {
             SettingsButton::ResetStats => {
                 self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
             }
+            // Handled by the profile page.
+            SettingsButton::NewProfile | SettingsButton::Profile(..) => {}
         }
     }
 
@@ -411,7 +453,13 @@ impl SettingsState {
     /// Keys for an open dropdown, a text field or a pending confirmation.
     /// `None` when the screen itself should handle the key (navigation,
     /// `Esc` to close).
-    pub fn key(&mut self, key: &Key, text: Option<&str>, mods: Mods) -> Option<Outcome> {
+    pub fn key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        mods: Mods,
+        ctx: &PageContext,
+    ) -> Option<Outcome> {
         if let Some(picker) = &mut self.font_picker {
             let families = self.fonts.clone().unwrap_or_default();
             let n = picker.options(&families).len();
@@ -455,7 +503,7 @@ impl SettingsState {
                     let value = values.get(i).cloned();
                     self.dropdown = None;
                     if let Some(value) = value {
-                        self.emit_field(owner as usize, value, &mut out);
+                        self.pick_option(owner, value, ctx, &mut out);
                     }
                 }
                 Key::Named(NamedKey::Escape | NamedKey::Tab) => self.dropdown = None,
@@ -472,7 +520,7 @@ impl SettingsState {
                 }
                 EditOutcome::Moved => out.redraw = true,
                 EditOutcome::Submit => {
-                    self.commit_edit(&mut out);
+                    self.commit_edit(&mut out, ctx);
                 }
                 EditOutcome::Cancel => {
                     self.edit = None;
@@ -636,14 +684,38 @@ mod tests {
         press(&mut s, WidgetId::SettingsField(size));
         let none = Mods::default();
         for c in ["1", "8", "x"] {
-            s.key(&Key::Character(c.into()), Some(c), none);
+            s.key(
+                &Key::Character(c.into()),
+                Some(c),
+                none,
+                &PageContext::default(),
+            );
         }
-        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        let out = s
+            .key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                none,
+                &PageContext::default(),
+            )
+            .unwrap();
         assert!(patches(&out).is_empty());
         assert!(s.edit_error && s.edit.is_some(), "stays open in error");
-        s.key(&Key::Named(NamedKey::Backspace), None, none);
+        s.key(
+            &Key::Named(NamedKey::Backspace),
+            None,
+            none,
+            &PageContext::default(),
+        );
         assert!(!s.edit_error);
-        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        let out = s
+            .key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                none,
+                &PageContext::default(),
+            )
+            .unwrap();
         assert_eq!(
             patches(&out),
             [ConfigPatch::Set {
@@ -660,9 +732,19 @@ mod tests {
         let family = field("font.family");
         set_local(&mut s.values, &parse_path("font.family"), json!("Iosevka"));
         press(&mut s, WidgetId::SettingsField(family));
-        s.key(&Key::Named(NamedKey::Backspace), None, Mods::default());
+        s.key(
+            &Key::Named(NamedKey::Backspace),
+            None,
+            Mods::default(),
+            &PageContext::default(),
+        );
         let out = s
-            .key(&Key::Named(NamedKey::Enter), None, Mods::default())
+            .key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                Mods::default(),
+                &PageContext::default(),
+            )
             .unwrap();
         // Empty = null = the default: the key is removed.
         assert_eq!(
@@ -678,7 +760,12 @@ mod tests {
         let mut s = state();
         let seps = field("behavior.word_separators");
         press(&mut s, WidgetId::SettingsField(seps));
-        s.key(&Key::Character(",".into()), Some(","), Mods::default());
+        s.key(
+            &Key::Character(",".into()),
+            Some(","),
+            Mods::default(),
+            &PageContext::default(),
+        );
         let out = s.press(None, 0.0, &PageContext::default());
         assert_eq!(
             patches(&out),
@@ -721,9 +808,26 @@ mod tests {
             &ctx,
         );
         let none = Mods::default();
-        s.key(&Key::Named(NamedKey::ArrowDown), None, none);
-        s.key(&Key::Named(NamedKey::ArrowDown), None, none);
-        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        s.key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            none,
+            &PageContext::default(),
+        );
+        s.key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            none,
+            &PageContext::default(),
+        );
+        let out = s
+            .key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                none,
+                &PageContext::default(),
+            )
+            .unwrap();
         assert_eq!(
             patches(&out),
             [ConfigPatch::Set {
@@ -803,9 +907,21 @@ mod tests {
         );
         let none = Mods::default();
         for c in ["i", "o"] {
-            s.key(&Key::Character(c.into()), Some(c), none);
+            s.key(
+                &Key::Character(c.into()),
+                Some(c),
+                none,
+                &PageContext::default(),
+            );
         }
-        let out = s.key(&Key::Named(NamedKey::Enter), None, none).unwrap();
+        let out = s
+            .key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                none,
+                &PageContext::default(),
+            )
+            .unwrap();
         assert_eq!(
             patches(&out),
             [ConfigPatch::Set {

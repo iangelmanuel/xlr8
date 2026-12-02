@@ -6,7 +6,7 @@
 //! that registers its hit regions; the pages own the values and turn edits
 //! into `ConfigPatch`es.
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Number, Value};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::CursorIcon;
 
@@ -21,11 +21,9 @@ use super::fields::FieldKind;
 
 /// Control ids below this are indices into `FIELDS`; pages with their own
 /// forms (profiles, themes, keybindings) number their controls from here.
-#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
 pub const FORM_BASE: u16 = 0x100;
 
 /// Part of a control, for controls with several hit regions.
-#[allow(dead_code)] // List parts are used by the profile form from SPEC 10 Step 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlPart {
     /// `−` of a number field.
@@ -162,51 +160,6 @@ pub fn text_value(text: &str, optional: bool) -> Value {
     } else {
         Value::String(text.to_owned())
     }
-}
-
-/// JSON array of a text list; empty items are dropped.
-#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
-pub fn text_list_value(items: &[String]) -> Value {
-    Value::Array(
-        items
-            .iter()
-            .filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.clone()))
-            .collect(),
-    )
-}
-
-/// JSON object of a key/value list: empty keys are dropped, an empty value
-/// is `null` (removes the variable), the last duplicate key wins.
-#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
-pub fn kv_list_value(items: &[(String, String)]) -> Value {
-    let mut map = Map::new();
-    for (k, v) in items {
-        let k = k.trim();
-        if k.is_empty() {
-            continue;
-        }
-        let v = if v.is_empty() {
-            Value::Null
-        } else {
-            Value::String(v.clone())
-        };
-        map.insert(k.to_owned(), v);
-    }
-    Value::Object(map)
-}
-
-/// Inverse of [`kv_list_value`]: `null` becomes an empty value.
-#[allow(dead_code)] // Used by the profile form from SPEC 10 Step 8.
-pub fn kv_list_items(value: &Value) -> Vec<(String, String)> {
-    value
-        .as_object()
-        .map(|map| {
-            map.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -876,7 +829,6 @@ pub fn draw_dropdown_menu(
 }
 
 /// Look of a [`draw_button`].
-#[allow(dead_code)] // `Primary` is used from SPEC 10 Step 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonStyle {
     Normal,
@@ -946,7 +898,7 @@ pub fn draw_button(
 /// Editable list of texts: one field per item with a remove button, and an
 /// `Add` button. Returns the height used. `editing` is the item being
 /// edited and its edit.
-#[allow(clippy::too_many_arguments, dead_code)] // Profile form, SPEC 10 Step 8.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_text_list(
     p: &mut Painter,
     ui: &UiState,
@@ -1004,7 +956,7 @@ pub fn draw_text_list(
 
 /// Editable key/value list (`env`): key field, value field (empty =
 /// `null`), remove button; then `Add`. `editing` is `(item, is_key, edit)`.
-#[allow(clippy::too_many_arguments, dead_code)] // Profile form, SPEC 10 Step 8.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_kv_list(
     p: &mut Painter,
     ui: &UiState,
@@ -1161,28 +1113,6 @@ mod tests {
         // A plain text field keeps empty and blank values.
         assert_eq!(text_value("", false), json!(""));
         assert_eq!(text_value(" ", false), json!(" "));
-    }
-
-    #[test]
-    fn lists_serialize_without_empty_items() {
-        let items = vec!["-l".to_owned(), String::new(), "-i".to_owned()];
-        assert_eq!(text_list_value(&items), json!(["-l", "-i"]));
-        assert_eq!(text_list_value(&[]), json!([]));
-
-        let kv = vec![
-            ("TERM".to_owned(), "xterm".to_owned()),
-            ("DEBUG".to_owned(), String::new()),
-            ("  ".to_owned(), "ignored".to_owned()),
-        ];
-        let value = kv_list_value(&kv);
-        assert_eq!(value, json!({ "TERM": "xterm", "DEBUG": null }));
-        assert_eq!(
-            kv_list_items(&value),
-            [
-                ("TERM".to_owned(), "xterm".to_owned()),
-                ("DEBUG".to_owned(), String::new())
-            ]
-        );
     }
 
     fn ch(s: &str) -> Key {

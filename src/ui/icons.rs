@@ -88,6 +88,21 @@ impl Icon {
         }
     }
 
+    /// Icon names offered for a profile (`profiles[].icon`), each accepted
+    /// by [`Icon::from_name`].
+    pub const PROFILE_NAMES: &[&str] = &[
+        "terminal",
+        "square-terminal",
+        "folder",
+        "globe",
+        "git-branch",
+        "file-code",
+        "settings",
+        "chart",
+        "search",
+        "info",
+    ];
+
     /// Maps a user-configured icon name (e.g. `profile.icon` in `config.json`)
     /// to a known Lucide icon.
     #[allow(dead_code)] // Used by status bar in Step 7.
@@ -139,6 +154,13 @@ mod tests {
         // TrueType sfnt header starts with 0x00010000 ("true" or 0x00010000).
         assert!(LUCIDE_TTF.len() > 1000);
         assert_eq!(&LUCIDE_TTF[..4], &[0x00, 0x01, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn profile_icon_names_resolve() {
+        for name in Icon::PROFILE_NAMES {
+            assert!(Icon::from_name(name).is_some(), "{name}");
+        }
     }
 
     #[test]

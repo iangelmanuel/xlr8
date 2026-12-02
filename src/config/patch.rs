@@ -23,7 +23,6 @@ pub enum ConfigPatch {
     Remove {
         path: JsonPath,
     },
-    #[allow(dead_code)] // Sent by the profile form from SPEC 10 Step 8.
     /// Replaces the whole `profiles` array (profile form, add/delete/duplicate).
     SetProfiles(Vec<Value>),
     /// "Reset all settings": writes `{ "version": 1 }` after `config.json.bak`.
