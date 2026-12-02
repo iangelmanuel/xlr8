@@ -7,6 +7,11 @@ official color palettes of each project. Each license was checked in the
 project's official repository on 2026-11-30. The MIT notices below are the
 standard MIT terms with the copyright line of each project's LICENSE.
 
+Modifications (xlr8 0.13, SPEC 12): to reach WCAG AA (4.5:1) for interface text on
+every xlr8 surface, the `ui.text_muted` token of Catppuccin Mocha, Catppuccin Latte,
+Dracula, Nord, Gruvbox Dark and Tokyo Night was moved toward the theme's own foreground.
+Their 16 ANSI colors, `foreground` and `background` are the projects' colors, unchanged.
+
 | Theme | Project | License | Source |
 | --- | --- | --- | --- |
 | Catppuccin Mocha, Catppuccin Latte | Catppuccin | MIT | <https://github.com/catppuccin/catppuccin/blob/main/LICENSE> (palette: <https://github.com/catppuccin/palette>) |

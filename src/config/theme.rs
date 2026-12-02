@@ -1167,7 +1167,9 @@ pub(crate) mod tests {
         assert_eq!(hex(t.search_current), "#f0883e");
         assert_eq!(hex(t.search_current_text), "#0d1117");
         // Derived v0.4.0 colors: overlay row, its error text, scrollbar.
-        assert_eq!(hex(t.ui.surface_elevated), "#161b22");
+        // SPEC 12 raised the surface scale: the elevated surface (overlay
+        // row) is one step lighter than in v0.4.0.
+        assert_eq!(hex(t.ui.surface_elevated), "#1c2128");
         assert_eq!(hex(t.ui.error), "#f85149");
         assert_eq!(hex(t.ui.text_muted), "#8b949e");
     }

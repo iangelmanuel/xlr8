@@ -2,6 +2,48 @@
 //! interface text is checked against it (AA: at least 4.5:1).
 
 use super::theme::Rgb;
+#[cfg(test)]
+use super::theme::{Theme, resolve_ui};
+
+/// Minimum contrast of interface text (WCAG AA, normal text).
+#[cfg(test)]
+pub const AA_TEXT: f32 = 4.5;
+
+/// Interface text pairs of `theme` that must reach [`AA_TEXT`]: name and
+/// ratio of each, after resolving the optional tokens (SPEC 12).
+#[cfg(test)]
+pub fn ui_text_pairs(theme: &Theme) -> Vec<(&'static str, f32)> {
+    let u = resolve_ui(theme);
+    let fg = theme.foreground;
+    vec![
+        ("foreground on surface", contrast_ratio(fg, u.surface)),
+        (
+            "foreground on surface_elevated",
+            contrast_ratio(fg, u.surface_elevated),
+        ),
+        (
+            "foreground on surface_overlay",
+            contrast_ratio(fg, u.surface_overlay),
+        ),
+        (
+            "text_muted on surface",
+            contrast_ratio(u.text_muted, u.surface),
+        ),
+        (
+            "text_muted on surface_elevated",
+            contrast_ratio(u.text_muted, u.surface_elevated),
+        ),
+        (
+            "text_muted on surface_overlay",
+            contrast_ratio(u.text_muted, u.surface_overlay),
+        ),
+        (
+            "foreground on accent_soft",
+            contrast_ratio(fg, u.accent_soft),
+        ),
+        ("on_accent on accent", contrast_ratio(u.on_accent, u.accent)),
+    ]
+}
 
 /// WCAG 2.x relative luminance of `c`, in `0.0..=1.0`.
 pub fn relative_luminance(c: Rgb) -> f32 {
@@ -37,6 +79,29 @@ mod tests {
         for c in [white, black, Rgb(0x12, 0x34, 0x56), Rgb(0x80, 0x80, 0x80)] {
             assert!((contrast_ratio(c, c) - 1.0).abs() < 1e-6, "{c}");
         }
+    }
+
+    #[test]
+    fn every_bundled_theme_passes_aa_for_interface_text() {
+        let mut failures = Vec::new();
+        for (name, json) in crate::config::theme::BUNDLED {
+            let mut warnings = Vec::new();
+            let theme = crate::config::theme::parse_theme(json, &mut warnings).expect("bundled");
+            for (pair, ratio) in ui_text_pairs(&theme) {
+                if ratio < AA_TEXT {
+                    failures.push(format!("{name}: {pair} = {ratio:.2}"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "below 4.5:1:
+{}",
+            failures.join(
+                "
+"
+            )
+        );
     }
 
     #[test]

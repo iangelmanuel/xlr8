@@ -33,8 +33,8 @@
   "search_current": "#f0883e",
   "search_current_text": "#0d1117",
   "ui": {
-    "surface": "#0d1117",
-    "surface_elevated": "#161b22",
+    "surface": "#161b22",
+    "surface_elevated": "#1c2128",
     "border": "#30363d",
     "accent": "#58a6ff",
     "text_muted": "#8b949e",

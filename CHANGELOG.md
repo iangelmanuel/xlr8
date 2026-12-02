@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth cursor (`ui.smooth_cursor`, off by default): the input editor caret and the classic-mode cursor slide to their new cell in 80 ms; never on the alternate screen, and they jump while the view scrolls.
 - Hover and press feedback take 90 ms everywhere; the check mark after copying a block shows for 1.2 s and goes back with a single wakeup; the settings search shows a focus ring only when focused from the keyboard (`Ctrl+F`).
 
+- Bundled themes: the xlr8 themes get a surface scale over the grid background (Dark: `surface` `#161b22`, `surface_elevated` `#1c2128`; Light: `#f6f8fa`, `#ffffff`; Mono: `#181818`, `#202020`; Mono Light: `#f2f2f2`, `#ffffff`), and every bundled theme reaches WCAG AA (4.5:1) for interface text: `ui.text_muted` of xlr8 Mono, xlr8 Mono Light, Catppuccin Mocha and Latte, Dracula, Nord, Gruvbox Dark and Tokyo Night moves toward the theme's foreground. ANSI colors, `foreground` and `background` are unchanged. A test checks the pairs of every bundled theme.
+
 ### Fixed
 
 - The start time in block headers is local time (it was UTC).
