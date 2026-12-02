@@ -10,6 +10,7 @@ mod blocks;
 mod box_lines;
 mod braille;
 mod mosaic;
+mod powerline;
 
 use super::CellMetrics;
 
@@ -117,7 +118,11 @@ pub fn cut(len: u32, k: u32, n: u32) -> u32 {
 
 /// Whether `c` is drawn in code (when `font.builtin_box_drawing` is on).
 pub fn is_builtin(c: char) -> bool {
-    box_lines::covers(c) || blocks::covers(c) || mosaic::covers(c) || braille::covers(c)
+    box_lines::covers(c)
+        || blocks::covers(c)
+        || mosaic::covers(c)
+        || braille::covers(c)
+        || powerline::covers(c)
 }
 
 /// Bitmap of `c` sized to the cell; `None` if `c` is not built in. A built-in
@@ -128,6 +133,7 @@ pub fn rasterize(c: char, m: &DrawMetrics) -> Option<Canvas> {
         || blocks::draw(c, m, &mut canvas)
         || mosaic::draw(c, m, &mut canvas)
         || braille::draw(c, m, &mut canvas)
+        || powerline::draw(c, m, &mut canvas)
     {
         return Some(canvas);
     }
@@ -182,6 +188,23 @@ pub(crate) mod tests {
                 assert_eq!(canvas.coverage.len(), (m.width * m.height) as usize);
             }
         }
+    }
+
+    #[test]
+    fn builtin_ranges_are_exact() {
+        let ranges = [
+            0x2500..=0x259F,
+            0x2800..=0x28FF,
+            0xE0B0..=0xE0BF,
+            0x1FB00..=0x1FB8B,
+            0x1CD00..=0x1CDE5,
+        ];
+        let inside = |cp: u32| ranges.iter().any(|r| r.contains(&cp));
+        for cp in (0..=0x10FFFF).filter(|cp| !(0xD800..=0xDFFF).contains(cp)) {
+            let c = char::from_u32(cp).expect("scalar value");
+            assert_eq!(is_builtin(c), inside(cp), "U+{cp:04X}");
+        }
+        assert_eq!(all_builtin().count(), 160 + 256 + 16 + 140 + 230);
     }
 
     #[test]

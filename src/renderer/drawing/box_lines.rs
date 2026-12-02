@@ -186,7 +186,7 @@ fn draw_arc(right: bool, down: bool, m: &DrawMetrics, canvas: &mut Canvas) {
 }
 
 /// Light diagonal between opposite corners: `rising` is `╱`.
-fn diagonal(rising: bool, m: &DrawMetrics, canvas: &mut Canvas) {
+pub fn diagonal(rising: bool, m: &DrawMetrics, canvas: &mut Canvas) {
     let (w, h) = (m.width as f32, m.height as f32);
     let half = m.light as f32 / 2.0;
     let len = w.hypot(h);
