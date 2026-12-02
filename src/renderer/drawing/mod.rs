@@ -8,6 +8,7 @@
 
 mod blocks;
 mod box_lines;
+mod braille;
 mod mosaic;
 
 use super::CellMetrics;
@@ -116,7 +117,7 @@ pub fn cut(len: u32, k: u32, n: u32) -> u32 {
 
 /// Whether `c` is drawn in code (when `font.builtin_box_drawing` is on).
 pub fn is_builtin(c: char) -> bool {
-    box_lines::covers(c) || blocks::covers(c) || mosaic::covers(c)
+    box_lines::covers(c) || blocks::covers(c) || mosaic::covers(c) || braille::covers(c)
 }
 
 /// Bitmap of `c` sized to the cell; `None` if `c` is not built in. A built-in
@@ -126,6 +127,7 @@ pub fn rasterize(c: char, m: &DrawMetrics) -> Option<Canvas> {
     if box_lines::draw(c, m, &mut canvas)
         || blocks::draw(c, m, &mut canvas)
         || mosaic::draw(c, m, &mut canvas)
+        || braille::draw(c, m, &mut canvas)
     {
         return Some(canvas);
     }
