@@ -67,6 +67,7 @@ use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
+use crate::ui::motion::{OverlayKind, OverlayMotion};
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
@@ -181,6 +182,8 @@ pub struct App {
     hovered_block: Option<BlockId>,
     /// The window has the keyboard focus.
     window_focused: bool,
+    /// Entrance and exit of the top overlay (SPEC 12).
+    overlay_motion: OverlayMotion,
     /// Custom decorations failed in this session (no compositor support for
     /// `drag_window`/`drag_resize_window`): native ones until restart.
     chrome_fallback: bool,
@@ -371,7 +374,11 @@ impl App {
             pointer: PointerState::default(),
             ui_state,
             text_cache: TextCache::new(),
-            toasts: ToastManager::new(),
+            toasts: {
+                let mut toasts = ToastManager::new();
+                toasts.set_mode(settings.config.ui.animations);
+                toasts
+            },
             ui_draw: UiDrawList::default(),
             home_dir: std::env::var_os("USERPROFILE")
                 .or_else(|| std::env::var_os("HOME"))
@@ -412,6 +419,7 @@ impl App {
             first_frame: None,
             hovered_block: None,
             window_focused: true,
+            overlay_motion: OverlayMotion::default(),
             chrome_fallback: false,
             last_titlebar_click: None,
             #[cfg(windows)]
@@ -643,13 +651,6 @@ impl App {
         if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
             self.show_bar(None);
         }
-        let now = Instant::now();
-        self.ui_state
-            .anims
-            .set_immediate(AnimKey::OverlayFade, 0.0, now);
-        self.ui_state
-            .anims
-            .set_target(AnimKey::OverlayFade, 1.0, FADE_ANIM_DURATION, now);
         self.prompt = Prompt::ProfileMenu(ProfileMenuState::new(profiles, anchor));
         self.schedule_redraw();
     }
@@ -746,13 +747,6 @@ impl App {
             });
         }
 
-        let now = Instant::now();
-        self.ui_state
-            .anims
-            .set_immediate(AnimKey::OverlayFade, 0.0, now);
-        self.ui_state
-            .anims
-            .set_target(AnimKey::OverlayFade, 1.0, FADE_ANIM_DURATION, now);
         self.prompt = Prompt::Palette(PaletteState::new(entries));
         self.schedule_redraw();
     }
@@ -1638,6 +1632,7 @@ impl App {
         self.ui_state
             .anims
             .set_mode(self.settings.config.ui.animations);
+        self.toasts.set_mode(self.settings.config.ui.animations);
         self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
@@ -5128,6 +5123,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
+                let mut overlay_drawn = None;
                 let hovered_widget = self.ui_state.hovered;
                 let copied_widget = self.copied_feedback.map(|(id, _)| id);
 
@@ -5312,6 +5308,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 (viewport.w - insets.left).max(0.0),
                                 (viewport.h - insets.top - statusbar_h_px).max(0.0),
                             );
+                            let from = self.ui_draw.mark();
                             render_completion_popup(
                                 popup,
                                 tab.editor.cursor_pixel_rect(),
@@ -5324,6 +5321,8 @@ impl ApplicationHandler<UserEvent> for App {
                                 &mut self.ui_draw,
                                 &mut hits,
                             );
+                            overlay_drawn =
+                                Some((OverlayKind::Completion, from, self.ui_draw.mark()));
                         }
                     }
                 } else if let Some(tab) = self.tabs.active_mut() {
@@ -5527,10 +5526,9 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut hits,
                 );
                 if let Prompt::ProfileMenu(menu) = &mut self.prompt {
-                    let alpha = self.ui_state.anims.value(AnimKey::OverlayFade, 1.0, now);
+                    let from = self.ui_draw.mark();
                     profile_menu::render_profile_menu(
                         menu,
-                        alpha,
                         &self.ui_state,
                         &self.settings.theme,
                         viewport,
@@ -5540,8 +5538,10 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    overlay_drawn = Some((OverlayKind::ProfileMenu, from, self.ui_draw.mark()));
                 }
                 if let Prompt::HistorySearch(state) = &mut self.prompt {
+                    let from = self.ui_draw.mark();
                     let bounds = Rect::new(
                         insets.left,
                         insets.top,
@@ -5562,8 +5562,10 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    overlay_drawn = Some((OverlayKind::HistorySearch, from, self.ui_draw.mark()));
                 }
                 if let Prompt::Stats(state) = &mut self.prompt {
+                    let from = self.ui_draw.mark();
                     let wall = std::time::SystemTime::now();
                     render_stats_panel(
                         state,
@@ -5579,12 +5581,12 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    overlay_drawn = Some((OverlayKind::Stats, from, self.ui_draw.mark()));
                 }
                 if let Prompt::Palette(palette) = &mut self.prompt {
-                    let alpha = self.ui_state.anims.value(AnimKey::OverlayFade, 1.0, now);
+                    let from = self.ui_draw.mark();
                     palette::render_palette(
                         palette,
-                        alpha,
                         &self.ui_state,
                         &self.settings.theme,
                         viewport,
@@ -5594,7 +5596,15 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    overlay_drawn = Some((OverlayKind::Palette, from, self.ui_draw.mark()));
                 }
+                self.overlay_motion.frame(
+                    overlay_drawn,
+                    &mut self.ui_draw,
+                    &mut self.ui_state.anims,
+                    ui_scale,
+                    now,
+                );
                 self.ui_state.set_hits(hits);
                 crate::ui::render_tooltip(
                     &mut self.ui_state,

@@ -7,24 +7,27 @@
 //! incremental: when the query extends the previous one, only the previous
 //! results are scanned again.
 
-use winit::window::CursorIcon;
-
 use crate::config::theme::Theme;
 use crate::event::TabId;
 use crate::history::{History, HistoryEntry};
 use crate::renderer::Renderer;
 
+use super::design::{
+    CAPTION, Elevation, INPUT_H, MONO, RADIUS_LG, ROW_COMPACT_H, SPACE, TypeStyle, WEIGHT_MEDIUM,
+};
+use super::icons::Icon;
 use super::layout::{Rect, rgba};
 use super::palette::FuzzyQuery;
-use super::primitives::{RectInstance, UiDrawList};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
+use super::widgets::{self, Painter};
 
 /// Rows shown at once; the list scrolls with the selection.
 pub const MAX_VISIBLE_ROWS: usize = 10;
-const ROW_HEIGHT_LOGICAL: f32 = 26.0;
-const INPUT_HEIGHT_LOGICAL: f32 = 32.0;
-const MAX_WIDTH_LOGICAL: f32 = 720.0;
+/// Popup width and the height of its empty state, in logical pixels.
+const MAX_W: f32 = 720.0;
+const EMPTY_H: f32 = 160.0;
 
 /// Open `Ctrl+R` search.
 #[derive(Debug, Clone)]
@@ -173,7 +176,8 @@ pub fn row_label(command: &str) -> String {
     }
 }
 
-/// Draws the search above `anchor` (the editor area), inside `bounds`.
+/// `Ctrl+R`: a level 2 popup above the editor with the query and the
+/// matching history (selected row on `accent_soft`), or an empty state.
 #[allow(clippy::too_many_arguments)]
 pub fn render_history_search(
     state: &mut HistorySearchState,
@@ -194,117 +198,90 @@ pub fn render_history_search(
         return;
     }
     out.finish_layer();
-    let border_w = (1.0 * scale).round().max(1.0);
-    let pad = (4.0 * scale).round();
-    let text_pad = (10.0 * scale).round();
-    let row_h = (ROW_HEIGHT_LOGICAL * scale).round();
-    let input_h = (INPUT_HEIGHT_LOGICAL * scale).round();
-    let font = (13.0 * scale).round().max(9.0);
-    let meta_font = (11.0 * scale).round().max(8.0);
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let line = p.hairline();
+    let pad = p.s(SPACE[2]);
+    let text_pad = p.s(SPACE[4]);
+    let row_h = p.s(ROW_COMPACT_H);
+    let input_h = p.s(INPUT_H);
+    let empty = state.results_len() == 0;
 
     let visible = state
         .results_len()
         .saturating_sub(state.scroll)
         .min(MAX_VISIBLE_ROWS);
-    let list_h = visible.max(1) as f32 * row_h + pad * 2.0;
-    let w = (MAX_WIDTH_LOGICAL * scale)
-        .round()
-        .min((anchor.w - (16.0 * scale).round()).max(200.0))
+    let list_h = if empty {
+        p.s(EMPTY_H)
+    } else {
+        visible.max(1) as f32 * row_h + pad * 2.0
+    };
+    let w = p
+        .s(MAX_W)
+        .min((anchor.w - p.s(SPACE[5])).max(p.s(200.0)))
         .min(bounds.w);
-    let h = (input_h + border_w + list_h).min(bounds.h);
-    let x = (anchor.x + (8.0 * scale).round())
+    let h = (input_h + line + list_h).min(bounds.h);
+    let x = (anchor.x + p.s(SPACE[3]))
         .min(bounds.right() - w)
         .max(bounds.x)
         .round();
     let y = (anchor.y - h - pad).max(bounds.y).round();
     let rect = Rect::new(x, y, w, h);
     state.rect = rect;
-    let clip = rect.clip_array();
+    let style = p.design.elevation(Elevation::Floating);
+    let radius = p.s(RADIUS_LG);
+    p.surface(rect, &style, radius, bounds);
 
-    out.push_rect(RectInstance {
-        pos: [rect.x, rect.y],
-        size: [rect.w, rect.h],
-        color: rgba(theme.ui.surface_elevated, 0.99),
-        border_color: rgba(theme.ui.border, 1.0),
-        clip: [0.0; 4],
-        radius: [(8.0 * scale).round(); 4],
-        border_width: border_w,
-        shadow_blur: (18.0 * scale).round(),
-        shadow_offset: [0.0, (6.0 * scale).round()],
-        shadow_color: [0.0, 0.0, 0.0, 0.40],
-    });
-
-    // Query box.
-    let prompt = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            "history:",
-            UiFont::Sans,
-            meta_font,
-            500,
-            None,
-        )
-        .clone();
-    renderer.emit_ui_text(
+    // Query.
+    let prompt_style = TypeStyle {
+        weight: WEIGHT_MEDIUM,
+        ..CAPTION
+    };
+    let prompt = p.styled("history", prompt_style, None);
+    p.emit_centered_y(
         &prompt,
-        [
-            rect.x + text_pad,
-            rect.y + ((input_h - prompt.height) * 0.5).floor(),
-        ],
-        rgba(theme.ui.accent, 1.0),
-        clip,
-        out,
+        rect.x + text_pad,
+        rect.y,
+        input_h,
+        rgba(t.accent, 1.0),
+        rect,
     );
-    let query_x = rect.x + text_pad * 1.5 + prompt.width;
-    let query = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            &format!("{}|", state.query),
-            UiFont::Mono,
-            font,
-            400,
-            Some((rect.right() - query_x - text_pad).max(8.0)),
-        )
-        .clone();
-    renderer.emit_ui_text(
-        &query,
-        [query_x, rect.y + ((input_h - query.height) * 0.5).floor()],
-        rgba(theme.foreground, 1.0),
-        clip,
-        out,
+    let query_x = rect.x + text_pad + prompt.width.ceil() + p.s(SPACE[3]);
+    let query = p.styled(
+        &format!("{}|", state.query),
+        MONO,
+        Some((rect.right() - query_x - text_pad).max(8.0)),
     );
-    out.push_rect(RectInstance::solid(
-        [rect.x + border_w, rect.y + input_h],
-        [(rect.w - border_w * 2.0).max(0.0), border_w],
-        rgba(theme.ui.border, 1.0),
-    ));
+    let fg = p.fg(1.0);
+    p.emit_centered_y(&query, query_x, rect.y, input_h, fg, rect);
+    p.rect(
+        Rect::new(
+            rect.x + line,
+            rect.y + input_h,
+            (rect.w - line * 2.0).max(0.0),
+            line,
+        ),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        rect,
+    );
 
-    let list_y = rect.y + input_h + border_w + pad;
-    if state.results_len() == 0 {
-        let empty = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                "No matching commands",
-                UiFont::Sans,
-                meta_font,
-                400,
-                None,
-            )
-            .clone();
-        renderer.emit_ui_text(
-            &empty,
-            [
-                rect.x + text_pad,
-                list_y + ((row_h - empty.height) * 0.5).floor(),
-            ],
-            rgba(theme.ui.text_muted, 1.0),
-            clip,
-            out,
+    let list_y = rect.y + input_h + line;
+    if empty {
+        let area = Rect::new(rect.x, list_y, rect.w, (rect.bottom() - list_y).max(0.0));
+        widgets::empty_state(
+            &mut p,
+            area,
+            Icon::Search,
+            "No matching commands",
+            "Commands you run successfully show up here.",
         );
-        out.finish_layer();
+        p.out.finish_layer();
         return;
     }
 
+    let list_y = list_y + pad;
     for row in 0..visible {
         let index = state.index_of_row(row);
         let Some(entry) = state.result(history, index) else {
@@ -320,79 +297,44 @@ pub fn render_history_search(
             break;
         }
         let id = WidgetId::HistorySearchItem(row);
-        if index == state.selected || ui_state.hovered == Some(id) {
-            out.push_rect(RectInstance {
-                pos: [row_rect.x, row_rect.y],
-                size: [row_rect.w, row_rect.h],
-                color: rgba(
-                    theme.ui.accent,
-                    if index == state.selected { 0.22 } else { 0.12 },
-                ),
-                border_color: [0.0; 4],
-                clip,
-                radius: [(4.0 * scale).round(); 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
+        widgets::list_row(
+            &mut p,
+            ui_state,
+            hits,
+            row_rect,
+            index == state.selected,
+            Some(id),
+            rect,
+        );
         let meta_text = format!(
             "×{}  {}",
             entry.count,
             relative_age(now.saturating_sub(entry.last_used))
         );
-        let meta = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &meta_text,
-                UiFont::Sans,
-                meta_font,
-                400,
-                None,
-            )
-            .clone();
+        let meta = p.styled(&meta_text, CAPTION, None);
         let meta_x = row_rect.right() - text_pad - meta.width;
         let label_w = (meta_x - row_rect.x - text_pad * 2.0).max(8.0);
-        let label = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &row_label(&entry.command),
-                UiFont::Mono,
-                font,
-                400,
-                Some(label_w),
-            )
-            .clone();
-        let label_clip = Rect::new(row_rect.x, row_rect.y, label_w + text_pad, row_rect.h)
-            .intersect(rect)
-            .clip_array();
-        renderer.emit_ui_text(
+        let label = p.styled(&row_label(&entry.command), MONO, Some(label_w));
+        let label_clip =
+            Rect::new(row_rect.x, row_rect.y, label_w + text_pad, row_rect.h).intersect(rect);
+        p.emit_centered_y(
             &label,
-            [
-                row_rect.x + text_pad,
-                row_rect.y + ((row_h - label.height) * 0.5).floor(),
-            ],
-            rgba(theme.foreground, 1.0),
+            row_rect.x + text_pad,
+            row_rect.y,
+            row_h,
+            fg,
             label_clip,
-            out,
         );
-        renderer.emit_ui_text(
+        p.emit_centered_y(
             &meta,
-            [meta_x, row_rect.y + ((row_h - meta.height) * 0.5).floor()],
-            rgba(theme.ui.text_muted, 1.0),
-            clip,
-            out,
+            meta_x,
+            row_rect.y,
+            row_h,
+            rgba(t.text_muted, 1.0),
+            rect,
         );
-        hits.push(HitRegion {
-            id,
-            rect: row_rect,
-            cursor: CursorIcon::Pointer,
-            tooltip: None,
-            enabled: true,
-        });
     }
-    out.finish_layer();
+    p.out.finish_layer();
 }
 
 #[cfg(test)]

@@ -178,6 +178,103 @@ impl UiDrawList {
     pub fn is_empty(&self) -> bool {
         self.rects.is_empty() && self.glyphs.is_empty()
     }
+
+    /// Closes the current layer and returns where the next primitives
+    /// start, for [`UiDrawList::transform`] and [`UiDrawList::snapshot`].
+    pub fn mark(&mut self) -> DrawMark {
+        self.finish_layer();
+        DrawMark {
+            layer: self.layers.len(),
+            rects: self.rects.len(),
+            glyphs: self.glyphs.len(),
+        }
+    }
+
+    /// Fades (`alpha` multiplies every color) and moves down by `dy`
+    /// everything drawn between `from` and `to`: an overlay's entrance.
+    pub fn transform(&mut self, from: DrawMark, to: DrawMark, alpha: f32, dy: f32) {
+        for r in &mut self.rects[from.rects..to.rects] {
+            fade_rect(r, alpha, dy);
+        }
+        for g in &mut self.glyphs[from.glyphs..to.glyphs] {
+            fade_glyph(g, alpha, dy);
+        }
+    }
+
+    /// Copy of the layers drawn between `from` and `to`.
+    pub fn snapshot(&self, from: DrawMark, to: DrawMark) -> DrawSnapshot {
+        let layers = self.layers[from.layer..to.layer]
+            .iter()
+            .map(|l| {
+                (
+                    self.rects[l.rects.start as usize..l.rects.end as usize].to_vec(),
+                    self.glyphs[l.glyphs.start as usize..l.glyphs.end as usize].to_vec(),
+                )
+            })
+            .collect();
+        DrawSnapshot { layers }
+    }
+
+    /// Draws `snapshot` again on top, faded and moved: an overlay's exit
+    /// after it closed.
+    pub fn replay(&mut self, snapshot: &DrawSnapshot, alpha: f32, dy: f32) {
+        self.finish_layer();
+        for (rects, glyphs) in &snapshot.layers {
+            for r in rects {
+                let mut r = *r;
+                fade_rect(&mut r, alpha, dy);
+                self.rects.push(r);
+            }
+            for g in glyphs {
+                let mut g = *g;
+                fade_glyph(&mut g, alpha, dy);
+                self.glyphs.push(g);
+            }
+            self.finish_layer();
+        }
+    }
+}
+
+/// Position in a [`UiDrawList`] (see [`UiDrawList::mark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DrawMark {
+    layer: usize,
+    rects: usize,
+    glyphs: usize,
+}
+
+/// Primitives copied out of a [`UiDrawList`], layer by layer.
+#[derive(Debug, Clone, Default)]
+pub struct DrawSnapshot {
+    layers: Vec<(Vec<RectInstance>, Vec<UiGlyphInstance>)>,
+}
+
+impl DrawSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.layers
+            .iter()
+            .all(|(r, g)| r.is_empty() && g.is_empty())
+    }
+}
+
+fn shift_clip(clip: &mut [f32; 4], dy: f32) {
+    if clip[2] > 0.0 && clip[3] > 0.0 {
+        clip[1] += dy;
+    }
+}
+
+fn fade_rect(r: &mut RectInstance, alpha: f32, dy: f32) {
+    r.color[3] *= alpha;
+    r.border_color[3] *= alpha;
+    r.shadow_color[3] *= alpha;
+    r.pos[1] += dy;
+    shift_clip(&mut r.clip, dy);
+}
+
+fn fade_glyph(g: &mut UiGlyphInstance, alpha: f32, dy: f32) {
+    g.color[3] *= alpha;
+    g.pos[1] += dy;
+    shift_clip(&mut g.clip, dy);
 }
 
 /// Aligns `rect` to physical pixels (SPEC 11): its edges round to whole
@@ -198,6 +295,45 @@ pub fn snap_rect(mut rect: RectInstance) -> RectInstance {
 
 #[cfg(test)]
 mod tests {
+    fn glyph(y: f32) -> UiGlyphInstance {
+        UiGlyphInstance {
+            pos: [0.0, y],
+            size: [1.0, 1.0],
+            uv_min: [0.0; 2],
+            uv_max: [1.0; 2],
+            color: [1.0; 4],
+            clip: [0.0, 0.0, 10.0, 10.0],
+        }
+    }
+
+    #[test]
+    fn marks_transform_only_their_range_and_snapshots_replay_faded() {
+        let mut list = UiDrawList::default();
+        list.push_rect(RectInstance::solid([0.0, 0.0], [4.0, 4.0], [1.0; 4]));
+        let from = list.mark();
+        list.push_rect(RectInstance::solid([0.0, 10.0], [4.0, 4.0], [1.0; 4]));
+        list.push_glyph(glyph(10.0));
+        let to = list.mark();
+        list.push_rect(RectInstance::solid([0.0, 20.0], [4.0, 4.0], [1.0; 4]));
+
+        list.transform(from, to, 0.5, 4.0);
+        assert_eq!(list.rects[0].color[3], 1.0);
+        assert_eq!(list.rects[1].color[3], 0.5);
+        assert_eq!(list.rects[1].pos[1], 14.0);
+        assert_eq!(list.glyphs[0].pos[1], 14.0);
+        assert_eq!(list.glyphs[0].clip[1], 4.0);
+        assert_eq!(list.rects[2].color[3], 1.0);
+
+        let snap = list.snapshot(from, to);
+        assert!(!snap.is_empty());
+        let mut next = UiDrawList::default();
+        next.replay(&snap, 0.5, 0.0);
+        assert_eq!(next.rects.len(), 1);
+        assert_eq!(next.rects[0].color[3], 0.25);
+        assert_eq!(next.glyphs[0].color[3], 0.25);
+        assert!(DrawSnapshot::default().is_empty());
+    }
+
     use super::*;
 
     #[test]

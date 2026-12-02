@@ -2,23 +2,23 @@
 //! editor cursor, at most [`MAX_VISIBLE_ROWS`] rows with scroll, each row
 //! with its label and a source tag in `ui.text_muted`.
 
-use winit::window::CursorIcon;
-
 use crate::config::theme::Theme;
 use crate::editor::CompletionItem;
 use crate::event::TabId;
 use crate::renderer::Renderer;
 
+use super::design::{CAPTION, Elevation, MONO, RADIUS_LG, ROW_COMPACT_H, SPACE};
 use super::layout::{Rect, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
+use super::widgets::{self, Painter};
 
 /// Rows shown at once; the list scrolls with the selection.
 pub const MAX_VISIBLE_ROWS: usize = 10;
-const ROW_HEIGHT_LOGICAL: f32 = 24.0;
-const MIN_WIDTH_LOGICAL: f32 = 220.0;
-const MAX_WIDTH_LOGICAL: f32 = 560.0;
+/// Popup width limits, in logical pixels.
+const MIN_W: f32 = 224.0;
+const MAX_W: f32 = 560.0;
 
 /// Open popup: candidates of one tab's editor.
 #[derive(Debug, Clone)]
@@ -102,7 +102,8 @@ impl CompletionPopup {
 }
 
 /// Draws `popup` above `anchor` (the editor cursor rectangle), kept inside
-/// `bounds`, and registers one hit region per visible row.
+/// `bounds`: a level 2 popup with `ROW_COMPACT_H` rows, the selected one on
+/// `accent_soft`. Registers one hit region per visible row.
 #[allow(clippy::too_many_arguments)]
 pub fn render_completion_popup(
     popup: &mut CompletionPopup,
@@ -121,45 +122,25 @@ pub fn render_completion_popup(
         return;
     }
     out.finish_layer();
-
-    let border_w = (1.0 * scale).round().max(1.0);
-    let row_h = (ROW_HEIGHT_LOGICAL * scale).round();
-    let pad = (4.0 * scale).round();
-    let text_pad = (10.0 * scale).round();
-    let gap = (12.0 * scale).round();
-    let label_font = (13.0 * scale).round().max(9.0);
-    let tag_font = (11.0 * scale).round().max(8.0);
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let row_h = p.s(ROW_COMPACT_H);
+    let pad = p.s(SPACE[2]);
+    let text_pad = p.s(SPACE[3]);
+    let gap = p.s(SPACE[4]);
 
     // Width: the widest visible label + tag, within limits.
     let visible = popup.items.len().min(MAX_VISIBLE_ROWS);
     let mut content_w: f32 = 0.0;
     for item in popup.items.iter().skip(popup.scroll).take(visible) {
-        let label = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &item.label,
-                UiFont::Mono,
-                label_font,
-                400,
-                None,
-            )
-            .width;
-        let tag = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                item.kind.tag(),
-                UiFont::Sans,
-                tag_font,
-                400,
-                None,
-            )
-            .width;
+        let label = p.styled(&item.label, MONO, None).width;
+        let tag = p.styled(item.kind.tag(), CAPTION, None).width;
         content_w = content_w.max(label + gap + tag);
     }
-    let max_w = (MAX_WIDTH_LOGICAL * scale).round().min(bounds.w);
+    let max_w = p.s(MAX_W).min(bounds.w);
     let w = (content_w + text_pad * 2.0 + pad * 2.0)
         .ceil()
-        .clamp((MIN_WIDTH_LOGICAL * scale).round().min(max_w), max_w);
+        .clamp(p.s(MIN_W).min(max_w), max_w);
     let h = (visible as f32 * row_h + pad * 2.0).min(bounds.h);
 
     // Above the cursor; below it only when there is no room above.
@@ -173,22 +154,10 @@ pub fn render_completion_popup(
     .round();
     let rect = Rect::new(x, y, w, h);
     popup.rect = rect;
+    let style = p.design.elevation(Elevation::Floating);
+    let radius = p.s(RADIUS_LG);
+    p.surface(rect, &style, radius, bounds);
 
-    let radius = (6.0 * scale).round();
-    out.push_rect(RectInstance {
-        pos: [rect.x, rect.y],
-        size: [rect.w, rect.h],
-        color: rgba(theme.ui.surface_elevated, 0.99),
-        border_color: rgba(theme.ui.border, 1.0),
-        clip: [0.0; 4],
-        radius: [radius; 4],
-        border_width: border_w,
-        shadow_blur: (16.0 * scale).round(),
-        shadow_offset: [0.0, (6.0 * scale).round()],
-        shadow_color: [0.0, 0.0, 0.0, 0.40],
-    });
-
-    let clip = rect.clip_array();
     for row in 0..visible {
         let index = popup.index_of_row(row);
         let Some(item) = popup.items.get(index) else {
@@ -201,98 +170,57 @@ pub fn render_completion_popup(
             row_h,
         );
         let id = WidgetId::CompletionItem(row);
-        let highlighted = index == popup.selected || ui_state.hovered == Some(id);
-        if highlighted {
-            out.push_rect(RectInstance {
-                pos: [row_rect.x, row_rect.y],
-                size: [row_rect.w, row_rect.h],
-                color: rgba(
-                    theme.ui.accent,
-                    if index == popup.selected { 0.22 } else { 0.12 },
-                ),
-                border_color: [0.0; 4],
-                clip,
-                radius: [(4.0 * scale).round(); 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-
-        let tag = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                item.kind.tag(),
-                UiFont::Sans,
-                tag_font,
-                400,
-                None,
-            )
-            .clone();
+        widgets::list_row(
+            &mut p,
+            ui_state,
+            hits,
+            row_rect,
+            index == popup.selected,
+            Some(id),
+            rect,
+        );
+        let tag = p.styled(item.kind.tag(), CAPTION, None);
         let tag_x = row_rect.right() - text_pad - tag.width;
         let label_w = (tag_x - gap - row_rect.x - text_pad).max(8.0);
-        let label = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &item.label,
-                UiFont::Mono,
-                label_font,
-                400,
-                Some(label_w),
-            )
-            .clone();
-        let label_clip = Rect::new(row_rect.x, row_rect.y, label_w + text_pad, row_rect.h)
-            .intersect(rect)
-            .clip_array();
-        renderer.emit_ui_text(
+        let label = p.styled(&item.label, MONO, Some(label_w));
+        let label_clip =
+            Rect::new(row_rect.x, row_rect.y, label_w + text_pad, row_rect.h).intersect(rect);
+        let fg = p.fg(1.0);
+        p.emit_centered_y(
             &label,
-            [
-                row_rect.x + text_pad,
-                row_rect.y + ((row_h - label.height) * 0.5).floor(),
-            ],
-            rgba(theme.foreground, 1.0),
+            row_rect.x + text_pad,
+            row_rect.y,
+            row_h,
+            fg,
             label_clip,
-            out,
         );
-        renderer.emit_ui_text(
+        p.emit_centered_y(
             &tag,
-            [tag_x, row_rect.y + ((row_h - tag.height) * 0.5).floor()],
-            rgba(theme.ui.text_muted, 1.0),
-            clip,
-            out,
+            tag_x,
+            row_rect.y,
+            row_h,
+            rgba(t.text_muted, 1.0),
+            rect,
         );
-        hits.push(HitRegion {
-            id,
-            rect: row_rect,
-            cursor: CursorIcon::Pointer,
-            tooltip: None,
-            enabled: true,
-        });
     }
 
-    // Scroll indicator when more rows exist.
+    // Scroll indicator when more rows exist (the shared scrollbar arrives
+    // with SPEC 12 step 12).
     if popup.items.len() > MAX_VISIBLE_ROWS {
         let track_h = rect.h - pad * 2.0;
         let thumb_h =
             (track_h * MAX_VISIBLE_ROWS as f32 / popup.items.len() as f32).max(row_h * 0.5);
         let max_scroll = (popup.items.len() - MAX_VISIBLE_ROWS) as f32;
         let thumb_y = rect.y + pad + (track_h - thumb_h) * (popup.scroll as f32 / max_scroll);
-        let bar_w = (3.0 * scale).round().max(2.0);
-        out.push_rect(RectInstance {
-            pos: [rect.right() - bar_w - border_w * 2.0, thumb_y],
-            size: [bar_w, thumb_h],
-            color: rgba(theme.ui.text_muted, 0.45),
-            border_color: [0.0; 4],
-            clip,
-            radius: [bar_w * 0.5; 4],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
+        let bar_w = p.s(SPACE[2]).max(2.0);
+        p.rect(
+            Rect::new(rect.right() - bar_w - pad * 0.5, thumb_y, bar_w, thumb_h),
+            rgba(t.text_muted, 0.5),
+            None,
+            bar_w * 0.5,
+            rect,
+        );
     }
-    out.finish_layer();
 }
 
 #[cfg(test)]

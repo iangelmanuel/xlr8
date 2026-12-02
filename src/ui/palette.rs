@@ -1,23 +1,25 @@
 //! Command palette modal (`Ctrl+Shift+P` / `Cmd+Shift+P`) with fuzzy search
 //! across actions, open tabs, shell profiles, and themes (SPEC 07).
 
-use winit::window::CursorIcon;
-
 use crate::bindings::Action;
-use crate::config::theme::{Rgb, Theme};
+use crate::config::theme::Theme;
 use crate::event::TabId;
 use crate::renderer::Renderer;
 
+use super::design::{
+    BODY, CAPTION, Elevation, ICON_MD, ICON_SM, INPUT_H, RADIUS_LG, ROW_H, SPACE, TITLE, TypeStyle,
+};
 use super::icons::Icon;
-use super::layout::{Align, Padding, Rect, Row, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::layout::{Rect, rgba};
+use super::primitives::UiDrawList;
 use super::settings::fields::SettingsPage;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
+use super::widgets::{self, Painter};
 
-const MODAL_WIDTH_LOGICAL: f32 = 520.0;
-const INPUT_HEIGHT_LOGICAL: f32 = 42.0;
-const ROW_HEIGHT_LOGICAL: f32 = 34.0;
+/// Palette width and the height of its empty state, in logical pixels.
+const MODAL_W: f32 = 560.0;
+const EMPTY_H: f32 = 160.0;
 const MAX_VISIBLE_ROWS: usize = 10;
 
 /// Kind of item executable from the command palette.
@@ -313,11 +315,12 @@ impl PaletteState {
     }
 }
 
-/// Renders the command palette modal on its own topmost layer in `out`.
+/// Renders the palette: level 3 dialog over a scrim, its search field, and
+/// the results (selected row on `accent_soft`, shortcuts as keycaps), or an
+/// empty state when nothing matches.
 #[allow(clippy::too_many_arguments)]
 pub fn render_palette(
     state: &mut PaletteState,
-    alpha: f32,
     ui_state: &UiState,
     theme: &Theme,
     viewport: Rect,
@@ -327,147 +330,99 @@ pub fn render_palette(
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    if alpha <= 0.01 || viewport.w <= 0.0 || viewport.h <= 0.0 {
+    if viewport.w <= 0.0 || viewport.h <= 0.0 {
         state.modal_rect = Rect::default();
         state.list_rect = Rect::default();
         return;
     }
-
     out.finish_layer();
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let style = p.design.elevation(Elevation::Overlay);
+    if let Some(scrim) = style.scrim {
+        p.rect(viewport, scrim, None, 0.0, viewport);
+    }
 
-    // Subtle full-window backdrop scrim.
-    out.push_rect(RectInstance::solid(
-        [viewport.x, viewport.y],
-        [viewport.w, viewport.h],
-        rgba(Rgb(0, 0, 0), 0.35 * alpha),
-    ));
-
-    let border_w = (1.0 * scale).round().max(1.0);
-    let modal_w = (MODAL_WIDTH_LOGICAL * scale)
-        .round()
-        .min((viewport.w - (32.0 * scale).round()).max(220.0));
-    let input_h = (INPUT_HEIGHT_LOGICAL * scale).round();
-    let row_h = (ROW_HEIGHT_LOGICAL * scale).round();
-    let list_pad = (6.0 * scale).round();
-    let visible_rows = state.filtered.len().clamp(1, MAX_VISIBLE_ROWS);
-    let list_h = visible_rows as f32 * row_h + list_pad * 2.0;
-    let modal_h =
-        (input_h + border_w + list_h).min((viewport.h - (32.0 * scale).round()).max(120.0));
-
+    let margin = p.s(SPACE[7]);
+    let modal_w = p.s(MODAL_W).min((viewport.w - margin).max(p.s(220.0)));
+    let input_h = p.s(INPUT_H + SPACE[3]);
+    let row_h = p.s(ROW_H);
+    let list_pad = p.s(SPACE[2]);
+    let line = p.hairline();
+    let empty = state.filtered.is_empty();
+    let list_h = if empty {
+        p.s(EMPTY_H)
+    } else {
+        state.filtered.len().clamp(1, MAX_VISIBLE_ROWS) as f32 * row_h + list_pad * 2.0
+    };
+    let modal_h = (input_h + line + list_h).min((viewport.h - margin).max(p.s(120.0)));
     let modal_x = (viewport.x + (viewport.w - modal_w) * 0.5).round();
-    let modal_y = (viewport.y + (viewport.h * 0.14).max(44.0 * scale))
-        .min((viewport.bottom() - modal_h - (16.0 * scale).round()).max(viewport.y + 8.0))
+    let modal_y = (viewport.y + (viewport.h * 0.14).max(p.s(SPACE[7] + SPACE[4])))
+        .min((viewport.bottom() - modal_h - p.s(SPACE[5])).max(viewport.y + p.s(SPACE[3])))
         .round();
     let modal = Rect::new(modal_x, modal_y, modal_w, modal_h);
     state.modal_rect = modal;
+    let radius = p.s(RADIUS_LG);
+    p.surface(modal, &style, radius, viewport);
 
-    let radius = (10.0 * scale).round();
-    out.push_rect(RectInstance {
-        pos: [modal.x, modal.y],
-        size: [modal.w, modal.h],
-        color: rgba(theme.ui.surface_elevated, 0.99 * alpha),
-        border_color: rgba(theme.ui.border, alpha),
-        clip: [0.0; 4],
-        radius: [radius; 4],
-        border_width: border_w,
-        shadow_blur: (24.0 * scale).round(),
-        shadow_offset: [0.0, (10.0 * scale).round()],
-        shadow_color: [0.0, 0.0, 0.0, 0.45 * alpha],
-    });
-
-    // Search input row.
-    let input_rect = Rect::new(modal.x, modal.y, modal.w, input_h);
-    let input_inner = input_rect.inset(Padding::xy((14.0 * scale).round(), 0.0));
-    let mut irow = Row::new(input_inner, (10.0 * scale).round(), Align::Center);
-
-    let search_icon_sz = (15.0 * scale).round().max(10.0);
-    let icon_slot = irow.next(search_icon_sz, search_icon_sz);
-    emit_icon(
+    // Search field.
+    let input = Rect::new(modal.x, modal.y, modal.w, input_h);
+    let pad_x = p.s(SPACE[5]);
+    let icon_px = p.s(ICON_MD);
+    p.icon(
         Icon::Search,
-        icon_slot,
-        search_icon_sz,
-        rgba(theme.ui.accent, alpha),
-        input_rect.clip_array(),
-        renderer,
-        text_cache,
-        out,
+        Rect::new(input.x + pad_x, input.y, icon_px, input.h),
+        icon_px,
+        rgba(t.accent, 1.0),
+        input,
     );
-
-    let text_area = irow.remaining_rect();
-    let input_font = (14.0 * scale).round().max(10.0);
-    let (display_str, display_color) = if state.query.is_empty() {
+    let text_x = input.x + pad_x + icon_px + p.s(SPACE[3]);
+    let text_w = (input.right() - pad_x - text_x).max(8.0);
+    let query_style = TypeStyle {
+        size: TITLE.size,
+        ..BODY
+    };
+    let (display, color) = if state.query.is_empty() {
         (
             "Type a command, tab, profile, or theme...".to_owned(),
-            rgba(theme.ui.text_muted, 0.70 * alpha),
+            rgba(t.text_muted, 1.0),
         )
     } else {
-        (format!("{}|", state.query), rgba(theme.foreground, alpha))
+        (format!("{}|", state.query), p.fg(1.0))
     };
-    let shaped = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            &display_str,
-            UiFont::Sans,
-            input_font,
-            400,
-            Some(text_area.w.max(8.0)),
-        )
-        .clone();
-    let ty = text_area.y + ((text_area.h - shaped.height) * 0.5).floor();
-    renderer.emit_ui_text(
-        &shaped,
-        [text_area.x, ty],
-        display_color,
-        text_area.intersect(modal).clip_array(),
-        out,
+    let shaped = p.styled(&display, query_style, Some(text_w));
+    p.emit_centered_y(&shaped, text_x, input.y, input.h, color, input);
+    p.rect(
+        Rect::new(
+            modal.x + line,
+            input.bottom(),
+            (modal.w - line * 2.0).max(0.0),
+            line,
+        ),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        modal,
     );
 
-    // Separator between input and results list.
-    let sep_y = input_rect.bottom();
-    out.push_rect(RectInstance::solid(
-        [modal.x + border_w, sep_y],
-        [(modal.w - border_w * 2.0).max(0.0), border_w],
-        rgba(theme.ui.border, alpha),
-    ));
-
-    // Results list.
-    let list_y = sep_y + border_w;
+    // Results.
+    let list_y = input.bottom() + line;
     let list_rect = Rect::new(modal.x, list_y, modal.w, (modal.bottom() - list_y).max(0.0));
     state.list_rect = list_rect;
-
-    if state.filtered.is_empty() {
-        let empty = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                "No matching commands",
-                UiFont::Sans,
-                (12.5 * scale).round().max(9.0),
-                400,
-                Some(list_rect.w - (28.0 * scale).round()),
-            )
-            .clone();
-        let ex = list_rect.x + ((list_rect.w - empty.width) * 0.5).floor();
-        let ey = list_rect.y + ((list_rect.h - empty.height) * 0.5).floor();
-        renderer.emit_ui_text(
-            &empty,
-            [ex, ey],
-            rgba(theme.ui.text_muted, 0.80 * alpha),
-            list_rect.clip_array(),
-            out,
+    if empty {
+        widgets::empty_state(
+            &mut p,
+            list_rect,
+            Icon::Search,
+            "No matches",
+            "Try another word, or part of a tab, profile or theme name.",
         );
         return;
     }
 
-    let item_pad_x = (6.0 * scale).round();
-    let item_radius = (6.0 * scale).round();
-    let icon_sz = (13.0 * scale).round().max(9.0);
-    let title_font = (13.0 * scale).round().max(9.0);
-    let badge_font = (11.0 * scale).round().max(8.0);
-    let cat_font = (11.0 * scale).round().max(8.0);
-
     let max_scroll = state.filtered.len().saturating_sub(MAX_VISIBLE_ROWS);
     state.scroll = state.scroll.min(max_scroll);
-
+    let item_pad = p.s(SPACE[2]);
     for (vis_i, &entry_idx) in state
         .filtered
         .iter()
@@ -482,170 +437,79 @@ pub fn render_palette(
         if row_y + row_h > list_rect.bottom() + 1.0 {
             break;
         }
-        let row_rect = Rect::new(
-            list_rect.x + item_pad_x,
+        let row = Rect::new(
+            list_rect.x + item_pad,
             row_y,
-            (list_rect.w - item_pad_x * 2.0).max(0.0),
+            (list_rect.w - item_pad * 2.0).max(0.0),
             row_h,
         );
         let id = WidgetId::PaletteItem(vis_i);
-        let is_selected = vis_i == state.selected || ui_state.hovered == Some(id);
+        let selected = vis_i == state.selected;
+        widgets::list_row(&mut p, ui_state, hits, row, selected, Some(id), list_rect);
 
-        if is_selected {
-            out.push_rect(RectInstance {
-                pos: [row_rect.x, row_rect.y],
-                size: [row_rect.w, row_rect.h],
-                color: rgba(theme.ui.accent, 0.18 * alpha),
-                border_color: [0.0; 4],
-                clip: list_rect.clip_array(),
-                radius: [item_radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-
-        let inner = row_rect.inset(Padding::xy((10.0 * scale).round(), 0.0));
-        let mut rrow = Row::new(inner, (8.0 * scale).round(), Align::Center);
-
-        // Left icon.
-        let icon_slot = rrow.next(icon_sz, icon_sz);
-        emit_icon(
+        let inner_x = row.x + p.s(SPACE[3]);
+        let mut right = row.right() - p.s(SPACE[3]);
+        let icon_sm = p.s(ICON_SM);
+        let icon_color = if selected {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.icon(
             entry.icon,
-            icon_slot,
-            icon_sz,
-            if is_selected {
-                rgba(theme.ui.accent, alpha)
-            } else {
-                rgba(theme.ui.text_muted, 0.85 * alpha)
-            },
-            row_rect.clip_array(),
-            renderer,
-            text_cache,
-            out,
+            Rect::new(inner_x, row.y, icon_px, row.h),
+            icon_sm.max(icon_px),
+            icon_color,
+            row,
         );
 
-        // Right shortcut badge (if present).
+        // Shortcut keycaps on the right.
         if let Some(shortcut) = &entry.shortcut {
-            let shaped_kb = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    shortcut,
-                    UiFont::Sans,
-                    badge_font,
-                    500,
-                    None,
-                )
-                .clone();
-            let bpad_x = (6.0 * scale).round();
-            let bpad_y = (2.0 * scale).round();
-            let bw = shaped_kb.width.ceil() + bpad_x * 2.0;
-            let bh = (shaped_kb.height.ceil() + bpad_y * 2.0).min(inner.h - 4.0);
-            let bslot = rrow.next_right(bw, bh);
-            out.push_rect(RectInstance {
-                pos: [bslot.x, bslot.y],
-                size: [bslot.w, bslot.h],
-                color: rgba(theme.ui.surface, 0.9 * alpha),
-                border_color: rgba(theme.ui.border, 0.8 * alpha),
-                clip: row_rect.clip_array(),
-                radius: [(4.0 * scale).round(); 4],
-                border_width: border_w,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-            let bx = bslot.x + ((bslot.w - shaped_kb.width) * 0.5).floor();
-            let by = bslot.y + ((bslot.h - shaped_kb.height) * 0.5).floor();
-            renderer.emit_ui_text(
-                &shaped_kb,
-                [bx, by],
-                rgba(theme.ui.text_muted, 0.95 * alpha),
-                bslot.clip_array(),
-                out,
-            );
+            let cap_h = p.s(CAPTION.line_height + SPACE[1] * 2.0);
+            let cap_y = row.y + ((row.h - cap_h) * 0.5).floor();
+            // Measure, then draw right-aligned.
+            let w = measure_keycaps(&mut p, shortcut);
+            right -= w;
+            widgets::keycaps(&mut p, right, cap_y, shortcut, row);
+            right -= p.s(SPACE[3]);
         }
 
-        // Category label (muted) before title.
-        let shaped_cat = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                entry.category,
-                UiFont::Sans,
-                cat_font,
-                500,
-                None,
-            )
-            .clone();
-        let cat_slot = rrow.next(shaped_cat.width.ceil(), inner.h);
-        let cy = cat_slot.y + ((cat_slot.h - shaped_cat.height) * 0.5).floor();
-        renderer.emit_ui_text(
-            &shaped_cat,
-            [cat_slot.x, cy],
-            rgba(theme.ui.text_muted, 0.75 * alpha),
-            row_rect.clip_array(),
-            out,
-        );
-
-        // Title.
-        let title_area = rrow.remaining_rect();
-        if title_area.w > 4.0 {
-            let shaped_title = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &entry.title,
-                    UiFont::Sans,
-                    title_font,
-                    if is_selected { 500 } else { 400 },
-                    Some(title_area.w),
-                )
-                .clone();
-            let ty = title_area.y + ((title_area.h - shaped_title.height) * 0.5).floor();
-            renderer.emit_ui_text(
-                &shaped_title,
-                [title_area.x, ty],
-                rgba(theme.foreground, alpha),
-                title_area.intersect(row_rect).clip_array(),
-                out,
+        // Category (muted CAPTION), then the title.
+        let mut x = inner_x + icon_px + p.s(SPACE[3]);
+        let cat = p.styled(entry.category, CAPTION, None);
+        p.emit_centered_y(&cat, x, row.y, row.h, rgba(t.text_muted, 1.0), row);
+        x += cat.width.ceil() + p.s(SPACE[3]);
+        let title_w = (right - x).max(0.0);
+        if title_w > 4.0 {
+            let title = p.styled(&entry.title, BODY, Some(title_w));
+            let fg = p.fg(1.0);
+            p.emit_centered_y(
+                &title,
+                x,
+                row.y,
+                row.h,
+                fg,
+                Rect::new(x, row.y, title_w, row.h),
             );
         }
-
-        hits.push(HitRegion {
-            id,
-            rect: row_rect,
-            cursor: CursorIcon::Pointer,
-            tooltip: None,
-            enabled: true,
-        });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_icon(
-    icon: Icon,
-    slot: Rect,
-    size: f32,
-    color: [f32; 4],
-    clip: [f32; 4],
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
-) {
-    let mut buf = [0u8; 4];
-    let icon_str = icon.codepoint().encode_utf8(&mut buf);
-    let shaped = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            icon_str,
-            UiFont::Icon,
-            size,
-            400,
-            None,
-        )
-        .clone();
-    let ix = slot.x + ((slot.w - shaped.width) * 0.5).floor();
-    let iy = slot.y + ((slot.h - shaped.height) * 0.5).floor();
-    renderer.emit_ui_text(&shaped, [ix, iy], color, clip, out);
+/// Width [`widgets::keycaps`] takes for `shortcut`.
+fn measure_keycaps(p: &mut Painter, shortcut: &str) -> f32 {
+    let style = TypeStyle {
+        font: UiFont::Mono,
+        ..CAPTION
+    };
+    let pad = p.s(SPACE[2] + SPACE[1]) * 2.0;
+    let gap = p.s(SPACE[2]);
+    let h = p.s(CAPTION.line_height + SPACE[1] * 2.0);
+    let keys: Vec<f32> = shortcut
+        .split('+')
+        .filter(|k| !k.is_empty())
+        .map(|k| (p.styled(k, style, None).width + pad).ceil().max(h))
+        .collect();
+    keys.iter().sum::<f32>() + gap * keys.len().saturating_sub(1) as f32
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use std::time::Duration;
 use winit::window::CursorIcon;
 
 use crate::blocks::render::format_duration;
-use crate::config::theme::{Rgb, Theme};
+use crate::config::theme::Theme;
 use crate::history::stats::Stats;
 use crate::localtime;
 use crate::renderer::Renderer;
@@ -118,11 +118,15 @@ pub fn render_stats_panel(
         return;
     }
     out.finish_layer();
-    out.push_rect(RectInstance::solid(
-        [viewport.x, viewport.y],
-        [viewport.w, viewport.h],
-        rgba(Rgb(0, 0, 0), 0.35),
-    ));
+    // Level 3 dialog over the scrim (SPEC 12).
+    let style = crate::ui::design::Design::new(scale, crate::config::theme::resolve_ui(theme))
+        .elevation(crate::ui::design::Elevation::Overlay);
+    if let Some(scrim) = style.scrim {
+        let mut veil =
+            RectInstance::solid([viewport.x, viewport.y], [viewport.w, viewport.h], scrim);
+        veil.clip = viewport.clip_array();
+        out.push_rect(veil);
+    }
 
     let s = |v: f32| (v * scale).round();
     let border_w = s(1.0).max(1.0);
@@ -142,17 +146,22 @@ pub fn render_stats_panel(
         tooltip: None,
         enabled: true,
     });
+    let shadow = style.shadow.unwrap_or(crate::ui::design::Shadow {
+        blur: 0.0,
+        offset_y: 0.0,
+        color: [0.0; 4],
+    });
     out.push_rect(RectInstance {
         pos: [modal.x, modal.y],
         size: [modal.w, modal.h],
-        color: rgba(theme.ui.surface_elevated, 0.99),
-        border_color: rgba(theme.ui.border, 1.0),
+        color: style.surface,
+        border_color: style.border,
         clip: [0.0; 4],
-        radius: [s(10.0); 4],
+        radius: [s(crate::ui::design::RADIUS_LG); 4],
         border_width: border_w,
-        shadow_blur: s(24.0),
-        shadow_offset: [0.0, s(10.0)],
-        shadow_color: [0.0, 0.0, 0.0, 0.45],
+        shadow_blur: shadow.blur,
+        shadow_offset: [0.0, shadow.offset_y],
+        shadow_color: shadow.color,
     });
 
     let mut draw = Draw {

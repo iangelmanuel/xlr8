@@ -7,6 +7,7 @@ pub mod design;
 pub mod history_search;
 pub mod icons;
 pub mod layout;
+pub mod motion;
 pub mod palette;
 pub mod primitives;
 pub mod profile_menu;
@@ -25,12 +26,13 @@ use std::time::Instant;
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 
-use self::layout::{Padding, Rect, rgba};
-use self::primitives::{RectInstance, UiDrawList};
+use self::layout::Rect;
+use self::primitives::UiDrawList;
 use self::state::{UiState, place_tooltip};
-use self::text::{TextCache, UiFont};
+use self::text::TextCache;
 
-/// Renders the active tooltip (if any) in the topmost z-layer of `out`.
+/// Renders the active tooltip (if any) in the topmost z-layer of `out`: the
+/// shared level 2 tooltip component, fading in.
 #[allow(clippy::too_many_arguments)]
 pub fn render_tooltip(
     ui_state: &mut UiState,
@@ -52,48 +54,11 @@ pub fn render_tooltip(
     if alpha <= 0.01 {
         return;
     }
-
     out.finish_layer();
-
-    let font_size = (12.0 * scale).round().max(9.0);
-    let pad = Padding::xy((8.0 * scale).round(), (5.0 * scale).round());
-    let gap = (6.0 * scale).round();
-    let margin = (8.0 * scale).round();
-    let max_text_w = (360.0 * scale)
-        .round()
-        .min((viewport.w - 4.0 * margin).max(80.0));
-
-    let shaped = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            &text,
-            UiFont::Sans,
-            font_size,
-            400,
-            Some(max_text_w),
-        )
-        .clone();
-    let box_w = (shaped.width + pad.left + pad.right).ceil();
-    let box_h = (shaped.height + pad.top + pad.bottom).ceil();
-    let rect = place_tooltip(anchor, box_w, box_h, gap, margin, viewport);
-
-    out.push_rect(RectInstance {
-        pos: [rect.x, rect.y],
-        size: [rect.w, rect.h],
-        color: rgba(theme.ui.surface_elevated, 0.98 * alpha),
-        border_color: rgba(theme.ui.border, alpha),
-        clip: [0.0; 4],
-        radius: [(6.0 * scale).round(); 4],
-        border_width: (1.0 * scale).round().max(1.0),
-        shadow_blur: (8.0 * scale).round(),
-        shadow_offset: [0.0, (3.0 * scale).round()],
-        shadow_color: [0.0, 0.0, 0.0, 0.30 * alpha],
+    let mut p = widgets::Painter::new(renderer, text_cache, out, theme, scale);
+    let gap = p.s(design::SPACE[2] + design::SPACE[1]);
+    let margin = p.s(design::SPACE[3]);
+    widgets::tooltip(&mut p, &text, alpha, viewport, |w, h| {
+        place_tooltip(anchor, w, h, gap, margin, viewport)
     });
-    renderer.emit_ui_text(
-        &shaped,
-        [rect.x + pad.left, rect.y + pad.top],
-        rgba(theme.foreground, alpha),
-        rect.clip_array(),
-        out,
-    );
 }

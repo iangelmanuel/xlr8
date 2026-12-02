@@ -5,15 +5,23 @@ use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
 
+use crate::config::Animations;
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 
-use super::anim::ease_out_cubic;
+use super::anim::{self, BASE, FAST, MotionKind, ease_out_cubic};
+use super::design::{
+    BODY, CONTROL_H, Elevation, ICON_MD, ICON_SM, RADIUS_LG, RADIUS_SM, SPACE, StateAlpha,
+};
 use super::icons::Icon;
-use super::layout::{Align, Column, Padding, Rect, Row, lerp_color, rgba};
-use super::primitives::{RectInstance, UiDrawList};
-use super::state::{FADE_ANIM_DURATION, HitRegion, UiState, WidgetId};
+use super::layout::{Align, Column, Padding, Rect, lerp_color, rgba};
+use super::primitives::UiDrawList;
+use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
+use super::widgets::Painter;
+
+/// Toast width, in logical pixels.
+const TOAST_W: f32 = 360.0;
 
 /// Default lifetime of a toast before it auto-dismisses.
 pub const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -38,14 +46,6 @@ impl ToastKind {
             Self::Error => Icon::Error,
         }
     }
-
-    fn accent(self, theme: &Theme) -> [f32; 4] {
-        match self {
-            Self::Info => rgba(theme.ui.accent, 1.0),
-            Self::Warning => rgba(theme.ui.warning, 1.0),
-            Self::Error => rgba(theme.ui.error, 1.0),
-        }
-    }
 }
 
 /// One active toast notification.
@@ -60,16 +60,34 @@ pub struct Toast {
     remaining: Duration,
 }
 
-/// Manages the active toast stack (at most [`MAX_TOASTS`]).
+/// Manages the active toast stack (at most [`MAX_TOASTS`]), plus the
+/// toasts fading out after they expired or were dismissed.
 #[derive(Debug, Default)]
 pub struct ToastManager {
     toasts: Vec<Toast>,
+    /// Toasts leaving, and since when.
+    leaving: Vec<(Toast, Instant)>,
     next_id: u64,
+    /// `ui.animations`.
+    mode: Animations,
 }
 
 impl ToastManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Applies `ui.animations` to the entrance and exit of toasts.
+    pub fn set_mode(&mut self, mode: Animations) {
+        self.mode = mode;
+    }
+
+    fn enter(&self) -> Duration {
+        anim::allowed(self.mode, MotionKind::Fade, BASE)
+    }
+
+    fn exit(&self) -> Duration {
+        anim::allowed(self.mode, MotionKind::Fade, FAST)
     }
 
     /// Appends a toast, evicting the oldest if [`MAX_TOASTS`] are already
@@ -92,11 +110,25 @@ impl ToastManager {
         id
     }
 
-    /// Manually dismisses toast `id`. Returns whether it existed.
+    /// Manually dismisses toast `id` (it fades out). Returns whether it
+    /// existed.
     pub fn dismiss(&mut self, id: u64) -> bool {
-        let before = self.toasts.len();
-        self.toasts.retain(|t| t.id != id);
-        self.toasts.len() != before
+        self.dismiss_at(id, Instant::now())
+    }
+
+    fn dismiss_at(&mut self, id: u64, now: Instant) -> bool {
+        let Some(i) = self.toasts.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let toast = self.toasts.remove(i);
+        self.leave(toast, now);
+        true
+    }
+
+    fn leave(&mut self, toast: Toast, now: Instant) {
+        if !self.exit().is_zero() {
+            self.leaving.push((toast, now));
+        }
     }
 
     /// Pauses the countdown of the hovered toast (if any) and resumes all
@@ -114,35 +146,73 @@ impl ToastManager {
         }
     }
 
-    /// Removes expired (unpaused) toasts. Returns `true` if any were removed.
+    /// Starts the exit of expired (unpaused) toasts and drops the ones that
+    /// finished leaving. Returns `true` if anything changed.
     pub fn expire(&mut self, now: Instant) -> bool {
-        let before = self.toasts.len();
-        self.toasts.retain(|t| t.paused || now < t.expires_at);
-        self.toasts.len() != before
+        let (expired, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.toasts)
+            .into_iter()
+            .partition(|t| !t.paused && now >= t.expires_at);
+        self.toasts = kept;
+        let changed = !expired.is_empty();
+        for toast in expired {
+            self.leave(toast, now);
+        }
+        let exit = self.exit();
+        let before = self.leaving.len();
+        self.leaving.retain(|(_, since)| now < *since + exit);
+        changed || self.leaving.len() != before
     }
 
-    /// Earliest instant when an unpaused toast expires, if any.
+    /// Earliest instant when an unpaused toast expires or a leaving one is
+    /// gone, if any.
     pub fn next_expiry(&self) -> Option<Instant> {
+        let exit = self.exit();
         self.toasts
             .iter()
             .filter(|t| !t.paused)
             .map(|t| t.expires_at)
+            .chain(self.leaving.iter().map(|(_, since)| *since + exit))
             .min()
     }
 
-    /// `true` while any toast is still playing its entrance fade.
+    /// `true` while any toast is still fading in or out.
     pub fn is_animating(&self, now: Instant) -> bool {
-        self.toasts
-            .iter()
-            .any(|t| now < t.created_at + FADE_ANIM_DURATION)
+        let enter = self.enter();
+        !self.leaving.is_empty() || self.toasts.iter().any(|t| now < t.created_at + enter)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.toasts.is_empty()
+        self.toasts.is_empty() && self.leaving.is_empty()
     }
 
+    #[cfg(test)]
     pub fn toasts(&self) -> &[Toast] {
         &self.toasts
+    }
+
+    /// Active and leaving toasts, oldest first, with their opacity at `now`
+    /// and whether they are leaving.
+    fn visible(&self, now: Instant) -> Vec<(&Toast, f32, bool)> {
+        let (enter, exit) = (self.enter(), self.exit());
+        let progress = |from: Instant, d: Duration| {
+            if d.is_zero() {
+                1.0
+            } else {
+                (now.saturating_duration_since(from).as_secs_f32() / d.as_secs_f32())
+                    .clamp(0.0, 1.0)
+            }
+        };
+        let mut all: Vec<(&Toast, f32, bool)> = self
+            .toasts
+            .iter()
+            .map(|t| (t, ease_out_cubic(progress(t.created_at, enter)), false))
+            .chain(self.leaving.iter().map(|(t, since)| {
+                let out = 1.0 - anim::ease_in_cubic(progress(*since, exit));
+                (t, out, true)
+            }))
+            .collect();
+        all.sort_by_key(|(t, ..)| t.id);
+        all
     }
 }
 
@@ -208,8 +278,9 @@ fn wrap_two_lines(
     }
 }
 
-/// Renders all active toasts into `out` (in their own z-layer) and appends
-/// their hit regions to `hits`.
+/// Renders the toasts into `out` (in their own z-layer), bottom right above
+/// the status bar: level 2 cards that fade in rising 4 px and fade out, and
+/// appends their hit regions to `hits`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_toasts(
     manager: &ToastManager,
@@ -228,19 +299,26 @@ pub fn render_toasts(
         return;
     }
     out.finish_layer();
-
-    let margin = (12.0 * scale).round();
-    let gap = (8.0 * scale).round();
-    let max_toast_w = (360.0 * scale)
-        .round()
-        .min((viewport.w - 2.0 * margin).max(120.0));
-    let pad_x = (12.0 * scale).round();
-    let pad_y = (10.0 * scale).round();
-    let icon_size = (15.0 * scale).round().max(10.0);
-    let font_size = (12.5 * scale).round().max(9.0);
-    let close_size = (20.0 * scale).round();
-    let item_gap = (8.0 * scale).round();
-    let radius = (8.0 * scale).round();
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let margin = p.s(SPACE[4]);
+    let gap = p.s(SPACE[3]);
+    let max_toast_w = p
+        .s(TOAST_W)
+        .min((viewport.w - 2.0 * margin).max(p.s(120.0)));
+    let pad_x = p.s(SPACE[4]);
+    let pad_y = p.s(SPACE[3] + SPACE[1]);
+    let icon_px = p.s(ICON_MD);
+    let close_size = p.s(CONTROL_H - SPACE[2]);
+    let item_gap = p.s(SPACE[3]);
+    let radius = p.s(RADIUS_LG);
+    let font_px = (BODY.size * scale).round().max(8.0);
+    let line_h = p.s(BODY.line_height);
+    let rise = if manager.mode == Animations::On {
+        p.s(SPACE[2])
+    } else {
+        0.0
+    };
 
     let stack_area = Rect::new(
         viewport.x + margin,
@@ -249,23 +327,14 @@ pub fn render_toasts(
         (viewport.h - bottom_inset - 2.0 * margin).max(0.0),
     );
     let mut col = Column::new(stack_area, gap, Align::End);
+    let text_max_w = (max_toast_w - 2.0 * pad_x - icon_px - close_size - 2.0 * item_gap).max(40.0);
 
-    let text_max_w =
-        (max_toast_w - 2.0 * pad_x - icon_size - close_size - 2.0 * item_gap).max(40.0);
-    let line_h = (font_size * 1.3).round();
-
-    for toast in manager.toasts().iter().rev() {
-        let elapsed = now
-            .saturating_duration_since(toast.created_at)
-            .as_secs_f32();
-        let fade = ease_out_cubic((elapsed / FADE_ANIM_DURATION.as_secs_f32()).clamp(0.0, 1.0));
-        let slide_y = (1.0 - fade) * (8.0 * scale);
-
+    for (toast, alpha, leaving) in manager.visible(now).into_iter().rev() {
         let (line1, line2) = wrap_two_lines(
             &toast.message,
-            renderer.fonts_mut(),
-            text_cache,
-            font_size,
+            p.renderer.fonts_mut(),
+            p.text_cache,
+            font_px,
             text_max_w,
         );
         let lines_h = if line2.is_some() {
@@ -273,156 +342,80 @@ pub fn render_toasts(
         } else {
             line_h
         };
-        let toast_h = (lines_h + 2.0 * pad_y).max(icon_size + 2.0 * pad_y).round();
-
+        let toast_h = (lines_h + 2.0 * pad_y).max(icon_px + 2.0 * pad_y).round();
         let mut card = col.next_bottom(max_toast_w, toast_h);
-        card.y += slide_y;
+        card.y += ((1.0 - alpha) * rise).round();
 
-        let mut bg = rgba(theme.ui.surface_elevated, 0.96 * fade);
-        let border = rgba(theme.ui.border, fade);
-        let shadow = [0.0, 0.0, 0.0, 0.28 * fade];
-        let accent = {
-            let mut c = toast.kind.accent(theme);
-            c[3] *= fade;
-            c
-        };
-        let fg = rgba(theme.foreground, fade);
-        let muted = rgba(theme.ui.text_muted, fade);
-
-        if ui_state.hovered == Some(WidgetId::ToastBody(toast.id)) {
-            bg = lerp_color(bg, rgba(theme.ui.surface, 0.98 * fade), 0.15);
+        let mut style = p.design.elevation(Elevation::Floating);
+        style.surface[3] *= alpha;
+        style.border[3] *= alpha;
+        if let Some(shadow) = &mut style.shadow {
+            shadow.color[3] *= alpha;
         }
+        p.surface(card, &style, radius, viewport);
 
-        out.push_rect(RectInstance {
-            pos: [card.x, card.y],
-            size: [card.w, card.h],
-            color: bg,
-            border_color: border,
-            clip: [0.0; 4],
-            radius: [radius; 4],
-            border_width: (1.0 * scale).round().max(1.0),
-            shadow_blur: (10.0 * scale).round(),
-            shadow_offset: [0.0, (4.0 * scale).round()],
-            shadow_color: shadow,
-        });
-
-        // Left severity accent bar inside the card.
+        let accent = match toast.kind {
+            ToastKind::Info => t.accent,
+            ToastKind::Warning => t.warning,
+            ToastKind::Error => t.error,
+        };
         let inner = card.inset(Padding::xy(pad_x, pad_y));
-        let mut row = Row::new(inner, item_gap, Align::Center);
-
-        let icon_slot = row.next(icon_size, icon_size);
-        let mut icon_buf = [0u8; 4];
-        let icon_str = toast.kind.icon().codepoint().encode_utf8(&mut icon_buf);
-        let shaped_icon = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                icon_str,
-                UiFont::Icon,
-                icon_size,
-                400,
-                None,
-            )
-            .clone();
-        let icon_y = icon_slot.y + ((icon_slot.h - shaped_icon.height) * 0.5).floor();
-        renderer.emit_ui_text(
-            &shaped_icon,
-            [icon_slot.x, icon_y],
-            accent,
-            card.clip_array(),
-            out,
+        p.icon(
+            toast.kind.icon(),
+            Rect::new(inner.x, card.y, icon_px, card.h),
+            icon_px,
+            rgba(accent, alpha),
+            card,
         );
 
-        // Close button on the right.
-        let close_slot = row.next_right(close_size, close_size);
+        let close_slot = Rect::new(
+            inner.right() - close_size,
+            card.y + ((card.h - close_size) * 0.5).floor(),
+            close_size,
+            close_size,
+        );
         let close_id = WidgetId::ToastClose(toast.id);
-        let close_hover = ui_state.hover_t(close_id, now);
+        let close_hover = if leaving {
+            0.0
+        } else {
+            ui_state.hover_t(close_id, now)
+        };
         if close_hover > 0.01 {
-            out.push_rect(RectInstance {
-                pos: [close_slot.x, close_slot.y],
-                size: [close_slot.w, close_slot.h],
-                color: rgba(theme.foreground, 0.10 * close_hover * fade),
-                border_color: [0.0; 4],
-                clip: card.clip_array(),
-                radius: [(4.0 * scale).round(); 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
+            let tint = p.fg(StateAlpha::PRESSED * close_hover * alpha);
+            let r = p.s(RADIUS_SM);
+            p.rect(close_slot, tint, None, r, card);
+        }
+        let close_color = lerp_color(rgba(t.text_muted, alpha), p.fg(alpha), close_hover);
+        let icon_sm = p.s(ICON_SM);
+        p.icon(Icon::Close, close_slot, icon_sm, close_color, card);
+
+        let text_x = inner.x + icon_px + item_gap;
+        let text_w = (close_slot.x - item_gap - text_x).max(0.0);
+        let text_top = card.y + ((card.h - lines_h) * 0.5).floor();
+        let fg = p.fg(alpha);
+        let l1 = p.styled(&line1, BODY, Some(text_w));
+        p.emit_centered_y(&l1, text_x, text_top, line_h, fg, card);
+        if let Some(l2) = &line2 {
+            let l2 = p.styled(l2, BODY, Some(text_w));
+            p.emit_centered_y(&l2, text_x, text_top + line_h, line_h, fg, card);
+        }
+
+        if !leaving {
+            hits.push(HitRegion {
+                id: WidgetId::ToastBody(toast.id),
+                rect: card,
+                cursor: CursorIcon::Default,
+                tooltip: None,
+                enabled: false,
+            });
+            hits.push(HitRegion {
+                id: close_id,
+                rect: close_slot,
+                cursor: CursorIcon::Pointer,
+                tooltip: Some("Dismiss".into()),
+                enabled: true,
             });
         }
-        let close_icon_sz = (12.0 * scale).round().max(9.0);
-        let mut close_buf = [0u8; 4];
-        let close_str = Icon::Close.codepoint().encode_utf8(&mut close_buf);
-        let shaped_close = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                close_str,
-                UiFont::Icon,
-                close_icon_sz,
-                400,
-                None,
-            )
-            .clone();
-        let cx = close_slot.x + ((close_slot.w - shaped_close.width) * 0.5).floor();
-        let cy = close_slot.y + ((close_slot.h - shaped_close.height) * 0.5).floor();
-        let close_color = lerp_color(muted, fg, close_hover);
-        renderer.emit_ui_text(&shaped_close, [cx, cy], close_color, card.clip_array(), out);
-
-        // Message lines in the remaining space.
-        let text_area = row.remaining_rect();
-        let text_top = text_area.y + ((text_area.h - lines_h) * 0.5).floor();
-        let shaped_l1 = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &line1,
-                UiFont::Sans,
-                font_size,
-                400,
-                Some(text_area.w),
-            )
-            .clone();
-        renderer.emit_ui_text(
-            &shaped_l1,
-            [text_area.x, text_top],
-            fg,
-            card.clip_array(),
-            out,
-        );
-
-        if let Some(l2) = &line2 {
-            let shaped_l2 = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    l2,
-                    UiFont::Sans,
-                    font_size,
-                    400,
-                    Some(text_area.w),
-                )
-                .clone();
-            renderer.emit_ui_text(
-                &shaped_l2,
-                [text_area.x, text_top + line_h],
-                fg,
-                card.clip_array(),
-                out,
-            );
-        }
-
-        hits.push(HitRegion {
-            id: WidgetId::ToastBody(toast.id),
-            rect: card,
-            cursor: CursorIcon::Default,
-            tooltip: None,
-            enabled: false,
-        });
-        hits.push(HitRegion {
-            id: close_id,
-            rect: close_slot,
-            cursor: CursorIcon::Pointer,
-            tooltip: Some("Dismiss".into()),
-            enabled: true,
-        });
     }
 }
 
@@ -460,7 +453,13 @@ mod tests {
         let t_leave = t0 + Duration::from_secs(10);
         mgr.set_hovered(None, t_leave);
         assert!(!mgr.expire(t_leave + Duration::from_secs(1)));
-        assert!(mgr.expire(t_leave + Duration::from_secs(2)));
+        let gone = t_leave + Duration::from_secs(2);
+        assert!(mgr.expire(gone));
+        // Fading out for FAST, then gone.
+        assert!(mgr.toasts().is_empty());
+        assert!(!mgr.is_empty());
+        assert!(mgr.is_animating(gone));
+        assert!(mgr.expire(gone + FAST));
         assert!(mgr.is_empty());
     }
 
@@ -469,8 +468,26 @@ mod tests {
         let mut mgr = ToastManager::new();
         let t0 = Instant::now();
         let id = mgr.push(ToastKind::Error, "syntax error".into(), t0);
-        assert!(mgr.dismiss(id));
-        assert!(!mgr.dismiss(id));
+        assert!(mgr.dismiss_at(id, t0));
+        assert!(!mgr.dismiss_at(id, t0));
+        assert!(mgr.toasts().is_empty());
+        assert_eq!(mgr.next_expiry(), Some(t0 + FAST));
+        assert!(mgr.expire(t0 + FAST));
         assert!(mgr.is_empty());
+    }
+
+    #[test]
+    fn animations_off_removes_toasts_at_once() {
+        let mut mgr = ToastManager::new();
+        mgr.set_mode(Animations::Off);
+        let t0 = Instant::now();
+        let id = mgr.push(ToastKind::Info, "saved".into(), t0);
+        assert!(!mgr.is_animating(t0));
+        assert!(mgr.dismiss_at(id, t0));
+        assert!(mgr.is_empty());
+        let mut mgr = ToastManager::new();
+        mgr.set_mode(Animations::Reduced);
+        mgr.push(ToastKind::Info, "saved".into(), t0);
+        assert!(!mgr.is_animating(t0 + FAST));
     }
 }

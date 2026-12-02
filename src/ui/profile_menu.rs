@@ -1,21 +1,20 @@
 //! Profile dropdown menu listing visible shell profiles (SPEC 05/07),
 //! anchored to the split `+` / `▾` button or opened via `new_tab_with_profile`.
 
-use winit::window::CursorIcon;
-
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 use crate::shell::profiles::Profile;
 
-use super::layout::{Align, Padding, Rect, Row, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::design::{BODY, Elevation, ICON_MD, RADIUS_LG, ROW_COMPACT_H, SPACE};
+use super::layout::{Padding, Rect, rgba};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::statusbar;
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
+use super::widgets::{self, Painter};
 
-const MENU_WIDTH_LOGICAL: f32 = 220.0;
-const ITEM_HEIGHT_LOGICAL: f32 = 30.0;
-const MENU_PAD_LOGICAL: f32 = 4.0;
+/// Menu width, in logical pixels.
+const MENU_W: f32 = 224.0;
 
 /// Active state of the open profile dropdown menu.
 #[derive(Debug, Clone)]
@@ -90,11 +89,11 @@ pub fn place_menu(anchor: Option<Rect>, w: f32, h: f32, margin: f32, viewport: R
     )
 }
 
-/// Renders the profile menu popup on its own topmost layer in `out`.
+/// Renders the profile menu: a level 2 menu with `ROW_COMPACT_H` rows, the
+/// selected one on `accent_soft`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_profile_menu(
     state: &mut ProfileMenuState,
-    alpha: f32,
     ui_state: &UiState,
     theme: &Theme,
     viewport: Rect,
@@ -104,126 +103,58 @@ pub fn render_profile_menu(
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    if state.profiles.is_empty() || alpha <= 0.01 {
+    if state.profiles.is_empty() {
         state.menu_rect = Rect::default();
         return;
     }
-
     out.finish_layer();
-
-    let pad = (MENU_PAD_LOGICAL * scale).round();
-    let item_h = (ITEM_HEIGHT_LOGICAL * scale).round();
-    let width = (MENU_WIDTH_LOGICAL * scale)
-        .round()
-        .min((viewport.w - (16.0 * scale).round()).max(120.0));
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let pad = p.s(SPACE[2]);
+    let item_h = p.s(ROW_COMPACT_H);
+    let width = p
+        .s(MENU_W)
+        .min((viewport.w - p.s(SPACE[5])).max(p.s(120.0)));
     let max_h = (viewport.h * 0.65).max(item_h + pad * 2.0);
     let height = (state.profiles.len() as f32 * item_h + pad * 2.0).min(max_h);
-    let margin = (8.0 * scale).round();
+    let margin = p.s(SPACE[3]);
     let menu_rect = place_menu(state.anchor, width, height, margin, viewport);
     state.menu_rect = menu_rect;
-
-    let border_w = (1.0 * scale).round().max(1.0);
-    let radius = (8.0 * scale).round();
-
-    out.push_rect(RectInstance {
-        pos: [menu_rect.x, menu_rect.y],
-        size: [menu_rect.w, menu_rect.h],
-        color: rgba(theme.ui.surface_elevated, 0.98 * alpha),
-        border_color: rgba(theme.ui.border, alpha),
-        clip: [0.0; 4],
-        radius: [radius; 4],
-        border_width: border_w,
-        shadow_blur: (14.0 * scale).round(),
-        shadow_offset: [0.0, (5.0 * scale).round()],
-        shadow_color: [0.0, 0.0, 0.0, 0.38 * alpha],
-    });
+    let style = p.design.elevation(Elevation::Floating);
+    let radius = p.s(RADIUS_LG);
+    p.surface(menu_rect, &style, radius, viewport);
 
     let inner = menu_rect.inset(Padding::all(pad));
-    let item_radius = (5.0 * scale).round();
-    let icon_size = (13.0 * scale).round().max(9.0);
-    let font_size = (12.5 * scale).round().max(9.0);
-    let row_pad_x = (8.0 * scale).round();
-    let row_gap = (8.0 * scale).round();
-
+    let icon_px = p.s(ICON_MD);
+    let row_pad = p.s(SPACE[3]);
     for (i, profile) in state.profiles.iter().enumerate() {
         let y = inner.y + i as f32 * item_h;
         if y + item_h > inner.bottom() + 1.0 {
             break;
         }
-        let item_rect = Rect::new(inner.x, y, inner.w, item_h);
+        let row = Rect::new(inner.x, y, inner.w, item_h);
         let id = WidgetId::ProfileMenuItem(i);
-        let is_selected = i == state.selected || ui_state.hovered == Some(id);
-
-        if is_selected {
-            out.push_rect(RectInstance {
-                pos: [item_rect.x, item_rect.y],
-                size: [item_rect.w, item_rect.h],
-                color: rgba(theme.ui.accent, 0.18 * alpha),
-                border_color: [0.0; 4],
-                clip: menu_rect.clip_array(),
-                radius: [item_radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-
-        let content = item_rect.inset(Padding::xy(row_pad_x, 0.0));
-        let mut row = Row::new(content, row_gap, Align::Center);
-
-        let icon = statusbar::profile_icon(Some(profile));
-        let icon_slot = row.next(icon_size, icon_size);
-        let mut buf = [0u8; 4];
-        let icon_str = icon.codepoint().encode_utf8(&mut buf);
-        let shaped_icon = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                icon_str,
-                UiFont::Icon,
-                icon_size,
-                400,
-                None,
-            )
-            .clone();
-        let ix = icon_slot.x + ((icon_slot.w - shaped_icon.width) * 0.5).floor();
-        let iy = icon_slot.y + ((icon_slot.h - shaped_icon.height) * 0.5).floor();
-        let icon_fg = if is_selected {
-            rgba(theme.ui.accent, alpha)
+        let selected = i == state.selected;
+        widgets::list_row(&mut p, ui_state, hits, row, selected, Some(id), menu_rect);
+        let icon_color = if selected {
+            rgba(t.accent, 1.0)
         } else {
-            rgba(theme.ui.text_muted, 0.90 * alpha)
+            rgba(t.text_muted, 1.0)
         };
-        renderer.emit_ui_text(&shaped_icon, [ix, iy], icon_fg, menu_rect.clip_array(), out);
-
-        let text_area = row.remaining_rect();
-        if text_area.w > 4.0 {
-            let shaped = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &profile.name,
-                    UiFont::Sans,
-                    font_size,
-                    if is_selected { 500 } else { 400 },
-                    Some(text_area.w),
-                )
-                .clone();
-            let ty = text_area.y + ((text_area.h - shaped.height) * 0.5).floor();
-            renderer.emit_ui_text(
-                &shaped,
-                [text_area.x, ty],
-                rgba(theme.foreground, alpha),
-                text_area.intersect(menu_rect).clip_array(),
-                out,
-            );
+        p.icon(
+            statusbar::profile_icon(Some(profile)),
+            Rect::new(row.x + row_pad, row.y, icon_px, row.h),
+            icon_px,
+            icon_color,
+            menu_rect,
+        );
+        let x = row.x + row_pad + icon_px + p.s(SPACE[3]);
+        let w = (row.right() - row_pad - x).max(0.0);
+        if w > 4.0 {
+            let shaped = p.styled(&profile.name, BODY, Some(w));
+            let fg = p.fg(1.0);
+            p.emit_centered_y(&shaped, x, row.y, row.h, fg, menu_rect);
         }
-
-        hits.push(HitRegion {
-            id,
-            rect: item_rect,
-            cursor: CursorIcon::Pointer,
-            tooltip: None,
-            enabled: true,
-        });
     }
 }
 

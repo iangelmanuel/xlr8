@@ -24,7 +24,7 @@ pub const SLOW: Duration = Duration::from_millis(240);
 #[allow(dead_code)] // Smooth cursor (SPEC 12 step 13).
 pub const CURSOR: Duration = Duration::from_millis(80);
 /// An exit lasts this fraction of its entrance.
-#[allow(dead_code)] // Popup and dialog exits (SPEC 12 step 10).
+#[allow(dead_code)] // The exit of an entrance (`exit`); overlays use `FAST`.
 pub const EXIT_FACTOR: f32 = 0.75;
 
 /// Duration of the exit matching an entrance of `entrance`.
@@ -87,6 +87,8 @@ pub enum AnimKey {
     PopupEnter(WidgetId),
     /// Entrance progress of a dialog (palette, statistics, welcome).
     ModalEnter,
+    /// Exit progress of the overlay that just closed (1 → 0).
+    OverlayExit,
     /// Pixel scroll offset of a session.
     SmoothScroll(u64),
     /// Cursor slide of a session.
@@ -113,6 +115,7 @@ impl AnimKey {
             | AnimKey::OverlayFade
             | AnimKey::PopupEnter(_)
             | AnimKey::ModalEnter
+            | AnimKey::OverlayExit
             | AnimKey::CopyFeedback(_) => MotionKind::Fade,
         }
     }
@@ -335,6 +338,7 @@ mod tests {
             AnimKey::SidebarOffset(1),
             AnimKey::PopupEnter(w),
             AnimKey::ModalEnter,
+            AnimKey::OverlayExit,
             AnimKey::SmoothScroll(1),
             AnimKey::SmoothCursor(1),
             AnimKey::CopyFeedback(w),
