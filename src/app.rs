@@ -179,6 +179,8 @@ pub struct App {
     first_frame: Option<Duration>,
     /// Block under the pointer (its floating actions show).
     hovered_block: Option<BlockId>,
+    /// The window has the keyboard focus.
+    window_focused: bool,
     /// Custom decorations failed in this session (no compositor support for
     /// `drag_window`/`drag_resize_window`): native ones until restart.
     chrome_fallback: bool,
@@ -409,6 +411,7 @@ impl App {
             copied_feedback: None,
             first_frame: None,
             hovered_block: None,
+            window_focused: true,
             chrome_fallback: false,
             last_titlebar_click: None,
             #[cfg(windows)]
@@ -4985,6 +4988,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.update_hover_link();
             }
             WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
                 }
@@ -5239,6 +5243,12 @@ impl ApplicationHandler<UserEvent> for App {
                             term.reset_damage();
                         }
                         let elapsed_str = running_elapsed.map(format_duration);
+                        let last_status = log
+                            .records()
+                            .iter()
+                            .rev()
+                            .find(|r| r.state != CommandState::Running)
+                            .map(|r| (r.state, r.exit_code, r.duration));
                         drop(log);
                         drop(term);
 
@@ -5274,6 +5284,11 @@ impl ApplicationHandler<UserEvent> for App {
                             running_elapsed: elapsed_str.as_deref(),
                             hovered: hovered_widget,
                             cursor_visible: true,
+                            focused: self.window_focused
+                                && mode == InputMode::Editor
+                                && matches!(self.prompt, Prompt::None)
+                                && self.settings_ui.is_none(),
+                            last_status,
                         };
                         tab.editor_layout = render_editor(
                             &mut tab.editor,

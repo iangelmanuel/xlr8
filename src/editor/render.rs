@@ -1,28 +1,41 @@
-//! GPU rendering for the built-in multiline input editor and its dimmed
-//! `DirectCommand` bar (SPEC 08).
+//! GPU rendering for the built-in multiline input editor and its
+//! `DirectCommand` strip (SPEC 08). SPEC 12: the editor is a floating level 2
+//! card 8 px from the edges and the status bar, with a prompt row of chips
+//! (cwd, branch, last command status), a focus ring while it has the
+//! keyboard, and a 24 px strip while a command runs.
 
 use std::path::Path;
 
 use winit::window::CursorIcon;
 
+use std::time::Duration;
+
+use crate::blocks::render::format_duration;
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 use crate::shell::profiles::{Profile, ShellKind};
+use crate::shell::record::CommandState;
+use crate::ui::design::{CAPTION, Elevation, ICON_SM, RADIUS_LG, SPACE, STATUSBAR_H, TypeStyle};
 use crate::ui::icons::Icon;
-use crate::ui::layout::{Align, Padding, Rect, Row, rgba};
+use crate::ui::layout::{Rect, rgba};
 use crate::ui::primitives::{RectInstance, UiDrawList};
 use crate::ui::state::{HitRegion, WidgetId};
 use crate::ui::statusbar::{abbreviate_cwd, profile_icon};
 use crate::ui::text::{TextCache, UiFont};
+use crate::ui::widgets::{self, Painter};
 
 use super::highlight::{CommandIndex, HighlightSpan, TokenKind, highlight_command};
 use super::{CompletionProvider, InputEditor};
 
-const PROMPT_ROW_H_LOGICAL: f32 = 20.0;
-const PAD_X_LOGICAL: f32 = 12.0;
-const PAD_Y_LOGICAL: f32 = 8.0;
-const PROMPT_GAP_LOGICAL: f32 = 4.0;
-const DIRECT_CMD_H_LOGICAL: f32 = 36.0;
+/// Gap around the card: to the window sides, the blocks and the status bar.
+const MARGIN: f32 = SPACE[3];
+/// Prompt row: one chip high (a `CAPTION` line plus 2 px above and below).
+const PROMPT_ROW_H: f32 = SPACE[1] * 2.0 + CAPTION.line_height;
+const PAD_X: f32 = SPACE[4];
+const PAD_Y: f32 = SPACE[3];
+const PROMPT_GAP: f32 = SPACE[2];
+/// The strip that replaces the card while a command runs.
+const DIRECT_STRIP_H: f32 = STATUSBAR_H;
 
 /// Computed geometry of the rendered input editor panel (physical pixels).
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,6 +74,11 @@ pub struct EditorRenderContext<'a> {
     pub running_elapsed: Option<&'a str>,
     pub hovered: Option<WidgetId>,
     pub cursor_visible: bool,
+    /// The editor has the keyboard (window focused, nothing else open): it
+    /// shows the focus ring.
+    pub focused: bool,
+    /// Last finished command of the tab: state, exit code and duration.
+    pub last_status: Option<(CommandState, Option<i32>, Option<Duration>)>,
 }
 
 /// Colored text segment produced for one rendered editor line.
@@ -81,15 +99,15 @@ pub fn compute_editor_height_px(
     scale: f32,
     dimmed_direct: bool,
 ) -> f32 {
+    let margins = (MARGIN * scale).round() * 2.0;
     if dimmed_direct {
-        return (DIRECT_CMD_H_LOGICAL * scale).round().max(28.0);
+        return (DIRECT_STRIP_H * scale).round() + margins;
     }
-    let border_h = (1.0 * scale).round().max(1.0);
-    let pad_y = (PAD_Y_LOGICAL * scale).round();
-    let prompt_h = (PROMPT_ROW_H_LOGICAL * scale).round();
-    let prompt_gap = (PROMPT_GAP_LOGICAL * scale).round();
+    let pad_y = (PAD_Y * scale).round();
+    let prompt_h = (PROMPT_ROW_H * scale).round();
+    let prompt_gap = (PROMPT_GAP * scale).round();
     let visible = line_count.clamp(1, max_height_lines.max(1)) as f32;
-    (border_h + pad_y + prompt_h + prompt_gap + visible * line_height_px + pad_y).round()
+    (margins + pad_y + prompt_h + prompt_gap + visible * line_height_px + pad_y).round()
 }
 
 /// Maps a physical pixel position `(px, py)` inside `layout.text_rect` to a
@@ -204,28 +222,39 @@ pub fn render_editor(
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) -> EditorLayout {
-    let panel = ctx.area;
+    if ctx.area.is_empty() {
+        return EditorLayout::default();
+    }
+    let margin = (MARGIN * ctx.scale).round();
+    let panel = Rect::new(
+        ctx.area.x + margin,
+        ctx.area.y + margin,
+        (ctx.area.w - margin * 2.0).max(0.0),
+        (ctx.area.h - margin * 2.0).max(0.0),
+    );
     if panel.is_empty() {
         return EditorLayout::default();
     }
 
-    let border_h = (1.0 * ctx.scale).round().max(1.0);
-    let bg_alpha = if ctx.dimmed_direct { 0.88 } else { 1.0 };
-
-    // Panel surface + top border separator.
-    out.push_rect(RectInstance::solid(
-        [panel.x, panel.y],
-        [panel.w, panel.h],
-        rgba(ctx.theme.ui.surface, bg_alpha),
-    ));
-    out.push_rect(RectInstance::solid(
-        [panel.x, panel.y],
-        [panel.w, border_h],
-        rgba(ctx.theme.ui.border, 1.0),
-    ));
+    // Floating level 2 card, with the focus ring while it has the keyboard.
+    {
+        let mut p = Painter::new(renderer, text_cache, out, ctx.theme, ctx.scale);
+        let style = p.design.elevation(Elevation::Floating);
+        let radius = if ctx.dimmed_direct {
+            (panel.h * 0.5).floor()
+        } else {
+            p.s(RADIUS_LG)
+        };
+        p.surface(panel, &style, radius, ctx.area);
+        if ctx.focused && !ctx.dimmed_direct {
+            widgets::focus_ring(&mut p, panel, radius, ctx.area);
+        }
+        if ctx.dimmed_direct {
+            render_direct_strip(&mut p, panel, ctx, hits);
+        }
+    }
 
     if ctx.dimmed_direct {
-        render_direct_command_bar(panel, border_h, ctx, renderer, text_cache, out, hits);
         return EditorLayout {
             panel_rect: panel,
             text_rect: Rect::default(),
@@ -236,19 +265,22 @@ pub fn render_editor(
         };
     }
 
-    let pad_x = (PAD_X_LOGICAL * ctx.scale).round();
-    let pad_y = (PAD_Y_LOGICAL * ctx.scale).round();
-    let prompt_h = (PROMPT_ROW_H_LOGICAL * ctx.scale).round();
-    let prompt_gap = (PROMPT_GAP_LOGICAL * ctx.scale).round();
+    let pad_x = (PAD_X * ctx.scale).round();
+    let pad_y = (PAD_Y * ctx.scale).round();
+    let prompt_h = (PROMPT_ROW_H * ctx.scale).round();
+    let prompt_gap = (PROMPT_GAP * ctx.scale).round();
 
-    // 1. Compact prompt row (profile icon, abbreviated cwd, git branch).
+    // 1. Prompt row: chips for the cwd, the branch and the last command.
     let prompt_rect = Rect::new(
         panel.x + pad_x,
-        panel.y + border_h + pad_y,
+        panel.y + pad_y,
         (panel.w - 2.0 * pad_x).max(0.0),
         prompt_h,
     );
-    render_prompt_row(prompt_rect, ctx, renderer, text_cache, out);
+    {
+        let mut p = Painter::new(renderer, text_cache, out, ctx.theme, ctx.scale);
+        render_prompt_row(&mut p, prompt_rect, ctx);
+    }
 
     // 2. Text editing region.
     let text_y = prompt_rect.bottom() + prompt_gap;
@@ -462,214 +494,119 @@ pub fn render_editor(
     }
 }
 
-fn render_prompt_row(
-    rect: Rect,
-    ctx: &EditorRenderContext<'_>,
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
-) {
+/// Chips of the prompt row: profile icon and cwd, branch, and the status
+/// of the last command (`✓ 1.2s`, `✗ 2 · 340ms`).
+fn render_prompt_row(p: &mut Painter, rect: Rect, ctx: &EditorRenderContext<'_>) {
     if rect.is_empty() {
         return;
     }
-    let gap = (6.0 * ctx.scale).round();
-    let mut row = Row::new(rect, gap, Align::Center);
-    let font_size = (11.5 * ctx.scale).round().max(9.0);
-    let icon_size = (12.5 * ctx.scale).round().max(9.0);
-    let clip = rect.clip_array();
+    let t = *p.tokens();
+    let gap = p.s(SPACE[2]);
+    let clip = rect;
+    let mut x = rect.x;
+    let fg = ctx.theme.foreground;
 
-    // Profile icon.
-    let mut icon_buf = [0u8; 4];
-    let prof_icon = profile_icon(ctx.profile)
-        .codepoint()
-        .encode_utf8(&mut icon_buf);
-    let shaped_icon = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            prof_icon,
-            UiFont::Icon,
-            icon_size,
-            400,
-            None,
-        )
-        .clone();
-    let icon_slot = row.next(shaped_icon.width.ceil(), shaped_icon.height);
-    renderer.emit_ui_text(
-        &shaped_icon,
-        [icon_slot.x, icon_slot.y],
-        rgba(ctx.theme.ui.accent, 1.0),
+    let cwd_text = ctx
+        .cwd
+        .map(|cwd| abbreviate_cwd(cwd, ctx.home, 48))
+        .unwrap_or_default();
+    let label = if cwd_text.is_empty() { "~" } else { &cwd_text };
+    let chip = widgets::chip(
+        p,
+        x,
+        rect.y,
+        Some(profile_icon(ctx.profile)),
+        label,
+        fg,
         clip,
-        out,
     );
+    x = chip.right() + gap;
 
-    // Abbreviated CWD.
-    if let Some(cwd) = ctx.cwd {
-        let cwd_text = abbreviate_cwd(cwd, ctx.home, 48);
-        if !cwd_text.is_empty() {
-            let shaped_cwd = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &cwd_text,
-                    UiFont::Mono,
-                    font_size,
-                    500,
-                    Some((rect.w * 0.65).max(80.0)),
-                )
-                .clone();
-            let cwd_slot = row.next(shaped_cwd.width.ceil(), shaped_cwd.height);
-            renderer.emit_ui_text(
-                &shaped_cwd,
-                [cwd_slot.x, cwd_slot.y],
-                rgba(ctx.theme.foreground, 0.9),
-                clip,
-                out,
-            );
-        }
+    if let Some(branch) = ctx.git_branch.filter(|b| !b.is_empty())
+        && x < rect.right()
+    {
+        let chip = widgets::chip(
+            p,
+            x,
+            rect.y,
+            Some(Icon::GitBranch),
+            branch,
+            t.text_muted,
+            clip,
+        );
+        x = chip.right() + gap;
     }
 
-    // Git branch (if in a repo).
-    if let Some(branch) = ctx.git_branch
-        && !branch.is_empty()
+    if let Some((state, code, duration)) = ctx.last_status
+        && x < rect.right()
     {
-        let mut gbuf = [0u8; 4];
-        let gicon = Icon::GitBranch.codepoint().encode_utf8(&mut gbuf);
-        let shaped_gicon = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                gicon,
-                UiFont::Icon,
-                icon_size,
-                400,
-                None,
-            )
-            .clone();
-        let gicon_slot = row.next(shaped_gicon.width.ceil(), shaped_gicon.height);
-        renderer.emit_ui_text(
-            &shaped_gicon,
-            [gicon_slot.x, gicon_slot.y],
-            rgba(ctx.theme.ui.text_muted, 1.0),
-            clip,
-            out,
-        );
-
-        let shaped_branch = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                branch,
-                UiFont::Mono,
-                font_size,
-                400,
-                Some((180.0 * ctx.scale).round()),
-            )
-            .clone();
-        let branch_slot = row.next(shaped_branch.width.ceil(), shaped_branch.height);
-        renderer.emit_ui_text(
-            &shaped_branch,
-            [branch_slot.x, branch_slot.y],
-            rgba(ctx.theme.ui.text_muted, 1.0),
-            clip,
-            out,
-        );
+        let (mark, color) = match state {
+            CommandState::Succeeded => ("✓".to_owned(), t.success),
+            CommandState::Failed | CommandState::Interrupted => {
+                (format!("✗ {}", code.unwrap_or(1)), t.error)
+            }
+            CommandState::Running => return,
+        };
+        let label = match duration {
+            Some(d) => format!("{mark} · {}", format_duration(d)),
+            None => mark,
+        };
+        widgets::chip(p, x, rect.y, None, &label, color, clip);
     }
 }
 
-fn render_direct_command_bar(
+/// The 24 px strip shown instead of the card while a command runs without
+/// the alternate screen: `Direct input · Ctrl+C interrupts`, the elapsed
+/// time and a stop button. No spinner (it would animate forever).
+fn render_direct_strip(
+    p: &mut Painter,
     panel: Rect,
-    border_h: f32,
     ctx: &EditorRenderContext<'_>,
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    let pad_x = (PAD_X_LOGICAL * ctx.scale).round();
-    let inner = panel.inset(Padding {
-        top: border_h,
-        right: pad_x,
-        bottom: 0.0,
-        left: pad_x,
-    });
-    let gap = (8.0 * ctx.scale).round();
-    let mut row = Row::new(inner, gap, Align::Center);
-    let clip = panel.clip_array();
-    let font_size = (12.0 * ctx.scale).round().max(9.0);
-
-    // Status indicator dot (warning/amber).
-    let dot_size = (7.0 * ctx.scale).round().max(5.0);
-    let dot_slot = row.next(dot_size, dot_size);
-    let mut dot = RectInstance::solid(
-        [dot_slot.x, dot_slot.y],
-        [dot_slot.w, dot_slot.h],
-        rgba(ctx.theme.ui.warning, 1.0),
+    let t = *p.tokens();
+    let pad_x = p.s(PAD_X);
+    let muted = rgba(t.text_muted, 1.0);
+    let button = panel.h;
+    let stop = Rect::new(panel.right() - button, panel.y, button, panel.h);
+    let mut right = stop.x - p.s(SPACE[2]);
+    if let Some(elapsed) = ctx.running_elapsed.filter(|e| !e.is_empty()) {
+        let style = TypeStyle {
+            font: UiFont::Mono,
+            ..CAPTION
+        };
+        let shaped = p.styled(elapsed, style, None);
+        right -= shaped.width.ceil();
+        p.emit_centered_y(&shaped, right, panel.y, panel.h, muted, panel);
+        right -= p.s(SPACE[3]);
+    }
+    let label = p.styled(
+        "Direct input · Ctrl+C interrupts",
+        CAPTION,
+        Some((right - panel.x - pad_x).max(0.0)),
     );
-    dot.radius = [dot_size * 0.5; 4];
-    out.push_rect(dot);
+    p.emit_centered_y(&label, panel.x + pad_x, panel.y, panel.h, muted, panel);
 
-    // Label: "Running · Ctrl+C" (+ optional elapsed duration).
-    let label = match ctx.running_elapsed {
-        Some(elapsed) if !elapsed.is_empty() => format!("Running ({elapsed}) · Ctrl+C"),
-        _ => "Running · Ctrl+C".to_owned(),
-    };
-    let shaped_label = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            &label,
-            UiFont::Sans,
-            font_size,
-            500,
-            Some((inner.w - 110.0 * ctx.scale).max(60.0)),
-        )
-        .clone();
-    let label_slot = row.next(shaped_label.width.ceil(), shaped_label.height);
-    renderer.emit_ui_text(
-        &shaped_label,
-        [label_slot.x, label_slot.y],
-        rgba(ctx.theme.ui.text_muted, 1.0),
-        clip,
-        out,
-    );
-
-    // Right-aligned quick interrupt button.
-    let btn_label = "Stop";
-    let shaped_btn = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            btn_label,
-            UiFont::Sans,
-            (11.5 * ctx.scale).round().max(9.0),
-            500,
+    let id = WidgetId::DirectCancel;
+    let overlay = widgets::Interaction {
+        hovered: ctx.hovered == Some(id),
+        pressed: false,
+    }
+    .overlay();
+    if overlay > 0.0 {
+        p.rect(
+            stop,
+            rgba(t.error, overlay * 3.0),
             None,
-        )
-        .clone();
-    let btn_pad_x = (8.0 * ctx.scale).round();
-    let btn_w = shaped_btn.width.ceil() + 2.0 * btn_pad_x;
-    let btn_h = (22.0 * ctx.scale).round().min(inner.h - 4.0).max(16.0);
-    let btn_rect = row.next_right(btn_w, btn_h);
-
-    let is_hovered = ctx.hovered == Some(WidgetId::DirectCancel);
-    let mut pill = RectInstance::solid(
-        [btn_rect.x, btn_rect.y],
-        [btn_rect.w, btn_rect.h],
-        rgba(ctx.theme.ui.error, if is_hovered { 0.24 } else { 0.12 }),
-    );
-    pill.radius = [(4.0 * ctx.scale).round(); 4];
-    pill.border_width = (1.0 * ctx.scale).round().max(1.0);
-    pill.border_color = rgba(ctx.theme.ui.error, if is_hovered { 0.7 } else { 0.35 });
-    out.push_rect(pill);
-
-    let tx = btn_rect.x + (btn_rect.w - shaped_btn.width) * 0.5;
-    let ty = btn_rect.y + (btn_rect.h - shaped_btn.height) * 0.5;
-    renderer.emit_ui_text(
-        &shaped_btn,
-        [tx, ty],
-        rgba(ctx.theme.ui.error, 1.0),
-        clip,
-        out,
-    );
-
+            panel.h * 0.5,
+            panel,
+        );
+    }
+    let icon_px = p.s(ICON_SM);
+    p.icon(Icon::Close, stop, icon_px, rgba(t.error, 1.0), panel);
     hits.push(HitRegion {
-        id: WidgetId::DirectCancel,
-        rect: btn_rect,
+        id,
+        rect: stop,
         cursor: CursorIcon::Pointer,
         tooltip: Some("Interrupt running command (Ctrl+C)".to_owned()),
         enabled: true,
@@ -1074,6 +1011,11 @@ mod tests {
 
         let dimmed = compute_editor_height_px(10, 8, 20.0, 1.0, true);
         assert!(dimmed < h4, "DirectCommand bar should stay compact");
+        // The strip is 24 px with 8 px above and below.
+        assert_eq!(dimmed, 40.0);
+        assert_eq!(compute_editor_height_px(1, 8, 20.0, 1.5, true), 60.0);
+        // One line: margins 16, padding 16, prompt 20, gap 4, the line 20.
+        assert_eq!(h1, 76.0);
     }
 
     #[test]

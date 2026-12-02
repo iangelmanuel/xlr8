@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The top bar is 40 px high (was 34).
 - Tabs and sidebar sessions follow the design system: the active one sits on `surface_elevated` with a 2 px `accent` indicator that slides to the new active tab (240 ms), inactive ones are `text_muted`, reordering or closing slides the other tabs into place (160 ms), the background activity dot is `accent` (and `error` when a command failed), and the close button shows on hover or on the active tab.
 - Command blocks follow the design system: blocks are set apart by 12 px of space and their surface (no separator lines); the header is one row with the abbreviated cwd, a branch chip, the start time, the duration and a status badge (`✓`, or `✗ <code>`) over the command; a failed block has a 2 px `error` accent on its left; the selected block is `accent_soft` with a `focus` border; a collapsed block shows `N lines hidden`; copy command, copy output, re-run and collapse float in a capsule at the top right while the block is hovered or selected.
+- The input editor is a floating card (level 2, 10 px radius) 8 px from the window sides, the blocks and the status bar. Its prompt row shows chips for the cwd (with the profile icon), the git branch and the last command's status and duration (`✓ 1.2s`, `✗ 2 · 340ms`); it has a focus ring while it has the keyboard. While a command runs without the alternate screen it becomes a 24 px strip, `Direct input · Ctrl+C interrupts`, with the elapsed time and a stop button.
 
 ### Fixed
 
