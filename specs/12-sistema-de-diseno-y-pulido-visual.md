@@ -1,6 +1,6 @@
 # SPEC 12 — Sistema de diseño y pulido visual
 
-> **Estado:** Borrador
+> **Estado:** Aprobado
 > **Depende de:** SPEC 06, SPEC 07, SPEC 08, SPEC 09, SPEC 10, SPEC 11
 > **Fecha:** 2026-12-02
 > **Objetivo:** Dar a xlr8 un lenguaje visual propio y coherente (tokens de espaciado, radios, elevación, tipografía y movimiento) y aplicarlo a todas las superficies, con decoraciones de ventana propias, sin salirse del presupuesto de rendimiento de SPEC 02.
@@ -37,18 +37,20 @@ Prioridad de xlr8: ninguna animación corre en reposo, el frame time p99 sigue <
     - Nivel 3 (`surface_overlay`): paleta, estadísticas, bienvenida, diálogos de ajustes. Borde hairline + sombra larga + `scrim` detrás.
   - Escala tipográfica con la fuente sans del sistema (`UiFont::Sans`), alturas de línea múltiplo de 4:
 
-    | Token     | Tamaño | Peso      | Línea | Uso                                   |
-    | --------- | ------ | --------- | ----- | ------------------------------------- |
-    | `TITLE`   | 15     | Semibold  | 20    | títulos de paneles y modales          |
-    | `BODY`    | 13     | Regular   | 20    | filas, opciones, contenido            |
-    | `LABEL`   | 12     | Medium    | 16    | pestañas, botones, cabeceras de bloque |
-    | `CAPTION` | 11     | Regular   | 16    | metadatos, atajos, barra de estado    |
-    | `MONO`    | 13     | Regular   | 20    | comandos, rutas, valores (`UiFont::Mono`) |
+    | Token     | Tamaño | Peso     | Línea | Uso                                       |
+    | --------- | ------ | -------- | ----- | ----------------------------------------- |
+    | `TITLE`   | 15     | Semibold | 20    | títulos de paneles y modales              |
+    | `BODY`    | 13     | Regular  | 20    | filas, opciones, contenido                |
+    | `LABEL`   | 12     | Medium   | 16    | pestañas, botones, cabeceras de bloque    |
+    | `CAPTION` | 11     | Regular  | 16    | metadatos, atajos, barra de estado        |
+    | `MONO`    | 13     | Regular  | 20    | comandos, rutas, valores (`UiFont::Mono`) |
 
     Si la fuente del sistema no tiene el peso, se usa el más cercano de `fontdb` (sin fuente embebida).
+
   - Iconos Lucide con tres tamaños ópticos: `ICON_SM = 12` (chips, caption), `ICON_MD = 16` (botones, filas), `ICON_LG = 32` (estados vacíos, bienvenida).
   - Movimiento en un solo módulo (`src/ui/anim.rs`): duraciones `FAST = 90 ms` (hover, press), `BASE = 160 ms` (aparición de popups y modales), `SLOW = 240 ms` (paneles, menú lateral); salida = 0.75 × entrada. Curvas: `ease_out_cubic` (entrada), `ease_in_cubic` (salida), `ease_in_out_cubic` (desplazamientos).
   - Alturas de cromo: barra de título 40, barra de estado 24, fila de lista 32, fila compacta (popups) 28, botón 28, campo de texto 32. Todas en lógicos.
+
 - **Tokens de tema ampliados (`src/config/theme.rs`):** nuevos campos opcionales en `UiTokens`, derivados cuando faltan (ver «Modelo de datos»). Sin subir `version` del tema: los temas compartidos siguen cargando.
 - **Componentes compartidos (`src/ui/widgets.rs`):** botón (primario, secundario, fantasma, de icono), chip, insignia de estado, tecla (keycap para atajos), interruptor, campo de texto, fila de lista seleccionable, tooltip, estado vacío (icono `ICON_LG` + título + pista) y scrollbar. Todas las superficies los usan; `src/ui/settings/controls.rs` pasa a usarlos.
 - **Decoraciones de ventana propias (`src/ui/chrome.rs`):**
@@ -243,14 +245,14 @@ pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens;
 
 Derivación cuando falta (mezcla lineal en sRGB, `mix(a, b, t)`):
 
-| Token             | Derivación                                                                   |
-| ----------------- | ---------------------------------------------------------------------------- |
-| `surface_overlay` | `mix(surface_elevated, foreground, 0.04)`                                    |
-| `scrim`           | `background` (oscuro) o `#000000` (claro), usado con alfa 0.5                |
-| `shadow`          | `#000000`                                                                    |
-| `focus`           | `accent`                                                                     |
-| `accent_soft`     | `mix(surface, accent, 0.18)`                                                 |
-| `on_accent`       | `#FFFFFF` o `#000000`, el de mayor contraste con `accent`                    |
+| Token             | Derivación                                                    |
+| ----------------- | ------------------------------------------------------------- |
+| `surface_overlay` | `mix(surface_elevated, foreground, 0.04)`                     |
+| `scrim`           | `background` (oscuro) o `#000000` (claro), usado con alfa 0.5 |
+| `shadow`          | `#000000`                                                     |
+| `focus`           | `accent`                                                      |
+| `accent_soft`     | `mix(surface, accent, 0.18)`                                  |
+| `on_accent`       | `#FFFFFF` o `#000000`, el de mayor contraste con `accent`     |
 
 - `version` del tema no cambia; el editor de temas de SPEC 10 (`color_picker.rs`, `theme_editor.rs`) lista los nuevos como opcionales (`optional(i) == true`).
 - `schemas/theme.schema.json` se regenera.
@@ -462,16 +464,16 @@ pub struct BenchReport {
 
 ## Riesgos
 
-| Riesgo                                                                                  | Mitigación                                                                                                                            |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| La subclase de `WM_NCHITTEST` choca con el bucle de mensajes de winit                   | Solo responde `HTMAXBUTTON` sobre el botón y delega todo lo demás a winit. Si falla, se registra y se pierde solo el menú de snap layouts. |
-| Compositores Wayland sin `xdg_toplevel.move/resize` o que fuerzan decoraciones           | Fallback automático a decoraciones nativas y `window.decorations: "native"`.                                                          |
-| La fuente sans del sistema no tiene Medium/Semibold (algunas distros Linux)              | `fontdb` elige el peso más cercano; la jerarquía se mantiene con tamaño y color.                                                      |
-| El peso en la clave de `ShapedText` multiplica entradas de caché                         | Solo 3 pesos (Regular, Medium, Semibold); la caché ya se purga por uso.                                                               |
-| Sombras grandes de nivel 3 cuestan fill-rate en pantallas 4K                             | Una sombra por modal, en el pipeline SDF existente; se mide en `--bench` con la paleta abierta.                                        |
-| Scroll suave en bloques de 100 000 líneas redibuja todo durante la animación             | Solo durante `FAST` (90 ms) y solo lo visible; se mide el p99 con un bloque grande.                                                   |
-| Corregir tokens `ui` de temas de terceros cambia su aspecto respecto a otras apps        | Solo se tocan `text_muted` y superficies, nunca los colores de terminal; queda anotado en `assets/themes/LICENSES.md`.                |
-| Las pestañas en la barra de título dejan poca zona de arrastre con muchas pestañas       | Zona de arrastre mínima de 48 px lógicos reservada a la derecha de `+`; las pestañas desbordan con scroll como hoy.                   |
+| Riesgo                                                                             | Mitigación                                                                                                                                 |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| La subclase de `WM_NCHITTEST` choca con el bucle de mensajes de winit              | Solo responde `HTMAXBUTTON` sobre el botón y delega todo lo demás a winit. Si falla, se registra y se pierde solo el menú de snap layouts. |
+| Compositores Wayland sin `xdg_toplevel.move/resize` o que fuerzan decoraciones     | Fallback automático a decoraciones nativas y `window.decorations: "native"`.                                                               |
+| La fuente sans del sistema no tiene Medium/Semibold (algunas distros Linux)        | `fontdb` elige el peso más cercano; la jerarquía se mantiene con tamaño y color.                                                           |
+| El peso en la clave de `ShapedText` multiplica entradas de caché                   | Solo 3 pesos (Regular, Medium, Semibold); la caché ya se purga por uso.                                                                    |
+| Sombras grandes de nivel 3 cuestan fill-rate en pantallas 4K                       | Una sombra por modal, en el pipeline SDF existente; se mide en `--bench` con la paleta abierta.                                            |
+| Scroll suave en bloques de 100 000 líneas redibuja todo durante la animación       | Solo durante `FAST` (90 ms) y solo lo visible; se mide el p99 con un bloque grande.                                                        |
+| Corregir tokens `ui` de temas de terceros cambia su aspecto respecto a otras apps  | Solo se tocan `text_muted` y superficies, nunca los colores de terminal; queda anotado en `assets/themes/LICENSES.md`.                     |
+| Las pestañas en la barra de título dejan poca zona de arrastre con muchas pestañas | Zona de arrastre mínima de 48 px lógicos reservada a la derecha de `+`; las pestañas desbordan con scroll como hoy.                        |
 
 ## Auditoría
 
