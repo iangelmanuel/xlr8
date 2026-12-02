@@ -17,10 +17,8 @@ use super::state::WidgetId;
 /// Hover and press.
 pub const FAST: Duration = Duration::from_millis(90);
 /// Popups and dialogs appearing.
-#[allow(dead_code)] // Popups and dialogs (SPEC 12 step 10).
 pub const BASE: Duration = Duration::from_millis(160);
 /// Panels and the sidebar.
-#[allow(dead_code)] // Panels and the tab indicator (SPEC 12 step 7).
 pub const SLOW: Duration = Duration::from_millis(240);
 /// Smooth cursor slide.
 #[allow(dead_code)] // Smooth cursor (SPEC 12 step 13).
@@ -79,8 +77,12 @@ pub enum AnimKey {
     OverlayFade,
     /// Active tab indicator position (SPEC 12).
     TabIndicator,
-    /// Offset of a tab while the strip reorders (tab id).
+    /// Position of a tab in the strip, so reordering slides it (tab id).
     TabOffset(u64),
+    /// Active session indicator of the sidebar (vertical).
+    SidebarIndicator,
+    /// Position of a session row in the sidebar (tab id).
+    SidebarOffset(u64),
     /// Entrance progress of a popup or menu.
     PopupEnter(WidgetId),
     /// Entrance progress of a dialog (palette, statistics, welcome).
@@ -100,6 +102,8 @@ impl AnimKey {
             AnimKey::SidebarWidth
             | AnimKey::TabIndicator
             | AnimKey::TabOffset(_)
+            | AnimKey::SidebarIndicator
+            | AnimKey::SidebarOffset(_)
             | AnimKey::SmoothScroll(_)
             | AnimKey::SmoothCursor(_) => MotionKind::Move,
             AnimKey::Hover(_)
@@ -238,6 +242,24 @@ impl AnimationMap {
         );
     }
 
+    /// Moves `key` toward `target` over `duration` and returns its value now;
+    /// with `snap` it jumps there (a new item, or the one being dragged).
+    pub fn slide(
+        &mut self,
+        key: AnimKey,
+        target: f32,
+        duration: Duration,
+        snap: bool,
+        now: Instant,
+    ) -> f32 {
+        if snap {
+            self.set_immediate(key, target, now);
+        } else {
+            self.set_target(key, target, duration, now);
+        }
+        self.value(key, target, now)
+    }
+
     /// Sets `key` immediately to `value` without animating.
     pub fn set_immediate(&mut self, key: AnimKey, value: f32, now: Instant) {
         self.items.insert(
@@ -309,6 +331,8 @@ mod tests {
             AnimKey::OverlayFade,
             AnimKey::TabIndicator,
             AnimKey::TabOffset(1),
+            AnimKey::SidebarIndicator,
+            AnimKey::SidebarOffset(1),
             AnimKey::PopupEnter(w),
             AnimKey::ModalEnter,
             AnimKey::SmoothScroll(1),
@@ -387,6 +411,23 @@ mod tests {
         let mid = map.value(AnimKey::SmoothScroll(1), 0.0, t0 + BASE / 2);
         assert!((mid - 50.0).abs() < 0.5, "{mid}");
         assert!(!map.is_active(t0 + BASE));
+    }
+
+    #[test]
+    fn slide_snaps_new_items_and_animates_moves() {
+        let t0 = Instant::now();
+        let mut map = AnimationMap::default();
+        let key = AnimKey::TabOffset(7);
+        assert_eq!(map.slide(key, 100.0, BASE, true, t0), 100.0);
+        assert!(!map.is_active(t0));
+        // Reordered: from 100 to 200, halfway after a while.
+        assert_eq!(map.slide(key, 200.0, BASE, false, t0), 100.0);
+        let mid = map.slide(key, 200.0, BASE, false, t0 + BASE / 2);
+        assert!(mid > 100.0 && mid < 200.0, "{mid}");
+        assert_eq!(map.slide(key, 200.0, BASE, false, t0 + BASE), 200.0);
+        // With animations off it jumps.
+        map.set_mode(Animations::Off);
+        assert_eq!(map.slide(key, 300.0, BASE, false, t0 + BASE), 300.0);
     }
 
     #[test]

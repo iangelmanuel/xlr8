@@ -10,22 +10,23 @@ use std::time::Instant;
 
 use winit::window::CursorIcon;
 
-use crate::config::theme::Theme;
+use crate::config::theme::{ResolvedUiTokens, Rgb, Theme};
 use crate::event::TabId;
 use crate::renderer::Renderer;
 use crate::tabs::TabActivity;
 
+use super::anim::{AnimKey, BASE, SLOW};
 use super::chrome;
-use super::design::TITLEBAR_H;
+use super::design::{
+    ACTIVITY_DOT, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD, RADIUS_SM,
+    ROW_COMPACT_H, SPACE, StateAlpha, TAB_MAX_W, TAB_MIN_W, TITLEBAR_H,
+};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
 use super::state::{HitRegion, TopbarAction, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
-
-/// Minimum and maximum width of a horizontal tab, in logical pixels.
-const MIN_TAB_W_LOGICAL: f32 = 110.0;
-const MAX_TAB_W_LOGICAL: f32 = 200.0;
+use super::widgets::{self, Painter};
 
 /// Left margin reserved on macOS for the native window traffic-light buttons,
 /// in logical pixels.
@@ -75,7 +76,12 @@ pub struct TabBarLayout {
     pub scroll_x: f32,
     pub max_scroll: f32,
     pub strip_rect: Rect,
+    /// Slots of the tabs (drop targets), not where they are sliding.
     pub tab_rects: Vec<(TabId, Rect)>,
+    /// Tabs drawn last frame: a tab not in it appears at its slot at once.
+    pub seen: Vec<TabId>,
+    /// The active indicator was drawn last frame (else it appears at once).
+    pub indicator_shown: bool,
 }
 
 impl TabBarLayout {
@@ -96,7 +102,7 @@ impl TabBarLayout {
         if count == 0 || self.strip_rect.w <= 0.0 {
             return;
         }
-        let gap = (4.0 * scale).round();
+        let gap = (TAB_GAP * scale).round();
         let tab_w = compute_tab_width(self.strip_rect.w, count, gap, scale);
         let left = index as f32 * (tab_w + gap);
         let right = left + tab_w;
@@ -123,8 +129,8 @@ impl TabBarLayout {
 }
 
 fn compute_tab_width(avail_w: f32, count: usize, gap: f32, scale: f32) -> f32 {
-    let min_w = (MIN_TAB_W_LOGICAL * scale).round();
-    let max_w = (MAX_TAB_W_LOGICAL * scale).round();
+    let min_w = (TAB_MIN_W * scale).round();
+    let max_w = (TAB_MAX_W * scale).round();
     if count == 0 {
         return max_w;
     }
@@ -162,7 +168,7 @@ pub struct WindowButtons {
 pub fn render_topbar(
     params: &TopbarParams<'_>,
     tab_layout: &mut TabBarLayout,
-    ui_state: &UiState,
+    ui_state: &mut UiState,
     theme: &Theme,
     viewport_w: f32,
     bar_h: f32,
@@ -378,13 +384,26 @@ pub fn render_topbar(
     }
 }
 
+/// Color of the background activity dot of a tab or session: `accent` for
+/// activity, `error` for a command that failed; `None` without activity.
+pub fn activity_color(tokens: &ResolvedUiTokens, activity: TabActivity) -> Option<Rgb> {
+    match activity {
+        TabActivity::None => None,
+        TabActivity::Running | TabActivity::Finished { ok: true } => Some(tokens.accent),
+        TabActivity::Finished { ok: false } => Some(tokens.error),
+    }
+}
+
+/// Gap between tabs, in logical pixels.
+const TAB_GAP: f32 = SPACE[2];
+
 #[allow(clippy::too_many_arguments)]
 fn render_tab_strip(
     params: &TopbarParams<'_>,
     tab_layout: &mut TabBarLayout,
     center: Rect,
     alpha: f32,
-    ui_state: &UiState,
+    ui_state: &mut UiState,
     theme: &Theme,
     scale: f32,
     renderer: &mut Renderer,
@@ -392,11 +411,15 @@ fn render_tab_strip(
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    let gap = (4.0 * scale).round();
-    let plus_w = (24.0 * scale).round();
-    let menu_w = (16.0 * scale).round();
-    let split_h = (24.0 * scale).round().min(center.h);
-    let split_w = plus_w + menu_w + (1.0 * scale).round().max(1.0);
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let now = params.now;
+    let gap = p.s(TAB_GAP);
+    let split_h = p.s(CONTROL_H).min(center.h);
+    let plus_w = split_h;
+    let menu_w = p.s(ICON_MD + SPACE[1]);
+    let sep_w = p.hairline();
+    let split_w = plus_w + menu_w + sep_w;
 
     let max_strip_w = (center.w - split_w - gap).max(0.0);
     let count = params.tabs.len();
@@ -413,20 +436,34 @@ fn render_tab_strip(
     let strip = Rect::new(center.x, center.y, strip_w, center.h);
     tab_layout.strip_rect = Rect::new(center.x, center.y, max_strip_w, center.h);
 
-    let tab_h = (26.0 * scale).round().min(center.h);
+    let tab_h = p.s(ROW_COMPACT_H).min(center.h);
     let tab_y = center.y + ((center.h - tab_h) * 0.5).floor();
-    let tab_radius = (6.0 * scale).round();
-    let icon_size = (13.0 * scale).round().max(9.0);
-    let close_size = (16.0 * scale).round();
-    let font_size = (12.0 * scale).round().max(9.0);
-    let inner_pad = (8.0 * scale).round();
-    let item_gap = (5.0 * scale).round();
+    let radius = p.s(RADIUS_MD);
+    let icon_px = p.s(ICON_SM);
+    let close_size = (tab_h - p.s(SPACE[3])).max(1.0);
+    let inner_pad = p.s(SPACE[3]);
+    let item_gap = p.s(SPACE[2]);
+    let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
 
+    // Positions slide when tabs move (reorder, close); a new tab and the
+    // one being dragged jump to their slot.
+    let seen = std::mem::take(&mut tab_layout.seen);
+    let mut active_x = None;
     for (i, tab) in params.tabs.iter().enumerate() {
-        let tx = strip.x + i as f32 * (tab_w + gap) - tab_layout.scroll_x;
-        let rect = Rect::new(tx, tab_y, tab_w, tab_h);
-        tab_layout.tab_rects.push((tab.id, rect));
+        let target = i as f32 * (tab_w + gap);
+        let snap = !seen.contains(&tab.id) || params.dragging_tab == Some(tab.id);
+        let offset = ui_state
+            .anims
+            .slide(AnimKey::TabOffset(tab.id.0), target, BASE, snap, now);
+        tab_layout.seen.push(tab.id);
+        // Drop targets follow the slots, not the sliding tabs.
+        let slot = Rect::new(strip.x + target - tab_layout.scroll_x, tab_y, tab_w, tab_h);
+        tab_layout.tab_rects.push((tab.id, slot));
+        if tab.active {
+            active_x = Some(target);
+        }
 
+        let rect = Rect::new(strip.x + offset - tab_layout.scroll_x, tab_y, tab_w, tab_h);
         if rect.right() <= strip.x || rect.x >= strip.right() {
             continue;
         }
@@ -434,63 +471,33 @@ fn render_tab_strip(
         if clipped_rect.is_empty() {
             continue;
         }
-        let clip = clipped_rect.clip_array();
 
         let tab_widget = WidgetId::Tab(tab.id);
         let close_widget = WidgetId::TabClose(tab.id);
         let hovered =
             ui_state.hovered == Some(tab_widget) || ui_state.hovered == Some(close_widget);
-        let hover_t = ui_state.hover_t(tab_widget, params.now);
+        let hover_t = ui_state.hover_t(tab_widget, now);
         let is_dragged = params.dragging_tab == Some(tab.id);
 
-        // Tab background.
         if tab.active {
-            out.push_rect(RectInstance {
-                pos: [rect.x, rect.y],
-                size: [rect.w, rect.h],
-                color: rgba(theme.ui.surface_elevated, alpha),
-                border_color: rgba(theme.ui.border, 0.7 * alpha),
-                clip: strip.clip_array(),
-                radius: [tab_radius; 4],
-                border_width: (1.0 * scale).round().max(1.0),
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-            // Subtle bottom accent indicator.
-            let accent_h = (2.0 * scale).round().max(1.0);
-            let accent_pad = (8.0 * scale).round();
-            if rect.w > accent_pad * 2.0 {
-                out.push_rect(RectInstance {
-                    pos: [rect.x + accent_pad, rect.bottom() - accent_h],
-                    size: [rect.w - accent_pad * 2.0, accent_h],
-                    color: rgba(theme.ui.accent, alpha),
-                    border_color: [0.0; 4],
-                    clip: strip.clip_array(),
-                    radius: [accent_h * 0.5; 4],
-                    border_width: 0.0,
-                    shadow_blur: 0.0,
-                    shadow_offset: [0.0; 2],
-                    shadow_color: [0.0; 4],
-                });
-            }
+            p.rect(
+                rect,
+                fade(rgba(t.surface_elevated, 1.0)),
+                None,
+                radius,
+                strip,
+            );
         } else if hover_t > 0.001 || is_dragged {
-            let bg_a = if is_dragged { 0.14 } else { 0.07 * hover_t };
-            out.push_rect(RectInstance {
-                pos: [rect.x, rect.y],
-                size: [rect.w, rect.h],
-                color: rgba(theme.foreground, bg_a * alpha),
-                border_color: [0.0; 4],
-                clip: strip.clip_array(),
-                radius: [tab_radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
+            let a = if is_dragged {
+                StateAlpha::SELECTED
+            } else {
+                StateAlpha::HOVER * hover_t
+            };
+            let tint = fade(p.fg(a));
+            p.rect(rect, tint, None, radius, strip);
         }
 
-        // Register tab body hit region first (close button registers on top).
+        // Body first; the close button registers on top.
         hits.push(HitRegion {
             id: tab_widget,
             rect: clipped_rect,
@@ -500,79 +507,41 @@ fn render_tab_strip(
         });
 
         let content = rect.inset(Padding::xy(inner_pad, 0.0));
+        let clip = clipped_rect;
         let mut inner_row = Row::new(content, item_gap, Align::Center);
 
-        // Profile icon.
-        let icon_slot = inner_row.next(icon_size, icon_size);
+        let icon_slot = inner_row.next(icon_px, icon_px);
         let icon_fg = if tab.active {
-            rgba(theme.ui.accent, alpha)
+            rgba(t.accent, alpha)
         } else {
-            rgba(theme.ui.text_muted, 0.85 * alpha)
+            rgba(t.text_muted, alpha)
         };
-        emit_icon(
-            tab.icon, icon_slot, icon_size, icon_fg, clip, renderer, text_cache, out,
-        );
+        p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip);
 
-        // Background activity dot (inactive tabs only).
-        if !tab.active && tab.activity != TabActivity::None {
-            let dot_size = (6.0 * scale).round().max(4.0);
-            let dot_slot = inner_row.next(dot_size, dot_size);
-            let dot_color = match tab.activity {
-                TabActivity::Running => rgba(theme.ui.accent, alpha),
-                TabActivity::Finished { ok: true } => rgba(theme.ui.success, alpha),
-                TabActivity::Finished { ok: false } => rgba(theme.ui.error, alpha),
-                TabActivity::None => [0.0; 4],
-            };
-            out.push_rect(RectInstance {
-                pos: [dot_slot.x, dot_slot.y],
-                size: [dot_slot.w, dot_slot.h],
-                color: dot_color,
-                border_color: [0.0; 4],
-                clip,
-                radius: [dot_size * 0.5; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
+        if !tab.active
+            && let Some(color) = activity_color(&t, tab.activity)
+        {
+            let dot = p.s(ACTIVITY_DOT).max(4.0);
+            let slot = inner_row.next(dot, dot);
+            p.rect(slot, rgba(color, alpha), None, dot * 0.5, clip);
         }
 
-        // Close button (`×`) on the right (shown on active or hovered tab).
-        let show_close = tab.active || hovered;
-        if show_close {
+        if tab.active || hovered {
             let close_slot = inner_row.next_right(close_size, close_size);
             let close_clipped = close_slot.intersect(strip);
             if !close_clipped.is_empty() {
                 let close_hover = ui_state.hovered == Some(close_widget);
                 if close_hover {
-                    out.push_rect(RectInstance {
-                        pos: [close_slot.x, close_slot.y],
-                        size: [close_slot.w, close_slot.h],
-                        color: rgba(theme.foreground, 0.12 * alpha),
-                        border_color: [0.0; 4],
-                        clip,
-                        radius: [(4.0 * scale).round(); 4],
-                        border_width: 0.0,
-                        shadow_blur: 0.0,
-                        shadow_offset: [0.0; 2],
-                        shadow_color: [0.0; 4],
-                    });
+                    let tint = fade(p.fg(StateAlpha::SELECTED));
+                    let r = p.s(RADIUS_SM);
+                    p.rect(close_slot, tint, None, r, clip);
                 }
                 let close_fg = if close_hover {
-                    rgba(theme.foreground, alpha)
+                    p.fg(alpha)
                 } else {
-                    rgba(theme.ui.text_muted, 0.85 * alpha)
+                    rgba(t.text_muted, alpha)
                 };
-                emit_icon(
-                    Icon::Close,
-                    close_slot,
-                    (11.0 * scale).round().max(8.0),
-                    close_fg,
-                    clip,
-                    renderer,
-                    text_cache,
-                    out,
-                );
+                p.icon(Icon::Close, close_slot, icon_px, close_fg, clip);
                 hits.push(HitRegion {
                     id: close_widget,
                     rect: close_clipped,
@@ -583,144 +552,127 @@ fn render_tab_strip(
             }
         }
 
-        // Title text or inline rename input box.
         let text_area = inner_row.remaining_rect();
         if text_area.w > 4.0 {
             if let Some(editing) = tab.renaming {
+                let inset = p.s(SPACE[1]);
                 let edit_rect = Rect::new(
                     text_area.x,
-                    rect.y + (3.0 * scale).round(),
+                    rect.y + inset,
                     text_area.w,
-                    (rect.h - (6.0 * scale).round()).max(12.0),
+                    (rect.h - inset * 2.0).max(12.0),
                 );
-                out.push_rect(RectInstance {
-                    pos: [edit_rect.x, edit_rect.y],
-                    size: [edit_rect.w, edit_rect.h],
-                    color: rgba(theme.background, alpha),
-                    border_color: rgba(theme.ui.accent, alpha),
-                    clip,
-                    radius: [(3.0 * scale).round(); 4],
-                    border_width: (1.0 * scale).round().max(1.0),
-                    shadow_blur: 0.0,
-                    shadow_offset: [0.0; 2],
-                    shadow_color: [0.0; 4],
-                });
+                widgets::field_box(&mut p, edit_rect, true, false, clip);
                 let display = format!("{editing}|");
-                let pad_in = (4.0 * scale).round();
-                let shaped = text_cache
-                    .shape(
-                        renderer.fonts_mut(),
-                        &display,
-                        UiFont::Sans,
-                        font_size,
-                        400,
-                        Some((edit_rect.w - pad_in * 2.0).max(4.0)),
-                    )
-                    .clone();
-                let ty = edit_rect.y + ((edit_rect.h - shaped.height) * 0.5).floor();
-                renderer.emit_ui_text(
+                let pad_in = p.s(SPACE[2]);
+                let shaped = p.styled(&display, LABEL, Some((edit_rect.w - pad_in * 2.0).max(4.0)));
+                let fg = p.fg(alpha);
+                p.emit_centered_y(
                     &shaped,
-                    [edit_rect.x + pad_in, ty],
-                    rgba(theme.foreground, alpha),
-                    edit_rect.intersect(strip).clip_array(),
-                    out,
+                    edit_rect.x + pad_in,
+                    edit_rect.y,
+                    edit_rect.h,
+                    fg,
+                    edit_rect.intersect(strip),
                 );
             } else {
-                let shaped = text_cache
-                    .shape(
-                        renderer.fonts_mut(),
-                        tab.title,
-                        UiFont::Sans,
-                        font_size,
-                        if tab.active { 500 } else { 400 },
-                        Some(text_area.w),
-                    )
-                    .clone();
-                let ty = text_area.y + ((text_area.h - shaped.height) * 0.5).floor();
+                let shaped = p.styled(tab.title, LABEL, Some(text_area.w));
                 let fg = if tab.active {
-                    rgba(theme.foreground, alpha)
+                    p.fg(alpha)
                 } else {
-                    rgba(theme.ui.text_muted, 0.92 * alpha)
+                    rgba(t.text_muted, alpha)
                 };
-                renderer.emit_ui_text(
+                p.emit_centered_y(
                     &shaped,
-                    [text_area.x, ty],
+                    text_area.x,
+                    text_area.y,
+                    text_area.h,
                     fg,
-                    text_area.intersect(strip).clip_array(),
-                    out,
+                    text_area.intersect(strip),
                 );
             }
         }
     }
 
-    // Split `+` / `▾` button immediately to the right of the tab strip.
+    // Active tab indicator: 2 px of `accent` under the active tab, sliding
+    // to the new one when the active tab changes.
+    if let Some(target) = active_x {
+        let snap = !tab_layout.indicator_shown;
+        let x = ui_state
+            .anims
+            .slide(AnimKey::TabIndicator, target, SLOW, snap, now);
+        tab_layout.indicator_shown = true;
+        let h = p.s(INDICATOR).max(1.0);
+        let pad = p.s(SPACE[3]);
+        if tab_w > pad * 2.0 {
+            let bar = Rect::new(
+                strip.x + x - tab_layout.scroll_x + pad,
+                tab_y + tab_h - h,
+                tab_w - pad * 2.0,
+                h,
+            );
+            p.rect(bar, rgba(t.accent, alpha), None, h * 0.5, strip);
+        }
+    } else {
+        tab_layout.indicator_shown = false;
+    }
+
+    // Split `+` / `▾` button right of the strip.
     let split_x = if strip.w > 0.0 {
         strip.right() + gap
     } else {
         center.x
     };
     let split_y = center.y + ((center.h - split_h) * 0.5).floor();
-    let split_rect = Rect::new(split_x, split_y, split_w, split_h);
     let plus_rect = Rect::new(split_x, split_y, plus_w, split_h);
-    let sep_w = (1.0 * scale).round().max(1.0);
     let menu_rect = Rect::new(plus_rect.right() + sep_w, split_y, menu_w, split_h);
-    let btn_radius = (5.0 * scale).round();
+    let btn_radius = p.s(RADIUS_MD);
 
-    let plus_hover = ui_state.hover_t(WidgetId::NewTab, params.now);
-    let menu_hover = ui_state.hover_t(WidgetId::NewTabMenu, params.now);
-
-    if plus_hover > 0.001 {
-        out.push_rect(RectInstance {
-            pos: [plus_rect.x, plus_rect.y],
-            size: [plus_rect.w, plus_rect.h],
-            color: rgba(theme.foreground, 0.10 * plus_hover * alpha),
-            border_color: [0.0; 4],
-            clip: center.clip_array(),
-            radius: [btn_radius, 0.0, 0.0, btn_radius],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
+    let plus_hover = ui_state.hover_t(WidgetId::NewTab, now);
+    let menu_hover = ui_state.hover_t(WidgetId::NewTabMenu, now);
+    for (rect, hover, corners) in [
+        (plus_rect, plus_hover, [btn_radius, 0.0, 0.0, btn_radius]),
+        (menu_rect, menu_hover, [0.0, btn_radius, btn_radius, 0.0]),
+    ] {
+        if hover > 0.001 {
+            let tint = fade(p.fg(StateAlpha::PRESSED * hover));
+            p.out.push_rect(RectInstance {
+                pos: [rect.x, rect.y],
+                size: [rect.w, rect.h],
+                color: tint,
+                border_color: [0.0; 4],
+                clip: center.clip_array(),
+                radius: corners,
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        }
     }
-    if menu_hover > 0.001 {
-        out.push_rect(RectInstance {
-            pos: [menu_rect.x, menu_rect.y],
-            size: [menu_rect.w, menu_rect.h],
-            color: rgba(theme.foreground, 0.10 * menu_hover * alpha),
-            border_color: [0.0; 4],
-            clip: center.clip_array(),
-            radius: [0.0, btn_radius, btn_radius, 0.0],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-    }
-    // Subtle divider between `+` and `▾` when either side is hovered.
     if plus_hover > 0.001 || menu_hover > 0.001 {
-        out.push_rect(RectInstance::solid(
-            [plus_rect.right(), split_rect.y + (4.0 * scale).round()],
-            [sep_w, (split_rect.h - (8.0 * scale).round()).max(4.0)],
-            rgba(theme.ui.border, alpha),
-        ));
+        let inset = p.s(SPACE[2]);
+        p.rect(
+            Rect::new(
+                plus_rect.right(),
+                split_y + inset,
+                sep_w,
+                (split_h - inset * 2.0).max(4.0),
+            ),
+            rgba(t.border, alpha),
+            None,
+            0.0,
+            center,
+        );
     }
-
+    let muted = rgba(t.text_muted, alpha);
     let plus_fg = if ui_state.hovered == Some(WidgetId::NewTab) {
-        rgba(theme.foreground, alpha)
+        p.fg(alpha)
     } else {
-        rgba(theme.ui.text_muted, 0.90 * alpha)
+        muted
     };
-    emit_icon(
-        Icon::Plus,
-        plus_rect,
-        (13.0 * scale).round().max(9.0),
-        plus_fg,
-        center.clip_array(),
-        renderer,
-        text_cache,
-        out,
-    );
+    let icon_md = p.s(ICON_MD);
+    p.icon(Icon::Plus, plus_rect, icon_md, plus_fg, center);
     hits.push(HitRegion {
         id: WidgetId::NewTab,
         rect: plus_rect,
@@ -728,22 +680,12 @@ fn render_tab_strip(
         tooltip: Some("New Tab".to_owned()),
         enabled: true,
     });
-
     let menu_fg = if ui_state.hovered == Some(WidgetId::NewTabMenu) {
-        rgba(theme.foreground, alpha)
+        p.fg(alpha)
     } else {
-        rgba(theme.ui.text_muted, 0.85 * alpha)
+        muted
     };
-    emit_icon(
-        Icon::ChevronDown,
-        menu_rect,
-        (11.0 * scale).round().max(8.0),
-        menu_fg,
-        center.clip_array(),
-        renderer,
-        text_cache,
-        out,
-    );
+    p.icon(Icon::ChevronDown, menu_rect, icon_px, menu_fg, center);
     hits.push(HitRegion {
         id: WidgetId::NewTabMenu,
         rect: menu_rect,
@@ -808,7 +750,7 @@ mod tests {
     #[test]
     fn tab_width_clamps_between_min_and_max() {
         assert_eq!(compute_tab_width(1000.0, 2, 4.0, 1.0), 200.0);
-        assert_eq!(compute_tab_width(300.0, 10, 4.0, 1.0), 110.0);
+        assert_eq!(compute_tab_width(300.0, 10, 4.0, 1.0), 112.0);
         assert_eq!(compute_tab_width(600.0, 4, 4.0, 1.0), 147.0);
     }
 
@@ -823,6 +765,7 @@ mod tests {
                 (TabId(2), Rect::new(104.0, 4.0, 100.0, 26.0)),
                 (TabId(3), Rect::new(208.0, 4.0, 100.0, 26.0)),
             ],
+            ..TabBarLayout::default()
         };
         assert!(layout.scroll_by(50.0));
         assert_eq!(layout.scroll_x, 50.0);

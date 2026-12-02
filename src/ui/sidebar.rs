@@ -11,20 +11,24 @@ use crate::event::TabId;
 use crate::renderer::Renderer;
 use crate::tabs::TabActivity;
 
+use super::anim::{AnimKey, BASE, SLOW};
+use super::design::{
+    ACTIVITY_DOT, BODY, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD,
+    RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha, TypeStyle, WEIGHT_SEMIBOLD,
+};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
 use super::state::{HitRegion, SidebarSectionId, UiState, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
+use super::topbar::activity_color;
+use super::widgets::{self, Painter};
 
 /// Maximum fraction of the window width the sidebar may occupy.
 const MAX_WIDTH_FRACTION: f32 = 0.45;
 
-/// Row height of one session item in logical pixels.
-const ITEM_HEIGHT_LOGICAL: f32 = 48.0;
-
-/// Header height of a sidebar section in logical pixels.
-const HEADER_HEIGHT_LOGICAL: f32 = 30.0;
+/// Gap between session rows, in logical pixels.
+const ITEM_GAP: f32 = SPACE[1];
 
 /// Clamps a logical sidebar width to `160..=480` and at most 45 % of the
 /// window's logical width.
@@ -56,7 +60,12 @@ pub struct SidebarState {
     pub max_scroll: f32,
     pub panel_rect: Rect,
     pub list_rect: Rect,
+    /// Slots of the session rows (drop targets), not where they slide.
     pub item_rects: Vec<(TabId, Rect)>,
+    /// Sessions drawn last frame: a new one appears at its slot at once.
+    pub seen: Vec<TabId>,
+    /// The active indicator was drawn last frame.
+    pub indicator_shown: bool,
 }
 
 impl Default for SidebarState {
@@ -72,6 +81,8 @@ impl Default for SidebarState {
             panel_rect: Rect::default(),
             list_rect: Rect::default(),
             item_rects: Vec::new(),
+            seen: Vec::new(),
+            indicator_shown: false,
         }
     }
 }
@@ -104,8 +115,8 @@ impl SidebarState {
         if count == 0 || self.list_rect.h <= 0.0 {
             return;
         }
-        let item_h = (ITEM_HEIGHT_LOGICAL * scale).round();
-        let gap = (2.0 * scale).round();
+        let item_h = (SIDEBAR_ITEM_H * scale).round();
+        let gap = (ITEM_GAP * scale).round();
         let top = index as f32 * (item_h + gap);
         let bottom = top + item_h;
         if top < self.scroll_y {
@@ -155,97 +166,51 @@ pub struct SidebarParams<'a> {
 }
 
 /// `Statistics` row at the foot of the sidebar: chart icon and label.
-#[allow(clippy::too_many_arguments)]
 fn render_stats_entry(
+    p: &mut Painter,
     footer: Rect,
     ui_state: &UiState,
-    theme: &Theme,
-    scale: f32,
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
     if footer.h <= 0.0 || footer.w <= 0.0 {
         return;
     }
-    let border_w = (1.0 * scale).round().max(1.0);
-    out.push_rect(RectInstance::solid(
-        [footer.x, footer.y],
-        [footer.w, border_w],
-        rgba(theme.ui.border, 1.0),
-    ));
-    let pad = (6.0 * scale).round();
+    let t = *p.tokens();
+    let line = p.hairline();
+    p.rect(
+        Rect::new(footer.x, footer.y, footer.w, line),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        footer,
+    );
+    let pad = p.s(SPACE[2]);
+    let row_h = p.s(ROW_H).min((footer.h - line).max(0.0));
     let row = Rect::new(
         footer.x + pad,
-        footer.y + pad * 0.5 + border_w,
+        footer.y + line + ((footer.h - line - row_h) * 0.5).floor(),
         (footer.w - pad * 2.0).max(0.0),
-        (footer.h - pad - border_w).max(0.0),
+        row_h,
     );
-    let hovered = ui_state.hovered == Some(WidgetId::SidebarStats);
-    if hovered {
-        out.push_rect(RectInstance {
-            pos: [row.x, row.y],
-            size: [row.w, row.h],
-            color: rgba(theme.ui.accent, 0.12),
-            border_color: [0.0; 4],
-            clip: footer.clip_array(),
-            radius: [(6.0 * scale).round(); 4],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-    }
-    let color = if hovered {
-        rgba(theme.foreground, 1.0)
+    let id = WidgetId::SidebarStats;
+    widgets::list_row(p, ui_state, hits, row, false, Some(id), footer);
+    let color = if ui_state.hovered == Some(id) {
+        p.fg(1.0)
     } else {
-        rgba(theme.ui.text_muted, 1.0)
+        rgba(t.text_muted, 1.0)
     };
-    let icon_sz = (13.0 * scale).round().max(9.0);
-    let icon_x = row.x + (8.0 * scale).round();
-    emit_icon(
+    let icon_px = p.s(ICON_MD);
+    let icon_x = row.x + p.s(SPACE[3]);
+    p.icon(
         Icon::Chart,
-        Rect::new(
-            icon_x,
-            row.y + ((row.h - icon_sz) * 0.5).floor(),
-            icon_sz,
-            icon_sz,
-        ),
-        icon_sz,
+        Rect::new(icon_x, row.y, icon_px, row.h),
+        icon_px,
         color,
-        footer.clip_array(),
-        renderer,
-        text_cache,
-        out,
+        footer,
     );
-    let label = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            "Statistics",
-            UiFont::Sans,
-            (12.5 * scale).round().max(9.0),
-            400,
-            Some((row.right() - icon_x - icon_sz - (16.0 * scale).round()).max(8.0)),
-        )
-        .clone();
-    renderer.emit_ui_text(
-        &label,
-        [
-            icon_x + icon_sz + (8.0 * scale).round(),
-            row.y + ((row.h - label.height) * 0.5).floor(),
-        ],
-        color,
-        footer.clip_array(),
-        out,
-    );
-    hits.push(HitRegion {
-        id: WidgetId::SidebarStats,
-        rect: row,
-        cursor: CursorIcon::Pointer,
-        tooltip: None,
-        enabled: true,
-    });
+    let text_x = icon_x + icon_px + p.s(SPACE[3]);
+    let label = p.styled("Statistics", BODY, Some((row.right() - text_x).max(8.0)));
+    p.emit_centered_y(&label, text_x, row.y, row.h, color, footer);
 }
 
 /// Renders the left sidebar panel into `out`, updates `state`, and appends
@@ -254,7 +219,7 @@ fn render_stats_entry(
 pub fn render_sidebar(
     params: &SidebarParams<'_>,
     state: &mut SidebarState,
-    ui_state: &UiState,
+    ui_state: &mut UiState,
     theme: &Theme,
     scale: f32,
     renderer: &mut Renderer,
@@ -270,37 +235,34 @@ pub fn render_sidebar(
     if params.width_px < 1.0 || h <= 0.0 {
         return;
     }
+    let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
+    let p = &mut painter;
+    let t = *p.tokens();
+    let now = params.now;
 
     let panel = Rect::new(0.0, params.top_y, params.width_px, h);
     state.panel_rect = panel;
-    let border_w = (1.0 * scale).round().max(1.0);
+    let border_w = p.hairline();
 
-    // Background + right separator.
-    out.push_rect(RectInstance::solid(
-        [panel.x, panel.y],
-        [panel.w, panel.h],
-        rgba(theme.ui.surface, 1.0),
-    ));
-
+    // Level 1 surface; hairline separator on the right (accent while the
+    // resize handle is hovered or dragged).
+    p.rect(panel, rgba(t.surface, 1.0), None, 0.0, panel);
     let handle_hovered = ui_state.hovered == Some(WidgetId::SidebarResizeHandle) || params.resizing;
-    let sep_w = if handle_hovered {
-        (2.0 * scale).round().max(2.0)
+    let (sep_w, sep_color) = if handle_hovered {
+        (p.s(INDICATOR).max(2.0), rgba(t.accent, 1.0))
     } else {
-        border_w
+        (border_w, rgba(t.border, 1.0))
     };
-    let sep_color = if handle_hovered {
-        rgba(theme.ui.accent, 0.9)
-    } else {
-        rgba(theme.ui.border, 1.0)
-    };
-    out.push_rect(RectInstance::solid(
-        [panel.right() - sep_w, panel.y],
-        [sep_w, panel.h],
+    p.rect(
+        Rect::new(panel.right() - sep_w, panel.y, sep_w, panel.h),
         sep_color,
-    ));
+        None,
+        0.0,
+        panel,
+    );
 
     // Resize handle hit strip straddling the right border.
-    let handle_w = (6.0 * scale).round().max(4.0);
+    let handle_w = p.s(SPACE[3]).max(4.0);
     let handle_rect = Rect::new(
         (panel.right() - handle_w * 0.5).max(panel.x),
         panel.y,
@@ -308,71 +270,54 @@ pub fn render_sidebar(
         panel.h,
     );
 
-    let pad_x = (8.0 * scale).round();
-    let mut cursor_y = panel.y + (6.0 * scale).round();
+    let pad_x = p.s(SPACE[3]);
     let content_w = (panel.w - border_w).max(0.0);
 
-    // Render extensible sections (SPEC 07: Sessions).
+    // Sections (SPEC 07: Sessions).
     let (section_title, sections_collapsed) = state
         .sections
         .iter()
         .find(|s| s.id == SidebarSectionId::Sessions)
         .map_or(("SESSIONS", false), |s| (s.title, s.collapsed));
-    let header_h = (HEADER_HEIGHT_LOGICAL * scale).round();
-    let header_rect = Rect::new(panel.x, cursor_y, content_w, header_h);
+    let header_rect = Rect::new(panel.x, panel.y + p.s(SPACE[2]), content_w, p.s(ROW_H));
     let header_inner = header_rect.inset(Padding::xy(pad_x, 0.0));
-    let mut hrow = Row::new(header_inner, (4.0 * scale).round(), Align::Center);
+    let mut hrow = Row::new(header_inner, p.s(SPACE[2]), Align::Center);
 
-    // Right side of header: split `+` / `▾` button.
-    let btn_h = (22.0 * scale).round().min(header_inner.h);
-    let menu_w = (16.0 * scale).round();
-    let plus_w = (22.0 * scale).round();
+    // Right of the header: split `+` / `▾`.
+    let btn_h = p.s(CONTROL_H).min(header_inner.h);
+    let menu_w = p.s(ICON_MD + SPACE[1]);
     let menu_rect = hrow.next_right(menu_w, btn_h);
-    let plus_rect = hrow.next_right(plus_w, btn_h);
+    let plus_rect = hrow.next_right(btn_h, btn_h);
 
-    // Left side of header: section collapse toggle (chevron + "SESSIONS").
+    // Left: collapse toggle (chevron + "SESSIONS").
     let header_id = WidgetId::SidebarSectionHeader(SidebarSectionId::Sessions);
     let chevron = if sections_collapsed {
         Icon::ChevronRight
     } else {
         Icon::ChevronDown
     };
-    let chev_size = (12.0 * scale).round().max(8.0);
-    let chev_slot = hrow.next(chev_size, chev_size);
+    let icon_sm = p.s(ICON_SM);
+    let chev_slot = hrow.next(icon_sm, icon_sm);
     let header_fg = if ui_state.hovered == Some(header_id) {
-        rgba(theme.foreground, 0.95)
+        p.fg(1.0)
     } else {
-        rgba(theme.ui.text_muted, 0.85)
+        rgba(t.text_muted, 1.0)
     };
-    emit_icon(
-        chevron,
-        chev_slot,
-        chev_size,
-        header_fg,
-        panel.clip_array(),
-        renderer,
-        text_cache,
-        out,
-    );
+    p.icon(chevron, chev_slot, icon_sm, header_fg, panel);
     let title_area = hrow.remaining_rect();
     if title_area.w > 8.0 {
-        let shaped = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                section_title,
-                UiFont::Sans,
-                (11.0 * scale).round().max(8.0),
-                600,
-                Some(title_area.w),
-            )
-            .clone();
-        let ty = title_area.y + ((title_area.h - shaped.height) * 0.5).floor();
-        renderer.emit_ui_text(
+        let style = TypeStyle {
+            weight: WEIGHT_SEMIBOLD,
+            ..CAPTION
+        };
+        let shaped = p.styled(section_title, style, Some(title_area.w));
+        p.emit_centered_y(
             &shaped,
-            [title_area.x, ty],
+            title_area.x,
+            title_area.y,
+            title_area.h,
             header_fg,
-            title_area.intersect(panel).clip_array(),
-            out,
+            title_area.intersect(panel),
         );
     }
     let toggle_rect = Rect::new(
@@ -391,429 +336,80 @@ pub fn render_sidebar(
         });
     }
 
-    // Draw split `+` / `▾` buttons in header.
-    let btn_radius = (4.0 * scale).round();
-    let plus_hover = ui_state.hover_t(WidgetId::NewTab, params.now);
-    let menu_hover = ui_state.hover_t(WidgetId::NewTabMenu, params.now);
-    if plus_hover > 0.001 {
-        out.push_rect(RectInstance {
-            pos: [plus_rect.x, plus_rect.y],
-            size: [plus_rect.w, plus_rect.h],
-            color: rgba(theme.foreground, 0.10 * plus_hover),
-            border_color: [0.0; 4],
-            clip: panel.clip_array(),
-            radius: [btn_radius, 0.0, 0.0, btn_radius],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
+    let btn_radius = p.s(RADIUS_MD);
+    for (id, rect, corners) in [
+        (
+            WidgetId::NewTab,
+            plus_rect,
+            [btn_radius, 0.0, 0.0, btn_radius],
+        ),
+        (
+            WidgetId::NewTabMenu,
+            menu_rect,
+            [0.0, btn_radius, btn_radius, 0.0],
+        ),
+    ] {
+        let hover = ui_state.hover_t(id, now);
+        if hover > 0.001 {
+            let tint = p.fg(StateAlpha::PRESSED * hover);
+            p.out.push_rect(RectInstance {
+                pos: [rect.x, rect.y],
+                size: [rect.w, rect.h],
+                color: tint,
+                border_color: [0.0; 4],
+                clip: panel.clip_array(),
+                radius: corners,
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        }
+        let fg = if ui_state.hovered == Some(id) {
+            p.fg(1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        let (icon, size) = if id == WidgetId::NewTab {
+            (Icon::Plus, p.s(ICON_MD))
+        } else {
+            (Icon::ChevronDown, icon_sm)
+        };
+        p.icon(icon, rect, size, fg, panel);
+        let tooltip = if id == WidgetId::NewTab {
+            "New Tab"
+        } else {
+            "New Tab with Profile"
+        };
+        hits.push(HitRegion {
+            id,
+            rect: rect.intersect(panel),
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(tooltip.to_owned()),
+            enabled: true,
         });
     }
-    if menu_hover > 0.001 {
-        out.push_rect(RectInstance {
-            pos: [menu_rect.x, menu_rect.y],
-            size: [menu_rect.w, menu_rect.h],
-            color: rgba(theme.foreground, 0.10 * menu_hover),
-            border_color: [0.0; 4],
-            clip: panel.clip_array(),
-            radius: [0.0, btn_radius, btn_radius, 0.0],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-    }
-    emit_icon(
-        Icon::Plus,
-        plus_rect,
-        (13.0 * scale).round().max(9.0),
-        if ui_state.hovered == Some(WidgetId::NewTab) {
-            rgba(theme.foreground, 1.0)
-        } else {
-            rgba(theme.ui.text_muted, 0.90)
-        },
-        panel.clip_array(),
-        renderer,
-        text_cache,
-        out,
-    );
-    emit_icon(
-        Icon::ChevronDown,
-        menu_rect,
-        (11.0 * scale).round().max(8.0),
-        if ui_state.hovered == Some(WidgetId::NewTabMenu) {
-            rgba(theme.foreground, 1.0)
-        } else {
-            rgba(theme.ui.text_muted, 0.85)
-        },
-        panel.clip_array(),
-        renderer,
-        text_cache,
-        out,
-    );
-    hits.push(HitRegion {
-        id: WidgetId::NewTab,
-        rect: plus_rect.intersect(panel),
-        cursor: CursorIcon::Pointer,
-        tooltip: Some("New Tab".to_owned()),
-        enabled: true,
-    });
-    hits.push(HitRegion {
-        id: WidgetId::NewTabMenu,
-        rect: menu_rect.intersect(panel),
-        cursor: CursorIcon::Pointer,
-        tooltip: Some("New Tab with Profile".to_owned()),
-        enabled: true,
-    });
 
-    cursor_y = header_rect.bottom() + (2.0 * scale).round();
+    let list_top = header_rect.bottom() + p.s(SPACE[1]);
 
-    // `Statistics` entry at the foot (SPEC 09).
-    let footer_h = (34.0 * scale).round();
+    // `Statistics` at the foot (SPEC 09).
+    let footer_h = p.s(ROW_H + SPACE[3]);
     let footer = Rect::new(
         panel.x,
-        (panel.bottom() - footer_h).max(cursor_y),
+        (panel.bottom() - footer_h).max(list_top),
         content_w,
         footer_h,
     );
-    render_stats_entry(
-        footer, ui_state, theme, scale, renderer, text_cache, out, hits,
-    );
+    render_stats_entry(p, footer, ui_state, hits);
 
-    // Vertical session list.
-    if !sections_collapsed {
-        let list_h = (footer.y - cursor_y - (6.0 * scale).round()).max(0.0);
-        let list_rect = Rect::new(panel.x, cursor_y, content_w, list_h);
-        state.list_rect = list_rect;
-
-        let item_h = (ITEM_HEIGHT_LOGICAL * scale).round();
-        let item_gap = (2.0 * scale).round();
-        let count = params.tabs.len();
-        let total_h = if count == 0 {
-            0.0
-        } else {
-            count as f32 * item_h + (count - 1) as f32 * item_gap
-        };
-        state.max_scroll = (total_h - list_rect.h).max(0.0);
-        state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
-
-        let item_pad_x = (6.0 * scale).round();
-        let item_radius = (6.0 * scale).round();
-        let icon_size = (13.0 * scale).round().max(9.0);
-        let close_size = (16.0 * scale).round();
-        let title_font = (12.5 * scale).round().max(9.0);
-        let sub_font = (11.0 * scale).round().max(8.0);
-
-        for (i, tab) in params.tabs.iter().enumerate() {
-            let iy = list_rect.y + i as f32 * (item_h + item_gap) - state.scroll_y;
-            let row_rect = Rect::new(
-                list_rect.x + item_pad_x,
-                iy,
-                (list_rect.w - item_pad_x * 2.0).max(0.0),
-                item_h,
-            );
-            state.item_rects.push((tab.id, row_rect));
-
-            if row_rect.bottom() <= list_rect.y || row_rect.y >= list_rect.bottom() {
-                continue;
-            }
-            let clipped = row_rect.intersect(list_rect);
-            if clipped.is_empty() {
-                continue;
-            }
-            let clip = clipped.clip_array();
-
-            let tab_widget = WidgetId::SidebarTab(tab.id);
-            let close_widget = WidgetId::SidebarTabClose(tab.id);
-            let hovered =
-                ui_state.hovered == Some(tab_widget) || ui_state.hovered == Some(close_widget);
-            let hover_t = ui_state.hover_t(tab_widget, params.now);
-            let is_dragged = params.dragging_tab == Some(tab.id);
-
-            if tab.active {
-                out.push_rect(RectInstance {
-                    pos: [row_rect.x, row_rect.y],
-                    size: [row_rect.w, row_rect.h],
-                    color: rgba(theme.ui.surface_elevated, 1.0),
-                    border_color: rgba(theme.ui.border, 0.7),
-                    clip: list_rect.clip_array(),
-                    radius: [item_radius; 4],
-                    border_width: border_w,
-                    shadow_blur: 0.0,
-                    shadow_offset: [0.0; 2],
-                    shadow_color: [0.0; 4],
-                });
-                let accent_w = (2.5 * scale).round().max(2.0);
-                let accent_pad = (6.0 * scale).round();
-                if row_rect.h > accent_pad * 2.0 {
-                    out.push_rect(RectInstance {
-                        pos: [row_rect.x, row_rect.y + accent_pad],
-                        size: [accent_w, row_rect.h - accent_pad * 2.0],
-                        color: rgba(theme.ui.accent, 1.0),
-                        border_color: [0.0; 4],
-                        clip: list_rect.clip_array(),
-                        radius: [accent_w * 0.5; 4],
-                        border_width: 0.0,
-                        shadow_blur: 0.0,
-                        shadow_offset: [0.0; 2],
-                        shadow_color: [0.0; 4],
-                    });
-                }
-            } else if hover_t > 0.001 || is_dragged {
-                let bg_a = if is_dragged { 0.14 } else { 0.07 * hover_t };
-                out.push_rect(RectInstance {
-                    pos: [row_rect.x, row_rect.y],
-                    size: [row_rect.w, row_rect.h],
-                    color: rgba(theme.foreground, bg_a),
-                    border_color: [0.0; 4],
-                    clip: list_rect.clip_array(),
-                    radius: [item_radius; 4],
-                    border_width: 0.0,
-                    shadow_blur: 0.0,
-                    shadow_offset: [0.0; 2],
-                    shadow_color: [0.0; 4],
-                });
-            }
-
-            hits.push(HitRegion {
-                id: tab_widget,
-                rect: clipped,
-                cursor: CursorIcon::Pointer,
-                tooltip: None,
-                enabled: true,
-            });
-
-            // Two-line content layout inside row_rect.
-            let inner = row_rect.inset(Padding::xy((8.0 * scale).round(), (5.0 * scale).round()));
-            let top_h = (inner.h * 0.54).floor();
-            let top_rect = Rect::new(inner.x, inner.y, inner.w, top_h);
-            let bot_rect = Rect::new(
-                inner.x,
-                inner.y + top_h,
-                inner.w,
-                (inner.h - top_h).max(0.0),
-            );
-
-            // Top line: profile icon, optional activity dot, title (or rename input), close button.
-            let mut trow = Row::new(top_rect, (5.0 * scale).round(), Align::Center);
-            let icon_slot = trow.next(icon_size, icon_size);
-            emit_icon(
-                tab.icon,
-                icon_slot,
-                icon_size,
-                if tab.active {
-                    rgba(theme.ui.accent, 1.0)
-                } else {
-                    rgba(theme.ui.text_muted, 0.85)
-                },
-                clip,
-                renderer,
-                text_cache,
-                out,
-            );
-
-            if !tab.active && tab.activity != TabActivity::None {
-                let dot_size = (6.0 * scale).round().max(4.0);
-                let dot_slot = trow.next(dot_size, dot_size);
-                let dot_color = match tab.activity {
-                    TabActivity::Running => rgba(theme.ui.accent, 1.0),
-                    TabActivity::Finished { ok: true } => rgba(theme.ui.success, 1.0),
-                    TabActivity::Finished { ok: false } => rgba(theme.ui.error, 1.0),
-                    TabActivity::None => [0.0; 4],
-                };
-                out.push_rect(RectInstance {
-                    pos: [dot_slot.x, dot_slot.y],
-                    size: [dot_slot.w, dot_slot.h],
-                    color: dot_color,
-                    border_color: [0.0; 4],
-                    clip,
-                    radius: [dot_size * 0.5; 4],
-                    border_width: 0.0,
-                    shadow_blur: 0.0,
-                    shadow_offset: [0.0; 2],
-                    shadow_color: [0.0; 4],
-                });
-            }
-
-            if tab.active || hovered {
-                let close_slot = trow.next_right(close_size, close_size);
-                let close_clipped = close_slot.intersect(list_rect);
-                if !close_clipped.is_empty() {
-                    let close_hover = ui_state.hovered == Some(close_widget);
-                    if close_hover {
-                        out.push_rect(RectInstance {
-                            pos: [close_slot.x, close_slot.y],
-                            size: [close_slot.w, close_slot.h],
-                            color: rgba(theme.foreground, 0.12),
-                            border_color: [0.0; 4],
-                            clip,
-                            radius: [(4.0 * scale).round(); 4],
-                            border_width: 0.0,
-                            shadow_blur: 0.0,
-                            shadow_offset: [0.0; 2],
-                            shadow_color: [0.0; 4],
-                        });
-                    }
-                    emit_icon(
-                        Icon::Close,
-                        close_slot,
-                        (11.0 * scale).round().max(8.0),
-                        if close_hover {
-                            rgba(theme.foreground, 1.0)
-                        } else {
-                            rgba(theme.ui.text_muted, 0.85)
-                        },
-                        clip,
-                        renderer,
-                        text_cache,
-                        out,
-                    );
-                    hits.push(HitRegion {
-                        id: close_widget,
-                        rect: close_clipped,
-                        cursor: CursorIcon::Pointer,
-                        tooltip: Some("Close Tab".to_owned()),
-                        enabled: true,
-                    });
-                }
-            }
-
-            let title_area = trow.remaining_rect();
-            if title_area.w > 4.0 {
-                if let Some(editing) = tab.renaming {
-                    let edit_rect =
-                        Rect::new(title_area.x, top_rect.y, title_area.w, top_rect.h.max(12.0));
-                    out.push_rect(RectInstance {
-                        pos: [edit_rect.x, edit_rect.y],
-                        size: [edit_rect.w, edit_rect.h],
-                        color: rgba(theme.background, 1.0),
-                        border_color: rgba(theme.ui.accent, 1.0),
-                        clip,
-                        radius: [(3.0 * scale).round(); 4],
-                        border_width: border_w,
-                        shadow_blur: 0.0,
-                        shadow_offset: [0.0; 2],
-                        shadow_color: [0.0; 4],
-                    });
-                    let display = format!("{editing}|");
-                    let pad_in = (4.0 * scale).round();
-                    let shaped = text_cache
-                        .shape(
-                            renderer.fonts_mut(),
-                            &display,
-                            UiFont::Sans,
-                            title_font,
-                            400,
-                            Some((edit_rect.w - pad_in * 2.0).max(4.0)),
-                        )
-                        .clone();
-                    let ty = edit_rect.y + ((edit_rect.h - shaped.height) * 0.5).floor();
-                    renderer.emit_ui_text(
-                        &shaped,
-                        [edit_rect.x + pad_in, ty],
-                        rgba(theme.foreground, 1.0),
-                        edit_rect.intersect(list_rect).clip_array(),
-                        out,
-                    );
-                } else {
-                    let shaped = text_cache
-                        .shape(
-                            renderer.fonts_mut(),
-                            tab.title,
-                            UiFont::Sans,
-                            title_font,
-                            if tab.active { 500 } else { 400 },
-                            Some(title_area.w),
-                        )
-                        .clone();
-                    let ty = title_area.y + ((title_area.h - shaped.height) * 0.5).floor();
-                    renderer.emit_ui_text(
-                        &shaped,
-                        [title_area.x, ty],
-                        if tab.active {
-                            rgba(theme.foreground, 1.0)
-                        } else {
-                            rgba(theme.ui.text_muted, 0.95)
-                        },
-                        title_area.intersect(list_rect).clip_array(),
-                        out,
-                    );
-                }
-            }
-
-            // Bottom line: abbreviated cwd (left) + git branch (right).
-            let mut brow = Row::new(bot_rect, (6.0 * scale).round(), Align::Center);
-            if let Some(branch) = tab.git_branch {
-                let branch_label = if tab.git_dirty {
-                    format!("{branch}*")
-                } else {
-                    branch.to_owned()
-                };
-                let max_branch_w = (bot_rect.w * 0.45).max(32.0);
-                let shaped = text_cache
-                    .shape(
-                        renderer.fonts_mut(),
-                        &branch_label,
-                        UiFont::Sans,
-                        sub_font,
-                        500,
-                        Some(max_branch_w),
-                    )
-                    .clone();
-                let git_icon_sz = (10.5 * scale).round().max(8.0);
-                let text_slot = brow.next_right(shaped.width.ceil(), bot_rect.h);
-                let icon_slot = brow.next_right(git_icon_sz, git_icon_sz);
-                let git_fg = if tab.git_dirty {
-                    rgba(theme.ui.warning, 0.95)
-                } else {
-                    rgba(theme.ui.accent, 0.90)
-                };
-                emit_icon(
-                    Icon::GitBranch,
-                    icon_slot,
-                    git_icon_sz,
-                    git_fg,
-                    clip,
-                    renderer,
-                    text_cache,
-                    out,
-                );
-                let ty = text_slot.y + ((text_slot.h - shaped.height) * 0.5).floor();
-                renderer.emit_ui_text(
-                    &shaped,
-                    [text_slot.x, ty],
-                    git_fg,
-                    text_slot.intersect(list_rect).clip_array(),
-                    out,
-                );
-            }
-            let cwd_area = brow.remaining_rect();
-            if let Some(cwd) = tab.cwd
-                && cwd_area.w > 8.0
-            {
-                let shaped = text_cache
-                    .shape(
-                        renderer.fonts_mut(),
-                        cwd,
-                        UiFont::Sans,
-                        sub_font,
-                        400,
-                        Some(cwd_area.w),
-                    )
-                    .clone();
-                let ty = cwd_area.y + ((cwd_area.h - shaped.height) * 0.5).floor();
-                renderer.emit_ui_text(
-                    &shaped,
-                    [cwd_area.x, ty],
-                    rgba(theme.ui.text_muted, 0.75),
-                    cwd_area.intersect(list_rect).clip_array(),
-                    out,
-                );
-            }
-        }
+    if sections_collapsed {
+        state.seen.clear();
+        state.indicator_shown = false;
+    } else {
+        render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
     }
 
-    // Register resize handle last so it wins along the right border.
+    // Resize handle last, so it wins along the right border.
     hits.push(HitRegion {
         id: WidgetId::SidebarResizeHandle,
         rect: handle_rect,
@@ -823,32 +419,262 @@ pub fn render_sidebar(
     });
 }
 
+/// The session rows: the active one on `surface_elevated` with a sliding
+/// 2 px `accent` indicator on its left, activity dots, close on hover or on
+/// the active row, and rows that slide when the list reorders.
 #[allow(clippy::too_many_arguments)]
-fn emit_icon(
-    icon: Icon,
-    slot: Rect,
-    size: f32,
-    color: [f32; 4],
-    clip: [f32; 4],
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
+fn render_sessions(
+    p: &mut Painter,
+    params: &SidebarParams<'_>,
+    state: &mut SidebarState,
+    ui_state: &mut UiState,
+    panel: Rect,
+    top: f32,
+    footer_y: f32,
+    hits: &mut Vec<HitRegion>,
 ) {
-    let mut buf = [0u8; 4];
-    let icon_str = icon.codepoint().encode_utf8(&mut buf);
-    let shaped = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            icon_str,
-            UiFont::Icon,
-            size,
-            400,
-            None,
-        )
-        .clone();
-    let ix = slot.x + ((slot.w - shaped.width) * 0.5).floor();
-    let iy = slot.y + ((slot.h - shaped.height) * 0.5).floor();
-    renderer.emit_ui_text(&shaped, [ix, iy], color, clip, out);
+    let t = *p.tokens();
+    let now = params.now;
+    let content_w = (panel.w - p.hairline()).max(0.0);
+    let list_h = (footer_y - top - p.s(SPACE[2])).max(0.0);
+    let list_rect = Rect::new(panel.x, top, content_w, list_h);
+    state.list_rect = list_rect;
+
+    let item_h = p.s(SIDEBAR_ITEM_H);
+    let item_gap = p.s(ITEM_GAP);
+    let count = params.tabs.len();
+    let total_h = if count == 0 {
+        0.0
+    } else {
+        count as f32 * item_h + (count - 1) as f32 * item_gap
+    };
+    state.max_scroll = (total_h - list_rect.h).max(0.0);
+    state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
+
+    let item_pad_x = p.s(SPACE[2]);
+    let radius = p.s(RADIUS_MD);
+    let icon_px = p.s(ICON_SM);
+    let close_size = p.s(LABEL.line_height + SPACE[1]);
+    let row_w = (list_rect.w - item_pad_x * 2.0).max(0.0);
+
+    let seen = std::mem::take(&mut state.seen);
+    let mut active_y = None;
+    for (i, tab) in params.tabs.iter().enumerate() {
+        let target = i as f32 * (item_h + item_gap);
+        let snap = !seen.contains(&tab.id) || params.dragging_tab == Some(tab.id);
+        let offset =
+            ui_state
+                .anims
+                .slide(AnimKey::SidebarOffset(tab.id.0), target, BASE, snap, now);
+        state.seen.push(tab.id);
+        let slot = Rect::new(
+            list_rect.x + item_pad_x,
+            list_rect.y + target - state.scroll_y,
+            row_w,
+            item_h,
+        );
+        state.item_rects.push((tab.id, slot));
+        if tab.active {
+            active_y = Some(target);
+        }
+
+        let row_rect = Rect::new(slot.x, list_rect.y + offset - state.scroll_y, row_w, item_h);
+        if row_rect.bottom() <= list_rect.y || row_rect.y >= list_rect.bottom() {
+            continue;
+        }
+        let clip = row_rect.intersect(list_rect);
+        if clip.is_empty() {
+            continue;
+        }
+
+        let tab_widget = WidgetId::SidebarTab(tab.id);
+        let close_widget = WidgetId::SidebarTabClose(tab.id);
+        let hovered =
+            ui_state.hovered == Some(tab_widget) || ui_state.hovered == Some(close_widget);
+        let hover_t = ui_state.hover_t(tab_widget, now);
+        let is_dragged = params.dragging_tab == Some(tab.id);
+
+        if tab.active {
+            p.rect(
+                row_rect,
+                rgba(t.surface_elevated, 1.0),
+                None,
+                radius,
+                list_rect,
+            );
+        } else if hover_t > 0.001 || is_dragged {
+            let a = if is_dragged {
+                StateAlpha::SELECTED
+            } else {
+                StateAlpha::HOVER * hover_t
+            };
+            let tint = p.fg(a);
+            p.rect(row_rect, tint, None, radius, list_rect);
+        }
+        hits.push(HitRegion {
+            id: tab_widget,
+            rect: clip,
+            cursor: CursorIcon::Pointer,
+            tooltip: None,
+            enabled: true,
+        });
+
+        // Two lines: title (LABEL) over cwd and branch (CAPTION).
+        let inner = row_rect.inset(Padding::xy(p.s(SPACE[4]), p.s(SPACE[3])));
+        let top_h = p.s(LABEL.line_height).min(inner.h);
+        let top_rect = Rect::new(inner.x, inner.y, inner.w, top_h);
+        let bot_rect = Rect::new(
+            inner.x,
+            inner.y + top_h,
+            inner.w,
+            (inner.h - top_h).max(0.0),
+        );
+
+        let mut trow = Row::new(top_rect, p.s(SPACE[2]), Align::Center);
+        let icon_slot = trow.next(icon_px, icon_px);
+        let icon_fg = if tab.active {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip);
+
+        if !tab.active
+            && let Some(color) = activity_color(&t, tab.activity)
+        {
+            let dot = p.s(ACTIVITY_DOT).max(4.0);
+            let slot = trow.next(dot, dot);
+            p.rect(slot, rgba(color, 1.0), None, dot * 0.5, clip);
+        }
+
+        if tab.active || hovered {
+            let close_slot = trow.next_right(close_size, close_size);
+            let close_clipped = close_slot.intersect(list_rect);
+            if !close_clipped.is_empty() {
+                let close_hover = ui_state.hovered == Some(close_widget);
+                if close_hover {
+                    let tint = p.fg(StateAlpha::SELECTED);
+                    let r = p.s(RADIUS_SM);
+                    p.rect(close_slot, tint, None, r, clip);
+                }
+                let fg = if close_hover {
+                    p.fg(1.0)
+                } else {
+                    rgba(t.text_muted, 1.0)
+                };
+                p.icon(Icon::Close, close_slot, icon_px, fg, clip);
+                hits.push(HitRegion {
+                    id: close_widget,
+                    rect: close_clipped,
+                    cursor: CursorIcon::Pointer,
+                    tooltip: Some("Close Tab".to_owned()),
+                    enabled: true,
+                });
+            }
+        }
+
+        let title_area = trow.remaining_rect();
+        if title_area.w > 4.0 {
+            if let Some(editing) = tab.renaming {
+                let edit_rect =
+                    Rect::new(title_area.x, top_rect.y, title_area.w, top_rect.h.max(12.0));
+                widgets::field_box(p, edit_rect, true, false, clip);
+                let display = format!("{editing}|");
+                let pad_in = p.s(SPACE[2]);
+                let shaped = p.styled(&display, LABEL, Some((edit_rect.w - pad_in * 2.0).max(4.0)));
+                let fg = p.fg(1.0);
+                p.emit_centered_y(
+                    &shaped,
+                    edit_rect.x + pad_in,
+                    edit_rect.y,
+                    edit_rect.h,
+                    fg,
+                    edit_rect.intersect(list_rect),
+                );
+            } else {
+                let shaped = p.styled(tab.title, LABEL, Some(title_area.w));
+                let fg = if tab.active {
+                    p.fg(1.0)
+                } else {
+                    rgba(t.text_muted, 1.0)
+                };
+                p.emit_centered_y(
+                    &shaped,
+                    title_area.x,
+                    title_area.y,
+                    title_area.h,
+                    fg,
+                    title_area.intersect(list_rect),
+                );
+            }
+        }
+
+        // Second line: abbreviated cwd (left), git branch (right).
+        let mut brow = Row::new(bot_rect, p.s(SPACE[2]), Align::Center);
+        if let Some(branch) = tab.git_branch {
+            let label = if tab.git_dirty {
+                format!("{branch}*")
+            } else {
+                branch.to_owned()
+            };
+            let max_w = (bot_rect.w * 0.45).max(32.0);
+            let shaped = p.styled(&label, CAPTION, Some(max_w));
+            let text_slot = brow.next_right(shaped.width.ceil(), bot_rect.h);
+            let git_icon = brow.next_right(icon_px, icon_px);
+            let git_fg = if tab.git_dirty {
+                rgba(t.warning, 1.0)
+            } else {
+                rgba(t.text_muted, 1.0)
+            };
+            p.icon(Icon::GitBranch, git_icon, icon_px, git_fg, clip);
+            p.emit_centered_y(
+                &shaped,
+                text_slot.x,
+                text_slot.y,
+                text_slot.h,
+                git_fg,
+                text_slot.intersect(list_rect),
+            );
+        }
+        let cwd_area = brow.remaining_rect();
+        if let Some(cwd) = tab.cwd
+            && cwd_area.w > 8.0
+        {
+            let shaped = p.styled(cwd, CAPTION, Some(cwd_area.w));
+            let muted = rgba(t.text_muted, 1.0);
+            p.emit_centered_y(
+                &shaped,
+                cwd_area.x,
+                cwd_area.y,
+                cwd_area.h,
+                muted,
+                cwd_area.intersect(list_rect),
+            );
+        }
+    }
+
+    // Active session indicator: 2 px of `accent` on the left of the active
+    // row, sliding to the new one.
+    if let Some(target) = active_y {
+        let snap = !state.indicator_shown;
+        let y = ui_state
+            .anims
+            .slide(AnimKey::SidebarIndicator, target, SLOW, snap, now);
+        state.indicator_shown = true;
+        let w = p.s(INDICATOR).max(1.0);
+        let pad = p.s(SPACE[3]);
+        if item_h > pad * 2.0 {
+            let bar = Rect::new(
+                list_rect.x + item_pad_x,
+                list_rect.y + y - state.scroll_y + pad,
+                w,
+                item_h - pad * 2.0,
+            );
+            p.rect(bar, rgba(t.accent, 1.0), None, w * 0.5, list_rect);
+        }
+    } else {
+        state.indicator_shown = false;
+    }
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The top bar is 40 px high (was 34).
+- Tabs and sidebar sessions follow the design system: the active one sits on `surface_elevated` with a 2 px `accent` indicator that slides to the new active tab (240 ms), inactive ones are `text_muted`, reordering or closing slides the other tabs into place (160 ms), the background activity dot is `accent` (and `error` when a command failed), and the close button shows on hover or on the active tab.
 
 ## [0.12.0] - 2026-12-02
 

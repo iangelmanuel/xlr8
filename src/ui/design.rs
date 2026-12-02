@@ -141,6 +141,17 @@ pub const ROW_COMPACT_H: f32 = 28.0;
 pub const CONTROL_H: f32 = 28.0;
 pub const INPUT_H: f32 = 32.0;
 
+/// Tabs of the title bar: narrowest and widest.
+pub const TAB_MIN_W: f32 = 112.0;
+pub const TAB_MAX_W: f32 = 200.0;
+/// Session row of the sidebar: a [`LABEL`] title and a [`CAPTION`] line
+/// with 8 px above and below.
+pub const SIDEBAR_ITEM_H: f32 = 48.0;
+/// Active tab / session indicator thickness.
+pub const INDICATOR: f32 = 2.0;
+/// Background activity dot.
+pub const ACTIVITY_DOT: f32 = 6.0;
+
 /// The design system resolved for the active theme and scale; rebuilt when
 /// either changes.
 #[derive(Debug, Clone, Copy, PartialEq)]

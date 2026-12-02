@@ -5374,7 +5374,7 @@ impl ApplicationHandler<UserEvent> for App {
                 topbar::render_topbar(
                     &topbar_params,
                     &mut self.tab_bar,
-                    &self.ui_state,
+                    &mut self.ui_state,
                     &self.settings.theme,
                     viewport.w,
                     insets.top,
@@ -5428,7 +5428,7 @@ impl ApplicationHandler<UserEvent> for App {
                 sidebar::render_sidebar(
                     &sidebar_params,
                     &mut self.sidebar,
-                    &self.ui_state,
+                    &mut self.ui_state,
                     &self.settings.theme,
                     ui_scale,
                     renderer,
