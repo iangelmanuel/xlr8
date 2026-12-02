@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-01
+
+### Added
+
+- SPEC 10 — settings center:
+  - Settings screen (`src/ui/settings/mod.rs`): full-window opaque overlay with a category column (`Appearance`, `Themes`, `Terminal`, `Profiles`, `Layout`, `Keybindings`, `History`, `config.json`, `Advanced`), a search box and `×`. Opened with the new `open_settings` action (`Ctrl+,` / `Cmd+,`), the `Settings` palette entry, the new `Theme gallery` palette entry and the top bar `Settings` button (no longer "coming soon"). While open, no key or click reaches the PTY or the input editor and PTY output does not redraw the hidden terminal; closed, it holds no state. The open time is logged at `debug` (`settings opened in N ms`).
+  - Option registry (`src/ui/settings/fields.rs`): one `FieldDesc` per leaf key of `config.json`; a test checks it against `config_schema()` (keys, doc-comment help, choices), so a new key cannot ship without its control.
+  - Toolkit controls (`src/ui/settings/controls.rs`): switch, number field with `−`/`+` and range, slider (written on release), dropdown, one-line text field, editable text list, key/value list, buttons and the `↺` reset button shown when a value differs from its default.
+  - Minimal `config.json` edits (`src/config/patch.rs`): `ConfigPatch` sets or removes one key on the JSON tree, keeps the user's key order (`serde_json` `preserve_order`), removes keys set back to their default and objects left empty, and creates `config.json` when missing. A file with a syntax error is never written (`"config.json has a syntax error — fix it in the config.json page"`).
+  - `settings-worker` thread (`src/ui/settings/worker.rs`): every read and write of `config.json`, themes and bundles; patches coalesced by path and written at most every 50 ms, theme writes debounced 300 ms per file, validation with the reload rules. Changes apply through the SPEC 04 watcher (one application path).
+  - Font picker (`src/renderer/fonts.rs`, `src/ui/settings/font_picker.rs`): installed monospace families (listed once per run from the loaded font database), text filter, `System default`, and a sample line drawn in the highlighted family only.
+  - Profiles page (`src/ui/settings/profiles.rs`): detected and custom profiles; create, duplicate, hide/show, make default, delete (custom, two steps) and reset an edited detected profile; a form for `name`, `command`, `args`, `env` (empty value = `null`), `cwd`, `icon`, `integration` and `hidden`.
+  - Keybinding editor (`src/ui/settings/keybindings.rs`): every action with its combination on this OS and a filter; `Redefine` captures the next combination (`Esc` cancels, `Backspace` disables, keys without a modifier are refused except `F1`–`F24`); conflicts show `Used by …` with `Reassign` / `Cancel`; writes to `keybindings.<os>` or, with `Apply to all platforms`, to the general map; `↺` removes an override.
+  - Theme gallery (`src/ui/settings/themes.rs`): a card per bundled and user theme with a preview drawn from its colors; a click applies it; `Duplicate`, `Edit`, `Rename`, `Delete` (two steps; the active theme falls back to `xlr8 Dark` first), `Export…` and `Import theme…` (a taken name becomes `"<name> (2)"`).
+  - Theme editor (`src/ui/settings/theme_editor.rs`, `src/ui/settings/color_picker.rs`): name, author, variant and every color with a `#rrggbb` field (invalid input is marked and applies nothing), a swatch and H/S/V sliders; changes show at once on the active theme and are written to `themes/<slug>.json` within ~300 ms.
+  - `config.json` page (`src/editor/json.rs`, `src/editor/render.rs`, `src/ui/settings/json_page.rs`): the file in the input editor's document mode (line-number gutter, scroll on both axes, JSON highlighting), validation 150 ms after the last key with errors and warnings marked on their line and listed in a panel, `Ctrl+S` / `Cmd+S` to save (refused on a syntax error), and bars for unsaved changes (`Save` / `Discard` / `Cancel`) and for a file changed on disk (`Reload` / `Keep mine`).
+  - Export and import (`src/config/transfer.rs`, `src/ui/settings/transfer.rs`): native dialogs with `rfd`; `Export settings…` with `Include history` / `Include statistics` (unchecked each time); `Import settings…` shows a summary (config, themes, themes it replaces, history, statistics, warnings) before writing; `Open config folder`; `Reset all settings` (two steps, keeps `config.json.bak`). On Linux without a desktop portal, exports go to `data_dir/exports/`.
+  - Settings search: filters options by label, help and key, keybinding actions and themes; results grouped by page and editable in place; `Ctrl+F` / `Cmd+F` focuses the box.
+  - Updated `README.md`, `docs/configuration.md`, `docs/themes.md`, `docs/shortcuts.md` and `docs/ROADMAP.md`.
+
+### Changed
+
+- Profiles are merged with the current config when used, so profiles created or edited in the settings screen appear in the profile menu at once (SPEC 05 applied edits on the next start).
+- `transfer::export` takes `ExportOptions`; `--export-settings` still includes history and statistics.
+- The JSON Schemas list properties in field order (`serde_json` `preserve_order`); their content is unchanged.
+- Lucide icon subset regenerated with `rotate-ccw`, `minus`, `chevron-up`, `download`, `upload`, `trash-2` and `pencil` (32 icons, 9.6 KiB); existing glyphs unchanged.
+
+### Performance
+
+- Opening the settings screen does no disk I/O on the UI thread; themes and `config.json` arrive from `settings-worker`, and the font list is built only when the picker first opens.
+- Closed, the settings screen holds no state and costs no frames.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added
@@ -257,7 +289,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/iangelmanuel/xlr8/compare/v0.7.0...v0.8.0

@@ -4,6 +4,34 @@ xlr8 reads its preferences from `config.json` and its themes from `themes/*.json
 Both are plain JSON files, applied as soon as you save them, and documented by a
 JSON Schema so editors such as VS Code autocomplete and validate them.
 
+## Settings screen
+
+Everything in this page can also be changed from the settings screen: `Ctrl+,`
+(`Cmd+,` on macOS), the `Settings` button of the top bar or `Settings` in the
+command palette. Each option shows its label, its help, its JSON key and, when it
+differs from the default, a `↺` button that resets it. A change writes only that
+key to `config.json` (keeping your other keys and their order; a value set back to
+its default removes the key) and applies at once through hot reload. If
+`config.json` has a syntax error, the controls write nothing until you fix it.
+
+- **Appearance, Terminal, Layout, History:** the keys of [Keys](#keys); the font
+  picker lists the monospace fonts installed (`System default` is `null`).
+- **Profiles:** detected and custom profiles; create, duplicate, hide, make
+  default, delete, and a form for every profile key (see [Profiles](#profiles)).
+  Editing a detected profile saves a profile with its name.
+- **Keybindings:** see [shortcuts](shortcuts.md#customizing-shortcuts).
+- **Themes:** gallery and editor, see [themes](themes.md).
+- **config.json:** the file itself, with highlighting, line numbers and validation
+  as you type (errors and warnings marked on their line). `Ctrl+S` (`Cmd+S`) saves;
+  a syntax error refuses to save, warnings do not. Leaving the page with unsaved
+  changes asks `Save` / `Discard` / `Cancel`; if the file changes on disk while you
+  have unsaved changes, `Reload` / `Keep mine`.
+- **Advanced:** export and import (below), `Open config folder` and `Reset all
+  settings` (keeps `config.json.bak`, writes `{ "version": 1 }`; themes, history and
+  statistics stay).
+- **Search:** the box at the top (`Ctrl+F` / `Cmd+F`) finds options by label, help
+  or key, keybinding actions and themes, grouped by page and editable there.
+
 ## Where the files are
 
 | OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts, `history.json`, `stats.json`; session in a future version) |
@@ -295,7 +323,17 @@ starts with an empty one, showing a warning.
 ## Export and import
 
 All settings (`config.json`, every theme in `themes/`, and the history and
-statistics) can be moved as one `xlr8-settings.json`:
+statistics) can be moved as one `xlr8-settings.json`, from `Advanced` in the
+settings screen or from the command line:
+
+- **From the settings screen:** `Export settings…` opens a save dialog. History and
+  statistics are included only if you tick `Include history` / `Include statistics`
+  (unticked every time: the history can hold secrets). `Import settings…` shows what
+  the file contains (config, themes and which of yours it replaces, history,
+  statistics, warnings) and writes nothing until you press `Import`. On Linux the
+  dialogs use the xdg desktop portal; without one, exports go to
+  `<data dir>/exports/` and the toast says where.
+- **From the command line** (always includes history and statistics):
 
 ```powershell
 xlr8 --export-settings C:\tmp\xlr8-settings.json
@@ -303,7 +341,7 @@ xlr8 --import-settings C:\tmp\xlr8-settings.json
 ```
 
 ```json
-{ "format": 2, "app_version": "0.10.0", "config": { … }, "themes": [ { … } ],
+{ "format": 2, "app_version": "0.11.0", "config": { … }, "themes": [ { … } ],
   "history": { … }, "stats": { … } }
 ```
 

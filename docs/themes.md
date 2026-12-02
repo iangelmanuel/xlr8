@@ -90,6 +90,23 @@ flashes `foreground` at 10 %.
 
 Colors set by applications (OSC 4, 10, 11) still win over the theme.
 
+## Theme gallery and editor
+
+The `Themes` page of the settings screen (`Ctrl+,` / `Cmd+,`, or `Theme gallery` in
+the command palette) shows every bundled and user theme with a preview. A click
+applies a theme. `Duplicate` copies any theme into `themes/<name>-copy.json` and opens
+it in the editor; user themes also have `Edit`, `Rename` and `Delete` (two clicks; the
+active theme falls back to xlr8 Dark). Bundled themes are read-only: duplicate them to
+change them.
+
+The editor has `name`, `author`, `variant` and every color: type `#rrggbb` (an invalid
+value is marked and applies nothing) or open the swatch for hue, saturation and value
+sliders. Changes show at once when the theme is active and are saved to its file.
+
+`Export…` on a card saves the whole theme (every key) anywhere; `Import theme…` copies
+a theme file into `themes/`, renaming it `"<name> (2)"` if the name is taken. An
+invalid file is rejected and nothing is written.
+
 ## Create a theme
 
 1. Create `themes/my-theme.json` (any file name; the theme is found by its `name`).

@@ -1,6 +1,6 @@
 # SPEC 10 — Centro de configuración
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 04, SPEC 08
 > **Fecha:** 2026-12-01
 > **Objetivo:** Una pantalla de ajustes dentro de xlr8 que permite cambiar cualquier opción de `config.json`, explorar, editar y compartir temas, editar el JSON con validación en vivo y exportar o importar la configuración, aplicando todo en caliente por el camino de recarga de SPEC 04.
@@ -309,7 +309,7 @@ Convenciones:
 - [ ] `Ctrl+,` (`Cmd+,` en macOS), la entrada `Settings` de la paleta y el botón `Settings` de la barra superior abren la pantalla de ajustes; `Esc` la cierra y el teclado vuelve a la terminal.
 - [ ] Con la pantalla abierta, ninguna tecla llega al PTY ni al editor de entrada.
 - [ ] Abrir la pantalla de ajustes tarda menos de 50 ms en build release (log `settings opened in N ms`, medido en la página `Appearance` y en `Themes`).
-- [ ] El test de cobertura pasa: cada clave hoja de `Config` tiene un `FieldDesc`, y `profiles` y `keybindings` se editan desde sus páginas.
+- [x] El test de cobertura pasa: cada clave hoja de `Config` tiene un `FieldDesc`, y `profiles` y `keybindings` se editan desde sus páginas.
 - [ ] Cambiar una opción desde un control modifica solo esa clave en `config.json`, conserva el orden y el resto de claves del usuario, y el cambio se ve aplicado sin reiniciar.
 - [ ] Devolver una opción a su default (control o `↺`) borra la clave de `config.json`.
 - [ ] Con `config.json` con error de sintaxis, cambiar un control no escribe nada y muestra el toast de error.
@@ -332,9 +332,27 @@ Convenciones:
 - [ ] `Open config folder` abre la carpeta de configuración en el gestor de archivos del sistema.
 - [ ] Escribir `size` en la búsqueda muestra `font.size` y toda otra opción que contenga `size` en etiqueta, ayuda o clave, agrupadas por página y editables ahí mismo; vaciar la caja vuelve a la página anterior.
 - [ ] Ninguna función del hilo de UI lee o escribe `config.json`, temas o paquetes (revisado en code review: todo pasa por `settings-worker`).
-- [ ] Existen tests unitarios verdes para `ConfigPatch`, la cobertura de `FIELDS`, la búsqueda, `monospace_families`, perfiles, captura y conflictos de atajos, nombres únicos de temas, hex ↔ HSV, `inspect`/`export` con opciones, el lexer JSON y el mapeo ruta → línea.
+- [x] Existen tests unitarios verdes para `ConfigPatch`, la cobertura de `FIELDS`, la búsqueda, `monospace_families`, perfiles, captura y conflictos de atajos, nombres únicos de temas, hex ↔ HSV, `inspect`/`export` con opciones, el lexer JSON y el mapeo ruta → línea.
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
-- [ ] `Cargo.toml` está en `0.11.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md`, `docs/themes.md` y `docs/shortcuts.md` están actualizados.
+- [x] `Cargo.toml` está en `0.11.0`, y `CHANGELOG.md`, `README.md`, `docs/ROADMAP.md`, `docs/configuration.md`, `docs/themes.md` y `docs/shortcuts.md` están actualizados.
+
+## Verificación (cierre v0.11.0)
+
+- Verificado por el agente en Windows: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (639 tests) y `cargo build --release`. Linux y macOS quedan para el CI.
+- Pendiente de verificación manual (criterios sin marcar): apertura con atajo, paleta y botón; bloqueo de teclas; tiempo de apertura en release (`RUST_LOG=xlr8=debug`, `settings opened in N ms`, en `Appearance` y `Themes`); cambios aplicados sin reiniciar; selector de fuentes; perfiles; atajos; galería y editor de temas; editor JSON; exportar/importar (diálogo nativo, Windows → Linux/macOS, fallback sin portal); reset global; abrir carpeta; búsqueda.
+- "Ninguna función del hilo de UI lee o escribe `config.json`, temas o paquetes": se cumple en todo el código de esta spec. Queda una lectura previa de `themes/` en `open_palette` (`list_available`, SPEC 07), anotada como fix pendiente en `docs/ROADMAP.md`.
+
+## Desviaciones aprobadas
+
+- `App::settings_ui` en vez de `App::settings` (`App::settings` ya existe con los `Settings` cargados).
+- `WidgetId::SettingsPart(u16, ControlPart)` para las partes de un control (`−`, `+`, `↺`, pista, opciones, elementos de lista, canales de color).
+- `FontSet::monospace_families()` (el tipo real es `FontSet`, no `Fonts`); la caché vive en `FontSet` para sobrevivir al cierre del overlay.
+- Perfiles: el hilo de detección guarda solo los detectados y `App` los fusiona con la config actual al usarlos, para que un perfil creado aparezca en el menú sin reiniciar (cambia el "aplica al siguiente arranque" de SPEC 05).
+- Editor de temas: el tema editado activo se aplica directamente (`settings.theme` + `renderer.set_theme`), igual que la paleta, en vez de `apply_settings`; la recarga posterior es idempotente.
+- `rfd` fijado en 0.16 (última con la feature `async-std`; 0.18 exige Rust 1.92). El diálogo se espera en un hilo corto lanzado por `settings-worker`, que no bloquea su cola; ese hilo hace la exportación, inspección o importación del tema directamente, sin `UserEvent::DialogPicked` ni los trabajos `ExportSettings`/`InspectBundle`/`ImportTheme`/`ExportTheme`. En Linux el worker crea el diálogo y detecta el portal por su archivo `.service`.
+- `SettingsJob` gana `LoadConfigText`, `OpenDialog` y `AwaitDialog`; `UserEvent` gana `ConfigTextLoaded` y `BundleInspected`.
+- El borrador del editor JSON no se guarda al cerrar: ningún camino cierra con cambios sin pasar por la barra `Save` / `Discard` / `Cancel`.
+- El editor JSON asume fuente monoespaciada (columnas × ancho de celda) y cuenta el tabulador como una columna.
 
 ## Decisiones
 

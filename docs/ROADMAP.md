@@ -15,7 +15,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 07 | Pestañas, menú lateral (modo "ambos" por defecto), atajos y paleta de comandos | v0.8.0 | Implementado |
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Implementado |
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
-| 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Pendiente |
+| 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
 | 11 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.12.0 | Pendiente |
 | 12 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.13.0 | Pendiente |
 | 13 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
@@ -25,6 +25,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Fix | Notas |
 | --- | ----- |
 | Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). |
+| Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 
 ## Después de 1.0
@@ -37,6 +38,13 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Box drawing y bloques propios (U+2500–259F, Powerline) | Dibujarlos con primitivas en vez de glifos de la fuente, para que encajen sin huecos entre celdas. Fuera de SPEC 02. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |
 | Auto-scroll al arrastrar una selección fuera de la ventana | Fuera de SPEC 03. |
+| Sincronización de ajustes en la nube y tienda de temas | Fuera de SPEC 10. |
+| Selector de color 2D (rueda/cuadrado) y cuentagotas | SPEC 10 usa hex + H/S/V. |
+| Vista previa de cada fuente de la lista con su tipografía | SPEC 10 previsualiza solo la seleccionada (presupuesto de 50 ms). |
+| Restablecer ajustes por categoría | SPEC 10 tiene `↺` por opción y reset global. |
+| Deshacer/rehacer de cambios hechos con controles | Fuera de SPEC 10 (el editor JSON sí tiene deshacer). |
+| Editar `themes/*.json` como texto | El editor JSON de SPEC 10 es solo para `config.json`. |
+| Detectar el portal de escritorio por D-Bus | SPEC 10 comprueba el archivo `.service`; un portal instalado pero sin arrancar cae al diálogo fallido en vez de al fallback. |
 | Scrollbar arrastrable | SPEC 03 la deja solo como indicador; necesita hit-testing (toolkit de SPEC 06). |
 | Shift+Insert para pegar | Fuera de SPEC 03. |
 | Pedir atención a la ventana (`request_user_attention`) al sonar el bell sin foco | Fuera de SPEC 03. |

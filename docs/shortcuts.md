@@ -46,6 +46,12 @@ in `config.json`.
 | `clear_history` | *(none)* | *(none)* | Empty the history (palette, asks for a second `Enter`) |
 | `reset_stats` | *(none)* | *(none)* | Reset the usage statistics (palette, asks for a second `Enter`) |
 
+### Settings
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `open_settings` | `Ctrl+,` | `Cmd+,` | Open the settings screen (also in the palette and the top bar) |
+
 ### Reserved actions (upcoming specs)
 
 | Action (`config.json`) | Windows / Linux | macOS | Target |
@@ -78,9 +84,22 @@ in `config.json`.
   - **`Tab` completion:** one candidate is inserted; with several, their common prefix is inserted and a popup opens. Candidates: history commands and `PATH` executables for the command, files and folders for arguments, git subcommands and branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets and `cargo` subcommands and aliases. In the popup, `Tab`/`↓` and `Shift+Tab`/`↑` move, `Enter` accepts without running, `Esc` closes, a click accepts, typing refilters.
   - **`Ctrl+R`:** fuzzy history search, prefilled with the editor text. `↑`/`↓` (or `Ctrl+R` again) move, `Enter` puts the command in the editor without running it, `Esc` restores your draft.
 - **Statistics panel:** `Esc` or a click outside closes it; mouse wheel, `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll.
+- **Settings screen:** `Esc` or `×` closes it (after closing an open dropdown, edit or
+  confirmation first); `Ctrl+Tab` / `Ctrl+Shift+Tab` change category; `Ctrl+F`
+  (`Cmd+F`) focuses the search; the mouse wheel, `↑`/`↓`, `PgUp`/`PgDn` and
+  `Home`/`End` scroll. Dropdowns take `↑`/`↓`, `Enter` and `Esc`. In the
+  `config.json` page, `Ctrl+S` (`Cmd+S`) saves and the usual editor keys apply.
 - **Command blocks:** click a block header to select it; hover or select to reveal quick actions (copy command, copy output, re-run, collapse/expand).
 
 ## Customizing shortcuts
+
+The `Keybindings` page of the settings screen lists every action with its
+combination on this OS. `Redefine` waits for the next combination you press
+(`Esc` cancels, `Backspace` disables the action); keys without a modifier are
+refused except `F1`–`F24`. A combination already in use shows `Used by …` with
+`Reassign` (the other action is disabled) or `Cancel`. Changes go to the section
+of your OS (`windows`, `linux` or `macos`), or to the general map with `Apply to
+all platforms`; `↺` removes an override. You can also edit the file:
 
 Edit `"keybindings"` in `config.json` (changes apply on save). Use `null` to disable
 an action, and `windows`, `linux`, or `macos` sections for OS-specific overrides:

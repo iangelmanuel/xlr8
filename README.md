@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.10.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.11.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,12 +14,29 @@
 
 ## Status
 
-`v0.10.0`: a multi-session terminal with navigable command blocks, a built-in
+`v0.11.0`: a multi-session terminal with navigable command blocks, a built-in
 multiline input editor (that steps aside for running commands and TUIs) with
-history-based suggestions, `Tab` completion and usage statistics,
-horizontal tabs, a resizable collapsible sidebar, configurable shortcuts, a
-fuzzy command palette, xlr8's own GPU UI toolkit, live git status, shell
-integration and automatic/custom shell profiles:
+history-based suggestions, `Tab` completion and usage statistics, a settings
+center (every option, a theme gallery and editor, a keybinding editor, a live
+`config.json` editor and export/import), horizontal tabs, a resizable
+collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's
+own GPU UI toolkit, live git status, shell integration and automatic/custom
+shell profiles:
+
+- **Settings center (`Ctrl+,` / `Cmd+,`):** every `config.json` option with
+  its own control and a `↺` reset, a font picker limited to installed
+  monospace fonts, a profile editor, a keybinding editor that captures the
+  combination you press and resolves conflicts, a theme gallery with live
+  previews, a theme editor (hex and H/S/V), a `config.json` editor with
+  highlighting and live validation, a search across everything, and
+  export/import of all your settings with native file dialogs. Changes are
+  written to `config.json` (only the key you changed, in your order) and
+  applied at once.
+
+  ![Settings](docs/screenshots/settings.png)
+  ![Theme gallery](docs/screenshots/themes.png)
+  ![config.json editor](docs/screenshots/config-json.png)
+  ![Keybindings](docs/screenshots/keybindings.png)
 
 - **Command blocks & virtual scroll:** each command in an integrated shell
   (`pwsh`, `powershell`, `bash`, `zsh`, `fish`) is grouped into a card with
@@ -113,7 +130,7 @@ Configuration and profiles:
   tracking command text, exit codes, line ranges and working directory without
   touching your dotfiles.
 - `xlr8 --export-settings <file>` and `xlr8 --import-settings <file>` move all your
-  settings and themes as one file.
+  settings and themes as one file (also from the settings screen).
 
 See [`docs/configuration.md`](docs/configuration.md),
 [`docs/shortcuts.md`](docs/shortcuts.md),
@@ -133,6 +150,7 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
 | Toggle sidebar | Ctrl+Shift+S | Cmd+Shift+S |
 | Command palette | Ctrl+Shift+P | Cmd+Shift+P |
+| Settings | Ctrl+, | Cmd+, |
 | Previous / next block | Ctrl+↑ / Ctrl+↓ | Cmd+↑ / Cmd+↓ |
 | Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
 | Paste | Ctrl+Shift+V | Cmd+V |
@@ -169,6 +187,7 @@ plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 | Opening links       | [`open`](https://crates.io/crates/open)                             |
 | Config file watching | [`notify`](https://crates.io/crates/notify)                         |
 | Config schemas      | [`schemars`](https://crates.io/crates/schemars)                     |
+| File dialogs        | [`rfd`](https://crates.io/crates/rfd)                               |
 | Config directories  | [`dirs`](https://crates.io/crates/dirs)                             |
 | Mark scanning       | [`memchr`](https://crates.io/crates/memchr)                         |
 
