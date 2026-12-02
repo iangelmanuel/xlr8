@@ -8,6 +8,7 @@
 
 mod blocks;
 mod box_lines;
+mod mosaic;
 
 use super::CellMetrics;
 
@@ -115,14 +116,17 @@ pub fn cut(len: u32, k: u32, n: u32) -> u32 {
 
 /// Whether `c` is drawn in code (when `font.builtin_box_drawing` is on).
 pub fn is_builtin(c: char) -> bool {
-    box_lines::covers(c) || blocks::covers(c)
+    box_lines::covers(c) || blocks::covers(c) || mosaic::covers(c)
 }
 
 /// Bitmap of `c` sized to the cell; `None` if `c` is not built in. A built-in
 /// character without ink (U+2800) gives a blank canvas.
 pub fn rasterize(c: char, m: &DrawMetrics) -> Option<Canvas> {
     let mut canvas = Canvas::new(m);
-    if box_lines::draw(c, m, &mut canvas) || blocks::draw(c, m, &mut canvas) {
+    if box_lines::draw(c, m, &mut canvas)
+        || blocks::draw(c, m, &mut canvas)
+        || mosaic::draw(c, m, &mut canvas)
+    {
         return Some(canvas);
     }
     None
