@@ -8,6 +8,7 @@
 //! [`CompletionProvider`] extension point.
 
 pub mod highlight;
+pub mod json;
 pub mod render;
 
 use std::ops::Range;

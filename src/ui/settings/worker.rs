@@ -36,7 +36,6 @@ pub const THEME_DEBOUNCE: Duration = Duration::from_millis(300);
 pub const SYNTAX_ERROR_TOAST: &str =
     "config.json has a syntax error — fix it in the config.json page";
 
-#[allow(dead_code)] // Validate/SaveConfigText: Step 13.
 pub enum SettingsJob {
     Patch(ConfigPatch),
     Validate {
@@ -44,6 +43,8 @@ pub enum SettingsJob {
         text: String,
     },
     SaveConfigText(String),
+    /// Reads `config.json` for the config.json page.
+    LoadConfigText,
     LoadThemes,
     WriteTheme {
         file: PathBuf,
@@ -216,6 +217,10 @@ fn handle(paths: &Paths, job: SettingsJob, pending: &mut Pending, shared: &Share
             seq,
             diagnostics: validate(&text),
         }),
+        SettingsJob::LoadConfigText => {
+            let text = read_optional(&paths.config_file()).map_err(|err| err.to_string());
+            sink(UserEvent::ConfigTextLoaded { text })
+        }
         SettingsJob::LoadThemes => {
             let (themes, warnings) = crate::config::theme::load_gallery(&paths.themes_dir());
             let cards = themes
@@ -541,8 +546,8 @@ pub fn validate(text: &str) -> Vec<Diagnostic> {
         Ok(_) => warnings
             .into_iter()
             .map(|w| Diagnostic {
-                // Mapped to the line of its key with the config.json page.
-                line: 0,
+                // The line of its key (or of its nearest parent).
+                line: crate::editor::json::path_line(text, &w.path),
                 col: 0,
                 severity: Severity::Warning,
                 message: if w.path.is_empty() {
@@ -747,10 +752,17 @@ mod tests {
         assert_eq!(d[0].severity, Severity::Error);
         assert_eq!(d[0].line, 1, "0-based line of the error");
 
-        let d = validate("{ \"font\": { \"size\": 500 } }");
+        let d = validate(
+            "{
+  \"font\": {
+    \"size\": 500
+  }
+}",
+        );
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Severity::Warning);
         assert!(d[0].message.starts_with("font.size"), "{d:?}");
+        assert_eq!(d[0].line, 2, "the line of the `size` key");
 
         assert!(validate("{ \"version\": 1 }").is_empty());
     }

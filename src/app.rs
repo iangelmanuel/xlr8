@@ -733,15 +733,36 @@ impl App {
             }
         }
         self.ui_state.focused = None;
+        self.sync_settings_page();
         self.schedule_redraw();
     }
 
     /// Closes the settings screen and frees its state; the terminal gets the
     /// keyboard back and redraws what it missed.
-    fn close_settings(&mut self) {
+    fn close_settings(&mut self) -> bool {
+        if let Some(state) = &mut self.settings_ui
+            && !state.request_leave(crate::ui::settings::json_page::LeaveIntent::Close)
+        {
+            // Unsaved config.json: the bar asks first.
+            self.schedule_redraw();
+            return false;
+        }
         if self.settings_ui.take().is_some() {
             self.ui_state.focused = None;
             self.schedule_redraw();
+        }
+        true
+    }
+
+    /// The config.json page needs its text: created on first show and
+    /// loaded by `settings-worker`.
+    fn sync_settings_page(&mut self) {
+        let Some(state) = &mut self.settings_ui else {
+            return;
+        };
+        if state.page == SettingsPage::ConfigJson && state.json.is_none() {
+            state.json = Some(crate::ui::settings::json_page::JsonPage::new());
+            self.send_settings_job(SettingsJob::LoadConfigText);
         }
     }
 
@@ -790,6 +811,7 @@ impl App {
             _ => false,
         };
         if changed {
+            self.sync_settings_page();
             self.schedule_redraw();
         }
     }
@@ -815,7 +837,8 @@ impl App {
             return;
         };
         let outcome = if pressed {
-            state.press(hit, pos[0], &ctx)
+            let shift = Mods::from_winit(&self.modifiers).shift();
+            state.press_at(hit, pos[0], pos[1], shift, &ctx)
         } else {
             state.release()
         };
@@ -904,8 +927,13 @@ impl App {
             redraw: outcome.redraw,
             actions: Vec::new(),
         };
+        let mut blocked = false;
         for action in outcome.actions {
             match action {
+                // A close held back by the unsaved-changes bar also holds
+                // back what was to follow it (`Open statistics`).
+                SettingsAction::Close => blocked |= !self.close_settings(),
+                SettingsAction::Perform(_) if blocked => {}
                 SettingsAction::Perform(action) => {
                     self.perform(action, event_loop);
                     self.schedule_redraw();
@@ -914,6 +942,7 @@ impl App {
             }
         }
         self.run_settings_side_effects(rest);
+        self.sync_settings_page();
     }
 
     /// Runs every settings action that needs no event loop (`Perform` is
@@ -943,7 +972,25 @@ impl App {
                 SettingsAction::Perform(action) => {
                     log::debug!("settings: {action:?} needs the event loop; ignored");
                 }
-                SettingsAction::Close => self.close_settings(),
+                SettingsAction::Close => {
+                    self.close_settings();
+                }
+                SettingsAction::SaveConfig(text) => {
+                    self.send_settings_job(SettingsJob::SaveConfigText(text));
+                }
+                SettingsAction::Toast { message, error } => {
+                    let kind = if error {
+                        ToastKind::Error
+                    } else {
+                        ToastKind::Info
+                    };
+                    self.push_toast(kind, message);
+                }
+                SettingsAction::Copy(text) => self.clipboard.store(ClipboardKind::Clipboard, text),
+                SettingsAction::Paste => {
+                    self.clipboard
+                        .load(ClipboardKind::Clipboard, PasteTarget::SettingsJson);
+                }
                 SettingsAction::ThemeFile(op) => {
                     let job = match op {
                         ThemeFileOp::Write { file, theme } => {
@@ -2101,6 +2148,12 @@ impl App {
         if ui_out.redraw {
             self.schedule_redraw();
         }
+        if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut())
+            && json.dragging
+        {
+            json.pointer(position.x as f32, position.y as f32, true, false);
+            self.schedule_redraw();
+        }
         if let Some(state) = &mut self.settings_ui
             && let Some(outcome) = state.drag_color(position.x as f32)
         {
@@ -2750,6 +2803,20 @@ impl App {
                     -(p.y / f64::from(line.max(1.0))).round() as isize
                 }
             };
+            if state.page == SettingsPage::ConfigJson
+                && let Some(json) = &mut state.json
+                && json.layout.text_rect.contains(px, py)
+            {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -(y * 3.0).round() as isize,
+                    MouseScrollDelta::PixelDelta(p) => {
+                        -(p.y / f64::from(json.layout.line_h.max(1.0))).round() as isize
+                    }
+                };
+                json.wheel(lines, Mods::from_winit(&self.modifiers).shift());
+                self.schedule_redraw();
+                return;
+            }
             if let Some(moved) = state.wheel_picker(rows, px, py) {
                 if moved {
                     self.schedule_redraw();
@@ -4162,6 +4229,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
+            UserEvent::Paste(PasteTarget::SettingsJson, text) => {
+                if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
+                    json.paste(&text, Instant::now());
+                    self.schedule_redraw();
+                }
+            }
             UserEvent::Paste(PasteTarget::InputEditor, text) => {
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.editor.paste(&text);
@@ -4211,6 +4284,10 @@ impl ApplicationHandler<UserEvent> for App {
                     // A theme file may have changed: refresh the gallery.
                     if let Some(worker) = &self.settings_worker {
                         worker.send(SettingsJob::LoadThemes);
+                        // And config.json may differ from the editor's copy.
+                        if state.json.is_some() {
+                            worker.send(SettingsJob::LoadConfigText);
+                        }
                     }
                     self.schedule_redraw();
                 }
@@ -4292,8 +4369,24 @@ impl ApplicationHandler<UserEvent> for App {
                     self.schedule_redraw();
                 }
             }
-            // The config.json page consumes validations (SPEC 10 Step 13).
-            UserEvent::SettingsValidated { .. } => {}
+            UserEvent::SettingsValidated { seq, diagnostics } => {
+                if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut())
+                    && json.validated(seq, diagnostics)
+                {
+                    self.schedule_redraw();
+                }
+            }
+            UserEvent::ConfigTextLoaded { text } => match text {
+                Ok(text) => {
+                    if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
+                        json.disk_text_arrived(text, Instant::now());
+                        self.schedule_redraw();
+                    }
+                }
+                Err(err) => {
+                    self.push_toast(ToastKind::Error, format!("Cannot read config.json: {err}"))
+                }
+            },
             UserEvent::SettingsJobDone { message, error } => {
                 let kind = if error {
                     ToastKind::Error
@@ -4392,6 +4485,16 @@ impl ApplicationHandler<UserEvent> for App {
             .toasts
             .is_animating(now)
             .then_some(now + self.frame_interval);
+        // config.json page: validate 150 ms after the last edit.
+        let mut validate_at = None;
+        if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
+            if let Some((seq, text)) = json.take_validation(now) {
+                if let Some(worker) = &self.settings_worker {
+                    worker.send(SettingsJob::Validate { seq, text });
+                }
+            }
+            validate_at = json.validate_at;
+        }
         let (scrollbar_at, bell_at) = self.tabs.active().map_or((None, None), |tab| {
             (tab.scrollbar.hide_at(), tab.bell.hide_at())
         });
@@ -4403,6 +4506,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.toasts.next_expiry(),
             scrollbar_at,
             bell_at,
+            validate_at,
         ]
         .into_iter()
         .flatten()

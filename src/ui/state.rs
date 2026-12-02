@@ -88,6 +88,10 @@ pub enum WidgetId {
     ThemeCard(usize),
     /// Action link of a theme card (SPEC 10).
     ThemeCardAction(usize, super::settings::themes::ThemeAction),
+    /// Text of the settings config.json editor (SPEC 10).
+    JsonEditor,
+    /// Row of the config.json diagnostics panel (SPEC 10).
+    JsonDiagnostic(usize),
     /// Row of the settings keybinding list (SPEC 10).
     KeybindingRow(crate::bindings::Action),
     /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).

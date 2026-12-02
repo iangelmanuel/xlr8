@@ -17,6 +17,7 @@ use super::controls::{
 };
 use super::fields::{FIELDS, FieldKind, SettingsPage};
 use super::font_picker;
+use super::json_page;
 use super::keybindings;
 use super::profiles;
 use super::theme_editor;
@@ -213,8 +214,22 @@ impl SettingsState {
         true
     }
 
-    /// Left press on `hit` (the topmost enabled hit region and its rect).
+    /// Left press on `hit` without `y` or Shift (tests).
+    #[cfg(test)]
     pub fn press(&mut self, hit: Option<(WidgetId, Rect)>, x: f32, ctx: &PageContext) -> Outcome {
+        self.press_at(hit, x, 0.0, false, ctx)
+    }
+
+    /// Left press on `hit` (the topmost enabled hit region and its rect),
+    /// with the pointer's `y` and Shift (text selection).
+    pub fn press_at(
+        &mut self,
+        hit: Option<(WidgetId, Rect)>,
+        x: f32,
+        y: f32,
+        shift: bool,
+        ctx: &PageContext,
+    ) -> Outcome {
         let mut out = Outcome::default();
         let id = hit.map(|(id, _)| id);
 
@@ -291,9 +306,31 @@ impl SettingsState {
         match id {
             WidgetId::SettingsPage(page) => {
                 self.search.clear();
-                self.select_page(page);
+                self.go_to(page);
                 out.redraw = true;
             }
+            WidgetId::JsonEditor => {
+                if let Some(json) = &mut self.json {
+                    json.pointer(x, y, false, shift);
+                    json.dragging = true;
+                    out.redraw = true;
+                }
+            }
+            WidgetId::JsonDiagnostic(i) => {
+                if let Some(json) = &mut self.json
+                    && let Some(line) = json.diagnostics.get(i).map(|d| d.line)
+                {
+                    json.go_to_line(line);
+                    out.redraw = true;
+                }
+            }
+            WidgetId::SettingsButton(
+                button @ (SettingsButton::JsonSave
+                | SettingsButton::JsonDiscard
+                | SettingsButton::JsonCancel
+                | SettingsButton::JsonReload
+                | SettingsButton::JsonKeepMine),
+            ) => self.json_button(button, std::time::Instant::now(), &mut out),
             WidgetId::SettingsSearch => {
                 self.focus = Some(WidgetId::SettingsSearch);
                 out.redraw = true;
@@ -380,7 +417,12 @@ impl SettingsState {
             | SettingsButton::CancelImport
             | SettingsButton::ImportTheme
             | SettingsButton::OpenConfigFolder
-            | SettingsButton::ResetAll => {}
+            | SettingsButton::ResetAll
+            | SettingsButton::JsonSave
+            | SettingsButton::JsonDiscard
+            | SettingsButton::JsonCancel
+            | SettingsButton::JsonReload
+            | SettingsButton::JsonKeepMine => {}
             SettingsButton::ThemeBack => {
                 self.theme_editor = None;
                 self.scroll = 0.0;
@@ -520,6 +562,9 @@ impl SettingsState {
     /// Left release: a slider writes its value now (sliders patch on release).
     pub fn release(&mut self) -> Outcome {
         let mut out = Outcome::default();
+        if let Some(json) = &mut self.json {
+            json.dragging = false;
+        }
         if theme_editor::release(self) {
             out.redraw = true;
         }
@@ -624,6 +669,27 @@ impl SettingsState {
         if self.confirm.is_some() && matches!(key, Key::Named(NamedKey::Escape)) {
             self.confirm = None;
             return Some(Outcome::redraw());
+        }
+        if self.page == SettingsPage::ConfigJson
+            && self.focus.is_none()
+            && let Some(json) = &mut self.json
+            && json.loaded
+        {
+            if json.leave.is_some() && matches!(key, Key::Named(NamedKey::Escape)) {
+                json.leave = None;
+                return Some(Outcome::redraw());
+            }
+            let now = std::time::Instant::now();
+            let mut out = Outcome::redraw();
+            match json.key(key, text, mods, now)? {
+                json_page::PageKey::Redraw => {}
+                json_page::PageKey::Save => {
+                    self.json_button(SettingsButton::JsonSave, now, &mut out)
+                }
+                json_page::PageKey::Copy(text) => out.actions.push(SettingsAction::Copy(text)),
+                json_page::PageKey::Paste => out.actions.push(SettingsAction::Paste),
+            }
+            return Some(out);
         }
         None
     }

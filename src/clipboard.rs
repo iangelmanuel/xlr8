@@ -33,6 +33,8 @@ pub enum PasteTarget {
     SearchQuery,
     /// The built-in multiline input editor (SPEC 08).
     InputEditor,
+    /// The config.json page of the settings screen (SPEC 10).
+    SettingsJson,
 }
 
 enum ClipboardRequest {

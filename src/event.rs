@@ -97,6 +97,11 @@ pub enum UserEvent {
         cards: Vec<ThemeCard>,
         warnings: Vec<String>,
     },
+    /// `settings-worker` read `config.json` for the config.json page
+    /// (`Ok(None)`: the file does not exist).
+    ConfigTextLoaded {
+        text: Result<Option<String>, String>,
+    },
     /// `settings-worker` checked a settings bundle picked for import
     /// (nothing written yet).
     BundleInspected {
@@ -203,6 +208,10 @@ impl fmt::Debug for UserEvent {
                 .debug_struct("ThemesLoaded")
                 .field("cards", &cards.len())
                 .field("warnings", warnings)
+                .finish(),
+            Self::ConfigTextLoaded { text } => f
+                .debug_struct("ConfigTextLoaded")
+                .field("ok", &text.is_ok())
                 .finish(),
             Self::BundleInspected { path, preview } => f
                 .debug_struct("BundleInspected")

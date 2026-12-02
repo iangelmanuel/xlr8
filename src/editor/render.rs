@@ -701,6 +701,316 @@ fn measure_prefix_width(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Document mode (SPEC 10): the `config.json` editor of the settings screen.
+
+/// Geometry of the last drawn document (physical pixels).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DocLayout {
+    pub text_rect: Rect,
+    pub line_h: f32,
+    pub cell_w: f32,
+    pub first_line: usize,
+    pub visible_lines: usize,
+}
+
+impl DocLayout {
+    /// `(line, col)` under `(x, y)`, with the horizontal scroll `scroll_x`.
+    pub fn hit(&self, x: f32, y: f32, scroll_x: f32) -> (usize, usize) {
+        let row = if self.line_h > 0.0 {
+            ((y - self.text_rect.y) / self.line_h).floor().max(0.0) as usize
+        } else {
+            0
+        };
+        let col = if self.cell_w > 0.0 {
+            ((x - self.text_rect.x + scroll_x) / self.cell_w)
+                .round()
+                .max(0.0) as usize
+        } else {
+            0
+        };
+        (self.first_line + row, col)
+    }
+}
+
+/// A diagnostic mark of the document: line and whether it is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocMark {
+    pub line: usize,
+    pub error: bool,
+}
+
+/// Theme color of a JSON token.
+pub fn json_color(kind: super::json::JsonKind, theme: &Theme) -> [f32; 4] {
+    use super::json::JsonKind;
+    match kind {
+        JsonKind::Key => rgba(theme.ui.accent, 1.0),
+        JsonKind::String => rgba(theme.ansi.green, 1.0),
+        JsonKind::Number => rgba(theme.ansi.yellow, 1.0),
+        JsonKind::Keyword => rgba(theme.ansi.cyan, 1.0),
+        JsonKind::Punct => rgba(theme.ui.text_muted, 1.0),
+        JsonKind::Invalid => rgba(theme.ui.error, 1.0),
+    }
+}
+
+/// Draws `editor` as a document in `area`: line-number gutter, JSON
+/// highlighting, selection, cursor, diagnostic dots and underlines, and
+/// scroll on both axes. With `follow`, the scroll moves to keep the cursor
+/// in view. Registers the text area as `WidgetId::JsonEditor`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_document(
+    editor: &mut InputEditor,
+    scroll_x: &mut f32,
+    follow: bool,
+    marks: &[DocMark],
+    focused: bool,
+    area: Rect,
+    theme: &Theme,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) -> DocLayout {
+    let s = |v: f32| (v * scale).round();
+    let clip = area;
+    let px = (13.0 * scale).round().max(8.0);
+    let zero = text_cache
+        .shape(renderer.fonts_mut(), "0", UiFont::Mono, px, 400, None)
+        .clone();
+    let cell_w = zero.width.max(1.0);
+    let line_h = zero.height.max(1.0);
+    let text = editor.text().to_owned();
+    let mut starts = vec![0usize];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let line_count = starts.len();
+    let digits = line_count.to_string().len().max(3) as f32;
+    let gutter_w = (digits * cell_w + s(20.0)).round();
+    let pad = s(6.0);
+    let text_rect = Rect::new(
+        area.x + gutter_w + pad,
+        area.y + pad,
+        (area.w - gutter_w - pad * 2.0).max(0.0),
+        (area.h - pad * 2.0).max(0.0),
+    );
+    let visible = ((text_rect.h / line_h).floor() as usize).max(1);
+
+    // Scroll: vertical through the editor, horizontal here.
+    if follow {
+        editor.ensure_cursor_visible(visible);
+    }
+    let max_first = line_count.saturating_sub(visible);
+    if editor.scroll_line() > max_first {
+        editor.set_scroll_line(max_first);
+    }
+    let first = editor.scroll_line();
+    let (cur_line, cur_col) = editor.cursor_line_col();
+    if follow {
+        let cx = cur_col as f32 * cell_w;
+        if cx < *scroll_x {
+            *scroll_x = (cx - cell_w * 4.0).max(0.0);
+        } else if cx > *scroll_x + text_rect.w - cell_w * 2.0 {
+            *scroll_x = cx - text_rect.w + cell_w * 6.0;
+        }
+    }
+    *scroll_x = scroll_x.max(0.0);
+
+    // Background and gutter.
+    for (rect, color) in [
+        (area, rgba(theme.background, 1.0)),
+        (
+            Rect::new(area.x, area.y, gutter_w, area.h),
+            rgba(theme.foreground, 0.04),
+        ),
+    ] {
+        out.push_rect(RectInstance {
+            pos: [rect.x, rect.y],
+            size: [rect.w, rect.h],
+            color,
+            border_color: [0.0; 4],
+            clip: clip.clip_array(),
+            radius: [0.0; 4],
+            border_width: 0.0,
+            shadow_blur: 0.0,
+            shadow_offset: [0.0; 2],
+            shadow_color: [0.0; 4],
+        });
+    }
+    hits.push(HitRegion {
+        id: WidgetId::JsonEditor,
+        rect: Rect::new(area.x + gutter_w, area.y, area.w - gutter_w, area.h),
+        cursor: CursorIcon::Text,
+        tooltip: None,
+        enabled: true,
+    });
+
+    let tokens = super::json::lex(&text);
+    let selection = editor.selection_range();
+    let col_of = |from: usize, to: usize| text[from..to].chars().count() as f32;
+    let text_clip = text_rect.clip_array();
+    let mut token_i = tokens.partition_point(|t| t.range.end <= starts[first.min(line_count - 1)]);
+    for line in first..(first + visible).min(line_count) {
+        let start = starts[line];
+        let end = starts.get(line + 1).map_or(text.len(), |next| next - 1);
+        let y = text_rect.y + (line - first) as f32 * line_h;
+        let x0 = text_rect.x - *scroll_x;
+
+        // Line number, error/warning dot.
+        let number = text_cache
+            .shape(
+                renderer.fonts_mut(),
+                &(line + 1).to_string(),
+                UiFont::Mono,
+                px,
+                400,
+                None,
+            )
+            .clone();
+        let num_color = if line == cur_line {
+            rgba(theme.foreground, 0.9)
+        } else {
+            rgba(theme.ui.text_muted, 1.0)
+        };
+        renderer.emit_ui_text(
+            &number,
+            [
+                (area.x + gutter_w - s(8.0) - number.width).round(),
+                y.round(),
+            ],
+            num_color,
+            clip.clip_array(),
+            out,
+        );
+        let mark = marks
+            .iter()
+            .filter(|m| m.line == line)
+            .fold(None, |acc: Option<bool>, m| {
+                Some(acc.unwrap_or(false) || m.error)
+            });
+        if let Some(error) = mark {
+            let color = if error {
+                rgba(theme.ui.error, 1.0)
+            } else {
+                rgba(theme.ui.warning, 1.0)
+            };
+            let d = s(6.0);
+            out.push_rect(RectInstance {
+                pos: [area.x + s(4.0), y + ((line_h - d) * 0.5).floor()],
+                size: [d, d],
+                color,
+                border_color: [0.0; 4],
+                clip: clip.clip_array(),
+                radius: [d * 0.5; 4],
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+            let indent = text[start..end].len() - text[start..end].trim_start().len();
+            let ux = x0 + col_of(start, start + indent) * cell_w;
+            let uw = (col_of(start + indent, end) * cell_w).max(cell_w);
+            out.push_rect(RectInstance {
+                pos: [ux, y + line_h - s(2.0)],
+                size: [uw, s(1.0).max(1.0)],
+                color,
+                border_color: [0.0; 4],
+                clip: text_clip,
+                radius: [0.0; 4],
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        }
+
+        // Selection.
+        if let Some((a, b)) = selection
+            && a <= end
+            && b >= start
+            && a != b
+        {
+            let from = a.max(start);
+            let to = b.min(end);
+            let mut w = col_of(from, to) * cell_w;
+            if b > end {
+                w += cell_w * 0.5; // the newline
+            }
+            out.push_rect(RectInstance {
+                pos: [x0 + col_of(start, from) * cell_w, y],
+                size: [w, line_h],
+                color: rgba(theme.selection_background, 1.0),
+                border_color: [0.0; 4],
+                clip: text_clip,
+                radius: [0.0; 4],
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        }
+
+        // Tokens of this line (a string never spans lines in the lexer).
+        while token_i < tokens.len() && tokens[token_i].range.start < end {
+            let token = &tokens[token_i];
+            if token.range.end > start {
+                let from = token.range.start.max(start);
+                let to = token.range.end.min(end);
+                let tx = x0 + col_of(start, from) * cell_w;
+                if to > from
+                    && tx < text_rect.right()
+                    && tx + col_of(from, to) * cell_w > text_rect.x
+                {
+                    let shaped = text_cache
+                        .shape(
+                            renderer.fonts_mut(),
+                            &text[from..to],
+                            UiFont::Mono,
+                            px,
+                            400,
+                            None,
+                        )
+                        .clone();
+                    renderer.emit_ui_text(
+                        &shaped,
+                        [tx.round(), y.round()],
+                        json_color(token.kind, theme),
+                        text_clip,
+                        out,
+                    );
+                }
+            }
+            if token.range.end > end {
+                break;
+            }
+            token_i += 1;
+        }
+
+        if focused && line == cur_line {
+            let cx = x0 + cur_col as f32 * cell_w;
+            out.push_rect(RectInstance {
+                pos: [cx.round(), y],
+                size: [s(2.0).max(1.0), line_h],
+                color: rgba(theme.cursor, 1.0),
+                border_color: [0.0; 4],
+                clip: text_clip,
+                radius: [0.0; 4],
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        }
+    }
+
+    DocLayout {
+        text_rect,
+        line_h,
+        cell_w,
+        first_line: first,
+        visible_lines: visible,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

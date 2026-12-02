@@ -12,6 +12,7 @@ pub mod controls;
 pub mod fields;
 pub mod font_picker;
 mod interact;
+pub mod json_page;
 pub mod keybindings;
 mod pages;
 pub mod profiles;
@@ -87,6 +88,11 @@ pub enum SettingsButton {
     ImportTheme,
     OpenConfigFolder,
     ResetAll,
+    JsonSave,
+    JsonDiscard,
+    JsonCancel,
+    JsonReload,
+    JsonKeepMine,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -148,6 +154,16 @@ pub enum SettingsAction {
     /// Import the inspected bundle.
     ImportBundle(PathBuf),
     OpenConfigFolder,
+    /// Write the config.json page's text.
+    SaveConfig(String),
+    Toast {
+        message: String,
+        error: bool,
+    },
+    /// Put text on the clipboard.
+    Copy(String),
+    /// Paste the clipboard into the config.json page.
+    Paste,
 }
 
 /// Result of an input event on the settings screen.
@@ -244,6 +260,8 @@ pub struct SettingsState {
     pub export_stats: bool,
     /// Summary of the bundle picked for import, waiting for `Import`.
     pub import_preview: Option<(PathBuf, crate::config::transfer::ImportPreview)>,
+    /// The config.json page (created when it is first shown).
+    pub json: Option<json_page::JsonPage>,
 }
 
 impl SettingsState {
@@ -277,6 +295,7 @@ impl SettingsState {
             export_history: false,
             export_stats: false,
             import_preview: None,
+            json: None,
         }
     }
 
@@ -304,7 +323,7 @@ impl SettingsState {
         let all = SettingsPage::ALL;
         let i = all.iter().position(|&p| p == self.page).unwrap_or(0) as isize;
         let n = all.len() as isize;
-        self.select_page(all[(i + delta).rem_euclid(n) as usize])
+        self.go_to(all[(i + delta).rem_euclid(n) as usize])
     }
 
     /// Scrolls the page by `delta` pixels; returns whether it moved. An
