@@ -295,7 +295,8 @@ fn run_cli(op: impl FnOnce(&Paths) -> Result<(), String>) -> i32 {
 }
 
 fn export_settings(paths: &Paths, out: &Path) -> Result<(), String> {
-    let report = config::transfer::export(paths, out).map_err(|err| err.to_string())?;
+    let report = config::transfer::export(paths, out, config::transfer::ExportOptions::ALL)
+        .map_err(|err| err.to_string())?;
     for skipped in &report.skipped {
         eprintln!("warning: skipped {skipped}");
     }

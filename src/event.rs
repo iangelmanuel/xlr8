@@ -97,6 +97,12 @@ pub enum UserEvent {
         cards: Vec<ThemeCard>,
         warnings: Vec<String>,
     },
+    /// `settings-worker` checked a settings bundle picked for import
+    /// (nothing written yet).
+    BundleInspected {
+        path: PathBuf,
+        preview: Result<crate::config::transfer::ImportPreview, String>,
+    },
     /// A `settings-worker` job finished with something to tell the user
     /// (shown as a toast).
     SettingsJobDone { message: String, error: bool },
@@ -197,6 +203,11 @@ impl fmt::Debug for UserEvent {
                 .debug_struct("ThemesLoaded")
                 .field("cards", &cards.len())
                 .field("warnings", warnings)
+                .finish(),
+            Self::BundleInspected { path, preview } => f
+                .debug_struct("BundleInspected")
+                .field("path", path)
+                .field("ok", &preview.is_ok())
                 .finish(),
             Self::SettingsJobDone { message, error } => f
                 .debug_struct("SettingsJobDone")

@@ -15,6 +15,7 @@ use super::keybindings;
 use super::profiles;
 use super::theme_editor;
 use super::themes;
+use super::transfer;
 use super::{ConfirmTarget, PageContext, Painter, SettingsButton, SettingsState};
 
 /// Draws the body of `state.page` from `area.y` (only `x`, `y` and `w` are
@@ -32,6 +33,9 @@ pub fn render_page(
     y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
     if state.page == SettingsPage::History {
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
+    }
+    if state.page == SettingsPage::Advanced {
+        y += transfer::render_advanced(p, ui, hits, state, area.x, y, area.w, clip);
     }
     if state.page == SettingsPage::Themes {
         y += if state.theme_editor.is_some() {

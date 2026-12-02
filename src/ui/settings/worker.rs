@@ -12,6 +12,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use crate::config::paths::Paths;
 use crate::config::theme::Theme;
 use crate::event::UserEvent;
 
+use super::transfer::{self, DialogFuture, DialogKind};
 use super::{Diagnostic, Severity, ThemeCard};
 
 /// Minimum time between two writes of `config.json` from patches.
@@ -54,6 +56,23 @@ pub enum SettingsJob {
         theme: Theme,
     },
     DeleteTheme(PathBuf),
+    /// A dialog created on the UI thread (Windows, macOS): awaited on a
+    /// short-lived thread, then its file is exported or imported.
+    AwaitDialog(DialogKind, DialogFuture),
+    /// Linux: the dialog is created here through the xdg portal, or the
+    /// `data_dir/exports/` fallback is used.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    OpenDialog(DialogKind),
+    /// `Import` in the import summary.
+    ImportBundle(PathBuf),
+    OpenConfigFolder,
+}
+
+/// The UI sink, shared with the dialog threads.
+type SharedSink = Arc<Mutex<Box<dyn Fn(UserEvent) -> bool + Send>>>;
+
+fn deliver(sink: &SharedSink, event: UserEvent) -> bool {
+    sink.lock().map(|send| send(event)).unwrap_or(false)
 }
 
 /// Handle to the `settings-worker` thread. Dropping it stops the thread
@@ -69,9 +88,10 @@ impl SettingsWorker {
     /// cannot start.
     pub fn spawn(paths: Paths, sink: impl Fn(UserEvent) -> bool + Send + 'static) -> Option<Self> {
         let (tx, rx) = mpsc::channel();
+        let shared: SharedSink = Arc::new(Mutex::new(Box::new(sink)));
         let thread = std::thread::Builder::new()
             .name("settings-worker".to_owned())
-            .spawn(move || run(&paths, &rx, &sink))
+            .spawn(move || run(&paths, &rx, &shared))
             .map_err(|err| log::warn!("settings: cannot start the settings-worker thread: {err}"))
             .ok()?;
         Some(Self {
@@ -87,7 +107,9 @@ impl SettingsWorker {
     }
 }
 
-fn run(paths: &Paths, rx: &Receiver<SettingsJob>, sink: &dyn Fn(UserEvent) -> bool) {
+fn run(paths: &Paths, rx: &Receiver<SettingsJob>, shared: &SharedSink) {
+    let send = |event| deliver(shared, event);
+    let sink: &dyn Fn(UserEvent) -> bool = &send;
     let mut pending = Pending::default();
     loop {
         let received = match pending.deadline() {
@@ -96,7 +118,7 @@ fn run(paths: &Paths, rx: &Receiver<SettingsJob>, sink: &dyn Fn(UserEvent) -> bo
         };
         let mut alive = true;
         match received {
-            Ok(job) => alive = handle(paths, job, &mut pending, sink),
+            Ok(job) => alive = handle(paths, job, &mut pending, shared),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 // Flush what is pending before the thread ends.
@@ -112,13 +134,76 @@ fn run(paths: &Paths, rx: &Receiver<SettingsJob>, sink: &dyn Fn(UserEvent) -> bo
 }
 
 /// Runs one job. Returns `false` once the UI is gone.
-fn handle(
-    paths: &Paths,
-    job: SettingsJob,
-    pending: &mut Pending,
-    sink: &dyn Fn(UserEvent) -> bool,
-) -> bool {
+fn handle(paths: &Paths, job: SettingsJob, pending: &mut Pending, shared: &SharedSink) -> bool {
+    let send = |event| deliver(shared, event);
+    let sink: &dyn Fn(UserEvent) -> bool = &send;
     match job {
+        SettingsJob::AwaitDialog(kind, future) => {
+            let (paths, shared) = (paths.clone(), Arc::clone(shared));
+            spawn_dialog(move || {
+                let path = pollster::block_on(future).map(|h| h.path().to_path_buf());
+                finish_dialog(&paths, kind, path, false, &shared);
+            });
+            true
+        }
+        SettingsJob::OpenDialog(kind) => {
+            let (paths, shared) = (paths.clone(), Arc::clone(shared));
+            spawn_dialog(move || {
+                if transfer::portal_available() {
+                    let future = transfer::dialog_future::<NoParent>(&kind, None);
+                    let path = pollster::block_on(future).map(|h| h.path().to_path_buf());
+                    finish_dialog(&paths, kind, path, false, &shared);
+                } else if matches!(
+                    kind,
+                    DialogKind::ExportSettings(_) | DialogKind::ExportTheme(_)
+                ) {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let path = transfer::fallback_path(&paths.data_dir, &kind, ts);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    finish_dialog(&paths, kind, Some(path), true, &shared);
+                } else {
+                    deliver(
+                        &shared,
+                        UserEvent::SettingsJobDone {
+                            message: "No file dialog available (xdg-desktop-portal is not running); cannot pick a file to import".to_owned(),
+                            error: true,
+                        },
+                    );
+                }
+            });
+            true
+        }
+        SettingsJob::ImportBundle(src) => {
+            // The bundle is the latest intent: pending patches go first.
+            if !force_patches(paths, pending, sink) {
+                return false;
+            }
+            let result = crate::config::transfer::import(paths, &src)
+                .map(|report| {
+                    let bak = if report.backups.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} backups kept as .bak)", report.backups.len())
+                    };
+                    format!("Settings imported from {}{bak}", src.display())
+                })
+                .map_err(|err| format!("Import failed: {err}"));
+            notify(result, sink)
+        }
+        SettingsJob::OpenConfigFolder => {
+            let dir = &paths.config_dir;
+            match open::that_detached(dir) {
+                Ok(()) => true,
+                Err(err) => sink(UserEvent::SettingsJobDone {
+                    message: format!("Cannot open the config folder ({err}): {}", dir.display()),
+                    error: true,
+                }),
+            }
+        }
         SettingsJob::Patch(patch) => {
             pending.push_patch(patch, Instant::now());
             true
@@ -171,6 +256,137 @@ fn handle(
             }),
         },
     }
+}
+
+/// Dialogs wait on their own thread so the queue keeps running.
+fn spawn_dialog(work: impl FnOnce() + Send + 'static) {
+    if let Err(err) = std::thread::Builder::new()
+        .name("settings-dialog".to_owned())
+        .spawn(work)
+    {
+        log::warn!("settings: cannot start a dialog thread: {err}");
+    }
+}
+
+/// A window type for dialogs without a parent window (Linux worker).
+type NoParent = winit::window::Window;
+
+/// Does what the dialog was for with the picked `path` (`None`: cancelled).
+fn finish_dialog(
+    paths: &Paths,
+    kind: DialogKind,
+    path: Option<PathBuf>,
+    fallback: bool,
+    shared: &SharedSink,
+) {
+    let Some(path) = path else {
+        return;
+    };
+    let note = if fallback {
+        " (no file dialog available)"
+    } else {
+        ""
+    };
+    let event = match kind {
+        DialogKind::ExportSettings(options) => {
+            let result = crate::config::transfer::export(paths, &path, options)
+                .map(|r| {
+                    let mut extra = Vec::new();
+                    if r.history {
+                        extra.push("history".to_owned());
+                    }
+                    if r.stats {
+                        extra.push("statistics".to_owned());
+                    }
+                    let extra = if extra.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", extra.join(", "))
+                    };
+                    let skipped = if r.skipped.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; skipped: {}", r.skipped.join(", "))
+                    };
+                    format!(
+                        "Settings exported to {}{note} ({} themes{extra}){skipped}",
+                        r.path.display(),
+                        r.themes
+                    )
+                })
+                .map_err(|err| format!("Export failed: {err}"));
+            done(result)
+        }
+        DialogKind::ImportSettings => {
+            let preview =
+                crate::config::transfer::inspect(paths, &path).map_err(|err| err.to_string());
+            UserEvent::BundleInspected { path, preview }
+        }
+        DialogKind::ExportTheme(theme) => {
+            let result = write_theme(&path, &theme)
+                .map(|()| {
+                    format!(
+                        "Theme \"{}\" exported to {}{note}",
+                        theme.name,
+                        path.display()
+                    )
+                })
+                .map_err(|err| format!("Cannot write {}: {err}", path.display()));
+            done(result)
+        }
+        DialogKind::ImportTheme => done(
+            import_theme(paths, &path)
+                .map(|name| format!("Theme \"{name}\" imported"))
+                .map_err(|err| format!("Cannot import {}: {err}", path.display())),
+        ),
+    };
+    deliver(shared, event);
+}
+
+fn done(result: Result<String, String>) -> UserEvent {
+    match result {
+        Ok(message) => UserEvent::SettingsJobDone {
+            message,
+            error: false,
+        },
+        Err(message) => UserEvent::SettingsJobDone {
+            message,
+            error: true,
+        },
+    }
+}
+
+/// A success or an error as a toast. Returns `false` once the UI is gone.
+fn notify(result: Result<String, String>, sink: &dyn Fn(UserEvent) -> bool) -> bool {
+    sink(done(result))
+}
+
+/// Copies a theme file into `themes/`: validated first (nothing written on
+/// error); a name already in use becomes `<name> (2)`. Returns the name.
+pub fn import_theme(paths: &Paths, src: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(src).map_err(|err| err.to_string())?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("the theme has no \"name\"")?
+        .to_owned();
+    crate::config::theme::parse_theme(&text, &mut Vec::new()).map_err(|err| err.to_string())?;
+    let dir = paths.themes_dir();
+    let (existing, _) = crate::config::theme::load_gallery(&dir);
+    let taken: Vec<String> = existing.into_iter().map(|(t, _)| t.name).collect();
+    let name = crate::config::theme::unique_name(&name, &taken);
+    value["name"] = serde_json::Value::from(name.clone());
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let files = crate::config::theme::theme_files(&dir);
+    let file = crate::config::theme::theme_file(&dir, &name, &files, None);
+    let mut out = serde_json::to_vec_pretty(&value).map_err(|err| err.to_string())?;
+    out.push(b'\n');
+    write_atomic(&file, &out).map_err(|err| format!("{}: {err}", file.display()))?;
+    Ok(name)
 }
 
 /// Writes the pending patches now, whatever their interval.
@@ -590,6 +806,32 @@ mod tests {
         assert!(
             text.contains("\"background\""),
             "the whole theme is written"
+        );
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn import_theme_renames_taken_names_and_rejects_invalid_files() {
+        let paths = temp_paths("import-theme");
+        let src = paths.config_dir.parent().unwrap().join("in.json");
+        std::fs::write(
+            &src,
+            r##"{ "name": "xlr8 Dark", "background": "#000000" }"##,
+        )
+        .unwrap();
+        assert_eq!(import_theme(&paths, &src).unwrap(), "xlr8 Dark (2)");
+        assert_eq!(import_theme(&paths, &src).unwrap(), "xlr8 Dark (3)");
+        let files = crate::config::theme::theme_files(&paths.themes_dir());
+        assert_eq!(files.len(), 2, "{files:?}");
+
+        std::fs::write(&src, "{ nope").unwrap();
+        assert!(import_theme(&paths, &src).is_err());
+        std::fs::write(&src, r#"{ "author": "x" }"#).unwrap();
+        assert!(import_theme(&paths, &src).is_err());
+        assert_eq!(
+            crate::config::theme::theme_files(&paths.themes_dir()).len(),
+            2,
+            "nothing written"
         );
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
     }

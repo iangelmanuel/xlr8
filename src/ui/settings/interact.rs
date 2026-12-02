@@ -21,6 +21,7 @@ use super::keybindings;
 use super::profiles;
 use super::theme_editor;
 use super::themes;
+use super::transfer;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
 };
@@ -315,7 +316,17 @@ impl SettingsState {
             WidgetId::SettingsButton(SettingsButton::Key(action, op)) => {
                 keybindings::press_button(self, action, op, &mut out);
             }
+            WidgetId::SettingsButton(
+                button @ (SettingsButton::ExportSettings
+                | SettingsButton::ImportSettings
+                | SettingsButton::ConfirmImport
+                | SettingsButton::CancelImport
+                | SettingsButton::ImportTheme
+                | SettingsButton::OpenConfigFolder
+                | SettingsButton::ResetAll),
+            ) => transfer::press_button(self, button, &mut out),
             WidgetId::SettingsButton(button) => self.press_button(button, &mut out),
+            WidgetId::SettingsField(i) if transfer::owns(i) => transfer::press(self, i, &mut out),
             WidgetId::SettingsField(i) if keybindings::owns(i) => {
                 keybindings::press(self, i, &mut out);
             }
@@ -360,7 +371,16 @@ impl SettingsState {
                 self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
             }
             // Handled by the profile, keybinding and theme pages.
-            SettingsButton::NewProfile | SettingsButton::Profile(..) | SettingsButton::Key(..) => {}
+            SettingsButton::NewProfile
+            | SettingsButton::Profile(..)
+            | SettingsButton::Key(..)
+            | SettingsButton::ExportSettings
+            | SettingsButton::ImportSettings
+            | SettingsButton::ConfirmImport
+            | SettingsButton::CancelImport
+            | SettingsButton::ImportTheme
+            | SettingsButton::OpenConfigFolder
+            | SettingsButton::ResetAll => {}
             SettingsButton::ThemeBack => {
                 self.theme_editor = None;
                 self.scroll = 0.0;

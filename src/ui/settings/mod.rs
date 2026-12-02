@@ -17,6 +17,7 @@ mod pages;
 pub mod profiles;
 pub mod theme_editor;
 pub mod themes;
+pub mod transfer;
 pub mod worker;
 
 use std::path::PathBuf;
@@ -78,6 +79,14 @@ pub enum SettingsButton {
     Key(Action, keybindings::KeyOp),
     /// Leaves the theme editor.
     ThemeBack,
+    ExportSettings,
+    ImportSettings,
+    /// `Import` in the import summary.
+    ConfirmImport,
+    CancelImport,
+    ImportTheme,
+    OpenConfigFolder,
+    ResetAll,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -89,6 +98,7 @@ pub enum ConfirmTarget {
     DeleteProfile(u16),
     /// Card of the theme gallery.
     DeleteTheme(u16),
+    ResetAll,
 }
 
 impl ConfirmTarget {
@@ -100,6 +110,7 @@ impl ConfirmTarget {
             ConfirmTarget::DeleteProfile(row) => {
                 WidgetId::SettingsButton(SettingsButton::Profile(row, profiles::ProfileOp::Delete))
             }
+            ConfirmTarget::ResetAll => WidgetId::SettingsButton(SettingsButton::ResetAll),
             ConfirmTarget::DeleteTheme(card) => {
                 WidgetId::ThemeCardAction(card as usize, themes::ThemeAction::Delete)
             }
@@ -132,6 +143,11 @@ pub enum SettingsAction {
     /// The edited theme is the active one: show it now, before its file
     /// is written.
     PreviewTheme(Box<Theme>),
+    /// Open a native file dialog.
+    Dialog(transfer::DialogKind),
+    /// Import the inspected bundle.
+    ImportBundle(PathBuf),
+    OpenConfigFolder,
 }
 
 /// Result of an input event on the settings screen.
@@ -223,6 +239,11 @@ pub struct SettingsState {
     /// Theme files that could not be read.
     pub theme_warnings: Vec<String>,
     pub theme_editor: Option<theme_editor::ThemeEditor>,
+    /// Export checkboxes (unchecked on every open and after each export).
+    pub export_history: bool,
+    pub export_stats: bool,
+    /// Summary of the bundle picked for import, waiting for `Import`.
+    pub import_preview: Option<(PathBuf, crate::config::transfer::ImportPreview)>,
 }
 
 impl SettingsState {
@@ -253,6 +274,9 @@ impl SettingsState {
             themes: None,
             theme_warnings: Vec::new(),
             theme_editor: None,
+            export_history: false,
+            export_stats: false,
+            import_preview: None,
         }
     }
 

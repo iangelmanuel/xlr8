@@ -30,6 +30,8 @@ const PREVIEW_H_LOGICAL: f32 = 112.0;
 pub enum ThemeAction {
     /// User themes: open the editor.
     Edit,
+    /// Save a copy anywhere (all keys).
+    Export,
     Duplicate,
     Rename,
     /// User themes: two-step delete.
@@ -126,6 +128,9 @@ pub fn press_action(
             super::theme_editor::open(state, i + 1);
         }
         ThemeAction::Edit if !card.bundled => super::theme_editor::open(state, i),
+        ThemeAction::Export => out.actions.push(SettingsAction::Dialog(
+            super::transfer::DialogKind::ExportTheme(Box::new((*card.theme).clone())),
+        )),
         ThemeAction::Rename if !card.bundled => {
             let id = WidgetId::ThemeCardAction(i, ThemeAction::Rename);
             state.edit = Some((id, LineEdit::new(card.theme.name.clone())));
@@ -355,6 +360,19 @@ pub fn render(
     if !state.theme_warnings.is_empty() {
         y += p.s(8.0);
     }
+    let import = controls::draw_button(
+        p,
+        ui,
+        hits,
+        x,
+        y,
+        "Import theme…",
+        Some(crate::ui::icons::Icon::Upload),
+        controls::ButtonStyle::Normal,
+        WidgetId::SettingsButton(super::SettingsButton::ImportTheme),
+        clip,
+    );
+    y = import.bottom() + p.s(14.0);
     let gap = p.s(14.0);
     let card_w = p.s(CARD_W_LOGICAL);
     let card_h = p.s(CARD_H_LOGICAL);
@@ -471,6 +489,17 @@ pub fn render(
             "Duplicate",
             false,
             WidgetId::ThemeCardAction(i, ThemeAction::Duplicate),
+            clip,
+        );
+        lx = link(
+            p,
+            ui,
+            hits,
+            lx,
+            ty,
+            "Export…",
+            false,
+            WidgetId::ThemeCardAction(i, ThemeAction::Export),
             clip,
         );
         if !card.bundled {

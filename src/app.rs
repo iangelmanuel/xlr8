@@ -872,6 +872,32 @@ impl App {
         }
     }
 
+    fn send_settings_job(&mut self, job: SettingsJob) {
+        match &self.settings_worker {
+            Some(worker) => worker.send(job),
+            None => self.push_toast(
+                ToastKind::Error,
+                "No config directory: this is not available".to_owned(),
+            ),
+        }
+    }
+
+    /// Opens a native file dialog for `kind`. Created here, on the main
+    /// thread (macOS requires it), and awaited by `settings-worker`; on
+    /// Linux the worker creates it through the xdg portal (or falls back).
+    fn open_file_dialog(&mut self, kind: crate::ui::settings::transfer::DialogKind) {
+        #[cfg(target_os = "linux")]
+        {
+            self.send_settings_job(SettingsJob::OpenDialog(kind));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let future =
+                crate::ui::settings::transfer::dialog_future(&kind, self.window.as_deref());
+            self.send_settings_job(SettingsJob::AwaitDialog(kind, future));
+        }
+    }
+
     /// Runs what the settings screen asked for.
     fn run_settings_outcome(&mut self, outcome: Outcome, event_loop: &ActiveEventLoop) {
         let mut rest = Outcome {
@@ -935,6 +961,13 @@ impl App {
                             "No config directory: themes cannot be saved".to_owned(),
                         ),
                     }
+                }
+                SettingsAction::Dialog(kind) => self.open_file_dialog(kind),
+                SettingsAction::ImportBundle(path) => {
+                    self.send_settings_job(SettingsJob::ImportBundle(path))
+                }
+                SettingsAction::OpenConfigFolder => {
+                    self.send_settings_job(SettingsJob::OpenConfigFolder)
                 }
                 SettingsAction::NeedFonts => {
                     // The font database is already in memory; listing it
@@ -4243,6 +4276,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.suggest.set_project_root(cwd, root);
             }
             UserEvent::GitRefsUpdated { root, refs } => self.suggest.set_git_refs(root, refs),
+            UserEvent::BundleInspected { path, preview } => match preview {
+                Ok(preview) => {
+                    if let Some(state) = &mut self.settings_ui {
+                        state.import_preview = Some((path, preview));
+                        self.schedule_redraw();
+                    }
+                }
+                Err(err) => self.push_toast(ToastKind::Error, format!("Cannot import: {err}")),
+            },
             UserEvent::ThemesLoaded { cards, warnings } => {
                 if let Some(state) = &mut self.settings_ui {
                     state.themes = Some(cards);

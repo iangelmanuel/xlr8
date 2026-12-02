@@ -76,6 +76,33 @@ pub struct ExportReport {
     pub stats: bool,
 }
 
+/// What an export includes besides config and themes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub history: bool,
+    pub stats: bool,
+}
+
+impl ExportOptions {
+    /// `--export-settings`: everything that exists (SPEC 09 behavior).
+    pub const ALL: ExportOptions = ExportOptions {
+        history: true,
+        stats: true,
+    };
+}
+
+/// What importing a bundle would do, computed without writing (SPEC 10).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImportPreview {
+    pub has_config: bool,
+    pub themes: Vec<String>,
+    /// User themes that will be replaced.
+    pub overwrites: Vec<String>,
+    pub history: bool,
+    pub stats: bool,
+    pub warnings: Vec<ConfigWarning>,
+}
+
 #[derive(Debug, Default)]
 pub struct ImportReport {
     pub written: Vec<PathBuf>,
@@ -84,9 +111,14 @@ pub struct ImportReport {
     pub warnings: Vec<ConfigWarning>,
 }
 
-/// Writes `config.json` (or `{ "version": 1 }` when missing) and every valid
-/// theme of `themes/` to `out`. A `config.json` with a syntax error aborts.
-pub fn export(paths: &Paths, out: &Path) -> Result<ExportReport, TransferError> {
+/// Writes `config.json` (or `{ "version": 1 }` when missing), every valid
+/// theme of `themes/` and, as `options` asks, history and statistics to
+/// `out`. A `config.json` with a syntax error aborts.
+pub fn export(
+    paths: &Paths,
+    out: &Path,
+    options: ExportOptions,
+) -> Result<ExportReport, TransferError> {
     let config_file = paths.config_file();
     let config = match std::fs::read_to_string(&config_file) {
         Ok(text) => serde_json::from_str::<Value>(&text)
@@ -109,8 +141,16 @@ pub fn export(paths: &Paths, out: &Path) -> Result<ExportReport, TransferError> 
         }
     }
 
-    let history = read_data_file(&paths.history_file(), "history.json", &mut skipped)?;
-    let stats = read_data_file(&paths.stats_file(), "stats.json", &mut skipped)?;
+    let history = if options.history {
+        read_data_file(&paths.history_file(), "history.json", &mut skipped)?
+    } else {
+        None
+    };
+    let stats = if options.stats {
+        read_data_file(&paths.stats_file(), "stats.json", &mut skipped)?
+    } else {
+        None
+    };
 
     let bundle = SettingsBundle {
         format: SETTINGS_FORMAT,
@@ -151,13 +191,18 @@ fn read_data_file(
     }
 }
 
-/// Imports the bundle at `src`. Nothing is written unless the whole bundle
-/// is valid (syntax, `format`, config object, every theme with a `name`).
-/// Then `config.json` is kept as `config.json.bak` and replaced; each theme
-/// goes to `themes/<slug(name)>.json`, and the file at that path or with that
-/// `name` is kept as `.bak`.
-pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> {
-    // 1. Validate everything.
+/// A bundle checked and ready to write.
+struct Validated {
+    config_text: Vec<u8>,
+    themes: Vec<(String, Vec<u8>)>,
+    history_text: Option<String>,
+    stats_text: Option<String>,
+    warnings: Vec<ConfigWarning>,
+}
+
+/// Checks the bundle at `src` (and reads the local history it merges
+/// with). Never writes.
+fn validate(paths: &Paths, src: &Path) -> Result<Validated, TransferError> {
     let text =
         std::fs::read_to_string(src).map_err(|err| TransferError::Io(src.to_path_buf(), err))?;
     let value: Value = serde_json::from_str(&text)
@@ -183,13 +228,13 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
             "\"config\" must be an object".to_owned(),
         ));
     }
-    let mut report = ImportReport::default();
+    let mut warnings_out: Vec<ConfigWarning> = Vec::new();
     let config_text = pretty(&bundle.config)?;
     let mut warnings = Vec::new();
     let imported_config = parse_config(&String::from_utf8_lossy(&config_text), &mut warnings)
         .map_err(|err| TransferError::Invalid(format!("invalid \"config\": {err}")))?;
     let max_entries = imported_config.history.max_entries;
-    report.warnings.extend(
+    warnings_out.extend(
         warnings
             .into_iter()
             .map(|w| ConfigWarning::new(prefixed("config.json", &w.path), w.message)),
@@ -216,7 +261,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         parse_theme(&String::from_utf8_lossy(&text), &mut warnings)
             .map_err(|err| TransferError::Invalid(format!("theme {name:?}: {err}")))?;
         let file = format!("themes/{}.json", slug(name));
-        report.warnings.extend(
+        warnings_out.extend(
             warnings
                 .into_iter()
                 .map(|w| ConfigWarning::new(prefixed(&file, &w.path), w.message)),
@@ -233,7 +278,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
             let local_file = paths.history_file();
             let mut merged = match std::fs::read_to_string(&local_file) {
                 Ok(text) => History::from_json(&text, max_entries).unwrap_or_else(|err| {
-                    report.warnings.push(ConfigWarning::new(
+                    warnings_out.push(ConfigWarning::new(
                         "history.json",
                         format!("local file is not valid ({err}); replaced by the imported one"),
                     ));
@@ -258,6 +303,59 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
             Some(stats.to_json())
         }
         None => None,
+    };
+
+    Ok(Validated {
+        config_text,
+        themes,
+        history_text,
+        stats_text,
+        warnings: warnings_out,
+    })
+}
+
+/// What importing `src` would do; reads but never writes.
+pub fn inspect(paths: &Paths, src: &Path) -> Result<ImportPreview, TransferError> {
+    let v = validate(paths, src)?;
+    let existing: Vec<String> = theme_files(&paths.themes_dir())?
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter_map(|v| theme_name(&v).map(str::to_owned))
+        .collect();
+    let themes: Vec<String> = v.themes.iter().map(|(name, _)| name.clone()).collect();
+    let overwrites = themes
+        .iter()
+        .filter(|name| existing.iter().any(|e| e.eq_ignore_ascii_case(name)))
+        .cloned()
+        .collect();
+    Ok(ImportPreview {
+        has_config: true,
+        themes,
+        overwrites,
+        history: v.history_text.is_some(),
+        stats: v.stats_text.is_some(),
+        warnings: v.warnings,
+    })
+}
+
+/// Imports the bundle at `src`. Nothing is written unless the whole bundle
+/// is valid (syntax, `format`, config object, every theme with a `name`).
+/// Then `config.json` is kept as `config.json.bak` and replaced; each theme
+/// goes to `themes/<slug(name)>.json`, and the file at that path or with that
+/// `name` is kept as `.bak`.
+pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> {
+    // 1. Validate everything.
+    let Validated {
+        config_text,
+        themes,
+        history_text,
+        stats_text,
+        warnings,
+    } = validate(paths, src)?;
+    let mut report = ImportReport {
+        warnings,
+        ..ImportReport::default()
     };
 
     // 2. Write: themes first, config.json last (one reload when xlr8 is open).
@@ -474,7 +572,7 @@ mod tests {
         write(&from.themes_dir().join("broken.json"), "{ nope");
 
         let bundle = root.join("s.json");
-        let report = export(&from, &bundle).expect("export");
+        let report = export(&from, &bundle, ExportOptions::ALL).expect("export");
         assert_eq!(report.themes, 2);
         assert_eq!(report.skipped.len(), 1);
         let exported = read_json(&bundle);
@@ -501,11 +599,74 @@ mod tests {
     }
 
     #[test]
+    fn export_options_choose_history_and_stats() {
+        let root = temp_dir("transfer-options");
+        let paths = paths_in(&root);
+        write(&paths.config_file(), r#"{ "version": 1 }"#);
+        write(&paths.history_file(), &History::new(100).to_json());
+        write(&paths.stats_file(), &Stats::default().to_json());
+        let out = root.join("s.json");
+        let report = export(&paths, &out, ExportOptions::default()).expect("export");
+        assert!(!report.history && !report.stats);
+        let bundle = read_json(&out);
+        assert!(bundle.get("history").is_none() && bundle.get("stats").is_none());
+        let report = export(
+            &paths,
+            &out,
+            ExportOptions {
+                history: true,
+                stats: true,
+            },
+        )
+        .expect("export");
+        assert!(report.history && report.stats);
+        let bundle = read_json(&out);
+        assert!(bundle.get("history").is_some() && bundle.get("stats").is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_reports_overwrites_and_writes_nothing() {
+        let root = temp_dir("transfer-inspect");
+        let from = paths_in(&root.join("a"));
+        write(&from.config_file(), r#"{ "version": 1, "padding": 8 }"#);
+        write(
+            &from.themes_dir().join("mine.json"),
+            r#"{ "name": "Mine" }"#,
+        );
+        write(
+            &from.themes_dir().join("new.json"),
+            r#"{ "name": "Brand New" }"#,
+        );
+        let bundle = root.join("s.json");
+        export(&from, &bundle, ExportOptions::default()).expect("export");
+
+        let to = paths_in(&root.join("b"));
+        write(&to.config_file(), r#"{ "version": 1 }"#);
+        write(&to.themes_dir().join("x.json"), r#"{ "name": "MINE" }"#);
+        let before = listing(&root.join("b"));
+        let preview = inspect(&to, &bundle).expect("inspect");
+        assert!(preview.has_config);
+        assert_eq!(preview.themes.len(), 2);
+        assert_eq!(preview.overwrites, ["Mine"]);
+        assert!(!preview.history && !preview.stats);
+        assert_eq!(listing(&root.join("b")), before, "nothing written");
+        assert_eq!(
+            std::fs::read_to_string(to.config_file()).unwrap(),
+            r#"{ "version": 1 }"#
+        );
+        // An invalid bundle is an error, not a preview.
+        write(&root.join("bad.json"), r#"{ "format": 99 }"#);
+        assert!(inspect(&to, &root.join("bad.json")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn export_without_config_uses_version_only() {
         let root = temp_dir("transfer-empty");
         let paths = paths_in(&root);
         let out = root.join("s.json");
-        export(&paths, &out).expect("export");
+        export(&paths, &out, ExportOptions::ALL).expect("export");
         let bundle = read_json(&out);
         assert_eq!(bundle["config"], json!({ "version": 1 }));
         assert_eq!(bundle["themes"], json!([]));
@@ -519,7 +680,7 @@ mod tests {
         write(&paths.config_file(), "{ \"padding\": }");
         let out = root.join("s.json");
         assert!(matches!(
-            export(&paths, &out),
+            export(&paths, &out, ExportOptions::ALL),
             Err(TransferError::Syntax(_))
         ));
         assert!(!out.exists());
@@ -641,7 +802,7 @@ mod tests {
             r#"{ "version": 1, "totals": { "executed": 7 } }"#,
         );
         let out = root.join("s.json");
-        let report = export(&paths, &out).expect("export");
+        let report = export(&paths, &out, ExportOptions::ALL).expect("export");
         assert!(report.history && report.stats);
         let bundle = read_json(&out);
         assert_eq!(bundle["format"], 2);
@@ -650,7 +811,7 @@ mod tests {
 
         // A broken data file is left out, not fatal.
         write(&paths.stats_file(), "{ nope");
-        let report = export(&paths, &out).expect("export");
+        let report = export(&paths, &out, ExportOptions::ALL).expect("export");
         assert!(report.history && !report.stats);
         assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
         let _ = std::fs::remove_dir_all(&root);
@@ -726,7 +887,7 @@ mod tests {
             r#"{ "version": 1, "totals": { "executed": 9, "succeeded": 9 } }"#,
         );
         let bundle = root.join("s.json");
-        export(&from, &bundle).expect("export");
+        export(&from, &bundle, ExportOptions::ALL).expect("export");
         let to = paths_in(&root.join("b"));
         import(&to, &bundle).expect("import");
         let h = History::from_json(
