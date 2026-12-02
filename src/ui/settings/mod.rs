@@ -39,9 +39,9 @@ use self::fields::SettingsPage;
 use self::font_picker::FontPicker;
 use super::icons::Icon;
 use super::layout::{Rect, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
-use super::text::{ShapedText, TextCache, UiFont};
+use super::text::{TextCache, UiFont};
 
 const HEADER_HEIGHT_LOGICAL: f32 = 52.0;
 const CATEGORY_WIDTH_LOGICAL: f32 = 200.0;
@@ -342,82 +342,7 @@ impl SettingsState {
 }
 
 /// Drawing helpers shared by the settings pages and controls.
-pub(crate) struct Painter<'a> {
-    pub renderer: &'a mut Renderer,
-    pub text_cache: &'a mut TextCache,
-    pub out: &'a mut UiDrawList,
-    pub theme: &'a Theme,
-    pub scale: f32,
-}
-
-impl Painter<'_> {
-    /// Logical pixels to rounded physical pixels.
-    pub fn s(&self, v: f32) -> f32 {
-        (v * self.scale).round()
-    }
-
-    pub fn text(
-        &mut self,
-        text: &str,
-        font: UiFont,
-        size: f32,
-        weight: u16,
-        max_w: Option<f32>,
-    ) -> ShapedText {
-        let px = (size * self.scale).round().max(8.0);
-        self.text_cache
-            .shape(self.renderer.fonts_mut(), text, font, px, weight, max_w)
-            .clone()
-    }
-
-    pub fn emit(&mut self, shaped: &ShapedText, x: f32, y: f32, color: [f32; 4], clip: Rect) {
-        self.renderer.emit_ui_text(
-            shaped,
-            [x.round(), y.round()],
-            color,
-            clip.clip_array(),
-            self.out,
-        );
-    }
-
-    /// Filled (optionally bordered) rounded rectangle clipped to `clip`.
-    pub fn rect(
-        &mut self,
-        rect: Rect,
-        color: [f32; 4],
-        border: Option<[f32; 4]>,
-        radius: f32,
-        clip: Rect,
-    ) {
-        let border_width = if border.is_some() {
-            self.s(1.0).max(1.0)
-        } else {
-            0.0
-        };
-        self.out.push_rect(RectInstance {
-            pos: [rect.x, rect.y],
-            size: [rect.w, rect.h],
-            color,
-            border_color: border.unwrap_or([0.0; 4]),
-            clip: clip.clip_array(),
-            radius: [radius; 4],
-            border_width,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-    }
-
-    /// Icon centered in `slot`.
-    pub fn icon(&mut self, icon: Icon, slot: Rect, size: f32, color: [f32; 4], clip: Rect) {
-        let mut buf = [0u8; 4];
-        let glyph = icon.codepoint().encode_utf8(&mut buf);
-        let shaped = self.text(glyph, UiFont::Icon, size, 400, None);
-        let x = slot.x + ((slot.w - shaped.width) * 0.5).floor();
-        let y = slot.y + ((slot.h - shaped.height) * 0.5).floor();
-        self.emit(&shaped, x, y, color, clip);
-    }
-}
+pub(crate) use crate::ui::widgets::Painter;
 
 fn hit(hits: &mut Vec<HitRegion>, id: WidgetId, rect: Rect, cursor: CursorIcon) {
     hits.push(HitRegion {
@@ -448,13 +373,7 @@ pub fn render_settings(
         return;
     }
     out.finish_layer();
-    let mut p = Painter {
-        renderer,
-        text_cache,
-        out,
-        theme,
-        scale,
-    };
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
     let border = rgba(theme.ui.border, 1.0);
     let line_w = p.s(1.0).max(1.0);
     p.rect(viewport, rgba(theme.ui.surface, 1.0), None, 0.0, viewport);

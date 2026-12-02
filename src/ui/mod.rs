@@ -17,6 +17,7 @@ pub mod statusbar;
 pub mod text;
 pub mod toast;
 pub mod topbar;
+pub mod widgets;
 
 use std::time::Instant;
 

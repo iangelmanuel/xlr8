@@ -4,17 +4,20 @@
 //!
 //! Each control is a pure value helper (tested here) plus a draw function
 //! that registers its hit regions; the pages own the values and turn edits
-//! into `ConfigPatch`es.
+//! into `ConfigPatch`es. The drawing goes through the shared components of
+//! `crate::ui::widgets` (SPEC 12).
 
 use serde_json::{Number, Value};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::input::Mods;
+use crate::ui::design::{self, BODY, CAPTION, INPUT_H, ROW_COMPACT_H, SPACE};
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::text::UiFont;
+use crate::ui::widgets::{self, ButtonKind, EditView};
 
 use super::Painter;
 use super::fields::FieldKind;
@@ -361,12 +364,12 @@ impl DropdownState {
 // ---------------------------------------------------------------------------
 // Drawing
 
-const CONTROL_HEIGHT_LOGICAL: f32 = 30.0;
+/// Width of the control column, in logical pixels.
 const CONTROL_WIDTH_LOGICAL: f32 = 280.0;
 
-/// Height of every single-line control.
+/// Height of every single-line control slot: a text field (`INPUT_H`).
 pub fn control_height(p: &Painter) -> f32 {
-    p.s(CONTROL_HEIGHT_LOGICAL)
+    p.s(INPUT_H)
 }
 
 fn push_hit(hits: &mut Vec<HitRegion>, id: WidgetId, rect: Rect, cursor: CursorIcon) {
@@ -410,28 +413,37 @@ pub fn draw_row(
     reset: Option<WidgetId>,
 ) -> RowLayout {
     let theme = p.theme;
-    let gap = p.s(16.0);
+    let muted = rgba(p.tokens().text_muted, 1.0);
+    let gap = p.s(SPACE[5]);
     let control_w = p.s(CONTROL_WIDTH_LOGICAL).min((w * 0.45).floor());
-    let reset_w = p.s(26.0);
+    let reset_w = p.s(design::CONTROL_H);
     let text_w = (w - control_w - reset_w - gap * 2.0).max(p.s(80.0));
-    let label_t = p.text(label, UiFont::Sans, 13.0, 500, Some(text_w));
+    let label_style = design::TypeStyle {
+        weight: design::WEIGHT_MEDIUM,
+        ..BODY
+    };
+    let label_t = p.styled(label, label_style, Some(text_w));
     p.emit(&label_t, x, y, rgba(theme.foreground, 1.0), clip);
-    let mut text_h = label_t.height + p.s(2.0);
+    let mut text_h = label_t.height + p.s(SPACE[1]);
     if !help.is_empty() {
-        let help_t = p.text(help, UiFont::Sans, 12.0, 400, Some(text_w));
-        p.emit(&help_t, x, y + text_h, rgba(theme.foreground, 0.65), clip);
-        text_h += help_t.height + p.s(2.0);
+        let help_t = p.styled(help, CAPTION, Some(text_w));
+        p.emit(&help_t, x, y + text_h, muted, clip);
+        text_h += help_t.height + p.s(SPACE[1]);
     }
     if !key.is_empty() {
-        let key_t = p.text(key, UiFont::Mono, 11.0, 400, Some(text_w));
-        p.emit(&key_t, x, y + text_h, rgba(theme.ui.text_muted, 1.0), clip);
+        let key_style = design::TypeStyle {
+            font: UiFont::Mono,
+            ..CAPTION
+        };
+        let key_t = p.styled(key, key_style, Some(text_w));
+        p.emit(&key_t, x, y + text_h, muted, clip);
         text_h += key_t.height;
     }
     let ch = control_height(p);
     let control = Rect::new(x + w - control_w, y, control_w, ch);
     if let Some(id) = reset {
         let slot = Rect::new(
-            control.x - p.s(6.0) - reset_w,
+            control.x - p.s(SPACE[3]) - reset_w,
             y + (ch - reset_w) * 0.5,
             reset_w,
             reset_w,
@@ -455,14 +467,7 @@ pub fn draw_icon_button(
     id: WidgetId,
     clip: Rect,
 ) {
-    let theme = p.theme;
-    if hovered(ui, id) {
-        let r = p.s(5.0);
-        p.rect(rect, rgba(theme.foreground, 0.08), None, r, clip);
-    }
-    let size = p.s(14.0);
-    p.icon(icon, rect, size, rgba(theme.foreground, 0.85), clip);
-    push_hit(hits, id, rect, CursorIcon::Pointer);
+    widgets::icon_button(p, ui, hits, rect, icon, id, clip);
 }
 
 /// On/off switch, right-aligned in `rect`.
@@ -475,57 +480,24 @@ pub fn draw_toggle(
     id: WidgetId,
     clip: Rect,
 ) {
-    let theme = p.theme;
-    let (w, h) = (p.s(36.0), p.s(20.0));
-    let track = Rect::new(
-        rect.right() - w,
-        rect.y + ((rect.h - h) * 0.5).floor(),
-        w,
-        h,
-    );
-    let base = if on {
-        rgba(theme.ui.accent, 1.0)
-    } else {
-        rgba(theme.ui.border, 1.0)
-    };
-    let color = if hovered(ui, id) {
-        [base[0], base[1], base[2], 0.85]
-    } else {
-        base
-    };
-    p.rect(track, color, None, h * 0.5, clip);
-    let knob = h - p.s(4.0);
-    let kx = if on {
-        track.right() - p.s(2.0) - knob
-    } else {
-        track.x + p.s(2.0)
-    };
-    p.rect(
-        Rect::new(kx, track.y + p.s(2.0), knob, knob),
-        rgba(theme.background, 1.0),
-        None,
-        knob * 0.5,
-        clip,
-    );
-    push_hit(hits, id, track, CursorIcon::Pointer);
+    widgets::switch(p, ui, hits, rect, on, id, clip);
 }
 
-/// Box of a text-like field, with an accent border when focused and an
-/// error border when invalid.
+impl LineEdit {
+    /// What the field shows while this edit is in progress.
+    pub fn view(&self) -> EditView<'_> {
+        EditView {
+            text: &self.text,
+            cursor: self.cursor,
+            all_selected: self.all_selected,
+        }
+    }
+}
+
 fn field_box(p: &mut Painter, rect: Rect, focused: bool, error: bool, clip: Rect) {
-    let theme = p.theme;
-    let edge = if error {
-        rgba(theme.ui.error, 1.0)
-    } else if focused {
-        rgba(theme.ui.accent, 1.0)
-    } else {
-        rgba(theme.ui.border, 1.0)
-    };
-    let r = p.s(6.0);
-    p.rect(rect, rgba(theme.background, 1.0), Some(edge), r, clip);
+    widgets::field_box(p, rect, focused, error, clip);
 }
 
-/// Text (or the edit in progress, with its cursor) inside a field box.
 fn field_text(
     p: &mut Painter,
     rect: Rect,
@@ -535,51 +507,15 @@ fn field_text(
     font: UiFont,
     clip: Rect,
 ) {
-    let theme = p.theme;
-    let pad = p.s(8.0);
-    let inner = Rect::new(rect.x + pad, rect.y, (rect.w - pad * 2.0).max(0.0), rect.h);
-    let clip = inner.intersect(clip);
-    let shown = edit.map_or(text, |e| e.text.as_str());
-    let (label, color) = if shown.is_empty() {
-        (placeholder, rgba(theme.ui.text_muted, 1.0))
-    } else {
-        (shown, rgba(theme.foreground, 1.0))
-    };
-    let shaped = p.text(label, font, 13.0, 400, None);
-    let ty = rect.y + ((rect.h - shaped.height) * 0.5).floor();
-    // Keep the cursor visible: scroll the text left when it would pass the
-    // right edge.
-    let cursor_x = edit.map(|e| {
-        if e.all_selected || shown.is_empty() {
-            0.0
-        } else {
-            p.text(&e.text[..e.cursor], font, 13.0, 400, None).width
-        }
-    });
-    let shift = cursor_x.map_or(0.0, |cx| (cx - inner.w + p.s(2.0)).max(0.0));
-    if let Some(e) = edit
-        && e.all_selected
-        && !shown.is_empty()
-    {
-        p.rect(
-            Rect::new(inner.x, ty, shaped.width.min(inner.w), shaped.height),
-            rgba(theme.selection_background, 0.9),
-            None,
-            0.0,
-            clip,
-        );
-    }
-    p.emit(&shaped, inner.x - shift, ty, color, clip);
-    if let Some(cx) = cursor_x {
-        let caret_w = p.s(1.0).max(1.0);
-        p.rect(
-            Rect::new(inner.x + cx - shift, ty, caret_w, shaped.height),
-            rgba(theme.cursor, 1.0),
-            None,
-            0.0,
-            clip,
-        );
-    }
+    widgets::field_text(
+        p,
+        rect,
+        text,
+        edit.map(LineEdit::view),
+        placeholder,
+        font,
+        clip,
+    );
 }
 
 /// One-line text field.
@@ -595,9 +531,17 @@ pub fn draw_text_field(
     id: WidgetId,
     clip: Rect,
 ) {
-    field_box(p, rect, edit.is_some(), error, clip);
-    field_text(p, rect, text, edit, placeholder, UiFont::Sans, clip);
-    push_hit(hits, id, rect, CursorIcon::Text);
+    widgets::text_field(
+        p,
+        hits,
+        rect,
+        text,
+        edit.map(LineEdit::view),
+        placeholder,
+        error,
+        id,
+        clip,
+    );
 }
 
 /// Number field: `−` [value] `+`. The value is editable as text.
@@ -618,10 +562,11 @@ pub fn draw_number(
     let x = rect.right() - w;
     let dec = Rect::new(x, rect.y, btn, rect.h);
     let inc = Rect::new(x + w - btn, rect.y, btn, rect.h);
+    let gap = p.s(SPACE[2]);
     let field = Rect::new(
-        dec.right() + p.s(4.0),
+        dec.right() + gap,
         rect.y,
-        (w - btn * 2.0 - p.s(8.0)).max(0.0),
+        (w - btn * 2.0 - gap * 2.0).max(0.0),
         rect.h,
     );
     draw_icon_button(
@@ -660,11 +605,12 @@ pub fn draw_slider(
     clip: Rect,
 ) -> Rect {
     let theme = p.theme;
+    let tokens = *p.tokens();
     let value_w = p.s(48.0);
     let track_hit = Rect::new(
         rect.x,
         rect.y,
-        (rect.w - value_w - p.s(8.0)).max(0.0),
+        (rect.w - value_w - p.s(SPACE[3])).max(0.0),
         rect.h,
     );
     let knob = p.s(14.0);
@@ -674,12 +620,12 @@ pub fn draw_slider(
         (track_hit.w - knob).max(0.0),
         p.s(4.0),
     );
-    let r = p.s(2.0);
-    p.rect(track, rgba(theme.ui.border, 1.0), None, r, clip);
+    let r = track.h * 0.5;
+    p.rect(track, rgba(tokens.border, 1.0), None, r, clip);
     let filled = (track.w * fraction.clamp(0.0, 1.0)).round();
     p.rect(
         Rect::new(track.x, track.y, filled, track.h),
-        rgba(theme.ui.accent, 1.0),
+        rgba(tokens.accent, 1.0),
         None,
         r,
         clip,
@@ -688,18 +634,22 @@ pub fn draw_slider(
     let kx = track.x + filled - knob * 0.5;
     let ky = rect.y + ((rect.h - knob) * 0.5).floor();
     let knob_color = if hovered(ui, id_track) {
-        rgba(theme.ui.accent, 1.0)
+        rgba(tokens.accent, 1.0)
     } else {
         rgba(theme.foreground, 0.9)
     };
     p.rect(
         Rect::new(kx, ky, knob, knob),
         knob_color,
-        Some(rgba(theme.ui.border, 1.0)),
+        Some(rgba(tokens.border, 1.0)),
         knob * 0.5,
         clip,
     );
-    let t = p.text(value_text, UiFont::Mono, 12.0, 400, None);
+    let value_style = design::TypeStyle {
+        font: UiFont::Mono,
+        ..CAPTION
+    };
+    let t = p.styled(value_text, value_style, None);
     p.emit(
         &t,
         rect.right() - t.width,
@@ -727,19 +677,17 @@ pub fn draw_dropdown(
     let theme = p.theme;
     let wid = WidgetId::SettingsField(id);
     field_box(p, rect, open, false, clip);
-    if hovered(ui, wid) && !open {
-        let r = p.s(6.0);
-        p.rect(rect, rgba(theme.foreground, 0.04), None, r, clip);
+    if !open {
+        let overlay = widgets::Interaction::of(ui, wid).overlay();
+        if overlay > 0.0 {
+            let r = p.s(design::RADIUS_MD);
+            let tint = p.fg(overlay);
+            p.rect(rect, tint, None, r, clip);
+        }
     }
-    let pad = p.s(8.0);
+    let pad = p.s(SPACE[3]);
     let chevron = Rect::new(rect.right() - rect.h, rect.y, rect.h, rect.h);
-    let t = p.text(
-        label,
-        UiFont::Sans,
-        13.0,
-        400,
-        Some((chevron.x - rect.x - pad).max(0.0)),
-    );
+    let t = p.styled(label, BODY, Some((chevron.x - rect.x - pad).max(0.0)));
     p.emit(
         &t,
         rect.x + pad,
@@ -747,7 +695,8 @@ pub fn draw_dropdown(
         rgba(theme.foreground, 1.0),
         clip,
     );
-    let size = p.s(14.0);
+    let size = p.s(design::ICON_MD);
+    let muted = rgba(p.tokens().text_muted, 1.0);
     p.icon(
         if open {
             Icon::ChevronUp
@@ -756,7 +705,7 @@ pub fn draw_dropdown(
         },
         chevron,
         size,
-        rgba(theme.ui.text_muted, 1.0),
+        muted,
         clip,
     );
     push_hit(hits, wid, rect, CursorIcon::Pointer);
@@ -773,63 +722,46 @@ pub fn draw_dropdown_menu(
 ) {
     let theme = p.theme;
     p.out.finish_layer();
-    let row_h = p.s(28.0);
+    let row_h = p.s(ROW_COMPACT_H);
+    let pad = p.s(SPACE[2]);
     let max_rows = 10usize;
     let rows = state.options.len().min(max_rows).max(1);
-    let h = row_h * rows as f32 + p.s(8.0);
-    let below = state.anchor.bottom() + p.s(4.0);
+    let h = row_h * rows as f32 + pad * 2.0;
+    let below = state.anchor.bottom() + pad;
     let y = if below + h <= bounds.bottom() {
         below
     } else {
-        (state.anchor.y - p.s(4.0) - h).max(bounds.y)
+        (state.anchor.y - pad - h).max(bounds.y)
     };
     let menu = Rect::new(state.anchor.x, y, state.anchor.w, h);
     state.rect = menu;
-    let r = p.s(8.0);
-    p.out.push_rect(crate::ui::primitives::RectInstance {
-        pos: [menu.x, menu.y],
-        size: [menu.w, menu.h],
-        color: rgba(theme.ui.surface_elevated, 1.0),
-        border_color: rgba(theme.ui.border, 1.0),
-        clip: bounds.clip_array(),
-        radius: [r; 4],
-        border_width: p.s(1.0).max(1.0),
-        shadow_blur: p.s(16.0),
-        shadow_offset: [0.0, p.s(6.0)],
-        shadow_color: [0.0, 0.0, 0.0, 0.35],
-    });
+    let style = p.design.elevation(design::Elevation::Floating);
+    let r = p.s(design::RADIUS_LG);
+    p.surface(menu, &style, r, bounds);
     let first = state
         .highlighted
         .saturating_sub(max_rows - 1)
         .min(state.options.len().saturating_sub(rows));
-    let inner = Rect::new(menu.x, menu.y + p.s(4.0), menu.w, row_h * rows as f32);
+    let inner = Rect::new(menu.x, menu.y + pad, menu.w, row_h * rows as f32);
     for (row, i) in (first..state.options.len()).take(rows).enumerate() {
         let rect = Rect::new(
-            menu.x + p.s(4.0),
+            menu.x + pad,
             inner.y + row as f32 * row_h,
-            menu.w - p.s(8.0),
+            menu.w - pad * 2.0,
             row_h,
         );
         let id = part(state.owner, ControlPart::Option(i as u16));
-        if i == state.highlighted || hovered(ui, id) {
-            let rr = p.s(5.0);
-            p.rect(rect, rgba(theme.ui.accent, 0.18), None, rr, menu);
-        }
-        let t = p.text(
-            &state.options[i],
-            UiFont::Sans,
-            13.0,
-            400,
-            Some(rect.w - p.s(16.0)),
-        );
-        p.emit(
+        widgets::list_row(p, ui, hits, rect, i == state.highlighted, Some(id), menu);
+        let text_pad = p.s(SPACE[3]);
+        let t = p.styled(&state.options[i], BODY, Some(rect.w - text_pad * 2.0));
+        p.emit_centered_y(
             &t,
-            rect.x + p.s(8.0),
-            rect.y + ((rect.h - t.height) * 0.5).floor(),
+            rect.x + text_pad,
+            rect.y,
+            rect.h,
             rgba(theme.foreground, 1.0),
             menu,
         );
-        push_hit(hits, id, rect, CursorIcon::Pointer);
     }
     p.out.finish_layer();
 }
@@ -843,8 +775,18 @@ pub enum ButtonStyle {
     Danger,
 }
 
-/// Text button (with an optional icon), sized to its label. Returns its
-/// rectangle; `x`/`y` is the top-left corner.
+impl ButtonStyle {
+    fn kind(self) -> ButtonKind {
+        match self {
+            ButtonStyle::Normal => ButtonKind::Secondary,
+            ButtonStyle::Primary => ButtonKind::Primary,
+            ButtonStyle::Danger => ButtonKind::Danger,
+        }
+    }
+}
+
+/// Text button (with an optional icon), sized to its label and centered in
+/// a control slot whose top is `y`. Returns its rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_button(
     p: &mut Painter,
@@ -858,47 +800,19 @@ pub fn draw_button(
     id: WidgetId,
     clip: Rect,
 ) -> Rect {
-    let theme = p.theme;
-    let h = control_height(p);
-    let pad = p.s(12.0);
-    let icon_w = if icon.is_some() { p.s(20.0) } else { 0.0 };
-    let t = p.text(label, UiFont::Sans, 13.0, 500, None);
-    let rect = Rect::new(x, y, (t.width + pad * 2.0 + icon_w).ceil(), h);
-    let hover = hovered(ui, id);
-    let (bg, fg, border) = match style {
-        ButtonStyle::Normal => (
-            rgba(theme.foreground, if hover { 0.10 } else { 0.05 }),
-            rgba(theme.foreground, 1.0),
-            Some(rgba(theme.ui.border, 1.0)),
-        ),
-        ButtonStyle::Primary => (
-            rgba(theme.ui.accent, if hover { 0.85 } else { 1.0 }),
-            rgba(theme.background, 1.0),
-            None,
-        ),
-        ButtonStyle::Danger => (
-            rgba(theme.ui.error, if hover { 0.85 } else { 1.0 }),
-            rgba(theme.background, 1.0),
-            None,
-        ),
-    };
-    let r = p.s(6.0);
-    p.rect(rect, bg, border, r, clip);
-    let mut tx = rect.x + pad;
-    if let Some(icon) = icon {
-        let size = p.s(14.0);
-        p.icon(
-            icon,
-            Rect::new(tx, rect.y, icon_w - p.s(6.0), h),
-            size,
-            fg,
-            clip,
-        );
-        tx += icon_w;
-    }
-    p.emit(&t, tx, rect.y + ((h - t.height) * 0.5).floor(), fg, clip);
-    push_hit(hits, id, rect, CursorIcon::Pointer);
-    rect
+    let slack = ((control_height(p) - p.s(design::CONTROL_H)) * 0.5).floor();
+    widgets::button(
+        p,
+        ui,
+        hits,
+        x,
+        y + slack,
+        label,
+        icon,
+        style.kind(),
+        id,
+        clip,
+    )
 }
 
 /// Editable list of texts: one field per item with a remove button, and an
@@ -917,7 +831,7 @@ pub fn draw_text_list(
     clip: Rect,
 ) -> f32 {
     let h = control_height(p);
-    let gap = p.s(6.0);
+    let gap = p.s(SPACE[3]);
     let mut y = rect.y;
     for (i, item) in items.iter().enumerate() {
         let i = i as u16;
@@ -974,7 +888,7 @@ pub fn draw_kv_list(
     clip: Rect,
 ) -> f32 {
     let h = control_height(p);
-    let gap = p.s(6.0);
+    let gap = p.s(SPACE[3]);
     let field_w = ((rect.w - h - gap * 2.0) * 0.5).floor().max(0.0);
     let mut y = rect.y;
     for (i, (k, v)) in items.iter().enumerate() {

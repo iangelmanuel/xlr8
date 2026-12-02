@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Optional theme tokens `ui.surface_overlay`, `ui.scrim`, `ui.shadow`, `ui.focus`, `ui.accent_soft` and `ui.on_accent`, derived from the theme's own colors when missing (see [themes](docs/themes.md)); the theme `version` does not change. The theme editor lists them as optional (`auto`).
   - WCAG 2.x contrast helpers (`relative_luminance`, `contrast_ratio`).
   - Design system tokens in `src/ui/design.rs` (spacing, radii, borders, state opacities, elevation levels, type scale, icon sizes, chrome heights) and motion tokens in `src/ui/anim.rs` (`FAST` 90 ms, `BASE` 160 ms, `SLOW` 240 ms, cubic easings). `ui.animations` applies to every animation of the interface map: `"off"` settles them at once, `"reduced"` keeps only fades of at most 90 ms.
+  - Shared components in `src/ui/widgets.rs`: buttons (primary, secondary, ghost, danger, icon), chip, status badge, keycap, switch, text field, selectable list row, tooltip, empty state and scrollbar. The settings controls are drawn with them.
 
 ## [0.12.0] - 2026-12-02
 
