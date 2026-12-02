@@ -177,6 +177,8 @@ pub struct App {
     copied_feedback: Option<(WidgetId, Instant)>,
     /// Process start to the first `present` (`--bench` report).
     first_frame: Option<Duration>,
+    /// Block under the pointer (its floating actions show).
+    hovered_block: Option<BlockId>,
     /// Custom decorations failed in this session (no compositor support for
     /// `drag_window`/`drag_resize_window`): native ones until restart.
     chrome_fallback: bool,
@@ -406,6 +408,7 @@ impl App {
             editor_last_click: None,
             copied_feedback: None,
             first_frame: None,
+            hovered_block: None,
             chrome_fallback: false,
             last_titlebar_click: None,
             #[cfg(windows)]
@@ -2524,6 +2527,22 @@ impl App {
                 });
             }
             return;
+        }
+        // Block actions show while the pointer is over a block: redraw when
+        // it moves to another one.
+        let block = if self.blocks_view_active() {
+            let area = self.block_viewport_rect();
+            let (x, y) = (position.x as f32, position.y as f32);
+            self.tabs
+                .active()
+                .filter(|_| area.contains(x, y))
+                .and_then(|tab| tab.blocks.block_at(y - area.y))
+        } else {
+            None
+        };
+        if block != self.hovered_block {
+            self.hovered_block = block;
+            self.schedule_redraw();
         }
         if ui_out.over_ui || self.in_chrome_bars(position.x as f32, position.y as f32) {
             self.pointer_over_chrome = true;
@@ -4986,7 +5005,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => {
                 let now = Instant::now();
                 self.toasts.set_hovered(None, now);
-                if self.ui_state.on_cursor_leave(now) {
+                if self.ui_state.on_cursor_leave(now) | self.hovered_block.take().is_some() {
                     self.schedule_redraw();
                 }
             }
@@ -5201,6 +5220,8 @@ impl ApplicationHandler<UserEvent> for App {
                             theme: &self.settings.theme,
                             hovered: hovered_widget,
                             copied_widget,
+                            hovered_block: self.hovered_block,
+                            utc_offset_secs: crate::localtime::cached_offset_secs(),
                         };
                         render_blocks(
                             &tab.blocks,

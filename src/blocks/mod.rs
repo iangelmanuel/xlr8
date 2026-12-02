@@ -15,6 +15,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 
 use crate::shell::record::{AbsLine, CommandRecord};
+use crate::ui::design::{BLOCK_BANNER_H, BLOCK_HEADER_H, SPACE};
 
 /// Input routing mode for a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,11 +89,12 @@ impl BlockMetrics {
     pub fn scaled(cell_height_px: f32, scale: f32) -> Self {
         Self {
             cell_height_px: cell_height_px.max(1.0),
-            header_height_px: (52.0 * scale).round().max(36.0),
-            block_gap_px: (8.0 * scale).round().max(4.0),
-            padding_top_px: (4.0 * scale).round().max(2.0),
-            padding_bottom_px: (6.0 * scale).round().max(2.0),
-            truncation_banner_px: (24.0 * scale).round().max(18.0),
+            header_height_px: (BLOCK_HEADER_H * scale).round().max(1.0),
+            // Blocks are set apart by space and surface, not lines (SPEC 12).
+            block_gap_px: (SPACE[4] * scale).round().max(1.0),
+            padding_top_px: (SPACE[2] * scale).round(),
+            padding_bottom_px: (SPACE[3] * scale).round(),
+            truncation_banner_px: (BLOCK_BANNER_H * scale).round().max(1.0),
         }
     }
 }
@@ -114,6 +116,9 @@ pub struct BlockLayoutEntry {
     pub visible_line_count: u64,
     /// True if any output lines were evicted from `alacritty_terminal`'s scrollback.
     pub truncated: bool,
+    /// Output lines of the command, shown or not (`N lines hidden` when
+    /// collapsed).
+    pub output_lines: u64,
 }
 
 impl BlockLayoutEntry {
@@ -343,6 +348,7 @@ impl BlockViewport {
                     first_visible_line: (visible_count > 0).then_some(first),
                     visible_line_count: visible_count,
                     truncated,
+                    output_lines: b_count,
                 });
                 y += h + metrics.block_gap_px;
             }
@@ -394,6 +400,7 @@ impl BlockViewport {
                 first_visible_line,
                 visible_line_count,
                 truncated: truncated && !collapsed,
+                output_lines: raw_end.0.saturating_sub(raw_start.0),
             });
             y += height + metrics.block_gap_px;
         }
@@ -417,6 +424,14 @@ impl BlockViewport {
             end += 1;
         }
         start..end
+    }
+
+    /// The block at `y` pixels below the top of the viewport (`None` in a
+    /// gap or past the last block). O(log N).
+    pub fn block_at(&self, y: f32) -> Option<BlockId> {
+        let v = self.scroll_y + y;
+        let i = self.entries.partition_point(|e| e.y_end() <= v);
+        self.entries.get(i).filter(|e| e.y_start <= v).map(|e| e.id)
     }
 
     /// Returns the index of the block whose header should stick to the top of
@@ -753,6 +768,32 @@ mod tests {
         assert!(vp.entries[1].truncated);
         assert_eq!(vp.entries[1].first_visible_line, Some(AbsLine(100)));
         assert_eq!(vp.entries[1].visible_line_count, 100);
+    }
+
+    #[test]
+    fn block_at_finds_blocks_and_skips_gaps() {
+        let mut vp = BlockViewport::new();
+        let records: VecDeque<CommandRecord> =
+            [make_record(1, 0, 1, Some(3)), make_record(2, 3, 4, Some(6))]
+                .into_iter()
+                .collect();
+        let metrics = BlockMetrics::scaled(18.0, 1.0);
+        vp.rebuild(
+            &records,
+            AbsLine(6),
+            AbsLine(0),
+            None,
+            None,
+            metrics,
+            1_000.0,
+        );
+        let first = vp.entries[0];
+        let second = vp.entries[1];
+        assert_eq!(vp.block_at(first.y_start + 1.0), Some(BlockId(1)));
+        assert_eq!(vp.block_at(first.y_end() + 1.0), None);
+        assert_eq!(vp.block_at(second.y_start + 1.0), Some(BlockId(2)));
+        assert_eq!(vp.block_at(second.y_end() + 50.0), None);
+        assert_eq!(first.output_lines, 2);
     }
 
     #[test]

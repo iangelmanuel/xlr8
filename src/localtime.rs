@@ -5,7 +5,49 @@
 //! `GetTimeZoneInformation` + `SystemTimeToTzSpecificLocalTime` on Windows.
 //! Any failure falls back to UTC with a warning.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long [`cached_offset_secs`] reuses an offset before asking the OS
+/// again (catches daylight saving changes within a minute).
+const OFFSET_CACHE: Duration = Duration::from_secs(60);
+
+/// Last offset read for [`cached_offset_secs`] and when.
+static OFFSET: Mutex<Option<(Instant, i32)>> = Mutex::new(None);
+
+/// The local UTC offset now, read from the OS at most once a minute, for
+/// per-frame use (block header times, SPEC 12).
+pub fn cached_offset_secs() -> i32 {
+    let now = Instant::now();
+    let mut cached = OFFSET
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *cached {
+        Some((at, offset)) if now.saturating_duration_since(at) < OFFSET_CACHE => offset,
+        _ => {
+            let offset = local_offset_secs(SystemTime::now());
+            *cached = Some((now, offset));
+            offset
+        }
+    }
+}
+
+/// Wall clock time of `unix_secs` shifted by `offset_secs`, as `HH:MM:SS`.
+pub fn time_string(unix_secs: i64, offset_secs: i32) -> String {
+    let secs = (unix_secs + i64::from(offset_secs)).rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60
+    )
+}
+
+/// Local wall clock time of `at` (with the offset `offset_secs`) as
+/// `HH:MM:SS`.
+pub fn local_time_string(at: SystemTime, offset_secs: i32) -> String {
+    time_string(unix_secs(at), offset_secs)
+}
 
 /// Seconds east of UTC of the local time zone at `at` (daylight saving time
 /// included). `0` (UTC) when the OS cannot tell.
@@ -133,6 +175,23 @@ fn os_offset(_secs: i64) -> Option<i32> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn time_string_applies_the_offset_and_wraps_midnight() {
+        // 2026-12-02 14:05:09 UTC.
+        let t = 1_796_220_309;
+        assert_eq!(time_string(t, 0), "14:05:09");
+        // UTC-5 (America/Bogota) and UTC+5:30 (Asia/Kolkata).
+        assert_eq!(time_string(t, -5 * 3_600), "09:05:09");
+        assert_eq!(time_string(t, 5 * 3_600 + 1_800), "19:35:09");
+        // Crossing midnight both ways.
+        assert_eq!(time_string(t, 10 * 3_600), "00:05:09");
+        assert_eq!(time_string(t - 14 * 3_600, -3_600), "23:05:09");
+        let at = UNIX_EPOCH + Duration::from_secs(t as u64);
+        assert_eq!(local_time_string(at, -5 * 3_600), "09:05:09");
+        // The cache returns the OS offset.
+        assert_eq!(cached_offset_secs(), cached_offset_secs());
+    }
 
     #[test]
     fn civil_round_trip() {

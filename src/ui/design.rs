@@ -147,6 +147,15 @@ pub const TAB_MAX_W: f32 = 200.0;
 /// Session row of the sidebar: a [`LABEL`] title and a [`CAPTION`] line
 /// with 8 px above and below.
 pub const SIDEBAR_ITEM_H: f32 = 48.0;
+/// Header of a command block: 8 px, the metadata row (20), 4 px, the
+/// command line (20) and 4 px.
+pub const BLOCK_HEADER_H: f32 = 56.0;
+/// Banner of a block whose output left the scrollback.
+pub const BLOCK_BANNER_H: f32 = 24.0;
+
+/// Icon button inside a floating actions capsule (block actions).
+pub const ACTION_BUTTON: f32 = 24.0;
+
 /// Active tab / session indicator thickness.
 pub const INDICATOR: f32 = 2.0;
 /// Background activity dot.
