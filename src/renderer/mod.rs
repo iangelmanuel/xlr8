@@ -3,6 +3,7 @@
 
 mod atlas;
 mod cursor;
+mod drawing;
 mod fonts;
 mod grid;
 mod overlay;

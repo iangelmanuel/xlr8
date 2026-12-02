@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use etagere::{BucketedAtlasAllocator, size2};
 
-use super::fonts::{ClusterKey, ClusterRef, GlyphKey};
+use super::fonts::{BuiltinKey, ClusterKey, ClusterRef, GlyphKey};
 
 /// Side of the atlas texture when created.
 pub const INITIAL_SIZE: u32 = 1024;
@@ -60,6 +60,8 @@ pub struct GlyphAtlas {
     /// Composed clusters (base + combining marks), which have no single
     /// [`GlyphKey`].
     clusters: HashMap<ClusterKey, AtlasEntry>,
+    /// Built-in drawing characters (SPEC 11), one per cell size.
+    builtins: HashMap<BuiltinKey, AtlasEntry>,
     events: AtlasEvents,
 }
 
@@ -77,6 +79,7 @@ impl GlyphAtlas {
             packer: BucketedAtlasAllocator::new(size2(side(size), side(size))),
             entries: HashMap::new(),
             clusters: HashMap::new(),
+            builtins: HashMap::new(),
             events: AtlasEvents::default(),
         }
     }
@@ -87,6 +90,7 @@ impl GlyphAtlas {
         self.packer.clear();
         self.entries.clear();
         self.clusters.clear();
+        self.builtins.clear();
     }
 
     /// Texture view for the glyph pass bind group.
@@ -106,6 +110,24 @@ impl GlyphAtlas {
     /// Entry of a composed cluster (base + combining marks).
     pub fn get_cluster(&self, key: &dyn ClusterRef) -> Option<AtlasEntry> {
         self.clusters.get(key).copied()
+    }
+
+    /// Entry of a built-in drawing character.
+    pub fn get_builtin(&self, key: &BuiltinKey) -> Option<AtlasEntry> {
+        self.builtins.get(key).copied()
+    }
+
+    /// Like [`GlyphAtlas::insert`], for a built-in drawing character.
+    pub fn insert_builtin(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: BuiltinKey,
+        bitmap: &GlyphBitmap<'_>,
+    ) -> Option<AtlasEntry> {
+        let entry = self.pack(device, queue, bitmap)?;
+        self.builtins.insert(key, entry);
+        Some(entry)
     }
 
     /// Packs and uploads `bitmap` under `key`, growing or resetting the atlas
@@ -163,7 +185,10 @@ impl GlyphAtlas {
             }
             match next_size(self.size, self.max_size) {
                 Some(size) => self.grow(device, queue, size),
-                None if self.entries.is_empty() && self.clusters.is_empty() => {
+                None if self.entries.is_empty()
+                    && self.clusters.is_empty()
+                    && self.builtins.is_empty() =>
+                {
                     log::warn!("glyph of {}x{} px does not fit in the atlas", w, h);
                     return None;
                 }

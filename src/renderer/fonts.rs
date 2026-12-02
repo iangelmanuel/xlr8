@@ -16,6 +16,7 @@ use swash::zeno::{Angle, Format, Transform};
 
 use super::CellMetrics;
 use super::atlas::{AtlasEntry, GlyphAtlas, GlyphBitmap};
+use super::drawing::{self, DrawMetrics};
 use crate::config::FontConfig;
 
 /// Font settings from `config.json`: family, size in logical pixels (scaled
@@ -78,6 +79,9 @@ pub struct FontSet {
     size_px: f32,
     /// Fallback cache: which font and glyph(s) draw each cluster.
     lookup: HashMap<ClusterKey, ClusterGlyphs>,
+    /// Drawing measures and baseline of the current cell, computed on first
+    /// use and dropped with `lookup`.
+    draw_metrics: Option<(DrawMetrics, i32)>,
     /// swash scaler state for synthetic bold, which `SwashCache` cannot do.
     scale_ctx: ScaleContext,
     /// Installed monospace families, listed the first time the font picker
@@ -151,6 +155,28 @@ pub struct GlyphKey {
     size_bits: u32,
 }
 
+/// One built-in drawing character (SPEC 11) at one cell size. Style is not
+/// part of the key: bold and italic draw the same bitmap.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
+pub struct BuiltinKey {
+    ch: char,
+    width: u16,
+    height: u16,
+    light: u8,
+}
+
+impl BuiltinKey {
+    fn new(ch: char, m: &DrawMetrics) -> Self {
+        let clamp16 = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+        Self {
+            ch,
+            width: clamp16(m.width),
+            height: clamp16(m.height),
+            light: u8::try_from(m.light).unwrap_or(u8::MAX),
+        }
+    }
+}
+
 /// How a cluster is drawn, as cached in [`FontSet`]'s lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClusterGlyphs {
@@ -161,6 +187,8 @@ enum ClusterGlyphs {
     /// Several glyphs (base + combining marks), composed into one bitmap and
     /// cached in the atlas by the cluster itself.
     Composed,
+    /// Drawn by [`drawing::rasterize`], cached by [`BuiltinKey`].
+    Builtin(BuiltinKey),
 }
 
 /// Borrowed form of [`ClusterKey`], so the fallback cache can be queried
@@ -246,6 +274,7 @@ impl FontSet {
             size_px: params.size * scale,
             params: params.clone(),
             lookup: HashMap::new(),
+            draw_metrics: None,
             scale_ctx: ScaleContext::new(),
             monospace: None,
             preview_family: None,
@@ -284,6 +313,7 @@ impl FontSet {
         self.scale = scale;
         self.size_px = self.params.size * scale;
         self.lookup.clear();
+        self.draw_metrics = None;
     }
 
     /// Font settings in use.
@@ -362,6 +392,7 @@ impl FontSet {
         self.params = params.clone();
         self.size_px = params.size * self.scale;
         self.lookup.clear();
+        self.draw_metrics = None;
         self.cell_metrics() != before
     }
 
@@ -402,6 +433,10 @@ impl FontSet {
             ClusterGlyphs::Composed => match atlas.get_cluster(query) {
                 Some(entry) => return Some(entry),
                 None => self.compose(atlas, device, queue, cluster, style),
+            },
+            ClusterGlyphs::Builtin(key) => match atlas.get_builtin(&key) {
+                Some(entry) => return Some(entry),
+                None => self.draw_builtin(atlas, device, queue, key),
             },
         };
         if entry.is_none() {
@@ -457,6 +492,11 @@ impl FontSet {
     /// Whether `cluster` draws as nothing, one glyph, or several glyphs
     /// (base + combining marks) that must be composed into one bitmap.
     fn classify(&mut self, cluster: &str, style: FontStyle) -> ClusterGlyphs {
+        if self.params.builtin_box_drawing
+            && let Some(c) = single_builtin(cluster)
+        {
+            return ClusterGlyphs::Builtin(BuiltinKey::new(c, &self.draw_metrics().0));
+        }
         match self.shape(cluster, style).as_slice() {
             [] => ClusterGlyphs::Missing,
             [(key, _, _)] => ClusterGlyphs::Single(*key),
@@ -537,6 +577,48 @@ impl FontSet {
         )
     }
 
+    /// Drawing measures and baseline of the current cell.
+    fn draw_metrics(&mut self) -> (DrawMetrics, i32) {
+        if let Some(m) = self.draw_metrics {
+            return m;
+        }
+        let cell = self.cell_metrics();
+        let m = (DrawMetrics::from_cell(&cell), cell.baseline as i32);
+        self.draw_metrics = Some(m);
+        m
+    }
+
+    /// Draws a built-in character sized to the cell and uploads it, placed
+    /// at the top-left corner of the cell (`top` = baseline). A character
+    /// without ink takes no atlas space.
+    fn draw_builtin(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: BuiltinKey,
+    ) -> Option<AtlasEntry> {
+        let (m, baseline) = self.draw_metrics();
+        let canvas = drawing::rasterize(key.ch, &m)?;
+        let (width, height) = if canvas.is_blank() {
+            (0, 0)
+        } else {
+            (canvas.width, canvas.height)
+        };
+        atlas.insert_builtin(
+            device,
+            queue,
+            key,
+            &GlyphBitmap {
+                width,
+                height,
+                left: 0,
+                top: baseline,
+                alpha: &canvas.coverage,
+            },
+        )
+    }
+
     /// Rasterizes every glyph of a multi-glyph cluster (base + combining
     /// marks) and merges them into one atlas entry for the cell.
     fn compose(
@@ -609,6 +691,14 @@ impl FontSet {
             stroke_size: metrics.stroke_size,
         })
     }
+}
+
+/// The character of `cluster` when it is exactly one built-in drawing
+/// character (no combining marks).
+fn single_builtin(cluster: &str) -> Option<char> {
+    let mut chars = cluster.chars();
+    let c = chars.next()?;
+    (chars.next().is_none() && drawing::is_builtin(c)).then_some(c)
 }
 
 /// Metrics used when the primary face cannot be read (per 1000 units/em).
@@ -985,6 +1075,36 @@ mod tests {
         assert_eq!(
             &*alpha_mask(SwashContent::SubpixelMask, &[1, 9, 3, 0]),
             &[9]
+        );
+    }
+
+    #[test]
+    fn builtin_is_a_single_drawing_character() {
+        assert_eq!(single_builtin("█"), Some('█'));
+        assert_eq!(single_builtin("█\u{301}"), None);
+        assert_eq!(single_builtin("a"), None);
+        assert_eq!(single_builtin(""), None);
+    }
+
+    #[test]
+    fn builtin_key_ignores_style() {
+        // The key has no style: `─` in bold shares the regular atlas entry.
+        let m = DrawMetrics::new(9, 18, 1);
+        let mut lookup = HashMap::new();
+        for style in [FontStyle::Regular, FontStyle::Bold, FontStyle::BoldItalic] {
+            lookup.insert(
+                ClusterKey {
+                    text: "█".into(),
+                    style,
+                },
+                ClusterGlyphs::Builtin(BuiltinKey::new('█', &m)),
+            );
+        }
+        let first = lookup.values().next().copied();
+        assert!(lookup.values().all(|&g| Some(g) == first));
+        assert_ne!(
+            BuiltinKey::new('█', &m),
+            BuiltinKey::new('█', &DrawMetrics::new(9, 23, 1))
         );
     }
 
