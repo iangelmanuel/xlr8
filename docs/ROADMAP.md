@@ -16,16 +16,17 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Implementado |
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
-| 11 | Pulido visual y sistema de diseño: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias, box drawing/bloques/Braille/Powerline dibujados sin huecos (logos de TUIs) | v0.12.0 | Pendiente |
-| 12 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.13.0 | Pendiente |
-| 13 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.14.0 | Pendiente |
-| 14 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Borrador |
+| 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Pendiente |
+| 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Pendiente |
+| 14 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.15.0 | Pendiente |
+| 15 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 
 | Fix | Notas |
 | --- | ----- |
-| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). Entra en SPEC 11 con el rediseño de bloques. |
+| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). Entra en SPEC 12 con el rediseño de bloques. |
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 
@@ -34,9 +35,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Idea | Notas |
 | ---- | ----- |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
-| Stage/commit desde el panel de diff | Extiende SPEC 12. |
+| Stage/commit desde el panel de diff | Extiende SPEC 13. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
-| Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 11; solo si no cuestan rendimiento. |
+| Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 12; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |
 | Auto-scroll al arrastrar una selección fuera de la ventana | Fuera de SPEC 03. |
 | Sincronización de ajustes en la nube y tienda de temas | Fuera de SPEC 10. |
