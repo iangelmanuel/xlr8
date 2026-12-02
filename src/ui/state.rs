@@ -31,7 +31,7 @@ pub enum TopbarAction {
     Settings,
 }
 
-/// Extensible section identifiers inside the left sidebar (SPEC 11 adds Files).
+/// Extensible section identifiers inside the left sidebar (SPEC 12 adds Files).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum SidebarSectionId {

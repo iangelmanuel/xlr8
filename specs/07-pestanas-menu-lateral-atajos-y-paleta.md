@@ -29,7 +29,7 @@ Esta spec transforma xlr8 de una terminal de sesión única a una multi-sesión 
 - **Menú lateral (`src/ui/sidebar.rs`):**
   - Panel izquierdo que resta `ViewportInsets.left` al viewport de la terminal.
   - Redimensionable arrastrando su borde derecho (rango `160..480` px lógicos, limitado al 45 % del ancho de la ventana) y colapsable con transición suave (`AnimationMap`, 150 ms, cero wakeups en reposo).
-  - Estructura de secciones extensibles (`SidebarSection`): en SPEC 07 incluye la sección `Sessions` y deja el contrato preparado para acoplar la sección de archivos en SPEC 11.
+  - Estructura de secciones extensibles (`SidebarSection`): en SPEC 07 incluye la sección `Sessions` y deja el contrato preparado para acoplar la sección de archivos en SPEC 12.
   - La sección `Sessions` muestra las pestañas en vertical con icono del perfil, título (renombrable con doble clic), `cwd` abreviado, rama de git (si está en un repo), indicador de actividad/comando terminado, botón `×` de cierre, cierre con clic central, reordenado arrastrando verticalmente, scroll vertical y botón dividido `+` / `▾`.
 - **Git en segundo plano con caché por `cwd` (`src/git.rs`):**
   - `GitWorker` mantiene una caché por `cwd` y deduplica consultas cuando varias pestañas comparten directorio o repositorio.
@@ -39,12 +39,12 @@ Esta spec transforma xlr8 de una terminal de sesión única a una multi-sesión 
     - `"both"` (por defecto): con el menú lateral abierto se ocultan las pestañas horizontales (la barra superior muestra el título activo como en SPEC 06); al cerrarlo aparecen las pestañas arriba, con transición suave.
     - `"tabs"`: barra de pestañas siempre visible arriba y sin menú lateral (el botón de sidebar no se muestra y el atajo `toggle_sidebar` no abre el panel).
     - `"sidebar"`: nunca se muestran pestañas horizontales; el atajo o botón colapsa y expande el menú lateral.
-  - Redimensionar o colapsar interactivamente modifica el estado en memoria de la sesión actual sin escribir `config.json` (SPEC 12 lo persiste en `session.json`). Guardar `config.json` aplica cambios de `layout` en caliente.
+  - Redimensionar o colapsar interactivamente modifica el estado en memoria de la sesión actual sin escribir `config.json` (SPEC 13 lo persiste en `session.json`). Guardar `config.json` aplica cambios de `layout` en caliente.
 - **Menú de perfiles (`src/ui/profile_menu.rs`):**
   - Lista los perfiles visibles de SPEC 05 (detectados + personalizados, omitiendo `hidden: true`) con icono y nombre; navegable con ratón y teclado (`↑`/`↓`/`Enter`/`Esc`), abierto desde `▾`, clic derecho en `+` o el atajo `new_tab_with_profile`.
 - **Atajos de teclado configurables (`src/bindings.rs`):**
   - Ampliación de `Action` y `Keymap` con defaults por plataforma (Windows/Linux y macOS), redefinibles o desactivables (`null`) en `config.json`, detección de conflictos con aviso (toast + log) y formateo legible para mostrar en la paleta.
-  - Incluye atajos de pestañas, menú lateral, paleta, búsqueda (SPEC 03) y atajos reservados para `toggle_files`, `open_browser` y `open_in_editor` (se activan en SPEC 11 y 12; en SPEC 07 muestran un toast informativo sin fallar).
+  - Incluye atajos de pestañas, menú lateral, paleta, búsqueda (SPEC 03) y atajos reservados para `toggle_files`, `open_browser` y `open_in_editor` (se activan en SPEC 12 y 13; en SPEC 07 muestran un toast informativo sin fallar).
   - Tests unitarios de resolución de atajos, overrides por plataforma y detección de conflictos.
 - **Paleta de comandos (`src/ui/palette.rs`):**
   - Modal centrado (`Ctrl+Shift+P` / `Cmd+Shift+P`, `Esc` o clic fuera para cerrar) con caja de texto y búsqueda difusa (`fuzzy_score`) sobre:
@@ -59,10 +59,10 @@ Esta spec transforma xlr8 de una terminal de sesión única a una multi-sesión 
 **Fuera de alcance (para specs futuras):**
 
 - Splits o paneles divididos dentro de una pestaña (idea post-1.0 en `docs/ROADMAP.md`).
-- Persistir pestañas abiertas, títulos, `cwd` y estado del sidebar al cerrar (SPEC 12, `session.json`).
-- Cierre seguro enviando `^C` y diálogo de confirmación ante procesos activos (SPEC 12).
-- Explorador de archivos dentro del menú lateral, visor de código/diff y ejecución real de `toggle_files` y `open_in_editor` (SPEC 11).
-- Detección de puertos `localhost` y ejecución real de `open_browser` (SPEC 12).
+- Persistir pestañas abiertas, títulos, `cwd` y estado del sidebar al cerrar (SPEC 13, `session.json`).
+- Cierre seguro enviando `^C` y diálogo de confirmación ante procesos activos (SPEC 13).
+- Explorador de archivos dentro del menú lateral, visor de código/diff y ejecución real de `toggle_files` y `open_in_editor` (SPEC 12).
+- Detección de puertos `localhost` y ejecución real de `open_browser` (SPEC 13).
 - Guardar cambios de tema o layout en `config.json` desde la UI (SPEC 10).
 - Múltiples ventanas independientes por proceso (se mantiene una ventana multi-sesión).
 
@@ -157,9 +157,9 @@ Acciones añadidas a `Action` (conservando el orden de prioridad en `Action::ALL
 | `rename_tab`                     | `f2`                 | `cmd+shift+r`      | Edición inline del título de la pestaña activa                                                                                |
 | `toggle_sidebar`                 | `ctrl+shift+s`       | `cmd+shift+s`      | Muestra/oculta el menú lateral                                                                                                |
 | `open_palette`                   | `ctrl+shift+p`       | `cmd+shift+p`      | Abre la paleta de comandos                                                                                                    |
-| `toggle_files`                   | `ctrl+shift+e`       | `cmd+shift+e`      | Reservado para SPEC 11                                                                                                        |
-| `open_browser`                   | `ctrl+shift+b`       | `cmd+shift+b`      | Reservado para SPEC 12                                                                                                        |
-| `open_in_editor`                 | `ctrl+shift+o`       | `cmd+shift+o`      | Reservado para SPEC 11                                                                                                        |
+| `toggle_files`                   | `ctrl+shift+e`       | `cmd+shift+e`      | Reservado para SPEC 12                                                                                                        |
+| `open_browser`                   | `ctrl+shift+b`       | `cmd+shift+b`      | Reservado para SPEC 13                                                                                                        |
+| `open_in_editor`                 | `ctrl+shift+o`       | `cmd+shift+o`      | Reservado para SPEC 12                                                                                                        |
 
 Además se mantienen las 8 acciones de SPEC 03/04 (`copy`, `paste`, `copy_or_interrupt`, `open_search`, `scroll_page_up`, `scroll_page_down`, `scroll_top`, `scroll_bottom`). `Keymap::combo_label(action, platform) -> Option<String>` devuelve la combinación formateada para la paleta (p. ej. `Ctrl+Shift+T` o `⌘T`).
 
@@ -178,7 +178,7 @@ AnimKey::SidebarWidth
 AnimKey::TabBarOpacity
 AnimKey::OverlayFade
 
-// src/ui/sidebar.rs — secciones extensibles (SPEC 11 añadirá Files)
+// src/ui/sidebar.rs — secciones extensibles (SPEC 12 añadirá Files)
 pub enum SidebarSectionId {
     Sessions,
 }
@@ -232,12 +232,12 @@ Convenciones:
 
 - **Sí:** Unificar la barra de pestañas con la barra superior de SPEC 06 en lugar de apilar dos barras. Ahorra espacio vertical y alinea los semáforos de macOS con las pestañas.
 - **No:** Dos barras apiladas (barra superior + barra de pestañas debajo). Desperdicia altura de terminal y duplica información en modo `"tabs"`.
-- **Sí:** Objeto `layout: { mode, sidebar_width, sidebar_open }` en `config.json` con cambios interactivos solo en memoria. Mantiene coherencia con `font`/`cursor`/`behavior` y respeta que `config.json` no se reescribe desde la UI hasta SPEC 10 (y el estado de sesión va en `session.json` en SPEC 12).
+- **Sí:** Objeto `layout: { mode, sidebar_width, sidebar_open }` en `config.json` con cambios interactivos solo en memoria. Mantiene coherencia con `font`/`cursor`/`behavior` y respeta que `config.json` no se reescribe desde la UI hasta SPEC 10 (y el estado de sesión va en `session.json` en SPEC 13).
 - **Sí:** Aplicar el tema elegido desde la paleta solo en memoria para la sesión actual. Mantiene `config.json` como fuente de verdad sin escrituras inesperadas; el selector persistente llega en SPEC 10.
 - **Sí:** Botón dividido `+` / `▾` (clic en `+` abre perfil por defecto; `▾` o clic derecho abre el menú de perfiles). Prioriza velocidad en la acción más frecuente sin perder acceso rápido a todos los perfiles.
-- **Sí:** Atajos `Ctrl+1..9` en Windows/Linux (`Cmd+1..9` en macOS) para ir a pestaña 1–9, `F2` (`Cmd+Shift+R` en macOS) para renombrar, `Ctrl+Shift+S` / `Cmd+Shift+S` para el sidebar y `Ctrl+Shift+B` / `Cmd+Shift+B` reservado para el navegador (SPEC 12). Evita colisiones entre specs y problemas de Shift+dígito entre distribuciones de teclado.
+- **Sí:** Atajos `Ctrl+1..9` en Windows/Linux (`Cmd+1..9` en macOS) para ir a pestaña 1–9, `F2` (`Cmd+Shift+R` en macOS) para renombrar, `Ctrl+Shift+S` / `Cmd+Shift+S` para el sidebar y `Ctrl+Shift+B` / `Cmd+Shift+B` reservado para el navegador (SPEC 13). Evita colisiones entre specs y problemas de Shift+dígito entre distribuciones de teclado.
 - **Sí:** Caché compartida por `cwd` en `GitWorker` para actualizar la rama de git de pestañas en segundo plano sin polling. Con 20 pestañas en el mismo repo ejecuta una sola consulta git.
-- **Sí:** Dos estados de indicador en pestañas inactivas (`Running` y `Finished { ok }`) más cierre inmediato del proceso al cerrar pestaña. Da feedback claro para comandos largos o agentes IA en fondo; el cierre seguro con `^C` se difiere a SPEC 12.
+- **Sí:** Dos estados de indicador en pestañas inactivas (`Running` y `Finished { ok }`) más cierre inmediato del proceso al cerrar pestaña. Da feedback claro para comandos largos o agentes IA en fondo; el cierre seguro con `^C` se difiere a SPEC 13.
 - **No:** Redimensionar el PTY en cada frame de la animación de apertura/cierre del menú lateral. Se redimensiona una sola vez al finalizar la transición para evitar tormentas de `SIGWINCH` y reflow innecesario en TUIs.
 
 ## Riesgos
@@ -253,10 +253,10 @@ Convenciones:
 ## Qué **no** entra en esta spec
 
 - Splits o paneles divididos dentro de una pestaña (post-1.0).
-- Persistencia de pestañas, historial de salida y estado del sidebar al cerrar (SPEC 12).
-- Cierre seguro con `^C` y diálogo de confirmación de procesos activos (SPEC 12).
-- Explorador de archivos en el menú lateral, visor de código y diff (SPEC 11).
-- Vista previa de `localhost` en el navegador y notificaciones de escritorio (SPEC 12).
+- Persistencia de pestañas, historial de salida y estado del sidebar al cerrar (SPEC 13).
+- Cierre seguro con `^C` y diálogo de confirmación de procesos activos (SPEC 13).
+- Explorador de archivos en el menú lateral, visor de código y diff (SPEC 12).
+- Vista previa de `localhost` en el navegador y notificaciones de escritorio (SPEC 13).
 - Guardado de cambios de tema o layout en `config.json` desde la interfaz (SPEC 10).
 - Varias ventanas independientes por proceso.
 

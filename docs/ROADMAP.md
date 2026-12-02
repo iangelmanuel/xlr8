@@ -16,15 +16,16 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Implementado |
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
-| 11 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.12.0 | Pendiente |
-| 12 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.13.0 | Pendiente |
-| 13 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 11 | Pulido visual y sistema de diseño: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias, box drawing/bloques/Braille/Powerline dibujados sin huecos (logos de TUIs) | v0.12.0 | Pendiente |
+| 12 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.13.0 | Pendiente |
+| 13 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.14.0 | Pendiente |
+| 14 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 
 | Fix | Notas |
 | --- | ----- |
-| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). |
+| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). Entra en SPEC 11 con el rediseño de bloques. |
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 
@@ -33,9 +34,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Idea | Notas |
 | ---- | ----- |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
-| Stage/commit desde el panel de diff | Extiende SPEC 11. |
+| Stage/commit desde el panel de diff | Extiende SPEC 12. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
-| Box drawing y bloques propios (U+2500–259F, Powerline) | Dibujarlos con primitivas en vez de glifos de la fuente, para que encajen sin huecos entre celdas. Fuera de SPEC 02. |
+| Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 11; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |
 | Auto-scroll al arrastrar una selección fuera de la ventana | Fuera de SPEC 03. |
 | Sincronización de ajustes en la nube y tienda de temas | Fuera de SPEC 10. |
@@ -45,7 +46,6 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Deshacer/rehacer de cambios hechos con controles | Fuera de SPEC 10 (el editor JSON sí tiene deshacer). |
 | Editar `themes/*.json` como texto | El editor JSON de SPEC 10 es solo para `config.json`. |
 | Detectar el portal de escritorio por D-Bus | SPEC 10 comprueba el archivo `.service`; un portal instalado pero sin arrancar cae al diálogo fallido en vez de al fallback. |
-| Scrollbar arrastrable | SPEC 03 la deja solo como indicador; necesita hit-testing (toolkit de SPEC 06). |
 | Shift+Insert para pegar | Fuera de SPEC 03. |
 | Pedir atención a la ventana (`request_user_attention`) al sonar el bell sin foco | Fuera de SPEC 03. |
 | Caps Lock / Num Lock en los modificadores kitty | winit 0.30 no informa de su estado; en win32-input-mode se leen con `GetKeyState`. |
@@ -57,7 +57,6 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Integración en WSL, script propio para `nu` e integración en `cmd.exe` vía `PROMPT` | Fuera de SPEC 05; hoy funcionan en modo clásico (`nu` emite sus propias marcas OSC 133/7). |
 | `TERM_PROGRAM` y otras variables de identificación de la terminal | Fuera de SPEC 05. |
 | Integración por `ssh` en hosts remotos | Fuera de SPEC 05; hoy `OSC 7` de hosts remotos se ignora. |
-| Decoraciones de ventana personalizadas (`decorations(false)`) en Windows y Linux | SPEC 06 integra la barra transparente en macOS y mantiene barra nativa en Windows/Linux. |
 | Opciones en `config.json` para ocultar barra superior o barra de estado | Fuera de SPEC 06. |
 | Primitiva de imágenes RGBA pequeñas en el toolkit de UI | Fuera de SPEC 06; se añadirá cuando una spec la requiera. |
 | Autocompletado asistido por IA | Opcional; nunca por defecto. |

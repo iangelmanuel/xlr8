@@ -96,7 +96,7 @@ Prioridad de xlr8: abrir la pantalla de ajustes tarda menos de 50 ms, ninguna le
 **Fuera de alcance (para specs futuras):**
 
 - Sincronización en la nube y tienda online de temas.
-- Claves nuevas de "Integraciones" (editor y navegador preferidos) y de "comportamiento al cerrar": las añaden SPEC 11 y SPEC 12 junto con su fila en la pantalla de ajustes. La categoría `Integrations` no aparece hasta entonces.
+- Claves nuevas de "Integraciones" (editor y navegador preferidos) y de "comportamiento al cerrar": las añaden SPEC 12 y SPEC 13 junto con su fila en la pantalla de ajustes. La categoría `Integrations` no aparece hasta entonces.
 - Editar `themes/*.json` como texto en el editor JSON (el editor JSON es solo para `config.json`).
 - Varias combinaciones por acción, acordes y atajos de ratón (siguen en `docs/ROADMAP.md`).
 - Selector de color tipo rueda o cuadrado 2D, y cuentagotas.
@@ -367,7 +367,7 @@ Convenciones:
 - **Sí:** Validación con `parse_config`. Mismas reglas que la recarga real; sin dependencias nuevas.
 - **No:** Crate `jsonschema`. Pesado y podría aceptar o rechazar cosas distintas de la recarga.
 - **Sí:** Registro estático `FIELDS` con test de cobertura contra el esquema. Convierte el criterio "cualquier opción desde la UI" en algo que el CI comprueba.
-- **Sí:** Solo claves existentes; `Integrations` y "al cerrar" llegan con SPEC 11/12. Evita claves sin efecto.
+- **Sí:** Solo claves existentes; `Integrations` y "al cerrar" llegan con SPEC 12/13. Evita claves sin efecto.
 - **Sí:** Formulario completo de perfiles. Necesario para que toda opción sea editable desde la UI.
 - **Sí:** `rfd` con `xdg-portal` en Linux. Sin dependencia de GTK al compilar ni al ejecutar; fallback a una ruta fija si no hay portal.
 - **No:** `rfd` con `gtk3`. Añade `libgtk-3` al CI y a los usuarios.
@@ -401,7 +401,7 @@ Convenciones:
 ## Qué **no** entra en esta spec
 
 - Sincronización en la nube y tienda online de temas.
-- Claves y filas de editor/navegador preferido y de comportamiento al cerrar (SPEC 11 y SPEC 12).
+- Claves y filas de editor/navegador preferido y de comportamiento al cerrar (SPEC 12 y SPEC 13).
 - Edición de `themes/*.json` como texto.
 - Varias combinaciones por acción, acordes y atajos de ratón.
 - Selector de color 2D o cuentagotas.

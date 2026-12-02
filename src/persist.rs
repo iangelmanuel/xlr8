@@ -1,4 +1,4 @@
-//! Debounced atomic JSON writing (SPEC 09), reused by SPEC 12 for
+//! Debounced atomic JSON writing (SPEC 09), reused by SPEC 13 for
 //! `session.json`.
 //!
 //! [`JsonWriter`] has no thread of its own: it lives in the thread that owns

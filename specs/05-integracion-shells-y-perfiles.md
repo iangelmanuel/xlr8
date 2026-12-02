@@ -8,7 +8,7 @@
 ## Por qué existe esta spec
 
 Hoy `src/shell.rs` lanza el shell por defecto sin integración (pwsh → powershell → cmd en Windows; `$SHELL` → `/bin/sh` en Unix) y `alacritty_terminal` ignora los OSC que no conoce.
-Los bloques (SPEC 08), el autocompletado que solo guarda comandos exitosos (SPEC 09), el estado de git (SPEC 06), la persistencia (SPEC 12) y el explorador (SPEC 11) necesitan saber dónde empieza y acaba cada comando, cómo terminó y en qué directorio se ejecutó.
+Los bloques (SPEC 08), el autocompletado que solo guarda comandos exitosos (SPEC 09), el estado de git (SPEC 06), la persistencia (SPEC 13) y el explorador (SPEC 12) necesitan saber dónde empieza y acaba cada comando, cómo terminó y en qué directorio se ejecutó.
 
 SPEC 04 dejó `default_profile` validado pero sin efecto; esta spec le da uso.
 
@@ -97,7 +97,7 @@ Prioridad de xlr8: el escaneo de marcas no puede bajar el throughput del bench, 
 
 - Dibujar bloques, navegar entre comandos, editor de entrada propio (SPEC 08).
 - UI para elegir perfil, menú "+" de pestañas, iconos dibujados (SPEC 07).
-- Pestañas nuevas en el mismo cwd (SPEC 07), estado de git (SPEC 06), explorador (SPEC 11): esta spec solo expone el cwd.
+- Pestañas nuevas en el mismo cwd (SPEC 07), estado de git (SPEC 06), explorador (SPEC 12): esta spec solo expone el cwd.
 - Persistir registros, historial y estadísticas (SPEC 09 y 12).
 - Integración en WSL, script propio para nu, integración en cmd.exe vía `PROMPT` (a `docs/ROADMAP.md`).
 - `TERM_PROGRAM` y otras variables de identificación de la terminal (a `docs/ROADMAP.md`).
@@ -436,7 +436,7 @@ Quedan sin marcar el CI en los tres SO (`zsh`, `fish` y PTY en Linux/macOS) y lo
 ## Qué **no** está en esta spec
 
 - Bloques, navegación entre comandos y editor de entrada propio (SPEC 08).
-- UI de perfiles, menú de pestañas e iconos (SPEC 07); git (SPEC 06); explorador (SPEC 11).
+- UI de perfiles, menú de pestañas e iconos (SPEC 07); git (SPEC 06); explorador (SPEC 12).
 - Persistir registros, historial y estadísticas (SPEC 09 y 12).
 - Integración en WSL, en cmd.exe y script propio para nu.
 - `TERM_PROGRAM`, integración por ssh y ajuste de rangos tras reflow.

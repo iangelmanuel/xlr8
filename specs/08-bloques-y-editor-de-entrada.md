@@ -65,7 +65,7 @@ Prioridad de xlr8: los bloques son vistas sobre la grid y el scrollback de `alac
 **Fuera de alcance (para specs futuras):**
 
 - Autocompletado inteligente, motor de sugerencias, popup interactivo e historial persistente multi-sesión (SPEC 09; aquí solo se entrega el trait `CompletionProvider`, el render de ghost text y `cursor_pixel_rect()`).
-- Persistir bloques, salidas o estado colapsado entre sesiones al cerrar la app (SPEC 12).
+- Persistir bloques, salidas o estado colapsado entre sesiones al cerrar la app (SPEC 13).
 - Re-ejecución con edición previa en un diálogo aparte o edición de comandos ya ejecutados dentro de un bloque.
 - Reflow histórico completo de líneas antiguas en la grid de `alacritty_terminal` al cambiar el ancho (se recalculan alturas virtuales y rangos acotados al `history_size` actual).
 - Resaltado de sintaxis basado en Tree-sitter o gramáticas completas por lenguaje de shell (aquí se cubre léxico básico: comando existente/inexistente, strings, flags y operadores).
@@ -285,7 +285,7 @@ Convenciones:
 ## Qué **no** entra en esta spec
 
 - Autocompletado inteligente, motor de sugerencias, popup interactivo e historial persistente multi-sesión (SPEC 09).
-- Persistencia de bloques, salidas o estado colapsado en disco entre reinicios (SPEC 12).
+- Persistencia de bloques, salidas o estado colapsado en disco entre reinicios (SPEC 13).
 - Resaltado de sintaxis completo con Tree-sitter por lenguaje de shell.
 - Reflow histórico completo de rangos `AbsLine` antiguos tras cambiar el ancho de ventana.
 

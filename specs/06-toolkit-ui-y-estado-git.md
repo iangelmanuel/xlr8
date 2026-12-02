@@ -7,7 +7,7 @@
 
 ## Por qué existe esta spec
 
-Hoy xlr8 solo dibuja la grid de celdas de la terminal y una fila overlay monoespaciada (SPEC 02 y 03). Las specs siguientes — pestañas y menú lateral (SPEC 07), bloques (SPEC 08), ajustes (SPEC 10), explorador y visor de código (SPEC 11) — necesitan primitivas de UI propias, rápidas y temables sin depender de frameworks externos como `egui` o `iced`.
+Hoy xlr8 solo dibuja la grid de celdas de la terminal y una fila overlay monoespaciada (SPEC 02 y 03). Las specs siguientes — pestañas y menú lateral (SPEC 07), bloques (SPEC 08), ajustes (SPEC 10), explorador y visor de código (SPEC 12) — necesitan primitivas de UI propias, rápidas y temables sin depender de frameworks externos como `egui` o `iced`.
 
 Esta spec añade ese toolkit en la misma pasada de `wgpu` reutilizando el motor de fuentes y atlas de SPEC 02 (`cosmic-text` + `swash` + `GlyphAtlas`), activa por primera vez `ui_scale` y todos los tokens `ui.*` de SPEC 04, migra los avisos de configuración a toasts y consume `cwd` y `CommandLogChanged` de SPEC 05 para mostrar el estado de git sin bloquear nunca el render.
 
@@ -38,7 +38,7 @@ Prioridad de xlr8: la UI dibuja en un único pipeline SDF instanciado + el atlas
 - **Barra superior** (`src/ui/topbar.rs`):
   - Altura lógica base: 34 px (escalada por `ui_scale`). Fondo `ui.surface` con separador inferior de 1 px en `ui.border`.
   - **Título principal:** prioridad `título OSC 0/2 (si existe y no está vacío)` → `cwd abreviado` → `nombre del perfil activo`. Truncado con elipsis si no cabe.
-  - **Botones de acción a la derecha:** iconos de **Archivos** (SPEC 11), **Navegador** y **Ajustes** (SPEC 10), visibles en estado deshabilitado (atenuados, sin efecto al clic) con tooltip descriptivo (p. ej. `"Files — coming soon"`, `"Browser — coming soon"`, `"Settings — coming soon"`).
+  - **Botones de acción a la derecha:** iconos de **Archivos** (SPEC 12), **Navegador** y **Ajustes** (SPEC 10), visibles en estado deshabilitado (atenuados, sin efecto al clic) con tooltip descriptivo (p. ej. `"Files — coming soon"`, `"Browser — coming soon"`, `"Settings — coming soon"`).
   - **Integración con el SO:**
     - **macOS:** barra de título transparente integrada (`with_titlebar_transparent(true)` y `with_fullsize_content_view(true)` en `winit`), reservando margen izquierdo (~78 px lógicos) para los botones nativos (traffic lights) y permitiendo arrastrar la ventana desde el espacio libre de la barra superior (`Window::drag_window()`).
     - **Windows y Linux:** se mantiene la barra de título nativa del SO, con la barra superior de xlr8 justo debajo.
@@ -78,7 +78,7 @@ Prioridad de xlr8: la UI dibuja en un único pipeline SDF instanciado + el atlas
 
 - Pestañas, botón `+`, selector de perfiles y menú lateral (SPEC 07).
 - Bloques de comandos y editor de entrada propio (SPEC 08).
-- Pantalla de ajustes y activación de los botones de Ajustes / Archivos / Navegador (SPEC 10, SPEC 11).
+- Pantalla de ajustes y activación de los botones de Ajustes / Archivos / Navegador (SPEC 10, SPEC 12).
 - Primitiva de imágenes RGBA pequeñas (se añade cuando una spec la requiera).
 - Decoraciones de ventana personalizadas (`decorations(false)`) en Windows y Linux (a `docs/ROADMAP.md`).
 - Opciones en `config.json` para ocultar barra superior o barra de estado (a `docs/ROADMAP.md`).
@@ -333,7 +333,7 @@ Verificación automática (2026-12-01, Windows, `v0.7.0`):
 
 - Pestañas, menú lateral y selector de perfiles en UI (SPEC 07).
 - Bloques de comandos y editor de entrada propio (SPEC 08).
-- Pantalla de ajustes y activación de los botones de Archivos, Navegador y Ajustes (SPEC 10 y SPEC 11).
+- Pantalla de ajustes y activación de los botones de Archivos, Navegador y Ajustes (SPEC 10 y SPEC 12).
 - Primitivas de imagen RGBA pequeñas.
 - Ventana sin bordes (`decorations(false)`) con botones propios en Windows y Linux.
 - Claves en `config.json` para ocultar barra superior o barra de estado.

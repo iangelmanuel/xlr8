@@ -56,9 +56,9 @@ in `config.json`.
 
 | Action (`config.json`) | Windows / Linux | macOS | Target |
 | --- | --- | --- | --- |
-| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | File explorer panel (SPEC 11) |
-| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open detected `localhost` port in browser (SPEC 12) |
-| `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | Open current folder/file in external editor (SPEC 11) |
+| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | File explorer panel (SPEC 12) |
+| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open detected `localhost` port in browser (SPEC 13) |
+| `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | Open current folder/file in external editor (SPEC 12) |
 
 ## Modal & mouse interactions
 

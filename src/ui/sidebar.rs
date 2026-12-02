@@ -1,5 +1,5 @@
 //! Resizable and collapsible left sidebar with extensible sections
-//! (`Sessions` in SPEC 07; `Files` added in SPEC 11).
+//! (`Sessions` in SPEC 07; `Files` added in SPEC 12).
 
 use std::time::Instant;
 

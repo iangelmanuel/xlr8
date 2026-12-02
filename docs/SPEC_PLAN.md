@@ -50,9 +50,10 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | 08 | Bloques y editor de entrada propio | v0.9.0 | 05, 07 |
 | 09 | Historial inteligente, autocompletado y estadísticas | v0.10.0 | 08 |
 | 10 | Centro de configuración | v0.11.0 | 04, 08 |
-| 11 | Explorador de archivos, visor de código y diff | v0.12.0 | 06, 07 |
-| 12 | Sesiones persistentes, cierre seguro, navegador y notificaciones | v0.13.0 | 08, 09 |
-| 13 | Release 1.0 multiplataforma | v1.0.0 | todas |
+| 11 | Pulido visual, sistema de diseño y caracteres de dibujo | v0.12.0 | 06–10 |
+| 12 | Explorador de archivos, visor de código y diff | v0.13.0 | 06, 07, 11 |
+| 13 | Sesiones persistentes, cierre seguro, navegador y notificaciones | v0.14.0 | 08, 09 |
+| 14 | Release 1.0 multiplataforma | v1.0.0 | todas |
 
 ## Cómo usar este archivo
 
@@ -239,7 +240,7 @@ Alcance:
 - Git en un hilo de trabajo que ejecuta el CLI de git (decidir entre CLI y gix por velocidad, tamaño y compatibilidad, y justificarlo), con debounce, disparado al terminar cada comando (OSC 133 D), al cambiar el cwd y al recuperar el foco. Sin polling continuo.
 - Notificaciones tipo toast reutilizables (las usan los errores de config de SPEC 04).
 
-Fuera de alcance: pestañas y menú lateral (SPEC 07), bloques (SPEC 08), paneles de archivos y código (SPEC 11).
+Fuera de alcance: pestañas y menú lateral (SPEC 07), bloques (SPEC 08), paneles de archivos y código (SPEC 12).
 
 Criterios: la UI sigue el tema y la escala en caliente; el estado de git es correcto tras commits, cambios y cambio de rama; obtener el estado de git nunca bloquea el render; el frame time p99 sigue dentro del presupuesto de SPEC 02.
 
@@ -266,14 +267,14 @@ Objetivo: gestionar varias sesiones de terminal en una ventana, con pestañas, m
 Alcance:
 - Multi-sesión: cada pestaña tiene su propio PTY, Term e hilos. Las pestañas en segundo plano no se repintan, pero siguen procesando la salida. Crear una pestaña no bloquea la UI.
 - Barra de pestañas: icono del perfil, título (proceso o cwd, renombrable con doble clic), indicador de actividad o de comando terminado en segundo plano, botón de cerrar, cerrar con clic central, reordenar arrastrando, desbordamiento con scroll, y botón "+" con menú de perfiles (los de SPEC 05).
-- Menú lateral: la lista de sesiones como pestañas verticales, con icono, título, cwd y rama de git, y secciones extensibles (archivos en SPEC 11). Redimensionable y colapsable.
+- Menú lateral: la lista de sesiones como pestañas verticales, con icono, título, cwd y rama de git, y secciones extensibles (archivos en SPEC 12). Redimensionable y colapsable.
 - Modos de layout en config.json: "tabs", "sidebar" o "both" (por defecto, con el comportamiento descrito arriba), con transición suave.
-- Atajos por defecto (Ctrl+Shift en Windows/Linux para no chocar con el shell; Cmd en macOS), redefinibles en config.json: nueva pestaña, nueva pestaña con perfil, cerrar, siguiente/anterior, ir a la 1–9, renombrar, mostrar/ocultar menú lateral, abrir la paleta, buscar (SPEC 03), y atajos reservados para archivos, navegador y editor (se activan en SPEC 11 y 12). Detectar conflictos de atajos.
+- Atajos por defecto (Ctrl+Shift en Windows/Linux para no chocar con el shell; Cmd en macOS), redefinibles en config.json: nueva pestaña, nueva pestaña con perfil, cerrar, siguiente/anterior, ir a la 1–9, renombrar, mostrar/ocultar menú lateral, abrir la paleta, buscar (SPEC 03), y atajos reservados para archivos, navegador y editor (se activan en SPEC 12 y 13). Detectar conflictos de atajos.
 - Paleta de comandos (Ctrl+Shift+P / Cmd+Shift+P): búsqueda difusa sobre acciones, pestañas abiertas, perfiles y temas. Cada acción muestra su atajo.
 - Nueva pestaña en el cwd de la pestaña activa (gracias a OSC 7).
 - Cerrar la última pestaña cierra la ventana.
 
-Fuera de alcance: splits o paneles dentro de una pestaña (idea futura), persistir pestañas al cerrar (SPEC 12).
+Fuera de alcance: splits o paneles dentro de una pestaña (idea futura), persistir pestañas al cerrar (SPEC 13).
 
 Criterios: 20 pestañas abiertas sin impacto perceptible en la latencia de la pestaña activa; los tres modos de layout funcionan como se describe; todos los atajos se pueden redefinir desde config.json; tests de resolución de atajos y conflictos.
 
@@ -306,7 +307,7 @@ Alcance:
 - Modo clásico intacto para shells sin integración.
 - Base para SPEC 09: un punto de extensión para sugerencias (ghost text y popup) en el editor.
 
-Fuera de alcance: el autocompletado y el historial inteligente (SPEC 09), persistir bloques (SPEC 12).
+Fuera de alcance: el autocompletado y el historial inteligente (SPEC 09), persistir bloques (SPEC 13).
 
 Criterios: comandos y salidas se agrupan correctamente en pwsh, bash, zsh y fish; Claude Code, Codex CLI, vim y htop funcionan en modo directo sin regresiones; teclear en el editor mantiene la latencia de SPEC 02; un bloque de 100 000 líneas hace scroll fluido.
 
@@ -388,16 +389,68 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.11.0, CHANGELOG,
 
 ---
 
-## SPEC 11 — Explorador de archivos, visor de código y diff
+## SPEC 11 — Pulido visual, sistema de diseño y caracteres de dibujo
 
-- **Versión:** v0.12.0 · **Depende de:** 06, 07
+- **Versión:** v0.12.0 · **Depende de:** 06, 07, 08, 09, 10
+- **Por qué:** la funcionalidad base ya está (pestañas, bloques, editor, ajustes), pero la interfaz se ve plana, apagada y poco cuidada: parece una terminal clásica con paneles encima. Antes de sumar más superficies (archivos, visor, diff) hace falta un lenguaje visual sólido que las nuevas specs hereden. Además, los logos y mascotas de las TUIs (Claude Code, Gemini CLI, Codex…) se ven como cubos sueltos porque los caracteres de bloque salen de la fuente y dejan huecos entre celdas.
+- **Resumen:** sistema de diseño (tokens de espaciado, radios, elevación, tipografía y movimiento), rediseño de todas las superficies existentes, microinteracciones, decoraciones de ventana propias, y dibujo propio de box drawing, bloques, sextantes, Braille y Powerline para que el arte de las TUIs encaje sin costuras. Todo dentro del presupuesto de rendimiento de SPEC 02.
+
+**Prompt:**
+
+```text
+SPEC 11 de xlr8 — Pulido visual, sistema de diseño y caracteres de dibujo. Versión objetivo v0.12.0. Depende de SPEC 06 (toolkit de UI), SPEC 07 (pestañas y menú lateral), SPEC 08 (bloques y editor), SPEC 09 (popups de sugerencias y estadísticas) y SPEC 10 (centro de configuración).
+
+Contexto: xlr8 es una terminal en Rust cuya prioridad número uno es la velocidad, con UI propia dibujada sobre wgpu (rects SDF con borde y sombra, texto con glyphon, iconos embebidos, AnimationMap). Ya tiene barra superior, pestañas, menú lateral, bloques por comando, editor de entrada, paleta, popups, toasts, barra de estado y pantalla de ajustes. Funciona, pero se ve triste y de baja calidad: jerarquía visual débil, espaciados irregulares, poco contraste entre superficies, sin profundidad ni movimiento, y aspecto de "terminal con paneles". El usuario quiere una interfaz buena, atractiva, minimalista, interactiva y bien definida, más visual que una terminal convencional, con identidad propia (sin copiar a otros productos ni nombrarlos). Además, el arte en caracteres de bloque de las TUIs (logos y mascotas de Claude Code, Gemini CLI, Codex CLI; gráficas de btop) se ve como cubos separados: hoy esos caracteres se rasterizan desde la fuente y no llenan la celda exacta, sobre todo con line-height > 1.
+
+Objetivo: dar a xlr8 un lenguaje visual propio, coherente y pulido en todas sus superficies, y dibujar los caracteres de dibujo y bloque de forma exacta, sin perder ni un milisegundo del presupuesto de rendimiento.
+
+Alcance:
+- Auditoría inicial: capturas de cada superficie actual (barra superior, pestañas, menú lateral, bloques, editor, paleta, popups de sugerencias e historial, estadísticas, toasts, barra de estado, ajustes) en tema claro y oscuro, con la lista de problemas concretos (jerarquía, alineación, contraste, densidad, estados). La spec registra el antes y el después.
+- Sistema de diseño en código y documentado en docs/design.md:
+  - Escala de espaciado (base 4 px), radios (pequeño/medio/grande), 3 niveles de elevación (sombra + borde + superficie), grosores de borde y opacidades de estado (hover, pressed, disabled, selected).
+  - Tipografía de UI: evaluar una fuente proporcional embebida (p. ej. Inter, licencia OFL; subseteada) frente a la del sistema, por peso del binario, nitidez y arranque, y justificarlo. Jerarquía de tamaños y pesos (título, cuerpo, etiqueta, monoespaciada).
+  - Movimiento: duraciones y curvas estándar (entrada, salida, hover) en un solo módulo.
+  - Tokens de tema ampliados (superficies por nivel, overlay, sombra, foco, acento suave), con valores derivados automáticamente para los temas existentes y de usuario: migración del esquema sin romper temas compartidos.
+- Rediseño de superficies con ese sistema:
+  - Ventana: decoraciones propias (decorations(false)) en Windows y Linux con las pestañas integradas en la barra de título, botones de ventana, arrastre, doble clic para maximizar, bordes de redimensionado y snap de Windows 11; en macOS se mantiene la barra transparente de SPEC 06. Opción en config.json para volver a la barra nativa (y fallback automático en Wayland sin soporte).
+  - Pestañas y menú lateral: pestaña activa inequívoca, indicadores de actividad más claros, hover y cierre limpios, transiciones al abrir/cerrar/reordenar.
+  - Bloques: cabecera más limpia (cwd, rama, hora local, duración, insignia de estado), acento lateral para fallidos, acciones flotantes al pasar el ratón, separación por espacio y superficie en vez de líneas, seleccionado y colapsado evidentes. La hora pasa a hora local (usa src/localtime.rs; cierra el fix pendiente del ROADMAP).
+  - Editor de entrada: tarjeta flotante con prompt propio (cwd, rama, estado del último comando como chips), foco visible, modo directo distinguible.
+  - Paleta, popups, menús, tooltips y toasts: elevación, aparición animada, estado seleccionado claro, atajos como "teclas".
+  - Barra de estado, estadísticas y ajustes: misma retícula, controles consistentes, estados vacíos con ilustración o mensaje útil.
+  - Scrollbar fina con hover y arrastrable.
+  - Pantalla de bienvenida mínima en la primera ejecución (atajos clave), descartable.
+- Microinteracciones: hover/press en todo lo clicable, anillos de foco para teclado, feedback al copiar, cambio de pestaña y apertura de paneles animados, scroll suave opcional, cursor con animación suave opcional. Todo respeta `ui.animations` ("on" / "reduced" / "off").
+- Calidad de render: alinear a píxel físico rects, iconos y texto de UI en cualquier escala (1.0, 1.25, 1.5, 2.0); antialiasing correcto de los bordes SDF; mezcla de color correcta en sRGB/lineal para que el texto claro sobre oscuro no se vea grueso ni borroso; iconos con tamaños ópticos coherentes.
+- Caracteres de dibujo propios en la grid: box drawing (U+2500–257F, incluidos los redondeados y diagonales), bloques y sombreados (U+2580–259F), Legacy Computing (sextantes y octantes, U+1FB00–1FBFF), Braille (U+2800–28FF) y separadores Powerline (U+E0B0–E0BF). Se generan por código a la medida exacta de la celda (ancho × alto con line-height), alineados a píxel, cacheados en el atlas como cualquier glifo, sin huecos ni costuras entre celdas y con los colores fg/bg exactos. Los grosores de línea escalan con el tamaño de fuente. Opción en config.json para usar los glifos de la fuente. Verificar con capturas antes/después: logos de arranque de Claude Code, Gemini CLI y Codex CLI, btop, lazygit, tmux y un prompt Powerline.
+- Temas incluidos: revisar "xlr8 Dark" y "xlr8 Light" con la nueva paleta de superficies; contraste WCAG AA para el texto de UI en todos los temas incluidos (test automatizado de contraste).
+- Configuración: las claves nuevas (`ui.animations`, `window.decorations`, `terminal.builtin_box_drawing`, densidad si se decide) entran en el esquema, en el JSON Schema y en la pantalla de ajustes de SPEC 10. docs/configuration.md y docs/themes.md actualizados.
+
+Fuera de alcance: ligaduras y emoji a color, splits, explorador/visor/diff (SPEC 12), efectos de fondo del SO (Mica, acrylic, vibrancy: idea futura si no cuestan rendimiento), temas nuevos más allá de ajustar los existentes.
+
+Rendimiento (criterios de aceptación cuantificables, medidos antes y después y publicados en docs/PERFORMANCE.md):
+- CPU 0 % en reposo: las animaciones solo piden frames mientras animan; ninguna animación en bucle permanente.
+- Frame time p99 dentro del presupuesto de SPEC 02 (< 8 ms con la grid llena) con todas las superficies visibles, y sin regresión del throughput de `cat` de 100 MB.
+- Teclear sigue repintando solo lo afectado; la latencia de tecla a píxel no empeora.
+- El arranque no crece más de 10 ms y el binario no más de 1 MB (fuente de UI incluida); los caracteres de dibujo propios no son más lentos que los glifos de la fuente (benchmark con una pantalla llena de bloques y Braille).
+
+Criterios: todas las superficies usan los tokens del sistema de diseño (sin colores ni medidas sueltas en código); los logos de Claude Code, Gemini CLI y Codex CLI se ven continuos, sin huecos, con line-height 1.0 y 1.3 y en escalas 1.0/1.5/2.0; las decoraciones propias permiten mover, maximizar, minimizar, redimensionar y snap en Windows y Linux; `ui.animations: "off"` elimina todo movimiento; tests de la generación de caracteres de dibujo (cobertura de rangos, simetría, píxeles en los bordes de celda) y de la derivación de tokens de tema.
+
+Debe funcionar en Windows, Linux (X11 y Wayland) y macOS. Al cerrar: versión 0.12.0, CHANGELOG, README (con capturas antes/después) y ROADMAP.
+```
+
+---
+
+## SPEC 12 — Explorador de archivos, visor de código y diff
+
+- **Versión:** v0.13.0 · **Depende de:** 06, 07, 11
 - **Por qué:** ver los archivos de la carpeta, leer código y revisar qué cambió (sobre todo lo que hizo una IA) sin salir de la terminal, y abrirlo en el editor cuando haga falta.
 - **Resumen:** panel de archivos del cwd con estado de git, visor de código con resaltado, diff (antes/después) frente a HEAD, y "Abrir en editor" con detección de editores instalados.
 
 **Prompt:**
 
 ```text
-SPEC 11 de xlr8 — Explorador de archivos, visor de código y diff. Versión objetivo v0.12.0. Depende de SPEC 06 (toolkit, barra superior, git) y SPEC 07 (menú lateral y atajos).
+SPEC 12 de xlr8 — Explorador de archivos, visor de código y diff. Versión objetivo v0.13.0. Depende de SPEC 06 (toolkit, barra superior, git), SPEC 07 (menú lateral y atajos) y SPEC 11 (sistema de diseño: el panel, el visor y el diff usan sus tokens y componentes).
 
 Contexto: xlr8 es una terminal todo en uno. El usuario quiere un icono arriba que muestre los archivos de la carpeta actual, un pequeño visor de código relacionado con git para ver el antes y el después de los cambios, y abrir la carpeta o un archivo directamente en VS Code o en cualquier editor instalado. Decisión cerrada: el visor es de solo lectura; para editar se abre el editor externo.
 
@@ -415,21 +468,21 @@ Fuera de alcance: editar archivos dentro de xlr8, hacer stage o commit desde la 
 
 Rendimiento: abrir un repo de 50 000 archivos no bloquea la UI (carga perezosa); un archivo de 10 000 líneas se abre y hace scroll fluido; el diff de un archivo grande se calcula fuera del hilo de UI.
 
-Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.12.0, CHANGELOG, README (con capturas) y ROADMAP.
+Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.13.0, CHANGELOG, README (con capturas) y ROADMAP.
 ```
 
 ---
 
-## SPEC 12 — Sesiones persistentes, cierre seguro, navegador y notificaciones
+## SPEC 13 — Sesiones persistentes, cierre seguro, navegador y notificaciones
 
-- **Versión:** v0.13.0 · **Depende de:** 08, 09
+- **Versión:** v0.14.0 · **Depende de:** 08, 09
 - **Por qué:** que cerrar xlr8 no pierda el trabajo, que lo que esté corriendo se cancele limpiamente, y que abrir el servidor local de un proyecto (o el que levantó una IA) sea un clic.
 - **Resumen:** guardar y restaurar pestañas y salida, cancelar procesos con ^C al cerrar y mostrarlo al volver, un botón de vista previa en el navegador para los puertos de localhost detectados, y notificaciones.
 
 **Prompt:**
 
 ```text
-SPEC 12 de xlr8 — Sesiones persistentes, cierre seguro, navegador y notificaciones. Versión objetivo v0.13.0. Depende de SPEC 08 (bloques) y SPEC 09 (directorio de datos y escritura en segundo plano).
+SPEC 13 de xlr8 — Sesiones persistentes, cierre seguro, navegador y notificaciones. Versión objetivo v0.14.0. Depende de SPEC 08 (bloques) y SPEC 09 (directorio de datos y escritura en segundo plano).
 
 Contexto: xlr8 es una terminal pensada también para trabajar con IA (Claude Code, Codex CLI). El usuario quiere que, aunque cierre el programa por completo, al volver vea sus terminales como estaban; que, si algo se estaba ejecutando, primero se cancele (como un Ctrl+C) y luego se cierre, y que al reabrir se vea como cancelado; y un botón que abra en el navegador el localhost que levantó un comando. Sin MCP ni skills: solo abrir el navegador del sistema.
 
@@ -446,12 +499,12 @@ Fuera de alcance: restaurar el estado interno de un proceso (imposible: se relan
 
 Criterios: cerrar con ping -t o Claude Code corriendo cancela, guarda y cierra en menos de 2 s; al reabrir se ven las pestañas, el cwd y la salida, con la marca de interrupción; un crash pierde como mucho los últimos segundos; npm run dev / cargo run de un servidor muestran el botón con el puerto correcto.
 
-Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.13.0, CHANGELOG, README y ROADMAP.
+Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.14.0, CHANGELOG, README y ROADMAP.
 ```
 
 ---
 
-## SPEC 13 — Release 1.0 multiplataforma
+## SPEC 14 — Release 1.0 multiplataforma
 
 - **Versión:** v1.0.0 · **Depende de:** todas
 - **Por qué:** publicar el proyecto como open source presentable, con binarios para los 3 SO, documentación completa y sin regresiones de rendimiento.
@@ -460,9 +513,9 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.13.0, CHANGELOG,
 **Prompt:**
 
 ```text
-SPEC 13 de xlr8 — Release 1.0 multiplataforma. Versión objetivo v1.0.0. Depende de todas las specs anteriores.
+SPEC 14 de xlr8 — Release 1.0 multiplataforma. Versión objetivo v1.0.0. Depende de todas las specs anteriores.
 
-Contexto: xlr8 es una terminal open source en Rust, todo en uno, centrada en la velocidad, con bloques, un editor propio, pestañas y menú lateral, temas JSON, git, explorador y visor de código, sesiones persistentes y vista previa en el navegador. Funciona en Windows, Linux y macOS. Falta convertirlo en una release pública y presentable.
+Contexto: xlr8 es una terminal open source en Rust, todo en uno, centrada en la velocidad, con un sistema de diseño propio, bloques, un editor propio, pestañas y menú lateral, temas JSON, git, explorador y visor de código, sesiones persistentes y vista previa en el navegador. Funciona en Windows, Linux y macOS. Falta convertirlo en una release pública y presentable.
 
 Objetivo: publicar v1.0.0 con binarios para los 3 SO, documentación completa y rendimiento verificado.
 
@@ -470,14 +523,14 @@ Alcance:
 - Auditoría de rendimiento con los benchmarks de SPEC 02 ampliados: tiempo hasta el primer frame, latencia de tecla a píxel, throughput, memoria en reposo con 1 y 10 pestañas, y CPU en reposo. Corregir las regresiones. Publicar la tabla en docs/PERFORMANCE.md, comparada con Windows Terminal, Alacritty y WezTerm donde sea posible.
 - Workflow de release en GitHub Actions al hacer push de un tag vX.Y.Z (evaluar cargo-dist frente a un workflow propio): Windows (zip e instalador MSI o similar), macOS (.app en .dmg, universal arm64+x86_64; sin firma, documentar cómo abrirlo), Linux (tar.gz, .deb y AppImage). Checksums SHA-256. Las notas de la release salen del CHANGELOG.
 - Icono de la aplicación en los tres formatos (ico, icns, png) y metadatos de la app (versión, nombre, en el ejecutable de Windows).
-- Documentación: README final (capturas, GIF, funcionalidades, instalación por SO, atajos principales), y en docs/: configuration.md, themes.md (formato de theme.json y cómo compartirlo), shortcuts.md, shell-integration.md, PERFORMANCE.md y FAQ.
+- Documentación: README final (capturas, GIF, funcionalidades, instalación por SO, atajos principales), y en docs/: configuration.md, themes.md (formato de theme.json y cómo compartirlo), design.md, shortcuts.md, shell-integration.md, PERFORMANCE.md y FAQ.
 - Comunidad: CONTRIBUTING.md (cómo funciona el flujo de specs, cómo correr y probar), CODE_OF_CONDUCT.md, SECURITY.md, y plantillas de issue y PR.
 - Limpieza: revisar los unwrap y los logs ruidosos, actualizar las dependencias compatibles con el MSRV, y revisar las licencias de terceros (fuentes, iconos, temas) con un archivo THIRD_PARTY_LICENSES.
 - CHANGELOG 1.0.0 con un resumen de todo lo publicado desde 0.1.0.
 
 Fuera de alcance: autoactualización, firma de código y notarización de pago (documentarlas como trabajo futuro), y la publicación en gestores de paquetes (winget, Homebrew, AUR) como trabajo futuro.
 
-Criterios: el tag v1.0.0 genera automáticamente la release con binarios para los 3 SO; cada binario se instala y arranca en una máquina limpia; ningún benchmark empeora frente a la versión 0.13.0.
+Criterios: el tag v1.0.0 genera automáticamente la release con binarios para los 3 SO; cada binario se instala y arranca en una máquina limpia; ningún benchmark empeora frente a la versión 0.14.0.
 
 Al cerrar: versión 1.0.0 en Cargo.toml, CHANGELOG, README y ROADMAP.
 ```

@@ -245,7 +245,7 @@ pub fn render_topbar(
     }
 
     // Right-aligned action buttons (right-to-left order); Files and Browser
-    // are disabled placeholders until SPEC 11/12.
+    // are disabled placeholders until SPEC 12/13.
     let actions = [
         (TopbarAction::Settings, Icon::Settings, "Settings", true),
         (

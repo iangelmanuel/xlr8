@@ -11,7 +11,7 @@ El usuario quiere un autocompletado "por memoria": que xlr8 aprenda lo que escri
 SPEC 08 dejó el punto de extensión (`CompletionProvider`, ghost text, `cursor_pixel_rect()`) y los `CommandRecord` con exit code; esta spec los conecta a un historial real, a proveedores locales (PATH, archivos, git, scripts) y a estadísticas.
 
 Prioridad de xlr8: calcular sugerencias cuesta menos de 1 ms por tecla con 50 000 entradas, ninguna lectura de disco ni proceso git ocurre en el hilo de UI, y toda escritura a disco es atómica, con debounce y en segundo plano.
-El escritor JSON en segundo plano de esta spec es el que reutilizará SPEC 12 para `session.json`.
+El escritor JSON en segundo plano de esta spec es el que reutilizará SPEC 13 para `session.json`.
 
 Sin IA y sin red: todas las sugerencias salen de datos locales.
 
@@ -50,7 +50,7 @@ Sin IA y sin red: todas las sugerencias salen de datos locales.
   - Antes de escribir compara el `mtime` del archivo con el de su última escritura: si cambió fuera (p. ej. `--import-settings` con xlr8 abierto), recarga y fusiona (historial) o adopta el archivo externo (estadísticas) antes de aplicar sus cambios pendientes.
   - Al cerrar la app: `StoreEvent::Shutdown` fuerza un flush y el hilo de UI espera como máximo 1 s.
   - Archivo corrupto o de `version` desconocida: se renombra a `<nombre>.corrupt-<unix_ts>.json`, se arranca vacío y se muestra un toast de aviso.
-  - Escritor genérico reutilizable `JsonWriter` (`src/persist.rs`): cola por ruta con coalescencia, debounce y `write_atomic`, pensado para que SPEC 12 lo use con `session.json`.
+  - Escritor genérico reutilizable `JsonWriter` (`src/persist.rs`): cola por ruta con coalescencia, debounce y `write_atomic`, pensado para que SPEC 13 lo use con `session.json`.
 - **Ghost text (`src/suggest/mod.rs`, `src/editor/mod.rs`):**
   - `SuggestionEngine` implementa `CompletionProvider` y sustituye a `NullCompletionProvider` en `App`.
   - Solo historial, prefijo exacto sensible a mayúsculas, mejor puntuación con el proyecto de la pestaña activa; nunca la entrada idéntica al texto actual.
@@ -247,7 +247,7 @@ pub enum StoreEvent {
     Shutdown,
 }
 
-/// Debounced atomic JSON writer, one pending payload per path (reused by SPEC 12).
+/// Debounced atomic JSON writer, one pending payload per path (reused by SPEC 13).
 pub struct JsonWriter { /* tx: mpsc::Sender<WriteJob> */ }
 ```
 
@@ -362,7 +362,7 @@ Convenciones:
 - **No:** Trie. Más memoria por nodo y más código para el mismo coste práctico.
 - **Sí:** Patrón espejo con hilo `history-store`. El hilo de UI nunca serializa ni escribe; el coste es duplicar el historial en memoria (~5 MB con 50 000 entradas).
 - **No:** Serializar en el hilo de UI y enviar bytes. Serializar 50 000 entradas rompe el presupuesto de latencia.
-- **Sí:** `JsonWriter` genérico en `src/persist.rs`. SPEC 12 lo reutiliza para `session.json` sin rehacer debounce ni escritura atómica.
+- **Sí:** `JsonWriter` genérico en `src/persist.rs`. SPEC 13 lo reutiliza para `session.json` sin rehacer debounce ni escritura atómica.
 - **Sí:** Ghost text solo desde historial, prefijo exacto y cursor al final. Predecible, barato y no reescribe lo tecleado.
 - **No:** Ghost text desde el `PATH` o insensible a mayúsculas. Ruido y riesgo de reescribir lo escrito.
 - **Sí:** `Tab` estilo zsh (insertar directo con 1 candidato, prefijo común y popup con varios). Familiar para usuarios de shells modernos.
@@ -384,7 +384,7 @@ Convenciones:
 
 ## Desviaciones aprobadas durante la implementación
 
-- **`JsonWriter` sin hilo propio** (decidido por el usuario en el paso 4): es un planificador de debounce por ruta (2 s / máx. 30 s) con `write_atomic` que vive en el hilo dueño de los datos (`history-store`; en SPEC 12, el de la sesión). Así se serializa solo cuando toca escribir y la comprobación de `mtime` ocurre justo antes de escribir. Sustituye al `tx: mpsc::Sender<WriteJob>` del modelo de datos.
+- **`JsonWriter` sin hilo propio** (decidido por el usuario en el paso 4): es un planificador de debounce por ruta (2 s / máx. 30 s) con `write_atomic` que vive en el hilo dueño de los datos (`history-store`; en SPEC 13, el de la sesión). Así se serializa solo cuando toca escribir y la comprobación de `mtime` ocurre justo antes de escribir. Sustituye al `tx: mpsc::Sender<WriteJob>` del modelo de datos.
 - **`History` con `keys: Vec<RankKey>`** alineado con `sorted`: claves de ranking contiguas (count, `last_used`, longitud, multilínea, proyectos internados). Con solo `sorted` y punteros a cada entrada `best_prefix` tardaba ~10 ms en release; con las claves contiguas, ~0,3 ms. No hizo falta la mitigación de cortar candidatos.
 - **`Tab.private_cmd_id: Option<u64>`** en lugar de `next_record_private: bool`: al enviar desde el editor con espacio inicial se anota el id exacto del siguiente registro (`CommandLog::next_id()`), robusto ante eventos desordenados. `Tab` gana además `history_nav` (lista de `↑`/`↓` cacheada durante el recorrido).
 - **Hora local en Windows:** `GetTimeZoneInformation` + `SystemTimeToTzSpecificLocalTime`, para que el offset aplique el horario de verano de la fecha consultada.

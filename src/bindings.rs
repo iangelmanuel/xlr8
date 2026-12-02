@@ -61,11 +61,11 @@ pub enum Action {
     ResetStats,
     /// Settings screen (SPEC 10).
     OpenSettings,
-    /// Reserved for SPEC 11.
-    ToggleFiles,
     /// Reserved for SPEC 12.
+    ToggleFiles,
+    /// Reserved for SPEC 13.
     OpenBrowser,
-    /// Reserved for SPEC 11.
+    /// Reserved for SPEC 12.
     OpenInEditor,
 }
 
@@ -511,7 +511,7 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         None,
         // SPEC 10: settings screen
         Some((ch(','), primary_single)),
-        // Reserved for SPEC 11 & 12
+        // Reserved for SPEC 12 & 13
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),
         Some((ch('o'), secondary)),

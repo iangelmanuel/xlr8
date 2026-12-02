@@ -41,7 +41,7 @@ impl Os {
 pub struct Paths {
     /// `config.json`, `themes/` and the `*.schema.json` files.
     pub config_dir: PathBuf,
-    /// `history.json`, `stats.json` and the session (SPEC 12). Only defined,
+    /// `history.json`, `stats.json` and the session (SPEC 13). Only defined,
     /// never created here: the writers create it when they first save.
     pub data_dir: PathBuf,
 }
