@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-01
+
+### Fixed
+
+- CI on Linux and macOS: Windows-only code (`days_from_civil`, `SettingsJob::AwaitDialog`, the `PATHEXT` lookup in `src/editor/highlight.rs`) is now gated with `cfg`, so `cargo clippy -D warnings` no longer fails with dead-code and `needless_bool` errors there.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added
@@ -289,7 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/iangelmanuel/xlr8/compare/v0.8.0...v0.9.0
