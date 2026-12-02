@@ -20,7 +20,7 @@ use super::widgets::{self, Painter};
 /// Palette width and the height of its empty state, in logical pixels.
 const MODAL_W: f32 = 560.0;
 const EMPTY_H: f32 = 160.0;
-const MAX_VISIBLE_ROWS: usize = 10;
+pub const MAX_VISIBLE_ROWS: usize = 10;
 
 /// Kind of item executable from the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]

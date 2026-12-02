@@ -28,7 +28,7 @@ use self::cursor::CursorState;
 use self::fonts::FontStyle;
 pub use self::fonts::{FontParams, FontSet, RasterStats};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
-use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
+use self::overlay::{BarInstances, Overlay, bar_instances};
 pub use self::overlay::{BarStyle, OverlayBar};
 use self::palette::Palette;
 use crate::bench::FrameStats;
@@ -174,8 +174,6 @@ pub struct Renderer {
     overlay_glyphs: Option<wgpu::Buffer>,
     /// Overlay row instances built by the last `update_grid`.
     bar: Option<BarInstances>,
-    /// Whether the scrollbar is shown (recent scrolling).
-    scrollbar_visible: bool,
     /// Growing vertex buffers for the UI pass (rects and glyphs).
     ui_rects: Option<wgpu::Buffer>,
     ui_glyphs: Option<wgpu::Buffer>,
@@ -291,7 +289,6 @@ impl Renderer {
             overlay_bg,
             overlay_glyphs: None,
             bar: None,
-            scrollbar_visible: false,
             ui_rects: None,
             ui_glyphs: None,
             suppress_native_grid: false,
@@ -589,11 +586,6 @@ impl Renderer {
         }
     }
 
-    /// Shows or hides the scrollbar from the next [`Renderer::update_grid`].
-    pub fn set_scrollbar_visible(&mut self, visible: bool) {
-        self.scrollbar_visible = visible;
-    }
-
     /// Rebuilds the cell instances of the lines `term` reports as damaged
     /// (all of them after a full-damage event) and resets its damage. Call
     /// with the terminal locked, then release the lock before
@@ -603,19 +595,6 @@ impl Renderer {
             self.frame_start = Some(Instant::now());
         }
         self.cursor.update(term);
-        let geom = self.scrollbar_visible.then(|| {
-            let grid = term.grid();
-            let track_height =
-                (self.config.height as f32 - self.insets.top - self.insets.bottom).max(0.0);
-            scrollbar_geom(
-                grid.display_offset(),
-                grid.history_size(),
-                grid.screen_lines(),
-                track_height,
-                overlay::min_thumb(self.cell.height),
-            )
-        });
-        self.overlay.set_scrollbar(geom);
         let layout = self.layout();
         let mut glyphs = AtlasGlyphs {
             fonts: &mut self.fonts,
@@ -734,7 +713,6 @@ impl Renderer {
             self.config.width as f32,
             self.config.height as f32,
             self.insets,
-            self.scale,
             &self.palette,
         );
         if !overlay_deco.is_empty() {

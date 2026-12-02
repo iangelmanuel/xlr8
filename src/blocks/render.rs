@@ -123,8 +123,9 @@ pub fn block_output_x(area: Rect, scale: f32) -> f32 {
     area.x + (CARD_MARGIN_X * scale).round() + (CARD_PAD_X * scale).round()
 }
 
-/// Renders all visible blocks, their projected terminal rows, optional sticky
-/// header, and virtual scrollbar into `out`, appending hit regions to `hits`.
+/// Renders all visible blocks, their projected terminal rows and the optional
+/// sticky header into `out`, appending hit regions to `hits` (the scrollbar
+/// is the shared one, drawn by the app).
 pub fn render_blocks<T: EventListener>(
     viewport: &BlockViewport,
     term: &Term<T>,
@@ -216,29 +217,6 @@ pub fn render_blocks<T: EventListener>(
             let sticky = Rect::new(card_x, area.y, card_w, entry.header_height);
             render_block_header(&mut p, rec, entry, viewport, sticky, true, ctx, hits);
         }
-    }
-
-    // Pass 4: virtual scrollbar when the content overflows (SPEC 12 step 12
-    // moves it to the shared scrollbar).
-    if viewport.total_height > area.h + 1.0 {
-        let mut p = Painter::new(renderer, text_cache, out, ctx.theme, ctx.scale);
-        let t = *p.tokens();
-        let bar_w = p.s(SPACE[2]).max(3.0);
-        let pad_v = p.s(SPACE[2]);
-        let track_h = (area.h - 2.0 * pad_v).max(1.0);
-        let thumb_h = (track_h * (area.h / viewport.total_height))
-            .max(p.s(widgets::SCROLLBAR_MIN_THUMB))
-            .min(track_h);
-        let max_s = viewport.max_scroll(area.h).max(1.0);
-        let frac = (viewport.scroll_y / max_s).clamp(0.0, 1.0);
-        let thumb_y = area.y + pad_v + frac * (track_h - thumb_h);
-        let thumb = Rect::new(
-            area.right() - bar_w - p.s(SPACE[1]),
-            thumb_y,
-            bar_w,
-            thumb_h,
-        );
-        p.rect(thumb, rgba(t.text_muted, 0.5), None, bar_w * 0.5, area);
     }
 }
 

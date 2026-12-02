@@ -7,7 +7,7 @@ use crate::editor::InputEditor;
 use crate::editor::render::EditorLayout;
 use crate::event::TabId;
 use crate::git::GitStatus;
-use crate::scroll::{BELL_FLASH_MS, SCROLLBAR_HIDE_MS, ScrollbarState, Timed};
+use crate::scroll::{BELL_FLASH_MS, Timed};
 use crate::search::SearchState;
 use crate::session::TermSession;
 use crate::shell::profiles::Profile;
@@ -39,7 +39,6 @@ pub struct Tab<S = TermSession> {
     pub activity: TabActivity,
     pub last_finished_cmd_id: Option<u64>,
     pub search: SearchState,
-    pub scrollbar: ScrollbarState,
     pub bell: Timed,
     pub editor: InputEditor,
     pub blocks: BlockViewport,
@@ -71,7 +70,6 @@ impl<S> Tab<S> {
             activity: TabActivity::None,
             last_finished_cmd_id: None,
             search: SearchState::default(),
-            scrollbar: ScrollbarState::new(SCROLLBAR_HIDE_MS),
             bell: Timed::new(BELL_FLASH_MS),
             editor: InputEditor::new(),
             blocks: BlockViewport::new(),

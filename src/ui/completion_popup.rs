@@ -203,24 +203,6 @@ pub fn render_completion_popup(
             rect,
         );
     }
-
-    // Scroll indicator when more rows exist (the shared scrollbar arrives
-    // with SPEC 12 step 12).
-    if popup.items.len() > MAX_VISIBLE_ROWS {
-        let track_h = rect.h - pad * 2.0;
-        let thumb_h =
-            (track_h * MAX_VISIBLE_ROWS as f32 / popup.items.len() as f32).max(row_h * 0.5);
-        let max_scroll = (popup.items.len() - MAX_VISIBLE_ROWS) as f32;
-        let thumb_y = rect.y + pad + (track_h - thumb_h) * (popup.scroll as f32 / max_scroll);
-        let bar_w = p.s(SPACE[2]).max(2.0);
-        p.rect(
-            Rect::new(rect.right() - bar_w - pad * 0.5, thumb_y, bar_w, thumb_h),
-            rgba(t.text_muted, 0.5),
-            None,
-            bar_w * 0.5,
-            rect,
-        );
-    }
 }
 
 #[cfg(test)]

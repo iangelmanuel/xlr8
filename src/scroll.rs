@@ -12,24 +12,17 @@ pub const WHEEL_BURST_MS: u64 = 50;
 /// Highest multiplier of a burst.
 pub const WHEEL_MAX_MULT: u8 = 4;
 
-/// The scrollbar hides this long after the last scroll.
-pub const SCROLLBAR_HIDE_MS: u64 = 1000;
-
 /// How long the visual bell flash lasts.
 pub const BELL_FLASH_MS: u64 = 100;
 
-/// Something shown for a fixed time after its last trigger (the scrollbar,
-/// the bell flash). A new trigger extends the deadline. Hiding costs a
+/// Something shown for a fixed time after its last trigger (the bell
+/// flash). A new trigger extends the deadline. Hiding costs a
 /// single redraw: there is no continuous redraw while it is shown.
 #[derive(Debug)]
 pub struct Timed {
     visible_until: Option<Instant>,
     duration: Duration,
 }
-
-/// The scrollbar: shown from a scroll until `SCROLLBAR_HIDE_MS` after the
-/// last one.
-pub type ScrollbarState = Timed;
 
 impl Timed {
     pub const fn new(duration_ms: u64) -> Self {
@@ -220,8 +213,8 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_hides_once_after_one_second() {
-        let mut bar = ScrollbarState::new(SCROLLBAR_HIDE_MS);
+    fn timed_hides_once_after_one_second() {
+        let mut bar = Timed::new(1000);
         let t0 = Instant::now();
         assert!(!bar.visible(t0));
         assert_eq!(bar.hide_at(), None);

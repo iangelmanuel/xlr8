@@ -46,6 +46,8 @@ pub struct StatsPanelState {
     pub scroll: f32,
     pub max_scroll: f32,
     pub modal_rect: Rect,
+    /// The scrolling body (its scrollbar).
+    pub body_rect: Rect,
 }
 
 impl StatsPanelState {
@@ -186,6 +188,7 @@ pub fn render_stats_panel(
         modal.w,
         (modal.h - header_h - line).max(0.0),
     );
+    state.body_rect = body;
     if stats.is_empty() {
         widgets::empty_state(
             p,

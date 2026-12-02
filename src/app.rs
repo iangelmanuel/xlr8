@@ -64,6 +64,7 @@ use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
 use crate::ui::chrome::{self, ChromeHit, WindowButton};
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
+use crate::ui::design;
 use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -71,6 +72,7 @@ use crate::ui::motion::{OverlayKind, OverlayMotion};
 use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
+use crate::ui::scrollbars::{ScrollTarget, Scrollbars, row_for_offset, row_metrics};
 use crate::ui::settings::fields::SettingsPage;
 use crate::ui::settings::themes::ThemeFileOp;
 use crate::ui::settings::worker::SettingsJob;
@@ -83,6 +85,7 @@ use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
 use crate::ui::topbar::{self, TabBarLayout, TabItem, TopbarParams, WindowButtons};
+use crate::ui::widgets::{Painter, ScrollMetrics};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -184,6 +187,8 @@ pub struct App {
     window_focused: bool,
     /// Entrance and exit of the top overlay (SPEC 12).
     overlay_motion: OverlayMotion,
+    /// The shared scrollbars of the frame (SPEC 12).
+    scrollbars: Scrollbars,
     /// Custom decorations failed in this session (no compositor support for
     /// `drag_window`/`drag_resize_window`): native ones until restart.
     chrome_fallback: bool,
@@ -420,6 +425,7 @@ impl App {
             hovered_block: None,
             window_focused: true,
             overlay_motion: OverlayMotion::default(),
+            scrollbars: Scrollbars::default(),
             chrome_fallback: false,
             last_titlebar_click: None,
             #[cfg(windows)]
@@ -2304,15 +2310,85 @@ impl App {
         }
     }
 
-    /// Scrolls the viewport; if it moved, shows the scrollbar and redraws.
+    /// Scrolls the viewport; if it moved, redraws (the scrollbar shows on
+    /// its own when the offset changes).
     fn scroll_viewport(&mut self, scroll: Scroll) {
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
         if tab.session.scroll(scroll) {
-            tab.scrollbar.show(Instant::now());
             self.schedule_redraw();
         }
+    }
+
+    /// Applies a scrollbar drag or track press: scrolls `target` to
+    /// `offset` pixels from the top of its content.
+    fn set_scroll_offset(&mut self, target: ScrollTarget, offset: f32) {
+        let scale = self.effective_ui_scale();
+        let row = |logical: f32| (logical * scale).round();
+        match target {
+            ScrollTarget::Grid => {
+                let cell_h = self.renderer.as_ref().map_or(1.0, |r| r.cell().height);
+                let Some(tab) = self.tabs.active() else {
+                    return;
+                };
+                let (history, current) = {
+                    let term = tab.session.term().lock();
+                    let grid = term.grid();
+                    (grid.history_size(), grid.display_offset())
+                };
+                let top = (offset / cell_h.max(1.0)).round().max(0.0) as usize;
+                let wanted = history.saturating_sub(top.min(history));
+                let delta = wanted as i64 - current as i64;
+                if delta != 0 {
+                    self.scroll_viewport(Scroll::Delta(
+                        i32::try_from(delta).unwrap_or(if delta > 0 { i32::MAX } else { i32::MIN }),
+                    ));
+                }
+                return;
+            }
+            ScrollTarget::Blocks => {
+                let vh = self.block_viewport_rect().h;
+                if let Some(tab) = self.tabs.active_mut() {
+                    let by = offset - tab.blocks.scroll_y;
+                    tab.blocks.scroll_by(by, vh);
+                }
+            }
+            ScrollTarget::Palette => {
+                if let Prompt::Palette(p) = &mut self.prompt {
+                    let max = p.filtered.len().saturating_sub(palette::MAX_VISIBLE_ROWS);
+                    p.scroll = row_for_offset(offset, row(design::ROW_H), max);
+                }
+            }
+            ScrollTarget::HistorySearch => {
+                if let Prompt::HistorySearch(s) = &mut self.prompt {
+                    let max = s
+                        .results_len()
+                        .saturating_sub(crate::ui::history_search::MAX_VISIBLE_ROWS);
+                    s.scroll = row_for_offset(offset, row(design::ROW_COMPACT_H), max);
+                }
+            }
+            ScrollTarget::Completion => {
+                if let Some(popup) = &mut self.completion {
+                    let max = popup
+                        .items
+                        .len()
+                        .saturating_sub(crate::ui::completion_popup::MAX_VISIBLE_ROWS);
+                    popup.scroll = row_for_offset(offset, row(design::ROW_COMPACT_H), max);
+                }
+            }
+            ScrollTarget::Settings => {
+                if let Some(state) = &mut self.settings_ui {
+                    state.scroll = offset.clamp(0.0, state.max_scroll);
+                }
+            }
+            ScrollTarget::Stats => {
+                if let Prompt::Stats(state) = &mut self.prompt {
+                    state.scroll = offset.clamp(0.0, state.max_scroll);
+                }
+            }
+        }
+        self.schedule_redraw();
     }
 
     /// Detects the link under the pointer while Ctrl (Cmd on macOS) is
@@ -2381,6 +2457,26 @@ impl App {
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.pointer.position = position;
         let now = Instant::now();
+        let (px, py) = (position.x as f32, position.y as f32);
+        if let Some((target, offset)) = self.scrollbars.drag_to(py, now) {
+            self.set_scroll_offset(target, offset);
+            return;
+        }
+        if self.scrollbars.hover(px, py) {
+            self.schedule_redraw();
+        }
+        if self.scrollbars.over(px, py)
+            && !matches!(self.chrome_hit([px, py]), ChromeHit::Resize(_))
+        {
+            if self.ui_state.on_cursor_leave(now) {
+                self.schedule_redraw();
+            }
+            self.pointer_over_chrome = true;
+            if let Some(window) = &self.window {
+                window.set_cursor(CursorIcon::Default);
+            }
+            return;
+        }
         if self.sidebar_resizing {
             let eff_scale = self.effective_ui_scale();
             let (surface_w, surface_h, win_scale) =
@@ -2670,6 +2766,25 @@ impl App {
             self.pointer.position.x as f32,
             self.pointer.position.y as f32,
         ];
+        // The shared scrollbars (SPEC 12): the thumb drags, the track pages.
+        if button == MouseButton::Left {
+            if pressed {
+                let on_border = matches!(self.chrome_hit(pos), ChromeHit::Resize(_));
+                if !on_border
+                    && let Some((target, offset)) =
+                        self.scrollbars.press(pos[0], pos[1], Instant::now())
+                {
+                    if let Some(offset) = offset {
+                        self.set_scroll_offset(target, offset);
+                    }
+                    self.schedule_redraw();
+                    return;
+                }
+            } else if self.scrollbars.release() {
+                self.schedule_redraw();
+                return;
+            }
+        }
         if self.settings_ui.is_some() {
             // The custom title bar stays live above the settings screen.
             if button == MouseButton::Left && self.custom_chrome() {
@@ -4905,7 +5020,7 @@ impl ApplicationHandler<UserEvent> for App {
         let tab_expired = self
             .tabs
             .active_mut()
-            .is_some_and(|tab| tab.scrollbar.expire(now) | tab.bell.expire(now));
+            .is_some_and(|tab| tab.bell.expire(now));
         if tab_expired | self.toasts.expire(now) {
             self.schedule_redraw();
         }
@@ -4928,9 +5043,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             validate_at = json.validate_at;
         }
-        let (scrollbar_at, bell_at) = self.tabs.active().map_or((None, None), |tab| {
-            (tab.scrollbar.hide_at(), tab.bell.hide_at())
-        });
+        let bell_at = self.tabs.active().and_then(|tab| tab.bell.hide_at());
+        let scrollbar_at = self.scrollbars.next_hide(now);
         let next = [
             self.redraw_at,
             blink_at,
@@ -5110,11 +5224,7 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 renderer.set_suppress_native_grid(blocks_active);
-                let (scrollbar_visible, bell_visible) =
-                    self.tabs.active().map_or((false, false), |tab| {
-                        (tab.scrollbar.visible(now), tab.bell.visible(now))
-                    });
-                renderer.set_scrollbar_visible(!blocks_active && scrollbar_visible);
+                let bell_visible = self.tabs.active().is_some_and(|tab| tab.bell.visible(now));
                 renderer.set_bell(bell_visible);
                 self.ui_draw.clear();
                 let [w, h] = renderer.surface_size();
@@ -5124,6 +5234,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
                 let mut overlay_drawn = None;
+                self.scrollbars.begin_frame();
                 let hovered_widget = self.ui_state.hovered;
                 let copied_widget = self.copied_feedback.map(|(id, _)| id);
 
@@ -5232,6 +5343,27 @@ impl ApplicationHandler<UserEvent> for App {
                             &mut self.ui_draw,
                             &mut hits,
                         );
+                        {
+                            let mut p = Painter::new(
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &self.settings.theme,
+                                ui_scale,
+                            );
+                            let metrics = ScrollMetrics {
+                                content: tab.blocks.total_height,
+                                view: block_area.h,
+                                offset: tab.blocks.scroll_y,
+                            };
+                            self.scrollbars.draw(
+                                &mut p,
+                                ScrollTarget::Blocks,
+                                block_area,
+                                metrics,
+                                now,
+                            );
+                        }
                         // Still call update_grid if search bar is open so bar_slots updates.
                         if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
                             renderer.update_grid(&mut term, &highlights);
@@ -5321,6 +5453,29 @@ impl ApplicationHandler<UserEvent> for App {
                                 &mut self.ui_draw,
                                 &mut hits,
                             );
+                            {
+                                let mut p = Painter::new(
+                                    renderer,
+                                    &mut self.text_cache,
+                                    &mut self.ui_draw,
+                                    &self.settings.theme,
+                                    ui_scale,
+                                );
+                                let row_h = p.s(design::ROW_COMPACT_H);
+                                let metrics = row_metrics(
+                                    popup.items.len(),
+                                    crate::ui::completion_popup::MAX_VISIBLE_ROWS,
+                                    popup.scroll,
+                                    row_h,
+                                );
+                                self.scrollbars.draw(
+                                    &mut p,
+                                    ScrollTarget::Completion,
+                                    popup.rect,
+                                    metrics,
+                                    now,
+                                );
+                            }
                             overlay_drawn =
                                 Some((OverlayKind::Completion, from, self.ui_draw.mark()));
                         }
@@ -5341,6 +5496,34 @@ impl ApplicationHandler<UserEvent> for App {
                         hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
                     };
                     renderer.update_grid(&mut term, &highlights);
+                    let cell_h = renderer.cell().height;
+                    let grid = term.grid();
+                    let (history, rows, display) = (
+                        grid.history_size(),
+                        grid.screen_lines(),
+                        grid.display_offset(),
+                    );
+                    drop(term);
+                    let area = Rect::new(
+                        insets.left,
+                        insets.top,
+                        (viewport.w - insets.left).max(0.0),
+                        (viewport.h - insets.top - insets.bottom).max(0.0),
+                    );
+                    let metrics = ScrollMetrics {
+                        content: (history + rows) as f32 * cell_h,
+                        view: rows as f32 * cell_h,
+                        offset: history.saturating_sub(display) as f32 * cell_h,
+                    };
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    self.scrollbars
+                        .draw(&mut p, ScrollTarget::Grid, area, metrics, now);
                 }
                 let active_tab = self.tabs.active();
                 let cwd_path = active_tab.and_then(|t| t.cwd.as_deref());
@@ -5511,6 +5694,21 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    let content = state.content_rect;
+                    let metrics = ScrollMetrics {
+                        content: content.h + state.max_scroll,
+                        view: content.h,
+                        offset: state.scroll,
+                    };
+                    self.scrollbars
+                        .draw(&mut p, ScrollTarget::Settings, content, metrics, now);
                 }
                 render_toasts(
                     &self.toasts,
@@ -5562,6 +5760,29 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    {
+                        let mut p = Painter::new(
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &self.settings.theme,
+                            ui_scale,
+                        );
+                        let row_h = p.s(design::ROW_COMPACT_H);
+                        let metrics = row_metrics(
+                            state.results_len(),
+                            crate::ui::history_search::MAX_VISIBLE_ROWS,
+                            state.scroll,
+                            row_h,
+                        );
+                        self.scrollbars.draw(
+                            &mut p,
+                            ScrollTarget::HistorySearch,
+                            state.rect,
+                            metrics,
+                            now,
+                        );
+                    }
                     overlay_drawn = Some((OverlayKind::HistorySearch, from, self.ui_draw.mark()));
                 }
                 if let Prompt::Stats(state) = &mut self.prompt {
@@ -5581,6 +5802,27 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    {
+                        let mut p = Painter::new(
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &self.settings.theme,
+                            ui_scale,
+                        );
+                        let metrics = ScrollMetrics {
+                            content: state.body_rect.h + state.max_scroll,
+                            view: state.body_rect.h,
+                            offset: state.scroll,
+                        };
+                        self.scrollbars.draw(
+                            &mut p,
+                            ScrollTarget::Stats,
+                            state.body_rect,
+                            metrics,
+                            now,
+                        );
+                    }
                     overlay_drawn = Some((OverlayKind::Stats, from, self.ui_draw.mark()));
                 }
                 if let Prompt::Palette(palette) = &mut self.prompt {
@@ -5596,6 +5838,29 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut self.ui_draw,
                         &mut hits,
                     );
+                    {
+                        let mut p = Painter::new(
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &self.settings.theme,
+                            ui_scale,
+                        );
+                        let row_h = p.s(design::ROW_H);
+                        let metrics = row_metrics(
+                            palette.filtered.len(),
+                            palette::MAX_VISIBLE_ROWS,
+                            palette.scroll,
+                            row_h,
+                        );
+                        self.scrollbars.draw(
+                            &mut p,
+                            ScrollTarget::Palette,
+                            palette.list_rect,
+                            metrics,
+                            now,
+                        );
+                    }
                     overlay_drawn = Some((OverlayKind::Palette, from, self.ui_draw.mark()));
                 }
                 self.overlay_motion.frame(

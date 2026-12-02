@@ -11,6 +11,7 @@ pub mod motion;
 pub mod palette;
 pub mod primitives;
 pub mod profile_menu;
+pub mod scrollbars;
 pub mod settings;
 pub mod sidebar;
 pub mod state;

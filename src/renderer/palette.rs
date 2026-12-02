@@ -18,8 +18,6 @@ const DIM_FACTOR: f32 = 0.66;
 /// Channel levels of the 6×6×6 color cube (indices 16..=231).
 const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
-/// Alpha of the scrollbar thumb (50 %).
-const SCROLLBAR_ALPHA: u8 = 0x80;
 /// Alpha of the visual bell flash (10 %).
 const BELL_ALPHA: u8 = 0x1a;
 
@@ -45,8 +43,6 @@ pub struct Palette {
     pub bar_bg: [u8; 4],
     pub bar_fg: [u8; 4],
     pub bar_error_fg: [u8; 4],
-    /// Scrollbar thumb (straight alpha).
-    pub scrollbar: [u8; 4],
     /// Visual bell flash over the whole window (straight alpha).
     pub bell_flash: [u8; 4],
 }
@@ -75,7 +71,6 @@ impl From<&Theme> for Palette {
             bar_bg: rgba(theme.ui.surface_elevated),
             bar_fg: rgba(theme.foreground),
             bar_error_fg: rgba(theme.ui.error),
-            scrollbar: alpha(theme.ui.text_muted, SCROLLBAR_ALPHA),
             bell_flash: alpha(theme.foreground, BELL_ALPHA),
         }
     }
@@ -249,7 +244,6 @@ mod tests {
         assert_eq!(p.bar_bg, [0x16, 0x1b, 0x22, 0xff]);
         assert_eq!(p.bar_fg, [0xc9, 0xd1, 0xd9, 0xff]);
         assert_eq!(p.bar_error_fg, [0xf8, 0x51, 0x49, 0xff]);
-        assert_eq!(p.scrollbar, [0x8b, 0x94, 0x9e, 0x80]);
         assert_eq!(p.bell_flash, [0xc9, 0xd1, 0xd9, 0x1a]);
     }
 
