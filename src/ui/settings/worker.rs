@@ -144,6 +144,8 @@ fn handle(
             sink(UserEvent::ThemesLoaded { cards, warnings })
         }
         SettingsJob::RenameTheme { from, theme } => {
+            // A debounced write of the old file must not bring it back.
+            pending.themes.retain(|(f, _, _)| *f != from);
             let result = rename_theme(paths, &from, &theme);
             // A patch of `theme` sent with the rename lands after the file.
             if !force_patches(paths, pending, sink) {

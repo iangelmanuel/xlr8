@@ -7,6 +7,7 @@
 //! for PTY output and no key or click reaches it. Closed, it costs nothing:
 //! `App` holds `Option<SettingsState>` and drops it on close.
 
+pub mod color_picker;
 pub mod controls;
 pub mod fields;
 pub mod font_picker;
@@ -14,6 +15,7 @@ mod interact;
 pub mod keybindings;
 mod pages;
 pub mod profiles;
+pub mod theme_editor;
 pub mod themes;
 pub mod worker;
 
@@ -74,6 +76,8 @@ pub enum SettingsButton {
     Profile(u16, profiles::ProfileOp),
     /// Operation on a row of the keybinding list.
     Key(Action, keybindings::KeyOp),
+    /// Leaves the theme editor.
+    ThemeBack,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -125,6 +129,9 @@ pub enum SettingsAction {
     NeedFonts,
     /// A theme file operation for `settings-worker`.
     ThemeFile(themes::ThemeFileOp),
+    /// The edited theme is the active one: show it now, before its file
+    /// is written.
+    PreviewTheme(Box<Theme>),
 }
 
 /// Result of an input event on the settings screen.
@@ -215,6 +222,7 @@ pub struct SettingsState {
     pub themes: Option<Vec<ThemeCard>>,
     /// Theme files that could not be read.
     pub theme_warnings: Vec<String>,
+    pub theme_editor: Option<theme_editor::ThemeEditor>,
 }
 
 impl SettingsState {
@@ -244,6 +252,7 @@ impl SettingsState {
             kb_all: false,
             themes: None,
             theme_warnings: Vec::new(),
+            theme_editor: None,
         }
     }
 
@@ -254,6 +263,9 @@ impl SettingsState {
         self.confirm = None;
         self.capture = None;
         self.kb_conflict = None;
+        if page != SettingsPage::Themes {
+            self.theme_editor = None;
+        }
         if self.page == page && self.scroll == 0.0 {
             return false;
         }

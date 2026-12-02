@@ -46,6 +46,12 @@ pub enum ControlPart {
     Add,
     /// Filter field (and body) of the font picker.
     Filter,
+    /// Color swatch (opens the sliders).
+    Swatch,
+    /// `none` toggle of an optional color.
+    Clear,
+    /// H, S or V slider of a color.
+    Channel(u8),
 }
 
 pub fn part(id: u16, part: ControlPart) -> WidgetId {

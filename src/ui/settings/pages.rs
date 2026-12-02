@@ -13,6 +13,7 @@ use super::font_picker;
 use super::interact::{dropdown_label, is_modified, slider_fraction, slider_text, value_at};
 use super::keybindings;
 use super::profiles;
+use super::theme_editor;
 use super::themes;
 use super::{ConfirmTarget, PageContext, Painter, SettingsButton, SettingsState};
 
@@ -33,7 +34,11 @@ pub fn render_page(
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
     }
     if state.page == SettingsPage::Themes {
-        y += themes::render(p, ui, hits, state, area.x, y, area.w, clip);
+        y += if state.theme_editor.is_some() {
+            theme_editor::render(p, ui, hits, state, area.x, y, area.w, clip)
+        } else {
+            themes::render(p, ui, hits, state, area.x, y, area.w, clip)
+        };
     }
     if state.page == SettingsPage::Keybindings {
         y += keybindings::render(p, ui, hits, state, area.x, y, area.w, clip);

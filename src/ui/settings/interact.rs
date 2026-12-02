@@ -19,6 +19,7 @@ use super::fields::{FIELDS, FieldKind, SettingsPage};
 use super::font_picker;
 use super::keybindings;
 use super::profiles;
+use super::theme_editor;
 use super::themes;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
@@ -131,7 +132,9 @@ impl SettingsState {
 
     /// An option of the dropdown owned by `owner` was picked.
     fn pick_option(&mut self, owner: u16, value: Value, ctx: &PageContext, out: &mut Outcome) {
-        if profiles::owns(owner) {
+        if owner == theme_editor::VARIANT {
+            theme_editor::pick(self, value, out);
+        } else if profiles::owns(owner) {
             profiles::pick(self, owner, value, ctx, out);
         } else {
             self.emit_field(owner as usize, value, out);
@@ -149,6 +152,15 @@ impl SettingsState {
         let Some((id, edit)) = self.edit.take() else {
             return true;
         };
+        if let WidgetId::SettingsField(i) = id
+            && theme_editor::owns(i)
+        {
+            let ok = theme_editor::commit(self, i, edit, ctx, out);
+            if ok {
+                self.edit_error = false;
+            }
+            return ok;
+        }
         if let WidgetId::ThemeCardAction(i, themes::ThemeAction::Rename) = id {
             let ok = themes::commit_rename(self, i, edit, out);
             if ok {
@@ -307,6 +319,12 @@ impl SettingsState {
             WidgetId::SettingsField(i) if keybindings::owns(i) => {
                 keybindings::press(self, i, &mut out);
             }
+            WidgetId::SettingsField(i) if theme_editor::owns(i) => {
+                theme_editor::press(self, i, None, rect, x, &mut out);
+            }
+            WidgetId::SettingsPart(i, part) if theme_editor::owns(i) => {
+                theme_editor::press(self, i, Some(part), rect, x, &mut out);
+            }
             WidgetId::SettingsField(i) if profiles::owns(i) => {
                 profiles::press(self, i, None, rect, ctx, &mut out);
             }
@@ -341,8 +359,12 @@ impl SettingsState {
             SettingsButton::ResetStats => {
                 self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
             }
-            // Handled by the profile and keybinding pages.
+            // Handled by the profile, keybinding and theme pages.
             SettingsButton::NewProfile | SettingsButton::Profile(..) | SettingsButton::Key(..) => {}
+            SettingsButton::ThemeBack => {
+                self.theme_editor = None;
+                self.scroll = 0.0;
+            }
         }
     }
 
@@ -456,6 +478,11 @@ impl SettingsState {
         }
     }
 
+    /// Pointer motion while a theme color slider is held.
+    pub fn drag_color(&mut self, x: f32) -> Option<Outcome> {
+        theme_editor::drag_to(self, x)
+    }
+
     /// Pointer motion while a slider is held. Returns whether it changed.
     pub fn drag_to(&mut self, x: f32) -> bool {
         let Some(drag) = &mut self.drag else {
@@ -473,6 +500,9 @@ impl SettingsState {
     /// Left release: a slider writes its value now (sliders patch on release).
     pub fn release(&mut self) -> Outcome {
         let mut out = Outcome::default();
+        if theme_editor::release(self) {
+            out.redraw = true;
+        }
         if let Some(drag) = self.drag.take() {
             let field = &FIELDS[drag.field as usize];
             let value = number_value(field.kind, drag.value);
@@ -555,6 +585,8 @@ impl SettingsState {
                     if let Some((WidgetId::SettingsField(keybindings::FILTER), edit)) = &self.edit {
                         self.kb_filter = edit.text.clone();
                     }
+                    // A theme color applies while typing (when valid).
+                    theme_editor::typed(self, &mut out);
                 }
                 EditOutcome::Moved => out.redraw = true,
                 EditOutcome::Submit => {

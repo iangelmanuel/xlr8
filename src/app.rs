@@ -874,11 +874,39 @@ impl App {
 
     /// Runs what the settings screen asked for.
     fn run_settings_outcome(&mut self, outcome: Outcome, event_loop: &ActiveEventLoop) {
+        let mut rest = Outcome {
+            redraw: outcome.redraw,
+            actions: Vec::new(),
+        };
+        for action in outcome.actions {
+            match action {
+                SettingsAction::Perform(action) => {
+                    self.perform(action, event_loop);
+                    self.schedule_redraw();
+                }
+                other => rest.actions.push(other),
+            }
+        }
+        self.run_settings_side_effects(rest);
+    }
+
+    /// Runs every settings action that needs no event loop (`Perform` is
+    /// ignored here).
+    fn run_settings_side_effects(&mut self, outcome: Outcome) {
         if outcome.redraw {
             self.schedule_redraw();
         }
         for action in outcome.actions {
             match action {
+                SettingsAction::PreviewTheme(theme) => {
+                    if theme.name.eq_ignore_ascii_case(&self.settings.theme.name) {
+                        self.settings.theme = *theme;
+                        if let Some(renderer) = &mut self.renderer {
+                            renderer.set_theme(&self.settings.theme);
+                        }
+                        self.schedule_redraw();
+                    }
+                }
                 SettingsAction::Patch(patch) => match &self.settings_worker {
                     Some(worker) => worker.send(SettingsJob::Patch(patch)),
                     None => self.push_toast(
@@ -887,8 +915,7 @@ impl App {
                     ),
                 },
                 SettingsAction::Perform(action) => {
-                    self.perform(action, event_loop);
-                    self.schedule_redraw();
+                    log::debug!("settings: {action:?} needs the event loop; ignored");
                 }
                 SettingsAction::Close => self.close_settings(),
                 SettingsAction::ThemeFile(op) => {
@@ -2040,6 +2067,11 @@ impl App {
         self.toasts.set_hovered(hovered_toast, now);
         if ui_out.redraw {
             self.schedule_redraw();
+        }
+        if let Some(state) = &mut self.settings_ui
+            && let Some(outcome) = state.drag_color(position.x as f32)
+        {
+            self.run_settings_side_effects(outcome);
         }
         if let Some(state) = &mut self.settings_ui
             && state.drag_to(position.x as f32)

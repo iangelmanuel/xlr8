@@ -28,6 +28,8 @@ const PREVIEW_H_LOGICAL: f32 = 112.0;
 /// Card actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThemeAction {
+    /// User themes: open the editor.
+    Edit,
     Duplicate,
     Rename,
     /// User themes: two-step delete.
@@ -120,7 +122,10 @@ pub fn press_action(
                     file,
                     theme,
                 }));
+            // The copy opens in the editor.
+            super::theme_editor::open(state, i + 1);
         }
+        ThemeAction::Edit if !card.bundled => super::theme_editor::open(state, i),
         ThemeAction::Rename if !card.bundled => {
             let id = WidgetId::ThemeCardAction(i, ThemeAction::Rename);
             state.edit = Some((id, LineEdit::new(card.theme.name.clone())));
@@ -469,6 +474,17 @@ pub fn render(
             clip,
         );
         if !card.bundled {
+            lx = link(
+                p,
+                ui,
+                hits,
+                lx,
+                ty,
+                "Edit",
+                false,
+                WidgetId::ThemeCardAction(i, ThemeAction::Edit),
+                clip,
+            );
             lx = link(p, ui, hits, lx, ty, "Rename", false, rename_id, clip);
             let armed = state.confirm == Some(ConfirmTarget::DeleteTheme(i as u16));
             let label = if armed { "Delete?" } else { "Delete" };
