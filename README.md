@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.11.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.12.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,14 +14,30 @@
 
 ## Status
 
-`v0.11.0`: a multi-session terminal with navigable command blocks, a built-in
+`v0.12.0`: a multi-session terminal with navigable command blocks, a built-in
 multiline input editor (that steps aside for running commands and TUIs) with
 history-based suggestions, `Tab` completion and usage statistics, a settings
 center (every option, a theme gallery and editor, a keybinding editor, a live
 `config.json` editor and export/import), horizontal tabs, a resizable
 collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's
-own GPU UI toolkit, live git status, shell integration and automatic/custom
-shell profiles:
+own GPU UI toolkit, live git status, shell integration, automatic/custom
+shell profiles and its own box drawing, block, mosaic, Braille and Powerline
+characters:
+
+- **Gap-free TUI art:** box drawing, blocks, sextants, smooth mosaics,
+  octants, Braille and Powerline characters are drawn in code at the exact
+  size of the cell, so the logos of Claude Code, Gemini CLI and Codex CLI,
+  btop graphs and Powerline prompts look continuous at any line height and
+  scale (`font.builtin_box_drawing`, on by default). Text weight is corrected
+  by its color, and the UI is aligned to physical pixels, so 1 px borders stay
+  sharp at 125 % and 150 %. Try `scripts/drawing-sample.ps1` or
+  `scripts/drawing-sample.sh`.
+
+  | Before (font glyphs) | After (built-in) |
+  | -------------------- | ---------------- |
+  | ![Before](docs/images/spec-11/logos-before.png) | ![After](docs/images/spec-11/logos-after.png) |
+
+  ![TUIs with built-in drawing characters](docs/images/spec-11/tuis-after.png)
 
 - **Settings center (`Ctrl+,` / `Cmd+,`):** every `config.json` option with
   its own control and a `↺` reset, a font picker limited to installed
@@ -110,7 +126,10 @@ Rendering:
 - Block, beam and underline cursors (DECSCUSR), hollow when unfocused, blinking only
   when an app asks for it.
 - Sharp text when moving between monitors with different scaling.
-- `xlr8 --bench` measures throughput and frame times; results are in
+- Box drawing, block, mosaic, Braille and Powerline characters drawn in code,
+  sized to the cell (`font.builtin_box_drawing`).
+- `xlr8 --bench` measures throughput and frame times, and `xlr8 --bench drawing`
+  the same with drawing characters; results are in
   [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 Configuration and profiles:

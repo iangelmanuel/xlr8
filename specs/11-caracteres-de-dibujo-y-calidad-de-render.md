@@ -1,6 +1,6 @@
 # SPEC 11 — Caracteres de dibujo propios y calidad de render
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 02, SPEC 04, SPEC 06, SPEC 10
 > **Fecha:** 2026-12-01
 > **Objetivo:** Dibujar por código, a la medida exacta de la celda, los caracteres de box drawing, bloques, mosaicos, Braille y Powerline para que el arte de las TUIs se vea continuo, y dejar nítidos los rects, iconos y texto a cualquier escala, sin coste de rendimiento.
@@ -255,6 +255,15 @@ pub struct BenchReport {
 - **Sí:** `xlr8 --bench drawing` frente a un micro-benchmark. Mide frame time y throughput reales en las dos configuraciones.
 - **Sí:** script de muestra propio y capturas manuales de las TUIs reales. No se copia arte de terceros al repo.
 - **Sí (para SPEC 12):** fuente de UI del sistema, nuevas secciones `ui { animations }` y `window { decorations }` con `ui_scale` en la raíz, y tokens de tema nuevos opcionales derivados de los existentes sin subir la versión del tema. Decididas aquí, se aplican allí.
+
+## Desviaciones aprobadas (implementación)
+
+- **Espejos en celdas impares.** Las reglas de corte (`round(w·k/n)`) y de centrado (`(w − t) / 2` entero) mandan sobre el criterio de espejo: `▌↔▐` son espejo exacto con ancho par y complementarios con ancho impar; `┌↔┐`, `╭↔╮` y demás, cuando `w − t` (o `w − 2t` para las gruesas) es par. `U+E0B0↔U+E0B2`, `╱↔╲` y el resto de Powerline son espejo siempre. Los tests comprueban el espejo donde la geometría lo permite.
+- **Marca de glifo propio en el pase de UI.** El modo bloques (SPEC 08) dibuja la grid con `UiGlyphInstance`; ahí la marca es sumar `65536` a la `y` del atlas (`UI_BUILTIN_UV_OFFSET`, el atlas nunca pasa de 8192), que `ui_glyph.wgsl` detecta y resta. La instancia no crece.
+- **Corrección de cobertura.** Fórmula de DirectWrite en escala de grises tal cual (contraste realzado 0.5 que se anula para texto claro, polinomio de gamma 1.8). Con cobertura 0.5 da 0.5481 para texto blanco y 0.5485 para negro: el criterio «menos cobertura para blanco» se cumple por poco margen y el cambio visual es sutil.
+- **`Globals` pasa de 64 a 80 bytes.** El padding libre (3 × u32) no cabe el contraste más los 4 coeficientes de gamma: `text_contrast` ocupa `_pad0` y `text_gamma: vec4` se añade al final. Es un uniform por frame, sin coste medible.
+- **Octantes simples.** Los octantes 1, 2, 7 y 8 sueltos no están en U+1CD00–1CDE5 (viven en U+1CEA0–1CEAF, fuera de alcance); el criterio de partición de los 8 octantes simples se comprueba sobre el patrón (`mosaic::grid`) y con pares de caracteres complementarios.
+- **Discontinuas en celdas diminutas.** Si una ranura mide 1 px no cabe hueco y dos trazos se tocan (p. ej. 4 trazos en 7 px); no pasa con tamaños de celda normales.
 
 ## Riesgos
 

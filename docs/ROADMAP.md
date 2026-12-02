@@ -16,7 +16,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 08 | Bloques por comando y editor de entrada propio (multilínea, modo directo para TUIs) | v0.9.0 | Implementado |
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
-| 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Borrador |
+| 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Implementado |
 | 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Pendiente |
 | 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Pendiente |
 | 14 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.15.0 | Pendiente |
@@ -30,6 +30,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 | Bloque para una línea que es solo un subshell en bash 3.2 (macOS) | `(exit 7)` no crea registro: bash no dispara el trap DEBUG para `( … )` y el respaldo por `HISTCMD` de `__xlr8_precmd` no detecta la línea en el runner de macOS. Diagnosticar `HISTCMD`/`HISTSIZE` allí; el test usa `sh -c 'exit 7'` en macOS mientras tanto (v0.11.2). |
+| Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s") y `live_git_repo_tracks_commits_edits_untracked_and_branches` fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11). Revisar sus tiempos de espera. |
 
 ## Después de 1.0
 
@@ -43,6 +44,8 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Auto-scroll al arrastrar una selección fuera de la ventana | Fuera de SPEC 03. |
 | Sincronización de ajustes en la nube y tienda de temas | Fuera de SPEC 10. |
 | Selector de color 2D (rueda/cuadrado) y cuentagotas | SPEC 10 usa hex + H/S/V. |
+| Claves para la corrección de cobertura del texto | SPEC 11 fija gamma 1.8 y contraste 0.5 (DirectWrite); exponerlas solo si hay quejas. |
+| Resto de Symbols for Legacy Computing | U+1FB8C–1FBFF (sombreados parciales, dígitos segmentados) y los octantes de esquina de U+1CEA0–1CEAF siguen saliendo de la fuente (SPEC 11). |
 | Vista previa de cada fuente de la lista con su tipografía | SPEC 10 previsualiza solo la seleccionada (presupuesto de 50 ms). |
 | Restablecer ajustes por categoría | SPEC 10 tiene `↺` por opción y reset global. |
 | Deshacer/rehacer de cambios hechos con controles | Fuera de SPEC 10 (el editor JSON sí tiene deshacer). |

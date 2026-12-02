@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
+### Added
+
+- SPEC 11 — built-in drawing characters and render quality:
+  - Built-in drawing characters (`src/renderer/drawing/`): box drawing U+2500–257F (light, heavy, double and mixed lines, dashes, rounded corners, diagonals, half lines), block elements U+2580–259F (halves, eighths, quadrants, shades as uniform 25/50/75 % coverage), sextants U+1FB00–1FB3B, smooth mosaics U+1FB3C–1FB6F, eighths U+1FB70–1FB8B, octants U+1CD00–1CDE5 (Unicode 16), Braille U+2800–28FF and Powerline U+E0B0–E0BF are drawn in code, sized exactly to the cell (line height included), so the logos and mascots of Claude Code, Gemini CLI and Codex CLI, btop graphs, tmux and lazygit borders and Powerline prompts have no gaps between cells. Straight parts are whole pixels; curves, diagonals and Powerline shapes use 4×4 supersampling. Lines are as thick as the font's underline (heavy = 2×) and every arm of a given weight sits at the same position in every cell, so neighbours meet pixel for pixel. Bold and italic draw the same glyph.
+  - `font.builtin_box_drawing` (default `true`) and its `Built-in box drawing` switch in Settings → Appearance; `false` takes those characters from the font again. Applied live.
+  - `xlr8 --bench drawing`: the 100 MB bench made of every built-in range in 256-color and truecolor. Every bench report now also has `kind`, `builtin_box_drawing`, `raster_builtin_us` and `raster_font_us` (mean first-use time of a built-in and a font glyph).
+  - `scripts/drawing-sample.ps1` and `scripts/drawing-sample.sh`: every range in tables, a box drawing joins table, a shade gradient, a Braille wave, a Powerline prompt and a synthetic logo drawn with half blocks, sextants and octants.
+
+### Changed
+
+- Text coverage is corrected by the text color's luminance, DirectWrite grayscale style (enhanced contrast 0.5, gamma 1.8), in the grid and UI glyph shaders, so light-on-dark and dark-on-light text keep a similar weight. Built-in drawing characters are not corrected (`BUILTIN_FLAG`, bit 15 of the glyph instance height; an atlas `y` offset in the UI glyph pass).
+- UI rects are snapped to whole physical pixels (`snap_rect` in `UiDrawList::push_rect`): straight edges and 1 px borders draw fully opaque at 1.0, 1.25, 1.5 and 2.0 scale; only rounded corners are antialiased. UI text origins, glyph positions, baselines and icon boxes are whole pixels too.
+- The `Globals` uniform grows from 64 to 80 bytes (text correction constants).
+
+### Performance
+
+- A built-in glyph is drawn once per cell size and cached in the existing glyph atlas; glyph instances do not grow. Cache hits never read the clock.
+
 ## [0.11.2] - 2026-12-01
 
 ### Fixed
@@ -309,7 +329,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/iangelmanuel/xlr8/compare/v0.11.2...v0.12.0
 [0.11.2]: https://github.com/iangelmanuel/xlr8/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...v0.11.0
