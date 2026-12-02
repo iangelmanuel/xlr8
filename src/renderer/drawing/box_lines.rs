@@ -69,15 +69,131 @@ pub fn arms(c: char) -> Option<Arms> {
 }
 
 pub fn covers(c: char) -> bool {
-    arms(c).is_some()
+    ('\u{2500}'..='\u{257F}').contains(&c)
 }
 
 pub fn draw(c: char, m: &DrawMetrics, canvas: &mut Canvas) -> bool {
-    let Some(arms) = arms(c) else {
-        return false;
-    };
-    draw_arms(arms, m, canvas);
+    if let Some(arms) = arms(c) {
+        draw_arms(arms, m, canvas);
+    } else if let Some((n, heavy, vertical)) = dashes(c) {
+        draw_dashes(n, heavy, vertical, m, canvas);
+    } else if let Some((right, down)) = arc(c) {
+        draw_arc(right, down, m, canvas);
+    } else {
+        match c {
+            '╱' => diagonal(true, m, canvas),
+            '╲' => diagonal(false, m, canvas),
+            '╳' => {
+                diagonal(true, m, canvas);
+                diagonal(false, m, canvas);
+            }
+            _ => return false,
+        }
+    }
     true
+}
+
+/// Dashed lines: `(dashes, heavy, vertical)`.
+fn dashes(c: char) -> Option<(u32, bool, bool)> {
+    Some(match c as u32 {
+        0x2504..=0x250B => {
+            let i = c as u32 - 0x2504;
+            (if i < 4 { 3 } else { 4 }, i % 2 == 1, i % 4 >= 2)
+        }
+        0x254C..=0x254F => {
+            let i = c as u32 - 0x254C;
+            (2, i % 2 == 1, i >= 2)
+        }
+        _ => return None,
+    })
+}
+
+/// `[start, end)` of each of `n` dashes along `len` px. Every dash owns an
+/// equal slot (cut at [`super::cut`]) and leaves a gap split around it, so
+/// the pattern repeats from cell to cell.
+pub fn dash_segments(len: u32, n: u32) -> Vec<(u32, u32)> {
+    let gap = (len / (2 * n)).max(1);
+    (0..n)
+        .map(|k| {
+            let a = super::cut(len, k, n);
+            let b = super::cut(len, k + 1, n);
+            let gap = gap.min((b - a).saturating_sub(1));
+            (a + gap / 2, b - (gap - gap / 2))
+        })
+        .collect()
+}
+
+fn draw_dashes(n: u32, heavy: bool, vertical: bool, m: &DrawMetrics, canvas: &mut Canvas) {
+    let tw = if heavy { m.heavy } else { m.light };
+    if vertical {
+        let x = m.width.saturating_sub(tw) / 2;
+        for (a, b) in dash_segments(m.height, n) {
+            canvas.fill(x, a, x + tw, b, 255);
+        }
+    } else {
+        let y = m.height.saturating_sub(tw) / 2;
+        for (a, b) in dash_segments(m.width, n) {
+            canvas.fill(a, y, b, y + tw, 255);
+        }
+    }
+}
+
+/// Rounded corners: `(right arm, down arm)`.
+fn arc(c: char) -> Option<(bool, bool)> {
+    Some(match c {
+        '╭' => (true, true),
+        '╮' => (false, true),
+        '╯' => (false, false),
+        '╰' => (true, false),
+        _ => return None,
+    })
+}
+
+/// Rounded corner joining a light horizontal arm (right or left) and a
+/// light vertical arm (down or up). The arms are the same bands as `─` and
+/// `│`; between them a quarter circle, antialiased. The radius leaves the
+/// edge pixels on the straight part so the arms meet their neighbours
+/// exactly.
+fn draw_arc(right: bool, down: bool, m: &DrawMetrics, canvas: &mut Canvas) {
+    let t = m.light as f32;
+    let (w, h) = (m.width as f32, m.height as f32);
+    // Centre lines of `│` and `─`.
+    let xc = (m.width.saturating_sub(m.light) / 2) as f32 + t / 2.0;
+    let yc = (m.height.saturating_sub(m.light) / 2) as f32 + t / 2.0;
+    let r = (w - 1.0 - xc)
+        .min(xc - 1.0)
+        .min(h - 1.0 - yc)
+        .min(yc - 1.0)
+        .max(0.0);
+    let sx = if right { 1.0 } else { -1.0 };
+    let sy = if down { 1.0 } else { -1.0 };
+    let (cx, cy) = (xc + sx * r, yc + sy * r);
+    canvas.supersample(|px, py| {
+        let a = (px - cx) * sx; // >= 0: beside the horizontal arm
+        let b = (py - cy) * sy; // >= 0: beside the vertical arm
+        let mut d = f32::INFINITY;
+        if a >= 0.0 {
+            d = d.min((py - yc).abs());
+        }
+        if b >= 0.0 {
+            d = d.min((px - xc).abs());
+        }
+        if a < 0.0 && b < 0.0 {
+            d = d.min(((px - cx).hypot(py - cy) - r).abs());
+        }
+        d <= t / 2.0
+    });
+}
+
+/// Light diagonal between opposite corners: `rising` is `╱`.
+fn diagonal(rising: bool, m: &DrawMetrics, canvas: &mut Canvas) {
+    let (w, h) = (m.width as f32, m.height as f32);
+    let half = m.light as f32 / 2.0;
+    let len = w.hypot(h);
+    canvas.supersample(|px, py| {
+        let x = if rising { w - px } else { px };
+        (h * x - w * py).abs() / len <= half
+    });
 }
 
 /// Whether the cell is big enough for double lines; otherwise they fall back
@@ -225,6 +341,18 @@ mod tests {
     const DOWN: usize = 2;
     const LEFT: usize = 3;
 
+    /// Arms at the cell edges of plain lines and rounded corners.
+    fn edge_arms(c: char) -> Option<Arms> {
+        use Weight::{Light as L, None as N};
+        arms(c).or(match c {
+            '╭' => Some([N, L, L, N]),
+            '╮' => Some([N, N, L, L]),
+            '╯' => Some([L, N, N, L]),
+            '╰' => Some([L, L, N, N]),
+            _ => None,
+        })
+    }
+
     fn line_chars() -> impl Iterator<Item = (char, Arms)> {
         ('\u{2500}'..='\u{257F}').filter_map(|c| arms(c).map(|a| (c, a)))
     }
@@ -279,7 +407,9 @@ mod tests {
         let mut light = metrics().collect::<Vec<_>>();
         light.extend([DrawMetrics::new(20, 48, 2), DrawMetrics::new(4, 9, 1)]);
         for m in light {
-            let all: Vec<_> = line_chars().map(|(c, a)| (c, a, canvas(c, &m))).collect();
+            let all: Vec<_> = ('\u{2500}'..='\u{257F}')
+                .filter_map(|c| edge_arms(c).map(|a| (c, a, canvas(c, &m))))
+                .collect();
             for (a, arms_a, ca) in &all {
                 let (a, arms_a) = (*a, *arms_a);
                 for (b, arms_b, cb) in &all {
@@ -350,6 +480,85 @@ mod tests {
             for &(a, b) in pairs {
                 assert_eq!(mirror(&canvas(a, &m)), canvas(b, &m).coverage, "{a:?}");
             }
+        }
+    }
+
+    #[test]
+    fn whole_range_is_built_in() {
+        let m = DrawMetrics::new(9, 18, 1);
+        for c in '\u{2500}'..='\u{257F}' {
+            assert!(!canvas(c, &m).is_blank(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn dashes_split_the_line_evenly() {
+        for len in [7, 9, 17, 24, 48] {
+            for n in [2, 3, 4] {
+                let segs = dash_segments(len, n);
+                assert_eq!(segs.len(), n as usize);
+                assert!(segs.iter().all(|&(a, b)| a < b && b <= len), "{segs:?}");
+                // Disjoint; in very small cells a slot may be too short for a gap.
+                assert!(segs.windows(2).all(|w| w[0].1 <= w[1].0), "{segs:?}");
+            }
+        }
+        // Dashes sit on the band of the solid line.
+        for m in metrics() {
+            let dash = canvas('┄', &m);
+            let solid = canvas('─', &m);
+            let x = dash_segments(m.width, 3)[0].0;
+            assert_eq!(column(&dash, x), column(&solid, x));
+            assert!(dash.coverage.iter().all(|&v| v == 0 || v == 255));
+            assert_eq!(column(&canvas('┇', &m), 0), column(&canvas('┃', &m), 0));
+        }
+    }
+
+    #[test]
+    fn arcs_meet_straight_lines_exactly() {
+        let col = |c: &Canvas, x: u32| -> Vec<u8> {
+            (0..c.height)
+                .map(|y| c.coverage[(y * c.width + x) as usize])
+                .collect()
+        };
+        let line = |c: &Canvas, y: u32| -> Vec<u8> {
+            c.coverage[(y * c.width) as usize..((y + 1) * c.width) as usize].to_vec()
+        };
+        for m in metrics().chain([DrawMetrics::new(20, 48, 2)]) {
+            let (h, v) = (canvas('─', &m), canvas('│', &m));
+            let (w1, h1) = (m.width - 1, m.height - 1);
+            assert_eq!(col(&canvas('╭', &m), w1), col(&h, 0), "{m:?}");
+            assert_eq!(line(&canvas('╭', &m), h1), line(&v, 0), "{m:?}");
+            assert_eq!(col(&canvas('╮', &m), 0), col(&h, w1), "{m:?}");
+            assert_eq!(line(&canvas('╯', &m), 0), line(&v, h1), "{m:?}");
+            assert_eq!(col(&canvas('╰', &m), w1), col(&h, 0), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn arcs_and_diagonals_mirror() {
+        let mirror = |c: &Canvas| -> Vec<u8> {
+            c.coverage
+                .chunks(c.width as usize)
+                .flat_map(|r| r.iter().rev().copied())
+                .collect()
+        };
+        for m in metrics() {
+            assert_eq!(mirror(&canvas('╱', &m)), canvas('╲', &m).coverage);
+            if (m.width - m.light) % 2 == 0 {
+                assert_eq!(mirror(&canvas('╭', &m)), canvas('╮', &m).coverage);
+                assert_eq!(mirror(&canvas('╰', &m)), canvas('╯', &m).coverage);
+            }
+        }
+    }
+
+    #[test]
+    fn diagonals_reach_their_corners() {
+        for m in metrics() {
+            let d = canvas('╲', &m);
+            assert!(d.coverage[0] > 0);
+            assert!(*d.coverage.last().expect("pixels") > 0);
+            let x = canvas('╳', &m);
+            assert!(x.coverage[(m.width - 1) as usize] > 0);
         }
     }
 

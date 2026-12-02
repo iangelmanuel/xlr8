@@ -78,6 +78,29 @@ impl Canvas {
         }
     }
 
+    /// Antialiased shape: each pixel gets the fraction of its 4×4 samples
+    /// for which `inside(x, y)` holds (coordinates in pixels from the
+    /// top-left corner), keeping the strongest coverage already there.
+    pub fn supersample(&mut self, inside: impl Fn(f32, f32) -> bool) {
+        const N: u32 = 4;
+        let w = self.width as usize;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let mut hits = 0;
+                for sy in 0..N {
+                    for sx in 0..N {
+                        let px = x as f32 + (sx as f32 + 0.5) / N as f32;
+                        let py = y as f32 + (sy as f32 + 0.5) / N as f32;
+                        hits += u32::from(inside(px, py));
+                    }
+                }
+                let v = ((hits * 255 + N * N / 2) / (N * N)) as u8;
+                let px = &mut self.coverage[y as usize * w + x as usize];
+                *px = (*px).max(v);
+            }
+        }
+    }
+
     /// Whether no pixel has ink.
     pub fn is_blank(&self) -> bool {
         self.coverage.iter().all(|&c| c == 0)
