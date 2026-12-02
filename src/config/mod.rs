@@ -42,6 +42,8 @@ const CONFIG_KEYS: &[&str] = &[
     "ui_scale",
     "padding",
     "cursor",
+    "ui",
+    "window",
     "scrollback_lines",
     "theme",
     "default_profile",
@@ -86,6 +88,10 @@ pub struct Config {
     pub padding: f32,
     /// Default cursor style. Applications can still change it (DECSCUSR).
     pub cursor: CursorConfig,
+    /// Interface motion.
+    pub ui: UiConfig,
+    /// Main window.
+    pub window: WindowConfig,
     /// Lines of history kept above the screen.
     #[schemars(range(min = 0, max = 100_000))]
     pub scrollback_lines: usize,
@@ -121,6 +127,8 @@ impl Default for Config {
             ui_scale: 1.0,
             padding: 4.0,
             cursor: CursorConfig::default(),
+            ui: UiConfig::default(),
+            window: WindowConfig::default(),
             scrollback_lines: 10_000,
             theme: DEFAULT_THEME.to_owned(),
             default_profile: None,
@@ -270,6 +278,57 @@ pub enum OptionAsMeta {
     Both,
     Left,
     Right,
+}
+
+/// Interface motion (SPEC 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct UiConfig {
+    /// Interface animations: "on", "reduced" (only short fades) or "off" (everything instant).
+    pub animations: Animations,
+    /// Animate wheel, page and block-to-block scrolling in pixels. New output never animates.
+    pub smooth_scroll: bool,
+    /// Slide the cursor to its new cell in the input editor and in classic mode.
+    pub smooth_cursor: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            animations: Animations::On,
+            smooth_scroll: true,
+            smooth_cursor: false,
+        }
+    }
+}
+
+/// How much the interface animates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Animations {
+    #[default]
+    On,
+    Reduced,
+    Off,
+}
+
+/// Main window (SPEC 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct WindowConfig {
+    /// Title bar: "custom" (xlr8's own, with the tabs in it) or "native" (the system's). Ignored on macOS.
+    pub decorations: Decorations,
+}
+
+/// Who draws the window title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Decorations {
+    #[default]
+    Custom,
+    Native,
 }
 
 /// Session navigation layout mode.
@@ -693,6 +752,49 @@ pub fn parse_config(
         None => d.layout.clone(),
     };
 
+    let ui = match r.section(root, "ui", "") {
+        Some(obj) => {
+            let p = "ui";
+            r.unknown_keys(obj, p, &["animations", "smooth_scroll", "smooth_cursor"]);
+            UiConfig {
+                animations: r.choice(
+                    obj,
+                    "animations",
+                    p,
+                    d.ui.animations,
+                    &[
+                        ("on", Animations::On),
+                        ("reduced", Animations::Reduced),
+                        ("off", Animations::Off),
+                    ],
+                ),
+                smooth_scroll: r.boolean(obj, "smooth_scroll", p, d.ui.smooth_scroll),
+                smooth_cursor: r.boolean(obj, "smooth_cursor", p, d.ui.smooth_cursor),
+            }
+        }
+        None => d.ui,
+    };
+
+    let window = match r.section(root, "window", "") {
+        Some(obj) => {
+            let p = "window";
+            r.unknown_keys(obj, p, &["decorations"]);
+            WindowConfig {
+                decorations: r.choice(
+                    obj,
+                    "decorations",
+                    p,
+                    d.window.decorations,
+                    &[
+                        ("custom", Decorations::Custom),
+                        ("native", Decorations::Native),
+                    ],
+                ),
+            }
+        }
+        None => d.window,
+    };
+
     let blocks = match r.section(root, "blocks", "") {
         Some(obj) => {
             let p = "blocks";
@@ -756,6 +858,8 @@ pub fn parse_config(
         ui_scale: r.float(root, "ui_scale", "", d.ui_scale, UI_SCALE_RANGE),
         padding: r.float(root, "padding", "", d.padding, PADDING_RANGE),
         cursor,
+        ui,
+        window,
         scrollback_lines: r.int(
             root,
             "scrollback_lines",
@@ -1788,6 +1892,68 @@ mod tests {
         assert_eq!(second.config.layout.sidebar_width, 300.0);
         assert!(second.config.layout.sidebar_open);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn ui_and_window_defaults_and_valid_values() {
+        let d = Config::default();
+        assert_eq!(d.ui.animations, Animations::On);
+        assert!(d.ui.smooth_scroll);
+        assert!(!d.ui.smooth_cursor);
+        assert_eq!(d.window.decorations, Decorations::Custom);
+        for (name, expected) in [
+            ("on", Animations::On),
+            ("reduced", Animations::Reduced),
+            ("off", Animations::Off),
+        ] {
+            let (cfg, warnings) = parse(&format!(r#"{{"ui": {{"animations": "{name}"}}}}"#));
+            assert_eq!(cfg.ui.animations, expected);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+        let (cfg, warnings) = parse(
+            r#"{"ui": {"smooth_scroll": false, "smooth_cursor": true}, "window": {"decorations": "native"}}"#,
+        );
+        assert!(!cfg.ui.smooth_scroll);
+        assert!(cfg.ui.smooth_cursor);
+        assert_eq!(cfg.window.decorations, Decorations::Native);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn ui_and_window_handle_invalid_values() {
+        let (cfg, warnings) = parse(
+            r#"{"ui": {"animations": "fast", "smooth_scroll": "yes", "smooth_cursor": 1, "extra": 0}, "window": {"decorations": "none", "extra": 0}}"#,
+        );
+        assert_eq!(cfg.ui, UiConfig::default());
+        assert_eq!(cfg.window, WindowConfig::default());
+        for path in [
+            "ui.animations",
+            "ui.smooth_scroll",
+            "ui.smooth_cursor",
+            "ui.extra",
+            "window.decorations",
+            "window.extra",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+        let (cfg, warnings) = parse(r#"{"ui": "off", "window": true}"#);
+        assert_eq!(cfg.ui, UiConfig::default());
+        assert_eq!(cfg.window, WindowConfig::default());
+        assert!(warned(&warnings, "ui"));
+        assert!(warned(&warnings, "window"));
+    }
+
+    #[test]
+    fn ui_and_window_round_trip_through_serde() {
+        let mut cfg = Config::default();
+        cfg.ui.animations = Animations::Reduced;
+        cfg.window.decorations = Decorations::Native;
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains(r#""animations":"reduced""#), "{json}");
+        assert!(json.contains(r#""decorations":"native""#), "{json}");
+        let (back, warnings) = parse(&json);
+        assert_eq!(back, cfg);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

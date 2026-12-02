@@ -53,6 +53,30 @@
         }
       ]
     },
+    "ui": {
+      "default": {
+        "animations": "on",
+        "smooth_scroll": true,
+        "smooth_cursor": false
+      },
+      "description": "Interface motion.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/UiConfig"
+        }
+      ]
+    },
+    "window": {
+      "default": {
+        "decorations": "custom"
+      },
+      "description": "Main window.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/WindowConfig"
+        }
+      ]
+    },
     "scrollback_lines": {
       "type": "integer",
       "format": "uint",
@@ -242,6 +266,65 @@
         "beam",
         "underline"
       ]
+    },
+    "UiConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "animations": {
+          "default": "on",
+          "description": "Interface animations: \"on\", \"reduced\" (only short fades) or \"off\" (everything instant).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animations"
+            }
+          ]
+        },
+        "smooth_scroll": {
+          "type": "boolean",
+          "description": "Animate wheel, page and block-to-block scrolling in pixels. New output never animates.",
+          "default": true
+        },
+        "smooth_cursor": {
+          "type": "boolean",
+          "description": "Slide the cursor to its new cell in the input editor and in classic mode.",
+          "default": false
+        }
+      },
+      "description": "Interface motion (SPEC 12)."
+    },
+    "Animations": {
+      "type": "string",
+      "enum": [
+        "on",
+        "reduced",
+        "off"
+      ],
+      "description": "How much the interface animates."
+    },
+    "WindowConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decorations": {
+          "default": "custom",
+          "description": "Title bar: \"custom\" (xlr8's own, with the tabs in it) or \"native\" (the system's). Ignored on macOS.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Decorations"
+            }
+          ]
+        }
+      },
+      "description": "Main window (SPEC 12)."
+    },
+    "Decorations": {
+      "type": "string",
+      "enum": [
+        "custom",
+        "native"
+      ],
+      "description": "Who draws the window title bar."
     },
     "ProfileConfig": {
       "type": "object",

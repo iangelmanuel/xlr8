@@ -184,6 +184,34 @@ pub static FIELDS: &[FieldDesc] = &[
         help: "Whether the cursor blinks.",
         kind: Bool,
     },
+    FieldDesc {
+        path: "ui.animations",
+        page: Appearance,
+        label: "Animations",
+        help: "Interface animations: \"on\", \"reduced\" (only short fades) or \"off\" (everything instant).",
+        kind: Choice(&["on", "reduced", "off"]),
+    },
+    FieldDesc {
+        path: "ui.smooth_scroll",
+        page: Appearance,
+        label: "Smooth scrolling",
+        help: "Animate wheel, page and block-to-block scrolling in pixels. New output never animates.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "ui.smooth_cursor",
+        page: Appearance,
+        label: "Smooth cursor",
+        help: "Slide the cursor to its new cell in the input editor and in classic mode.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "window.decorations",
+        page: Appearance,
+        label: "Title bar",
+        help: "Title bar: \"custom\" (xlr8's own, with the tabs in it) or \"native\" (the system's). Ignored on macOS.",
+        kind: Choice(&["custom", "native"]),
+    },
     // Terminal
     FieldDesc {
         path: "scrollback_lines",
@@ -311,6 +339,14 @@ pub static FIELDS: &[FieldDesc] = &[
     },
 ];
 
+impl FieldDesc {
+    /// Whether the field applies on this OS: `window.decorations` is
+    /// ignored on macOS, so its row is hidden there.
+    pub fn shown(&self) -> bool {
+        !(cfg!(target_os = "macos") && self.path == "window.decorations")
+    }
+}
+
 /// Indices into [`FIELDS`] whose label, help or JSON key contains `query`,
 /// case-insensitively. An empty (or blank) query matches nothing.
 pub fn search(query: &str) -> Vec<usize> {
@@ -321,6 +357,7 @@ pub fn search(query: &str) -> Vec<usize> {
     FIELDS
         .iter()
         .enumerate()
+        .filter(|(_, f)| f.shown())
         .filter(|(_, f)| {
             f.label.to_lowercase().contains(&query)
                 || f.help.to_lowercase().contains(&query)
@@ -335,7 +372,7 @@ pub fn fields_of(page: SettingsPage) -> impl Iterator<Item = (usize, &'static Fi
     FIELDS
         .iter()
         .enumerate()
-        .filter(move |(_, f)| f.page == page)
+        .filter(move |(_, f)| f.page == page && f.shown())
 }
 
 #[cfg(test)]
@@ -480,5 +517,14 @@ mod tests {
         assert!(paths("").is_empty());
         assert!(paths("   ").is_empty());
         assert!(paths("no such option").is_empty());
+        assert_eq!(paths("smooth_cursor"), ["ui.smooth_cursor"]);
+    }
+
+    #[test]
+    fn title_bar_row_is_hidden_only_on_macos() {
+        let shown = fields_of(Appearance).any(|(_, f)| f.path == "window.decorations");
+        assert_eq!(shown, !cfg!(target_os = "macos"));
+        assert_eq!(search("title bar").is_empty(), cfg!(target_os = "macos"));
+        assert!(fields_of(Appearance).any(|(_, f)| f.path == "ui.animations"));
     }
 }

@@ -89,6 +89,10 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `padding` | number | `4` | 0–64 | Space between the window edge and the text, in logical pixels. |
 | `cursor.shape` | string | `"block"` | `"block"`, `"beam"`, `"underline"` | Default cursor shape. Apps can still change it (DECSCUSR). |
 | `cursor.blink` | boolean | `false` | | Default blinking. Blinking stops after 5 s without activity. |
+| `ui.animations` | string | `"on"` | `"on"`, `"reduced"`, `"off"` | Interface animations. `"reduced"` keeps only short fades (90 ms at most) and turns off movement, smooth scrolling and the smooth cursor; `"off"` makes everything instant. |
+| `ui.smooth_scroll` | boolean | `true` | | The wheel, `Shift+PgUp`/`Shift+PgDn` and jumping between blocks scroll in pixels with a short animation. Touchpad pixel deltas apply directly and new output never animates. |
+| `ui.smooth_cursor` | boolean | `false` | | The cursor slides to its new cell (80 ms) in the input editor and in classic mode; never in direct mode or full-screen apps. |
+| `window.decorations` | string | `"custom"` | `"custom"`, `"native"` | Windows and Linux: `"custom"` draws xlr8's own title bar, with the tabs and the window buttons in it; `"native"` uses the system's title bar with xlr8's top bar below it. Ignored on macOS (transparent title bar with the system buttons). |
 | `scrollback_lines` | integer | `10000` | 0–100000 | Lines of history kept above the screen. Lowering it drops the oldest lines at once. |
 | `theme` | string | `"xlr8 Dark"` | a theme `name` | Active theme, case-insensitive. An unknown name falls back to xlr8 Dark with a warning. See [themes](themes.md). |
 | `default_profile` | string or `null` | `null` | a profile `name` | Shell profile launched at startup, case-insensitive; `null` uses the platform default. `--profile` overrides it. See [profiles](#profiles). |
@@ -279,8 +283,8 @@ Rules:
 xlr8 watches the configuration directory and `themes/`. When you save:
 
 - The file is read in the background and the result applies within ~100 ms, without
-  restarting: font, padding, theme, cursor, scrollback, word separators, shortcuts
-  and behavior.
+  restarting: font, padding, theme, cursor, scrollback, word separators, shortcuts,
+  behavior, animations and the title bar (`window.decorations`).
 - A field with the wrong type uses its default, a number out of range is clamped and
   an unknown key is ignored; the rest of the file still applies.
 - A syntax error (JSON does not allow comments or trailing commas) rejects the whole
