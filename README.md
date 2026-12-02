@@ -2,7 +2,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.12.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.13.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -14,7 +14,8 @@
 
 ## Status
 
-`v0.12.0`: a multi-session terminal with navigable command blocks, a built-in
+`v0.13.0`: a terminal with its own design system and window decorations, a
+multi-session terminal with navigable command blocks, a built-in
 multiline input editor (that steps aside for running commands and TUIs) with
 history-based suggestions, `Tab` completion and usage statistics, a settings
 center (every option, a theme gallery and editor, a keybinding editor, a live
@@ -23,6 +24,23 @@ collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's
 own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
+
+- **Design system & polish (v0.13):** one visual language for every surface
+  — spacing, radii, three elevation levels, a type scale and motion tokens
+  ([`docs/design.md`](docs/design.md)) — with shared components (buttons,
+  chips, badges, keycaps, empty states, one scrollbar). xlr8 draws its own
+  title bar on Windows and Linux (tabs in it, window buttons, drag, resize,
+  Windows 11 snap layouts; `window.decorations: "native"` for the system one).
+  Blocks have a one-row header with local time and a status badge, a red
+  accent when they fail and floating actions; the input editor is a floating
+  card with chips; overlays fade and rise in; smooth scrolling in pixels
+  (`ui.smooth_scroll`) and an optional smooth cursor (`ui.smooth_cursor`);
+  `ui.animations: "reduced" | "off"`. A welcome screen shows the main
+  shortcuts on the first run. Nothing animates at rest.
+
+  | Before (v0.12) | After (v0.13) |
+  | -------------- | ------------- |
+  | ![Before](docs/images/spec-12/before/window-dark-100.png) | ![After](docs/images/spec-12/after/window-dark-100.png) |
 
 - **Gap-free TUI art:** box drawing, blocks, sextants, smooth mosaics,
   octants, Braille and Powerline characters are drawn in code at the exact
@@ -97,8 +115,9 @@ characters:
   (switched live in memory).
 - **Window chrome & UI toolkit:** custom `wgpu` SDF rounded rectangles, shadows,
   cached proportional/mono UI text, embedded Lucide icon subset, hover/tooltip
-  states and hot-reloaded `theme` / `ui_scale` / `layout` (with integrated
-  transparent titlebar on macOS).
+  states and hot-reloaded `theme` / `ui_scale` / `layout`; xlr8's own title bar
+  on Windows and Linux, the transparent titlebar with the system buttons on
+  macOS.
 - **Status bar & git:** active profile with icon, abbreviated `cwd` (`~` + full
   path tooltip), and live git status (branch or `@oid`, ahead/behind `↑N ↓M`,
   dirty marker, `+N −M` vs HEAD) cached and deduplicated per `cwd` on a
@@ -106,7 +125,7 @@ characters:
 - **Toasts:** stackable notifications in the bottom-right corner for config,
   theme and profile warnings/errors, with 5 s auto-dismiss (paused on hover)
   and manual close.
-- 10,000 lines of scrollback (configurable) with an accelerated mouse wheel and a scrollbar indicator.
+- 10,000 lines of scrollback (configurable) with an accelerated mouse wheel, smooth scrolling and a draggable scrollbar.
 - Selection (drag, word, line, block, extend), clipboard, safe paste (bracketed paste,
   a warning before multi-line pastes) and OSC 52 copy.
 - Mouse support for TUIs (`vim`, `htop`, `less`); hold Shift to select locally.
@@ -128,8 +147,9 @@ Rendering:
 - Sharp text when moving between monitors with different scaling.
 - Box drawing, block, mosaic, Braille and Powerline characters drawn in code,
   sized to the cell (`font.builtin_box_drawing`).
-- `xlr8 --bench` measures throughput and frame times, and `xlr8 --bench drawing`
-  the same with drawing characters; results are in
+- `xlr8 --bench` measures throughput, frame times and the time to the first frame,
+  `xlr8 --bench drawing` the same with drawing characters and `xlr8 --bench typing`
+  the latency from a key to the frame that shows it; results are in
   [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 Configuration and profiles:

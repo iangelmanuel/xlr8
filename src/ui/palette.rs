@@ -5,6 +5,8 @@ use crate::bindings::Action;
 use crate::config::theme::Theme;
 use crate::event::TabId;
 use crate::renderer::Renderer;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 use super::design::{
     BODY, CAPTION, Elevation, ICON_MD, ICON_SM, INPUT_H, RADIUS_LG, ROW_H, SPACE, TITLE, TypeStyle,
@@ -17,9 +19,6 @@ use super::state::{HitRegion, UiState, WidgetId};
 use super::text::TextCache;
 use super::widgets::{self, Painter};
 
-/// Palette width and the height of its empty state, in logical pixels.
-const MODAL_W: f32 = 560.0;
-const EMPTY_H: f32 = 160.0;
 pub const MAX_VISIBLE_ROWS: usize = 10;
 
 /// Kind of item executable from the command palette.
@@ -346,18 +345,20 @@ pub fn render_palette(
     }
 
     let margin = p.s(SPACE[7]);
-    let modal_w = p.s(MODAL_W).min((viewport.w - margin).max(p.s(220.0)));
+    let modal_w = p
+        .s(PALETTE_W)
+        .min((viewport.w - margin).max(p.s(MIN_DIALOG_W)));
     let input_h = p.s(INPUT_H + SPACE[3]);
     let row_h = p.s(ROW_H);
     let list_pad = p.s(SPACE[2]);
     let line = p.hairline();
     let empty = state.filtered.is_empty();
     let list_h = if empty {
-        p.s(EMPTY_H)
+        p.s(LIST_EMPTY_H)
     } else {
         state.filtered.len().clamp(1, MAX_VISIBLE_ROWS) as f32 * row_h + list_pad * 2.0
     };
-    let modal_h = (input_h + line + list_h).min((viewport.h - margin).max(p.s(120.0)));
+    let modal_h = (input_h + line + list_h).min((viewport.h - margin).max(p.s(MIN_POPUP_W)));
     let modal_x = (viewport.x + (viewport.w - modal_w) * 0.5).round();
     let modal_y = (viewport.y + (viewport.h * 0.14).max(p.s(SPACE[7] + SPACE[4])))
         .min((viewport.bottom() - modal_h - p.s(SPACE[5])).max(viewport.y + p.s(SPACE[3])))

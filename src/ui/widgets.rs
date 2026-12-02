@@ -7,9 +7,8 @@
 //! [`super::design`], colors from [`ResolvedUiTokens`] and the theme's
 //! `foreground`/`background`; components never pick their own.
 
-// Components are adopted surface by surface along SPEC 12's plan.
-#![allow(dead_code)]
-
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
@@ -218,7 +217,7 @@ impl Interaction {
 
 /// `#ffffff` or `#000000`, whichever contrasts more with `bg`.
 pub fn text_on(bg: Rgb) -> Rgb {
-    let (white, black) = (Rgb(0xff, 0xff, 0xff), Rgb(0, 0, 0));
+    let (white, black) = (design::WHITE, design::BLACK);
     if contrast_ratio(white, bg) >= contrast_ratio(black, bg) {
         white
     } else {
@@ -237,6 +236,7 @@ pub enum ButtonKind {
     /// Other actions: raised fill and a hairline border.
     Secondary,
     /// Low emphasis: no fill until hovered.
+    #[allow(dead_code)] // Part of the component set; SPEC 13 uses it.
     Ghost,
     /// Destructive actions, and the second step of a confirmation.
     Danger,
@@ -379,6 +379,7 @@ pub fn chip(
 
 /// Tone of a status [`badge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // `Warning` is part of the component set.
 pub enum Tone {
     Neutral,
     Success,
@@ -475,10 +476,6 @@ pub fn keycaps(p: &mut Painter, x: f32, y: f32, shortcut: &str, clip: Rect) -> f
 
 // ---------------------------------------------------------------------------
 // Switch and text field
-
-/// Switch size in logical pixels.
-const SWITCH_W: f32 = 36.0;
-const SWITCH_H: f32 = 20.0;
 
 /// On/off switch, right-aligned and vertically centered in `rect`.
 #[allow(clippy::too_many_arguments)]
@@ -690,9 +687,6 @@ pub fn list_row(
 // ---------------------------------------------------------------------------
 // Tooltip
 
-/// Widest tooltip, in logical pixels.
-const TOOLTIP_MAX_W: f32 = 360.0;
-
 /// A tooltip box at level 2 with `text` in [`CAPTION`], at `alpha`
 /// (fading), placed by `place` from its size. Returns its rectangle.
 pub fn tooltip(
@@ -706,7 +700,7 @@ pub fn tooltip(
     let pad_y = p.s(SPACE[2]);
     let max_w = p
         .s(TOOLTIP_MAX_W)
-        .min((viewport.w - p.s(SPACE[7])).max(p.s(80.0)));
+        .min((viewport.w - p.s(SPACE[7])).max(p.s(MIN_TEXT_W)));
     let shaped = p.styled(text, CAPTION, Some(max_w));
     let w = (shaped.width + pad_x * 2.0).ceil();
     let h = (shaped.height + pad_y * 2.0).ceil();
@@ -771,11 +765,6 @@ pub fn empty_state(p: &mut Painter, rect: Rect, icon: Icon, title: &str, hint: &
 
 /// The scrollbar hides this long after the last scroll.
 pub const SCROLLBAR_HIDE_MS: u64 = 1_000;
-/// Width at rest and hovered, in logical pixels.
-pub const SCROLLBAR_W: f32 = 4.0;
-pub const SCROLLBAR_W_HOVER: f32 = 8.0;
-/// Shortest thumb, in logical pixels.
-pub const SCROLLBAR_MIN_THUMB: f32 = 24.0;
 
 /// Extent of a scrollable view, in physical pixels: `offset` is how far the
 /// view is from the top of the content.

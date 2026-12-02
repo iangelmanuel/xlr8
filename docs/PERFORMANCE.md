@@ -323,3 +323,55 @@ Release binary (`target/release/xlr8.exe`): 10,079,744 bytes.
   through ConPTY and bash's echo, about 9 ms more.
 - **First frame.** 1.3–1.6 s (not broken down by phase yet). SPEC 12
   only requires it not to grow by more than 10 ms.
+
+## Results (v0.13.0, Windows)
+
+SPEC 12 redesigns every surface (design system, custom title bar, overlay
+motion, one scrollbar, smooth scrolling). Same machine and method, measured on
+2026-12-02 against the baseline build above (the SPEC 12 bench commit
+`52ffbdd`, v0.12.0 visuals), rebuilt from the same tree and run in the same
+session, alternating builds. Default settings (xlr8 Dark, Git Bash, blocks
+on).
+
+xlr8 `--bench`, Mailbox present mode:
+
+| Build | Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max |
+| ----- | --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- |
+| v0.12.0 | 1 | 102×30 | 147.5 | 0.678 | 23,301 | 1.27 ms | 2.09 ms | 28.2 ms |
+| v0.13.0 | 1 | 86×29 | 179.3 | 0.558 | 28,878 | 1.24 ms | 1.95 ms | 17.9 ms |
+| v0.12.0 | 2 | 86×30 | 170.6 | 0.586 | 27,558 | 1.19 ms | 1.86 ms | 29.2 ms |
+| v0.13.0 | 2 | 86×29 | 158.3 | 0.632 | 25,490 | 1.15 ms | 1.84 ms | 24.3 ms |
+
+xlr8 `--bench typing` (key event to `present()`):
+
+| Build | Run | Editor mean | Editor p99 | Classic mean | Classic p99 |
+| ----- | --- | ----------- | ---------- | ------------ | ----------- |
+| v0.12.0 | 1 | 2.08 ms | 4.19 ms | 10.96 ms | 13.46 ms |
+| v0.13.0 | 1 | 2.27 ms | 4.52 ms | 10.90 ms | 13.27 ms |
+| v0.12.0 | 2 | 2.12 ms | 4.47 ms | 10.98 ms | 13.08 ms |
+| v0.13.0 | 2 | 1.99 ms | 4.01 ms | 10.93 ms | 12.94 ms |
+
+Time to the first frame, 6 launches of each build, alternating (from the
+`first frame after N ms` debug log): median **1,179.5 ms** for v0.12.0
+(1,172.9–1,211.9) and **1,178.6 ms** for v0.13.0 (1,140.8–1,333.6).
+
+Release binary: 10,077,696 bytes (v0.12.0) → 10,164,736 bytes (v0.13.0),
++85 KB.
+
+Idle: the release build with the window open and nothing happening used
+**0.0 ms** of CPU over 10 s (process CPU time).
+
+- **Frame time.** p99 1.84–1.95 ms against 1.86–2.09 ms: well under 8 ms and
+  no worse. The UI draws more rectangles (shadows, chips), all in the same
+  instanced SDF pass.
+- **Throughput.** 0.595 MB/s mean against 0.632 MB/s (−6 %), but the two
+  pairs go opposite ways (−18 % and +8 %) and runs of the same build differ
+  by 15 %: ConPTY and power-state noise dominate, as in every previous
+  measurement. The output path (PTY reader, parser, grid rebuild) did not
+  change in SPEC 12; the only grid change is a uniform that stays at 0 at
+  rest.
+- **Typing.** Editor 2.13 ms mean against 2.10 ms (+0.03 ms), p99 4.27 ms
+  against 4.33 ms; classic mode 10.92 ms against 10.97 ms. Within the 0.5 ms
+  budget in both modes.
+- **First frame and size.** No measurable change in the first frame (median
+  −0.9 ms); the binary grows 85 KB (budget 1 MB).

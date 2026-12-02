@@ -17,7 +17,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 09 | Historial inteligente (solo comandos exitosos), autocompletado y estadísticas | v0.10.0 | Implementado |
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
 | 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Implementado |
-| 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Borrador |
+| 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Implementado |
 | 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Pendiente |
 | 14 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.15.0 | Pendiente |
 | 15 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
@@ -26,16 +26,16 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 
 | Fix | Notas |
 | --- | ----- |
-| Hora de la cabecera de bloque en hora local | Hoy se muestra en UTC (SPEC 08). Usar `src/localtime.rs` (SPEC 09). Entra en SPEC 12 con el rediseño de bloques. |
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 | Bloque para una línea que es solo un subshell en bash 3.2 (macOS) | `(exit 7)` no crea registro: bash no dispara el trap DEBUG para `( … )` y el respaldo por `HISTCMD` de `__xlr8_precmd` no detecta la línea en el runner de macOS. Diagnosticar `HISTCMD`/`HISTSIZE` allí; el test usa `sh -c 'exit 7'` en macOS mientras tanto (v0.11.2). |
-| Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s") y `live_git_repo_tracks_commits_edits_untracked_and_branches` fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11). Revisar sus tiempos de espera. |
+| Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s"), `live_git_repo_tracks_commits_edits_untracked_and_branches` y `pty_ctrl_c_interrupts_the_command` (espera fija de 500 ms antes de `Ctrl+C`) fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11 y 12). Revisar sus tiempos de espera. |
 
 ## Después de 1.0
 
 | Idea | Notas |
 | ---- | ----- |
+| Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
 | Stage/commit desde el panel de diff | Extiende SPEC 13. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |

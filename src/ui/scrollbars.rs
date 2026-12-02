@@ -12,8 +12,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use super::design::SCROLLBAR_MIN_THUMB;
 use super::layout::Rect;
-use super::widgets::{self, Painter, SCROLLBAR_MIN_THUMB, ScrollMetrics, ScrollbarState, TrackHit};
+use super::widgets::{self, Painter, ScrollMetrics, ScrollbarState, TrackHit};
 
 /// What a scrollbar scrolls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

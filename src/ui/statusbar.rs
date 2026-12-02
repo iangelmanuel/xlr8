@@ -1,6 +1,8 @@
 //! Bottom status bar: active profile with icon, abbreviated cwd (with full
 //! path tooltip), and right-aligned git status block (hidden outside repos).
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::path::Path;
 
 use winit::window::CursorIcon;
@@ -202,7 +204,7 @@ pub fn render_statusbar(
         bar,
     );
     x += icon_px + gap;
-    let name = p.styled(profile_name, medium, Some(p.s(160.0)));
+    let name = p.styled(profile_name, medium, Some(p.s(STATUS_NAME_MAX_W)));
     p.emit_centered_y(&name, x, inner.y, inner.h, fg, bar);
     x += name.width.ceil() + group_gap;
 
@@ -242,7 +244,7 @@ pub fn render_statusbar(
         if git.ahead > 0 {
             text_right(&mut p, &mut right, &format!("↑{}", git.ahead), muted);
         }
-        let branch = p.styled(&git.branch, medium, Some(p.s(180.0)));
+        let branch = p.styled(&git.branch, medium, Some(p.s(STATUS_BRANCH_MAX_W)));
         right -= branch.width.ceil();
         p.emit_centered_y(&branch, right, inner.y, inner.h, fg, bar);
         right -= gap + icon_px;

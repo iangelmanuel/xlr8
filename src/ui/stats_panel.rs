@@ -6,6 +6,8 @@
 //! horizontal bars of the 10 most used programs and directories, vertical
 //! bars of the focused time of the last 14 days and the 10 slowest commands.
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,14 +30,6 @@ use super::state::{HitRegion, WidgetId};
 use super::text::TextCache;
 use super::widgets::{self, Painter};
 
-/// Dialog size and parts, in logical pixels.
-const MODAL_W: f32 = 640.0;
-const MODAL_MAX_H: f32 = 720.0;
-const HEADER_H: f32 = 48.0;
-const CHART_H: f32 = 96.0;
-/// The big number of a summary tile.
-const TILE_VALUE: f32 = 20.0;
-const TILE_VALUE_LINE: f32 = 24.0;
 const TOP_N: usize = 10;
 const DAYS: i64 = 14;
 
@@ -143,8 +137,10 @@ pub fn render_stats_panel(
     }
 
     let margin = p.s(SPACE[7]);
-    let w = p.s(MODAL_W).min((viewport.w - margin).max(p.s(240.0)));
-    let h = (viewport.h - margin * 2.0).clamp(p.s(160.0).min(viewport.h), p.s(MODAL_MAX_H));
+    let w = p
+        .s(STATS_W)
+        .min((viewport.w - margin).max(p.s(MIN_DIALOG_W)));
+    let h = (viewport.h - margin * 2.0).clamp(p.s(MIN_DIALOG_H).min(viewport.h), p.s(STATS_MAX_H));
     let modal = Rect::new(
         (viewport.x + (viewport.w - w) * 0.5).round(),
         (viewport.y + (viewport.h - h) * 0.5).round(),
@@ -163,7 +159,7 @@ pub fn render_stats_panel(
     p.surface(modal, &style, radius, viewport);
 
     // Fixed header.
-    let header_h = p.s(HEADER_H);
+    let header_h = p.s(STATS_HEADER_H);
     let pad = p.s(SPACE[6]);
     let title = p.styled("Statistics", TITLE, None);
     let fg = p.fg(1.0);
@@ -224,11 +220,11 @@ pub fn render_stats_panel(
     let tile_w = ((inner_w - gap * 2.0) / 3.0).floor().max(0.0);
     let tile_pad = p.s(SPACE[4]);
     let value_style = TypeStyle {
-        size: TILE_VALUE,
-        line_height: TILE_VALUE_LINE,
+        size: STATS_TILE_VALUE,
+        line_height: STATS_TILE_VALUE_LINE,
         ..TITLE
     };
-    let tile_h = p.s(CAPTION.line_height + TILE_VALUE_LINE + SPACE[4] * 2.0 + SPACE[1]);
+    let tile_h = p.s(CAPTION.line_height + STATS_TILE_VALUE_LINE + SPACE[4] * 2.0 + SPACE[1]);
     let tile_radius = p.s(RADIUS_MD);
     for (i, (label, value)) in tiles.iter().enumerate() {
         let tile = Rect::new(x0 + i as f32 * (tile_w + gap), y, tile_w, tile_h);
@@ -271,7 +267,7 @@ pub fn render_stats_panel(
         y,
         body,
     );
-    let chart_h = p.s(CHART_H);
+    let chart_h = p.s(STATS_CHART_H);
     let max = days.iter().map(|(_, secs)| *secs).max().unwrap_or(0).max(1);
     let col_w = (inner_w / DAYS as f32).floor();
     let bar_w = (col_w * 0.6).floor().max(2.0);

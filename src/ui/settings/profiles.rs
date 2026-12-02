@@ -17,10 +17,11 @@ use crate::config::patch::{ConfigPatch, parse_path};
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
-use crate::ui::text::UiFont;
 
 use super::controls::{self, ButtonStyle, ControlPart, FORM_BASE, LineEdit, part};
 use super::{ConfirmTarget, Outcome, PageContext, Painter, SettingsButton, SettingsState};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// Form control ids.
 pub const NAME: u16 = FORM_BASE;
@@ -629,8 +630,8 @@ pub fn pick(
 
 /// Width of a [`controls::draw_button`] with `label`.
 fn button_width(p: &mut Painter, label: &str) -> f32 {
-    let t = p.text(label, UiFont::Sans, 13.0, 500, None);
-    (t.width + p.s(24.0)).ceil()
+    let t = p.styled(label, BODY_MEDIUM, None);
+    (t.width + p.s(SPACE[6])).ceil()
 }
 
 /// Draws the page. Returns the height used.
@@ -663,21 +664,21 @@ pub fn render(
         WidgetId::SettingsButton(SettingsButton::NewProfile),
         clip,
     );
-    y = new_btn.bottom() + p.s(12.0);
+    y = new_btn.bottom() + p.s(SPACE[4]);
     if !ctx.profiles_ready {
-        let t = p.text("Detecting shells…", UiFont::Sans, 12.0, 400, None);
+        let t = p.styled("Detecting shells…", CAPTION, None);
         p.emit(&t, x, y, rgba(theme.ui.text_muted, 1.0), clip);
-        y += t.height + p.s(8.0);
+        y += t.height + p.s(SPACE[3]);
     }
 
-    let row_h = p.s(40.0);
-    let gap = p.s(6.0);
+    let row_h = p.s(SPACE[7] + SPACE[3]);
+    let gap = p.s(SPACE[3]);
     let sel = state.profile_sel.as_deref();
     for (i, r) in list.iter().enumerate() {
         let row = Rect::new(x, y, w, row_h);
         let id = WidgetId::ProfileRow(i);
         let selected = sel.is_some_and(|s| same(s, &r.name));
-        let radius = p.s(6.0);
+        let radius = p.s(RADIUS_MD);
         let bg = if selected {
             rgba(theme.ui.accent, 0.15)
         } else if ui.hovered == Some(id) {
@@ -698,8 +699,8 @@ pub fn render(
             .as_deref()
             .and_then(Icon::from_name)
             .unwrap_or(Icon::SquareTerminal);
-        let icon_slot = Rect::new(row.x + p.s(6.0), row.y, row_h - p.s(8.0), row_h);
-        let isz = p.s(15.0);
+        let icon_slot = Rect::new(row.x + p.s(SPACE[3]), row.y, row_h - p.s(SPACE[3]), row_h);
+        let isz = p.s(ICON_MD);
         let alpha = if r.hidden { 0.45 } else { 0.9 };
         p.icon(icon, icon_slot, isz, rgba(theme.foreground, alpha), clip);
 
@@ -732,7 +733,7 @@ pub fn render(
             buttons.push(("Make default", ProfileOp::SetDefault, ButtonStyle::Normal));
         }
         let by = row.y + ((row_h - controls::control_height(p)) * 0.5).floor();
-        let mut bx = row.right() - p.s(6.0);
+        let mut bx = row.right() - p.s(SPACE[3]);
         for (label, op, style) in buttons {
             bx -= button_width(p, label);
             controls::draw_button(
@@ -747,10 +748,10 @@ pub fn render(
                 WidgetId::SettingsButton(SettingsButton::Profile(i as u16, op)),
                 clip,
             );
-            bx -= p.s(6.0);
+            bx -= p.s(SPACE[3]);
         }
 
-        let name_x = icon_slot.right() + p.s(4.0);
+        let name_x = icon_slot.right() + p.s(SPACE[2]);
         let tag = match r.kind {
             RowKind::Detected => "Detected",
             RowKind::DetectedEdited => "Detected · edited",
@@ -763,9 +764,9 @@ pub fn render(
         if r.hidden {
             meta.push_str(" · Hidden");
         }
-        let text_w = (bx - name_x - p.s(8.0)).max(p.s(40.0));
-        let name_t = p.text(&r.name, UiFont::Sans, 13.0, 500, Some(text_w));
-        let meta_t = p.text(&meta, UiFont::Sans, 11.0, 400, Some(text_w));
+        let text_w = (bx - name_x - p.s(SPACE[3])).max(p.s(SPACE[7] + SPACE[3]));
+        let name_t = p.styled(&r.name, BODY_MEDIUM, Some(text_w));
+        let meta_t = p.styled(&meta, CAPTION, Some(text_w));
         let ty = row.y + ((row_h - name_t.height - meta_t.height) * 0.5).floor();
         p.emit(&name_t, name_x, ty, rgba(theme.foreground, alpha), clip);
         p.emit(
@@ -781,23 +782,21 @@ pub fn render(
     if let Some(name) = selected(state, ctx)
         && let Some(form) = form_of(&name, &ctx.detected_profiles, &user)
     {
-        y += p.s(16.0);
+        y += p.s(SPACE[5]);
         let detected = ctx.detected_profiles.iter().any(|d| same(&d.name, &name));
-        let title = p.text(&format!("Edit “{name}”"), UiFont::Sans, 15.0, 600, Some(w));
+        let title = p.styled(&format!("Edit “{name}”"), TITLE, Some(w));
         p.emit(&title, x, y, rgba(theme.foreground, 1.0), clip);
-        y += title.height + p.s(4.0);
+        y += title.height + p.s(SPACE[2]);
         if detected {
-            let note = p.text(
+            let note = p.styled(
                 "Detected profile: changes are saved as a profile with the same name.",
-                UiFont::Sans,
-                12.0,
-                400,
+                CAPTION,
                 Some(w),
             );
             p.emit(&note, x, y, rgba(theme.ui.text_muted, 1.0), clip);
             y += note.height;
         }
-        y += p.s(12.0);
+        y += p.s(SPACE[4]);
         y += render_form(p, ui, hits, state, &form, detected, x, y, w, clip);
     }
     y - y0
@@ -818,7 +817,7 @@ fn render_form(
     clip: Rect,
 ) -> f32 {
     let theme = p.theme;
-    let gap = p.s(18.0);
+    let gap = p.s(SPACE[5]);
     let mut y = y0;
     let edit_of = |wid: WidgetId| {
         state
@@ -845,10 +844,10 @@ fn render_form(
         None,
     );
     if detected {
-        let t = p.text(&form.name, UiFont::Sans, 13.0, 400, Some(row.control.w));
+        let t = p.styled(&form.name, BODY, Some(row.control.w));
         p.emit(
             &t,
-            row.control.x + p.s(8.0),
+            row.control.x + p.s(SPACE[3]),
             row.control.y + ((row.control.h - t.height) * 0.5).floor(),
             rgba(theme.foreground, 0.7),
             clip,

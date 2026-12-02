@@ -22,6 +22,8 @@ pub mod themes;
 pub mod transfer;
 pub mod worker;
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -44,12 +46,6 @@ use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
 use super::widgets;
-
-/// Screen grid, in logical pixels.
-const HEADER_H: f32 = 56.0;
-const CATEGORY_W: f32 = 200.0;
-const SEARCH_W: f32 = 320.0;
-const CONTENT_MAX_W: f32 = 760.0;
 
 /// Problem found in the config.json editor text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,7 +384,7 @@ pub fn render_settings(
     p.rect(viewport, rgba(t.surface, 1.0), None, 0.0, viewport);
 
     // Header: title, search field, close button.
-    let header = Rect::new(viewport.x, viewport.y, viewport.w, p.s(HEADER_H));
+    let header = Rect::new(viewport.x, viewport.y, viewport.w, p.s(SETTINGS_HEADER_H));
     p.rect(
         Rect::new(header.x, header.bottom(), header.w, line_w),
         border,
@@ -419,9 +415,9 @@ pub fn render_settings(
 
     let search_h = p.s(INPUT_H);
     let search_w = p
-        .s(SEARCH_W)
+        .s(SETTINGS_SEARCH_W)
         .min((close.x - header.x - title.width - pad * 3.0).max(0.0));
-    if search_w > p.s(80.0) {
+    if search_w > p.s(MIN_TEXT_W) {
         let search = Rect::new(
             (header.x + (header.w - search_w) * 0.5)
                 .max(header.x + pad * 2.0 + title.width)
@@ -468,7 +464,7 @@ pub fn render_settings(
     let column = Rect::new(
         viewport.x,
         body_y,
-        p.s(CATEGORY_W).min(viewport.w * 0.4),
+        p.s(SETTINGS_CATEGORY_W).min(viewport.w * 0.4),
         (viewport.bottom() - body_y).max(0.0),
     );
     p.rect(
@@ -501,7 +497,9 @@ pub fn render_settings(
         (viewport.bottom() - body_y).max(0.0),
     );
     state.content_rect = content;
-    let inner_w = p.s(CONTENT_MAX_W).min((content.w - pad * 2.0).max(0.0));
+    let inner_w = p
+        .s(SETTINGS_CONTENT_MAX_W)
+        .min((content.w - pad * 2.0).max(0.0));
     let x0 = content.x + pad;
     let start_y = content.y + p.s(SPACE[6]) - state.scroll;
     let searching = !state.search.trim().is_empty();

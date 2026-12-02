@@ -12,6 +12,8 @@ use winit::window::CursorIcon;
 use crate::config::DEFAULT_THEME;
 use crate::config::patch::{ConfigPatch, parse_path};
 use crate::config::theme::{Rgb, Theme, theme_file, unique_name};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::text::UiFont;
@@ -20,10 +22,6 @@ use super::controls::{self, LineEdit};
 use super::{
     ConfirmTarget, Outcome, PageContext, Painter, SettingsAction, SettingsState, ThemeCard,
 };
-
-const CARD_W_LOGICAL: f32 = 232.0;
-const CARD_H_LOGICAL: f32 = 204.0;
-const PREVIEW_H_LOGICAL: f32 = 112.0;
 
 /// Card actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -228,16 +226,16 @@ fn link(
     clip: Rect,
 ) -> f32 {
     let theme = p.theme;
-    let t = p.text(label, UiFont::Sans, 12.0, 500, None);
-    let pad = p.s(6.0);
-    let rect = Rect::new(x, y, t.width + pad * 2.0, t.height + p.s(6.0));
+    let t = p.styled(label, LABEL, None);
+    let pad = p.s(SPACE[3]);
+    let rect = Rect::new(x, y, t.width + pad * 2.0, t.height + p.s(SPACE[3]));
     if ui.hovered == Some(id) || danger {
         let bg = if danger {
             rgba(theme.ui.error, 0.20)
         } else {
             rgba(theme.foreground, 0.08)
         };
-        let r = p.s(4.0);
+        let r = p.s(RADIUS_MD);
         p.rect(rect, bg, None, r, clip);
     }
     let color = if danger {
@@ -245,7 +243,7 @@ fn link(
     } else {
         rgba(theme.ui.accent, 1.0)
     };
-    p.emit(&t, rect.x + pad, rect.y + p.s(3.0), color, clip);
+    p.emit(&t, rect.x + pad, rect.y + p.s(SPACE[1]), color, clip);
     hits.push(HitRegion {
         id,
         rect,
@@ -253,19 +251,19 @@ fn link(
         tooltip: None,
         enabled: true,
     });
-    rect.right() + p.s(4.0)
+    rect.right() + p.s(SPACE[2])
 }
 
 /// Sample session drawn in `t`'s colors: background, prompt, command,
 /// colored output, a selection, the cursor and the 16 ANSI swatches.
 pub fn draw_preview(p: &mut Painter, t: &Theme, area: Rect, clip: Rect) {
     let clip = area.intersect(clip);
-    let r = p.s(6.0);
+    let r = p.s(RADIUS_MD);
     p.rect(area, rgba(t.background, 1.0), None, r, clip);
     let ansi = t.ansi.to_array();
-    let pad = p.s(10.0);
+    let pad = p.s(SPACE[4]);
     let size = 11.0;
-    let mut y = area.y + p.s(8.0);
+    let mut y = area.y + p.s(SPACE[3]);
     let lines: [&[(&str, Rgb)]; 3] = [
         &[
             ("~/xlr8 ", ansi[4]),
@@ -306,21 +304,21 @@ pub fn draw_preview(p: &mut Painter, t: &Theme, area: Rect, clip: Rect) {
             line_h = line_h.max(shaped.height);
         }
         if row == 0 {
-            let cw = p.s(7.0);
+            let cw = p.s(SPACE[3]);
             p.rect(
-                Rect::new(x + p.s(2.0), y, cw, line_h),
+                Rect::new(x + p.s(SPACE[1]), y, cw, line_h),
                 rgba(t.cursor, 1.0),
                 None,
                 0.0,
                 clip,
             );
         }
-        y += line_h + p.s(2.0);
+        y += line_h + p.s(SPACE[1]);
     }
     // 16 swatches in two rows.
     let sw = ((area.w - pad * 2.0) / 8.0).floor();
-    let sh = p.s(9.0);
-    let base = area.bottom() - p.s(8.0) - sh * 2.0;
+    let sh = p.s(SPACE[3]);
+    let base = area.bottom() - p.s(SPACE[3]) - sh * 2.0;
     for (i, c) in ansi.iter().enumerate() {
         let (col, row) = (i % 8, i / 8);
         p.rect(
@@ -353,12 +351,12 @@ pub fn render(
     let theme = p.theme;
     let mut y = y0;
     for warning in &state.theme_warnings {
-        let t = p.text(&format!("⚠ {warning}"), UiFont::Sans, 12.0, 400, Some(w));
+        let t = p.styled(&format!("⚠ {warning}"), CAPTION, Some(w));
         p.emit(&t, x, y, rgba(theme.ui.warning, 1.0), clip);
-        y += t.height + p.s(4.0);
+        y += t.height + p.s(SPACE[2]);
     }
     if !state.theme_warnings.is_empty() {
-        y += p.s(8.0);
+        y += p.s(SPACE[3]);
     }
     let import = controls::draw_button(
         p,
@@ -372,10 +370,10 @@ pub fn render(
         WidgetId::SettingsButton(super::SettingsButton::ImportTheme),
         clip,
     );
-    y = import.bottom() + p.s(14.0);
-    let gap = p.s(14.0);
-    let card_w = p.s(CARD_W_LOGICAL);
-    let card_h = p.s(CARD_H_LOGICAL);
+    y = import.bottom() + p.s(SPACE[5]);
+    let gap = p.s(SPACE[5]);
+    let card_w = p.s(THEME_CARD_W);
+    let card_h = p.s(THEME_CARD_H);
     let cols = (((w + gap) / (card_w + gap)).floor() as usize).max(1);
     let active_name = active(&state.values);
     let empty = Vec::new();
@@ -393,7 +391,7 @@ pub fn render(
             card_w,
             card_h,
         );
-        let radius = p.s(8.0);
+        let radius = p.s(RADIUS_LG);
         let Some(card) = cards.get(i) else {
             p.rect(
                 rect,
@@ -432,16 +430,16 @@ pub fn render(
             tooltip: None,
             enabled: true,
         });
-        let inset = p.s(8.0);
+        let inset = p.s(SPACE[3]);
         let preview = Rect::new(
             rect.x + inset,
             rect.y + inset,
             rect.w - inset * 2.0,
-            p.s(PREVIEW_H_LOGICAL),
+            p.s(THEME_PREVIEW_H),
         );
         draw_preview(p, &card.theme, preview, clip);
 
-        let mut ty = preview.bottom() + p.s(8.0);
+        let mut ty = preview.bottom() + p.s(SPACE[3]);
         let text_x = rect.x + inset;
         let text_w = rect.w - inset * 2.0;
         let rename_id = WidgetId::ThemeCardAction(i, ThemeAction::Rename);
@@ -451,7 +449,7 @@ pub fn render(
             .filter(|(e, _)| *e == rename_id)
             .map(|(_, e)| e);
         if let Some(edit) = rename_edit {
-            let fh = p.s(26.0);
+            let fh = p.s(ROW_COMPACT_H);
             controls::draw_text_field(
                 p,
                 hits,
@@ -463,9 +461,9 @@ pub fn render(
                 rename_id,
                 clip,
             );
-            ty += fh + p.s(2.0);
+            ty += fh + p.s(SPACE[1]);
         } else {
-            let name = p.text(&card.theme.name, UiFont::Sans, 13.0, 600, Some(text_w));
+            let name = p.styled(&card.theme.name, BODY_STRONG, Some(text_w));
             p.emit(&name, text_x, ty, rgba(theme.foreground, 1.0), clip);
             ty += name.height;
         }
@@ -475,11 +473,11 @@ pub fn render(
         } else {
             format!("{} · {tag}", card.theme.author)
         };
-        let meta_t = p.text(&meta, UiFont::Sans, 11.0, 400, Some(text_w));
+        let meta_t = p.styled(&meta, CAPTION, Some(text_w));
         p.emit(&meta_t, text_x, ty, rgba(theme.ui.text_muted, 1.0), clip);
-        ty += meta_t.height + p.s(4.0);
+        ty += meta_t.height + p.s(SPACE[2]);
 
-        let mut lx = text_x - p.s(6.0);
+        let mut lx = text_x - p.s(SPACE[3]);
         lx = link(
             p,
             ui,

@@ -8,12 +8,13 @@ use serde_json::Value;
 use winit::window::CursorIcon;
 
 use crate::ui::layout::{Rect, rgba};
-use crate::ui::primitives::RectInstance;
 use crate::ui::state::{HitRegion, UiState};
 use crate::ui::text::UiFont;
 
 use super::Painter;
 use super::controls::{ControlPart, LineEdit, part};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// First option of the picker: `font.family = null`.
 pub const SYSTEM_DEFAULT: &str = "System default";
@@ -138,34 +139,25 @@ pub fn draw_font_picker(
     let theme = p.theme;
     p.out.finish_layer();
     let options = picker.options(families);
-    let pad = p.s(6.0);
-    let filter_h = p.s(30.0);
-    let row_h = p.s(26.0);
-    let preview_h = p.s(52.0);
+    let pad = p.s(SPACE[3]);
+    let filter_h = p.s(INPUT_H);
+    let row_h = p.s(ROW_COMPACT_H);
+    let preview_h = p.s(SPACE[7] + SPACE[5] + SPACE[2]);
     let rows = options.len().clamp(1, VISIBLE_ROWS);
-    let w = picker.anchor.w.max(p.s(320.0)).min(bounds.w);
+    let w = picker.anchor.w.max(p.s(FONT_PICKER_MIN_W)).min(bounds.w);
     let h = pad * 3.0 + filter_h + row_h * rows as f32 + preview_h;
-    let below = picker.anchor.bottom() + p.s(4.0);
+    let below = picker.anchor.bottom() + p.s(SPACE[2]);
     let y = if below + h <= bounds.bottom() {
         below
     } else {
-        (picker.anchor.y - p.s(4.0) - h).max(bounds.y)
+        (picker.anchor.y - p.s(SPACE[2]) - h).max(bounds.y)
     };
     let x = (picker.anchor.right() - w).max(bounds.x);
     let popup = Rect::new(x, y, w, h);
     picker.rect = popup;
-    p.out.push_rect(RectInstance {
-        pos: [popup.x, popup.y],
-        size: [popup.w, popup.h],
-        color: rgba(theme.ui.surface_elevated, 1.0),
-        border_color: rgba(theme.ui.border, 1.0),
-        clip: bounds.clip_array(),
-        radius: [p.s(8.0); 4],
-        border_width: p.s(1.0).max(1.0),
-        shadow_blur: p.s(16.0),
-        shadow_offset: [0.0, p.s(6.0)],
-        shadow_color: [0.0, 0.0, 0.0, 0.35],
-    });
+    let style = p.design.elevation(Elevation::Floating);
+    let radius = p.s(RADIUS_LG);
+    p.surface(popup, &style, radius, bounds);
     // Whole popup first: clicks on its padding stay inside.
     hits.push(HitRegion {
         id: part(picker.field, ControlPart::Filter),
@@ -178,30 +170,24 @@ pub fn draw_font_picker(
     // Filter field.
     let filter = Rect::new(popup.x + pad, popup.y + pad, popup.w - pad * 2.0, filter_h);
     let edge = rgba(theme.ui.accent, 1.0);
-    let r = p.s(6.0);
+    let r = p.s(RADIUS_MD);
     p.rect(filter, rgba(theme.background, 1.0), Some(edge), r, popup);
-    let inner_x = filter.x + p.s(8.0);
+    let inner_x = filter.x + p.s(SPACE[3]);
     let (label, color) = if picker.filter.text.is_empty() {
         ("Filter fonts", rgba(theme.ui.text_muted, 1.0))
     } else {
         (picker.filter.text.as_str(), rgba(theme.foreground, 1.0))
     };
-    let t = p.text(label, UiFont::Sans, 13.0, 400, Some(filter.w - p.s(16.0)));
+    let t = p.styled(label, BODY, Some(filter.w - p.s(SPACE[5])));
     let ty = filter.y + ((filter.h - t.height) * 0.5).floor();
     p.emit(&t, inner_x, ty, color, filter);
     let caret_x = if picker.filter.text.is_empty() {
         0.0
     } else {
-        p.text(
-            &picker.filter.text[..picker.filter.cursor],
-            UiFont::Sans,
-            13.0,
-            400,
-            None,
-        )
-        .width
+        p.styled(&picker.filter.text[..picker.filter.cursor], BODY, None)
+            .width
     };
-    let caret_w = p.s(1.0).max(1.0);
+    let caret_w = p.s(BORDER_HAIRLINE).max(1.0);
     p.rect(
         Rect::new(inner_x + caret_x, ty, caret_w, t.height),
         rgba(theme.cursor, 1.0),
@@ -219,10 +205,10 @@ pub fn draw_font_picker(
     );
     let mut previewed = options.get(picker.highlighted).cloned().flatten();
     if options.is_empty() {
-        let t = p.text("No matching fonts", UiFont::Sans, 13.0, 400, None);
+        let t = p.styled("No matching fonts", BODY, None);
         p.emit(
             &t,
-            list.x + p.s(8.0),
+            list.x + p.s(SPACE[3]),
             list.y + ((row_h - t.height) * 0.5).floor(),
             rgba(theme.ui.text_muted, 1.0),
             list,
@@ -236,14 +222,14 @@ pub fn draw_font_picker(
             previewed = options[i].clone();
         }
         if i == picker.highlighted || hovered {
-            let rr = p.s(5.0);
+            let rr = p.s(RADIUS_MD);
             p.rect(rect, rgba(theme.ui.accent, 0.18), None, rr, list);
         }
         let name = options[i].as_deref().unwrap_or(SYSTEM_DEFAULT);
-        let t = p.text(name, UiFont::Sans, 13.0, 400, Some(rect.w - p.s(16.0)));
+        let t = p.styled(name, BODY, Some(rect.w - p.s(SPACE[5])));
         p.emit(
             &t,
-            rect.x + p.s(8.0),
+            rect.x + p.s(SPACE[3]),
             rect.y + ((rect.h - t.height) * 0.5).floor(),
             rgba(theme.foreground, 1.0),
             list,
@@ -265,7 +251,12 @@ pub fn draw_font_picker(
         preview_h,
     );
     p.rect(
-        Rect::new(preview.x, preview.y, preview.w, p.s(1.0).max(1.0)),
+        Rect::new(
+            preview.x,
+            preview.y,
+            preview.w,
+            p.s(BORDER_HAIRLINE).max(1.0),
+        ),
         rgba(theme.ui.border, 1.0),
         None,
         0.0,
@@ -275,17 +266,11 @@ pub fn draw_font_picker(
     if p.renderer.fonts_mut().set_preview_family(family) {
         p.text_cache.forget_font(UiFont::Preview);
     }
-    let caption = p.text(
-        family.unwrap_or(SYSTEM_DEFAULT),
-        UiFont::Sans,
-        11.0,
-        400,
-        Some(preview.w),
-    );
+    let caption = p.styled(family.unwrap_or(SYSTEM_DEFAULT), CAPTION, Some(preview.w));
     p.emit(
         &caption,
-        preview.x + p.s(4.0),
-        preview.y + p.s(6.0),
+        preview.x + p.s(SPACE[2]),
+        preview.y + p.s(SPACE[3]),
         rgba(theme.ui.text_muted, 1.0),
         preview,
     );
@@ -294,12 +279,12 @@ pub fn draw_font_picker(
         UiFont::Preview,
         15.0,
         400,
-        Some(preview.w - p.s(8.0)),
+        Some(preview.w - p.s(SPACE[3])),
     );
     p.emit(
         &sample_t,
-        preview.x + p.s(4.0),
-        preview.y + p.s(6.0) + caption.height + p.s(4.0),
+        preview.x + p.s(SPACE[2]),
+        preview.y + p.s(SPACE[3]) + caption.height + p.s(SPACE[2]),
         rgba(theme.foreground, 1.0),
         preview,
     );

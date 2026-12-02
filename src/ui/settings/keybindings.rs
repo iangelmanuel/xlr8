@@ -21,10 +21,11 @@ use crate::input::Mods;
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
-use crate::ui::text::UiFont;
 
 use super::controls::{self, ButtonStyle, FORM_BASE, LineEdit};
 use super::{Outcome, Painter, SettingsButton, SettingsState};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// Filter field of the page.
 pub const FILTER: u16 = FORM_BASE + 0x20;
@@ -249,8 +250,8 @@ pub fn press(state: &mut SettingsState, id: u16, out: &mut Outcome) {
 // Drawing
 
 fn button_width(p: &mut Painter, label: &str) -> f32 {
-    let t = p.text(label, UiFont::Sans, 13.0, 500, None);
-    (t.width + p.s(24.0)).ceil()
+    let t = p.styled(label, BODY_MEDIUM, None);
+    (t.width + p.s(SPACE[6])).ceil()
 }
 
 /// Draws the page. Returns the height used.
@@ -274,18 +275,16 @@ pub fn render(
         .iter()
         .filter(|w| w.path.starts_with("keybindings"))
     {
-        let t = p.text(
+        let t = p.styled(
             &format!("⚠ {}: {}", warning.path, warning.message),
-            UiFont::Sans,
-            12.0,
-            400,
+            CAPTION,
             Some(w),
         );
         p.emit(&t, x, y, rgba(theme.ui.warning, 1.0), clip);
-        y += t.height + p.s(4.0);
+        y += t.height + p.s(SPACE[2]);
     }
     if !warnings.is_empty() {
-        y += p.s(8.0);
+        y += p.s(SPACE[3]);
     }
 
     let target = if state.kb_all {
@@ -315,7 +314,7 @@ pub fn render(
         WidgetId::SettingsField(ALL_PLATFORMS),
         clip,
     );
-    y += row.height + p.s(14.0);
+    y += row.height + p.s(SPACE[5]);
 
     let filter_id = WidgetId::SettingsField(FILTER);
     let filter_edit = state
@@ -327,7 +326,7 @@ pub fn render(
     controls::draw_text_field(
         p,
         hits,
-        Rect::new(x, y, w.min(p.s(360.0)), fh),
+        Rect::new(x, y, w.min(p.s(KEY_FILTER_W)), fh),
         &state.kb_filter,
         filter_edit,
         "Filter by name, key or shortcut",
@@ -335,7 +334,7 @@ pub fn render(
         filter_id,
         clip,
     );
-    y += fh + p.s(12.0);
+    y += fh + p.s(SPACE[4]);
 
     let filter = filter_edit.map_or(state.kb_filter.as_str(), |e| e.text.as_str());
     y += render_rows(p, ui, hits, state, &keymap, filter, x, y, w, clip);
@@ -360,8 +359,8 @@ pub fn render_rows(
     let theme = p.theme;
     let platform = Platform::current();
     let mut y = y0;
-    let row_h = p.s(44.0);
-    let gap = p.s(4.0);
+    let row_h = p.s(SPACE[7] + SPACE[4]);
+    let gap = p.s(SPACE[2]);
     let ch = controls::control_height(p);
     for action in Action::ALL {
         let combo = keymap.combo_of(action);
@@ -374,14 +373,14 @@ pub fn render_rows(
         }
         let conflict = state.kb_conflict.filter(|c| c.action == action);
         let h = if conflict.is_some() {
-            row_h + ch + p.s(8.0)
+            row_h + ch + p.s(SPACE[3])
         } else {
             row_h
         };
         let row = Rect::new(x, y, w, h);
         let rid = WidgetId::KeybindingRow(action);
         if ui.hovered == Some(rid) {
-            let r = p.s(6.0);
+            let r = p.s(RADIUS_MD);
             p.rect(row, rgba(theme.foreground, 0.04), None, r, clip);
         }
         hits.push(HitRegion {
@@ -411,10 +410,10 @@ pub fn render_rows(
         );
         if has_override(&state.values, action, state.kb_all, platform) {
             let slot = Rect::new(
-                bx - p.s(32.0),
-                by + (ch - p.s(26.0)) * 0.5,
-                p.s(26.0),
-                p.s(26.0),
+                bx - p.s(SPACE[7]),
+                by + (ch - p.s(ROW_COMPACT_H)) * 0.5,
+                p.s(ROW_COMPACT_H),
+                p.s(ROW_COMPACT_H),
             );
             controls::draw_icon_button(
                 p,
@@ -426,7 +425,7 @@ pub fn render_rows(
                 clip,
             );
         }
-        bx -= p.s(40.0);
+        bx -= p.s(SPACE[7] + SPACE[3]);
 
         // Combination box.
         let (text, color) = if capturing {
@@ -444,10 +443,10 @@ pub fn render_rows(
         };
         let box_w = p
             .s(if capturing { 320.0 } else { 150.0 })
-            .min(bx - x - p.s(160.0))
-            .max(p.s(80.0));
+            .min(bx - x - p.s(NUMBER_FIELD_W))
+            .max(p.s(MIN_TEXT_W));
         let combo_box = Rect::new(bx - box_w, by, box_w, ch);
-        let r = p.s(6.0);
+        let r = p.s(RADIUS_MD);
         let edge = if capturing {
             theme.ui.accent
         } else {
@@ -460,24 +459,30 @@ pub fn render_rows(
             r,
             clip,
         );
-        let t = p.text(&text, UiFont::Mono, 12.0, 400, Some(box_w - p.s(16.0)));
+        let t = p.styled(&text, CAPTION_MONO, Some(box_w - p.s(SPACE[5])));
         p.emit(
             &t,
-            combo_box.x + p.s(8.0),
+            combo_box.x + p.s(SPACE[3]),
             combo_box.y + ((ch - t.height) * 0.5).floor(),
             color,
             clip,
         );
 
         // Label and config name.
-        let text_w = (combo_box.x - x - p.s(12.0)).max(p.s(40.0));
-        let name = p.text(action.label(), UiFont::Sans, 13.0, 500, Some(text_w));
-        let key = p.text(action.name(), UiFont::Mono, 11.0, 400, Some(text_w));
+        let text_w = (combo_box.x - x - p.s(SPACE[4])).max(p.s(SPACE[7] + SPACE[3]));
+        let name = p.styled(action.label(), BODY_MEDIUM, Some(text_w));
+        let key = p.styled(action.name(), CAPTION_MONO, Some(text_w));
         let ty = y + ((row_h - name.height - key.height) * 0.5).floor();
-        p.emit(&name, x + p.s(8.0), ty, rgba(theme.foreground, 1.0), clip);
+        p.emit(
+            &name,
+            x + p.s(SPACE[3]),
+            ty,
+            rgba(theme.foreground, 1.0),
+            clip,
+        );
         p.emit(
             &key,
-            x + p.s(8.0),
+            x + p.s(SPACE[3]),
             ty + name.height,
             rgba(theme.ui.text_muted, 1.0),
             clip,
@@ -490,15 +495,15 @@ pub fn render_rows(
                 format_combo_label(c.combo, platform),
                 c.other.label()
             );
-            let t = p.text(&msg, UiFont::Sans, 12.0, 500, Some(w * 0.5));
+            let t = p.styled(&msg, LABEL, Some(w * 0.5));
             p.emit(
                 &t,
-                x + p.s(8.0),
+                x + p.s(SPACE[3]),
                 cy + ((ch - t.height) * 0.5).floor(),
                 rgba(theme.ui.warning, 1.0),
                 clip,
             );
-            let mut cx = x + p.s(16.0) + t.width;
+            let mut cx = x + p.s(SPACE[5]) + t.width;
             for (label, op, style) in [
                 ("Reassign", KeyOp::Reassign, ButtonStyle::Danger),
                 ("Cancel", KeyOp::Cancel, ButtonStyle::Normal),
@@ -515,7 +520,7 @@ pub fn render_rows(
                     WidgetId::SettingsButton(SettingsButton::Key(action, op)),
                     clip,
                 );
-                cx = b.right() + p.s(6.0);
+                cx = b.right() + p.s(SPACE[3]);
             }
         }
         y += h + gap;

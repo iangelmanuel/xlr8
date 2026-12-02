@@ -16,7 +16,6 @@ use crate::config::patch::{ConfigPatch, parse_path};
 use crate::config::theme::{Rgb, Theme, Variant, theme_file};
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
-use crate::ui::text::UiFont;
 
 use super::color_picker::{
     self, COLOR_COUNT, channel_at, color_key, color_section, hsv_to_rgb, parse_hex, rgb_to_hsv,
@@ -25,6 +24,8 @@ use super::color_picker::{
 use super::controls::{self, ButtonStyle, ControlPart, DropdownState, FORM_BASE, LineEdit, part};
 use super::themes::{ThemeFileOp, draw_preview};
 use super::{Outcome, PageContext, Painter, SettingsAction, SettingsButton, SettingsState};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 pub const NAME: u16 = FORM_BASE + 0x30;
 pub const AUTHOR: u16 = FORM_BASE + 0x31;
@@ -411,15 +412,15 @@ pub fn render(
         WidgetId::SettingsButton(SettingsButton::ThemeBack),
         clip,
     );
-    y = back.bottom() + p.s(14.0);
+    y = back.bottom() + p.s(SPACE[5]);
     let Some(editor) = state.theme_editor.clone() else {
         return y - y0;
     };
-    let preview = Rect::new(x, y, w, p.s(150.0));
+    let preview = Rect::new(x, y, w, p.s(THEME_EDITOR_PREVIEW_H));
     draw_preview(p, &editor.theme, preview, clip);
-    y = preview.bottom() + p.s(18.0);
+    y = preview.bottom() + p.s(SPACE[5]);
 
-    let gap = p.s(14.0);
+    let gap = p.s(SPACE[5]);
     let edit_of = |id: u16| {
         state
             .edit
@@ -477,10 +478,10 @@ pub fn render(
     for i in 0..COLOR_COUNT {
         if color_section(i) != section {
             section = color_section(i);
-            y += p.s(6.0);
-            let t = p.text(section, UiFont::Sans, 14.0, 600, None);
+            y += p.s(SPACE[3]);
+            let t = p.styled(section, TITLE, None);
             p.emit(&t, x, y, rgba(theme.foreground, 1.0), clip);
-            y += t.height + p.s(10.0);
+            y += t.height + p.s(SPACE[4]);
         }
         let id = COLOR_BASE + i as u16;
         let key = color_key(i);
@@ -489,7 +490,7 @@ pub fn render(
         let color = color_picker::get(&editor.theme, i);
         // Swatch (opens the sliders), then the hex field.
         let swatch = Rect::new(row.control.x, row.control.y, sw, sw);
-        let r = p.s(6.0);
+        let r = p.s(RADIUS_MD);
         let shown = color.or_else(|| color_picker::fallback(&editor.theme, i));
         let fill = shown.map_or(rgba(theme.background, 1.0), |c| rgba(c, 1.0));
         let edge = if editor.open == Some(i) {
@@ -505,8 +506,8 @@ pub fn render(
             tooltip: None,
             enabled: true,
         });
-        let mut field_w = p.s(110.0);
-        let field = Rect::new(swatch.right() + p.s(8.0), row.control.y, field_w, sw);
+        let mut field_w = p.s(HEX_FIELD_W);
+        let field = Rect::new(swatch.right() + p.s(SPACE[3]), row.control.y, field_w, sw);
         let e = edit_of(id);
         let text = color.map(to_hex).unwrap_or_default();
         controls::draw_text_field(
@@ -521,7 +522,7 @@ pub fn render(
             clip,
         );
         if color_picker::optional(i) {
-            field_w += p.s(8.0);
+            field_w += p.s(SPACE[3]);
             let label = match (color.is_some(), i == 5) {
                 (true, true) => "Set none",
                 (true, false) => "Set auto",
@@ -540,7 +541,7 @@ pub fn render(
                 clip,
             );
         }
-        y += row.height + p.s(6.0);
+        y += row.height + p.s(SPACE[3]);
         if editor.open == Some(i) {
             let (tracks, h) = color_picker::draw_sliders(
                 p,
@@ -556,9 +557,9 @@ pub fn render(
             if let Some(ed) = &mut state.theme_editor {
                 ed.tracks = tracks;
             }
-            y += h + p.s(6.0);
+            y += h + p.s(SPACE[3]);
         }
-        y += p.s(6.0);
+        y += p.s(SPACE[3]);
     }
     y - y0
 }

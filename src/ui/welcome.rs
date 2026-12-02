@@ -7,6 +7,8 @@
 use crate::bindings::Action;
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 use super::design::{BODY, Elevation, RADIUS_LG, ROW_H, SPACE, TITLE};
 use super::layout::{Rect, rgba};
@@ -14,9 +16,6 @@ use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::TextCache;
 use super::widgets::{self, ButtonKind, Painter};
-
-/// Card width, in logical pixels.
-const CARD_W: f32 = 480.0;
 
 /// The six shortcuts the welcome screen shows, with their labels.
 pub const SHORTCUTS: [(Action, &str); 6] = [
@@ -82,7 +81,7 @@ pub fn render_welcome(
     let hint = p.styled(
         "A few shortcuts to get started. Change them in Settings → Keybindings.",
         BODY,
-        Some(p.s(CARD_W) - pad * 2.0),
+        Some(p.s(WELCOME_W) - pad * 2.0),
     );
     let button_h = p.s(super::design::CONTROL_H);
     let h = pad
@@ -95,8 +94,8 @@ pub fn render_welcome(
         + button_h
         + pad;
     let w = p
-        .s(CARD_W)
-        .min((viewport.w - p.s(SPACE[7])).max(p.s(240.0)));
+        .s(WELCOME_W)
+        .min((viewport.w - p.s(SPACE[7])).max(p.s(MIN_DIALOG_W)));
     let card = Rect::new(
         (viewport.x + (viewport.w - w) * 0.5).round(),
         (viewport.y + (viewport.h - h) * 0.5)

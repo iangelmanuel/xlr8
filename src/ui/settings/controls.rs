@@ -21,6 +21,8 @@ use crate::ui::widgets::{self, ButtonKind, EditView};
 
 use super::Painter;
 use super::fields::FieldKind;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// Control ids below this are indices into `FIELDS`; pages with their own
 /// forms (profiles, themes, keybindings) number their controls from here.
@@ -364,9 +366,6 @@ impl DropdownState {
 // ---------------------------------------------------------------------------
 // Drawing
 
-/// Width of the control column, in logical pixels.
-const CONTROL_WIDTH_LOGICAL: f32 = 280.0;
-
 /// Height of every single-line control slot: a text field (`INPUT_H`).
 pub fn control_height(p: &Painter) -> f32 {
     p.s(INPUT_H)
@@ -415,9 +414,9 @@ pub fn draw_row(
     let theme = p.theme;
     let muted = rgba(p.tokens().text_muted, 1.0);
     let gap = p.s(SPACE[5]);
-    let control_w = p.s(CONTROL_WIDTH_LOGICAL).min((w * 0.45).floor());
+    let control_w = p.s(SETTINGS_CONTROL_W).min((w * 0.45).floor());
     let reset_w = p.s(design::CONTROL_H);
-    let text_w = (w - control_w - reset_w - gap * 2.0).max(p.s(80.0));
+    let text_w = (w - control_w - reset_w - gap * 2.0).max(p.s(MIN_TEXT_W));
     let label_style = design::TypeStyle {
         weight: design::WEIGHT_MEDIUM,
         ..BODY
@@ -558,7 +557,7 @@ pub fn draw_number(
     clip: Rect,
 ) {
     let btn = rect.h;
-    let w = rect.w.min(p.s(160.0));
+    let w = rect.w.min(p.s(NUMBER_FIELD_W));
     let x = rect.right() - w;
     let dec = Rect::new(x, rect.y, btn, rect.h);
     let inc = Rect::new(x + w - btn, rect.y, btn, rect.h);
@@ -606,19 +605,19 @@ pub fn draw_slider(
 ) -> Rect {
     let theme = p.theme;
     let tokens = *p.tokens();
-    let value_w = p.s(48.0);
+    let value_w = p.s(SPACE[7] + SPACE[5]);
     let track_hit = Rect::new(
         rect.x,
         rect.y,
         (rect.w - value_w - p.s(SPACE[3])).max(0.0),
         rect.h,
     );
-    let knob = p.s(14.0);
+    let knob = p.s(SPACE[5]);
     let track = Rect::new(
         track_hit.x + knob * 0.5,
-        rect.y + ((rect.h - p.s(4.0)) * 0.5).floor(),
+        rect.y + ((rect.h - p.s(SPACE[2])) * 0.5).floor(),
         (track_hit.w - knob).max(0.0),
-        p.s(4.0),
+        p.s(SPACE[2]),
     );
     let r = track.h * 0.5;
     p.rect(track, rgba(tokens.border, 1.0), None, r, clip);

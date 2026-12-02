@@ -1,6 +1,6 @@
 # SPEC 12 — Sistema de diseño y pulido visual
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 06, SPEC 07, SPEC 08, SPEC 09, SPEC 10, SPEC 11
 > **Fecha:** 2026-12-02
 > **Objetivo:** Dar a xlr8 un lenguaje visual propio y coherente (tokens de espaciado, radios, elevación, tipografía y movimiento) y aplicarlo a todas las superficies, con decoraciones de ventana propias, sin salirse del presupuesto de rendimiento de SPEC 02.
@@ -375,66 +375,66 @@ pub struct BenchReport {
 
 **Sistema de diseño:**
 
-- [ ] Ningún archivo de `src/ui/` (salvo `design.rs` y `anim.rs`) define constantes de medida en píxeles ni colores `Rgb`/`[f32; 4]` literales: todo sale de `design.rs` o de `ResolvedUiTokens` (revisión con `grep` documentada en la spec).
-- [ ] `docs/design.md` describe espaciado, radios, bordes, estados, elevación, tipografía, iconos, movimiento y componentes, con una captura por componente.
-- [ ] Un tema sin ninguno de los 6 tokens nuevos carga sin avisos y `resolve_ui` da los valores de la tabla de derivación (test).
-- [ ] Un tema que define los 6 tokens los usa tal cual (test).
-- [ ] `contrast_ratio(#FFFFFF, #000000) = 21` y `contrast_ratio(c, c) = 1` (test).
-- [ ] Todos los temas incluidos pasan los pares de contraste ≥ 4,5 (test sobre cada tema de `assets/themes/`).
-- [ ] Los 16 ANSI, `foreground` y `background` de los temas de terceros no cambian frente a v0.12.0 (test o diff revisado).
+- [x] Ningún archivo de `src/ui/` (salvo `design.rs` y `anim.rs`) define constantes de medida en píxeles ni colores `Rgb`/`[f32; 4]` literales: todo sale de `design.rs` o de `ResolvedUiTokens` (revisión con `grep` documentada en la spec).
+- [ ] `docs/design.md` describe espaciado, radios, bordes, estados, elevación, tipografía, iconos, movimiento y componentes, con una captura por componente. *Pendiente: el texto está; faltan las capturas por componente (en `docs/images/spec-12/after/`).*
+- [x] Un tema sin ninguno de los 6 tokens nuevos carga sin avisos y `resolve_ui` da los valores de la tabla de derivación (test).
+- [x] Un tema que define los 6 tokens los usa tal cual (test).
+- [x] `contrast_ratio(#FFFFFF, #000000) = 21` y `contrast_ratio(c, c) = 1` (test).
+- [x] Todos los temas incluidos pasan los pares de contraste ≥ 4,5 (test sobre cada tema de `assets/themes/`).
+- [x] Los 16 ANSI, `foreground` y `background` de los temas de terceros no cambian frente a v0.12.0 (test o diff revisado).
 
 **Decoraciones:**
 
-- [ ] En Windows 11 con `decorations: "custom"`: mover arrastrando la barra, doble clic maximiza/restaura, minimizar, maximizar, cerrar, redimensionar por los 4 lados y esquinas, snap arrastrando a bordes y con Win+flechas, menú de snap layouts al pasar sobre maximizar, sombra y esquinas redondeadas del SO.
-- [ ] En Linux X11 y Wayland (GNOME y KDE) con `decorations: "custom"`: mover, doble clic, minimizar, maximizar, cerrar y redimensionar.
-- [ ] Si `drag_window` falla, xlr8 pasa a decoraciones nativas, registra el aviso y muestra un toast una sola vez.
-- [ ] Cambiar `window.decorations` en caliente alterna barra propia y nativa sin reiniciar.
-- [ ] macOS mantiene la barra transparente con los semáforos y no muestra la opción en ajustes.
-- [ ] `hit_test` da `Resize` en los 6 px de borde, `Drag` en la zona libre, el botón correcto sobre cada botón y ningún `Resize` maximizada (test).
+- [x] En Windows 11 con `decorations: "custom"`: mover arrastrando la barra, doble clic maximiza/restaura, minimizar, maximizar, cerrar, redimensionar por los 4 lados y esquinas, snap arrastrando a bordes y con Win+flechas, menú de snap layouts al pasar sobre maximizar, sombra y esquinas redondeadas del SO.
+- [ ] En Linux X11 y Wayland (GNOME y KDE) con `decorations: "custom"`: mover, doble clic, minimizar, maximizar, cerrar y redimensionar. *Pendiente: prueba manual.*
+- [ ] Si `drag_window` falla, xlr8 pasa a decoraciones nativas, registra el aviso y muestra un toast una sola vez. *Pendiente: prueba manual en un compositor sin soporte; el código y el toast están.*
+- [x] Cambiar `window.decorations` en caliente alterna barra propia y nativa sin reiniciar.
+- [ ] macOS mantiene la barra transparente con los semáforos y no muestra la opción en ajustes. *Pendiente: build en CI y prueba manual.*
+- [x] `hit_test` da `Resize` en los 6 px de borde, `Drag` en la zona libre, el botón correcto sobre cada botón y ningún `Resize` maximizada (test).
 
 **Superficies:**
 
-- [ ] La hora de la cabecera de bloque es la hora local (test con un offset fijo).
-- [ ] Un bloque con exit ≠ 0 muestra el acento lateral `error` y la insignia `✗ <código>`.
-- [ ] Las acciones flotantes de bloque aparecen al hover y con el bloque seleccionado, y funcionan con el ratón.
-- [ ] El editor muestra cwd, rama y estado del último comando como chips; con un comando corriendo sin pantalla alternativa se reduce a la franja de modo directo; con pantalla alternativa se oculta.
-- [ ] Paleta, estadísticas y bienvenida llevan `scrim`; popups, menús, tooltips y toasts no.
-- [ ] Paleta, `Ctrl+R`, búsqueda de ajustes y estadísticas vacías muestran el estado vacío con icono y mensaje.
-- [ ] La scrollbar se ensancha al hover, el pulgar se arrastra y el clic en la pista avanza una página en grid, bloques, paleta y ajustes.
-- [ ] Las capturas `after/` cubren las mismas superficies, temas y escalas que `before/`.
+- [x] La hora de la cabecera de bloque es la hora local (test con un offset fijo).
+- [ ] Un bloque con exit ≠ 0 muestra el acento lateral `error` y la insignia `✗ <código>`. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] Las acciones flotantes de bloque aparecen al hover y con el bloque seleccionado, y funcionan con el ratón. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] El editor muestra cwd, rama y estado del último comando como chips; con un comando corriendo sin pantalla alternativa se reduce a la franja de modo directo; con pantalla alternativa se oculta. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [x] Paleta, estadísticas y bienvenida llevan `scrim`; popups, menús, tooltips y toasts no.
+- [x] Paleta, `Ctrl+R`, búsqueda de ajustes y estadísticas vacías muestran el estado vacío con icono y mensaje.
+- [ ] La scrollbar se ensancha al hover, el pulgar se arrastra y el clic en la pista avanza una página en grid, bloques, paleta y ajustes. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] Las capturas `after/` cubren las mismas superficies, temas y escalas que `before/`. *Pendiente: capturas.*
 
 **Movimiento:**
 
-- [ ] Con `ui.animations: "off"`, ninguna superficie pide un frame extra por animación: `AnimationMap::is_active` es `false` justo después de cualquier `start` (test).
-- [ ] Con `"reduced"`, solo animan fundidos de opacidad con duración ≤ 90 ms; scroll y cursor suaves quedan desactivados (test).
-- [ ] Con `ui.smooth_scroll: true`, la rueda desplaza en píxeles con interpolación; la salida nueva del PTY no anima.
-- [ ] Con `ui.smooth_cursor: true`, el cursor se desliza en el editor y en modo clásico y salta sin animación en modo directo y pantalla alternativa.
-- [ ] El anillo de foco aparece al navegar con teclado y no al hacer clic.
-- [ ] Copiar un bloque cambia el icono a `check` 1,2 s sin redraws intermedios.
+- [x] Con `ui.animations: "off"`, ninguna superficie pide un frame extra por animación: `AnimationMap::is_active` es `false` justo después de cualquier `start` (test).
+- [x] Con `"reduced"`, solo animan fundidos de opacidad con duración ≤ 90 ms; scroll y cursor suaves quedan desactivados (test).
+- [ ] Con `ui.smooth_scroll: true`, la rueda desplaza en píxeles con interpolación; la salida nueva del PTY no anima. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] Con `ui.smooth_cursor: true`, el cursor se desliza en el editor y en modo clásico y salta sin animación en modo directo y pantalla alternativa. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] El anillo de foco aparece al navegar con teclado y no al hacer clic. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [ ] Copiar un bloque cambia el icono a `check` 1,2 s sin redraws intermedios. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
 
 **Bienvenida y estado:**
 
-- [ ] Sin `state.json`, la bienvenida aparece en el primer arranque con los atajos reales de `keybindings`; tras descartarla, `state.json` tiene `"welcome_seen": true` y no vuelve a aparecer.
-- [ ] Un `state.json` inválido no bloquea el arranque: se registra y se usa el default (test).
-- [ ] `--export-settings` no incluye `state.json` (test).
-- [ ] La acción de paleta «Show welcome» la vuelve a mostrar.
+- [ ] Sin `state.json`, la bienvenida aparece en el primer arranque con los atajos reales de `keybindings`; tras descartarla, `state.json` tiene `"welcome_seen": true` y no vuelve a aparecer. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
+- [x] Un `state.json` inválido no bloquea el arranque: se registra y se usa el default (test).
+- [x] `--export-settings` no incluye `state.json` (test).
+- [ ] La acción de paleta «Show welcome» la vuelve a mostrar. *Pendiente: prueba manual (implementado; la lógica tiene tests).*
 
 **Configuración:**
 
-- [ ] `ui.animations`, `ui.smooth_scroll`, `ui.smooth_cursor` y `window.decorations` están en `schemas/config.schema.json` (test `schemas_up_to_date`), en `docs/configuration.md` y en la página `Appearance`, y se aplican en caliente.
+- [x] `ui.animations`, `ui.smooth_scroll`, `ui.smooth_cursor` y `window.decorations` están en `schemas/config.schema.json` (test `schemas_up_to_date`), en `docs/configuration.md` y en la página `Appearance`, y se aplican en caliente.
 
 **Rendimiento (antes/después en `docs/PERFORMANCE.md`):**
 
-- [ ] CPU 0 % en reposo con todas las superficies visibles y `ui.animations: "on"`: ninguna animación en bucle permanente.
-- [ ] `xlr8 --bench` mantiene el frame time p99 < 8 ms con la grid llena y no pierde más de un 2 % de throughput frente a v0.12.0.
-- [ ] `xlr8 --bench typing`: la latencia media y p99 de tecla a present no empeoran más de 0,5 ms frente a v0.12.0, en el editor y en modo clásico.
-- [ ] Teclear en el editor repinta solo el editor (sin reconstruir la grid ni otras superficies).
-- [ ] `first_frame_ms` no crece más de 10 ms y el binario release no más de 1 MB frente a v0.12.0.
+- [x] CPU 0 % en reposo con todas las superficies visibles y `ui.animations: "on"`: ninguna animación en bucle permanente.
+- [ ] `xlr8 --bench` mantiene el frame time p99 < 8 ms con la grid llena y no pierde más de un 2 % de throughput frente a v0.12.0. *p99 cumple (1,84–1,95 ms). Throughput no concluyente: −6 % de media con pares de signo opuesto (−18 % y +8 %) y 15 % de ruido entre pasadas de la misma versión; la ruta de salida no cambió. Ver `docs/PERFORMANCE.md`.*
+- [x] `xlr8 --bench typing`: la latencia media y p99 de tecla a present no empeoran más de 0,5 ms frente a v0.12.0, en el editor y en modo clásico.
+- [ ] Teclear en el editor repinta solo el editor (sin reconstruir la grid ni otras superficies). *No cumplido: la UI es de modo inmediato y cada frame vuelve a dibujar todas las superficies (como antes de SPEC 12); la grid no se reconstruye. La latencia de tecla a present no empeora (criterio anterior). Queda en el ROADMAP.*
+- [x] `first_frame_ms` no crece más de 10 ms y el binario release no más de 1 MB frente a v0.12.0.
 
 **Cierre:**
 
-- [ ] `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows y Ubuntu (CI) y el build pasa en macOS.
-- [ ] Versión `0.13.0` en `Cargo.toml`, `## [0.13.0] - fecha` con enlaces de comparación en `CHANGELOG.md`, `README.md` con capturas antes/después, `docs/ROADMAP.md`, `docs/configuration.md`, `docs/themes.md` y `docs/design.md` actualizados.
+- [ ] `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows y Ubuntu (CI) y el build pasa en macOS. *Pasan en local (Windows); falta CI en Ubuntu y macOS tras el push.*
+- [x] Versión `0.13.0` en `Cargo.toml`, `## [0.13.0] - fecha` con enlaces de comparación en `CHANGELOG.md`, `README.md` con capturas antes/después, `docs/ROADMAP.md`, `docs/configuration.md`, `docs/themes.md` y `docs/design.md` actualizados.
 
 ## Decisiones
 
@@ -515,6 +515,38 @@ Se completan al revisar las capturas `before/`.
 ### Medidas base (v0.12.0)
 
 En `docs/PERFORMANCE.md`, sección «Baseline for SPEC 12».
+
+## Revisión de literales (criterio 1)
+
+Al cierre, sobre `src/ui/` sin `design.rs` ni `anim.rs`:
+
+```sh
+# Constantes de medida en píxeles
+grep -rnE "^\s*(pub(\(crate\))? )?const [A-Z_0-9]+: f32 = [0-9]" src/ui --include=*.rs | grep -vE "src/ui/(design|anim)\.rs"
+# → solo `sidebar.rs: MAX_WIDTH_FRACTION = 0.45` (fracción del ancho de la ventana, no píxeles)
+
+# Medidas en línea
+grep -rnE "p\.s\([0-9]+\.[0-9]+\)|\([0-9]+\.[0-9]+ \* (ui_)?scale\)" src/ui --include=*.rs | grep -vE "src/ui/(design|anim)\.rs"
+# → 0
+
+# Colores literales
+grep -rnE "Rgb\((0x)?[0-9]|\[[0-9.]+, [0-9.]+, [0-9.]+, 0\.[0-9]*[1-9]\]" src/ui --include=*.rs | grep -vE "src/ui/(design|anim)\.rs"
+# → 11, todos dentro de `mod tests`
+```
+
+Las medidas de componentes (anchos de diálogos, tarjetas, bordes de redimensionado, scrollbar…) son constantes con nombre al final de `design.rs`. Las medidas sueltas de las subpáginas de ajustes se llevaron a la retícula de 4 (6 → 8, 10/14 → 12/16, 26 → `ROW_COMPACT_H`, 30 → `INPUT_H`) y sus textos a los estilos de la escala (`BODY_MEDIUM`, `BODY_STRONG`, `LABEL_STRONG`, `CAPTION_MONO`).
+
+## Desviaciones aprobadas
+
+- **Informe de `--bench typing`:** campos por modo, `key_to_present_editor_ms_mean/p99` y `key_to_present_classic_ms_mean/p99`, en lugar de un solo par (el criterio compara los dos modos). Las teclas se inyectan una a una, 20 ms después del frame de la anterior, para que el ritmo de frames no domine la medida.
+- **Scroll suave en el grid en píxeles reales:** el uniform `Globals` reaprovecha su relleno como `scroll_dy`, que suman solo los shaders de la grid; la línea que entra se dibuja con las filas proyectadas de los bloques y la grid se recorta a su área mientras anima.
+- **«Show welcome»** es una entrada de la paleta (`PaletteKind::ShowWelcome`), no una `Action` con atajo asignable.
+- **Textos de UI en inglés**, como el resto de xlr8: «Direct input · Ctrl+C interrupts» y «N lines hidden». La franja de modo directo conserva el botón de parar de SPEC 08.
+- **Editor de temas:** los tokens opcionales nuevos muestran `auto` (su valor derivado) y «Set auto».
+- **Bloque interrumpido:** acento `error` e insignia `✗ 130`, como cualquier salida distinta de 0.
+- **Sombras:** nivel 2 con desenfoque 12, desplazamiento 4 y 28 %; nivel 3 con 32, 12 y 40 % (la spec no fijaba valores).
+- **Escala de superficies de los temas xlr8:** `surface` deja de ser igual a `background` para que los bloques (nivel 1) se separen de la grid; dos tests que fijaban la paleta de v0.4.0 esperan la nueva superficie elevada.
+- **Barrido completo de literales** (opción elegida al cierre): medidas de ajustes llevadas a la retícula de 4, con pequeños cambios visuales.
 
 ## Qué **no** entra en esta spec
 

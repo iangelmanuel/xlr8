@@ -12,9 +12,10 @@ use winit::keyboard::{Key, NamedKey};
 use crate::editor::InputEditor;
 use crate::editor::render::{DocLayout, DocMark, render_document};
 use crate::input::Mods;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
-use crate::ui::text::UiFont;
 
 use super::controls::{self, ButtonStyle};
 use super::fields::SettingsPage;
@@ -450,9 +451,9 @@ fn bar(
 ) -> f32 {
     let theme = p.theme;
     let ch = controls::control_height(p);
-    let pad = p.s(8.0);
+    let pad = p.s(SPACE[3]);
     let h = ch + pad * 2.0;
-    let r = p.s(6.0);
+    let r = p.s(RADIUS_MD);
     p.rect(
         Rect::new(x, y, w, h),
         rgba(theme.ui.surface_elevated, 1.0),
@@ -460,17 +461,17 @@ fn bar(
         r,
         clip,
     );
-    let t = p.text(message, UiFont::Sans, 13.0, 500, Some(w * 0.5));
+    let t = p.styled(message, BODY_MEDIUM, Some(w * 0.5));
     p.emit(
         &t,
-        x + pad + p.s(4.0),
+        x + pad + p.s(SPACE[2]),
         y + ((h - t.height) * 0.5).floor(),
         color,
         clip,
     );
     let mut bx = x + w - pad;
     for (label, button, style) in buttons.iter().rev() {
-        let tw = p.text(label, UiFont::Sans, 13.0, 500, None).width + p.s(24.0);
+        let tw = p.styled(label, BODY_MEDIUM, None).width + p.s(SPACE[6]);
         bx -= tw.ceil();
         controls::draw_button(
             p,
@@ -484,7 +485,7 @@ fn bar(
             WidgetId::SettingsButton(*button),
             clip,
         );
-        bx -= p.s(6.0);
+        bx -= p.s(SPACE[3]);
     }
     h
 }
@@ -503,13 +504,13 @@ pub fn render(
     clip: Rect,
 ) -> f32 {
     let theme = p.theme;
-    let bottom = clip.bottom() - p.s(16.0);
+    let bottom = clip.bottom() - p.s(SPACE[5]);
     let Some(json) = &mut state.json else {
         return 0.0;
     };
     let mut y = y0;
     if !json.loaded {
-        let t = p.text("Loading config.json…", UiFont::Sans, 13.0, 400, None);
+        let t = p.styled("Loading config.json…", BODY, None);
         p.emit(&t, x, y, rgba(theme.ui.text_muted, 1.0), clip);
         return t.height;
     }
@@ -537,7 +538,7 @@ pub fn render(
     } else {
         rgba(theme.ui.text_muted, 1.0)
     };
-    let t = p.text(&status, UiFont::Sans, 13.0, 500, Some(w * 0.6));
+    let t = p.styled(&status, BODY_MEDIUM, Some(w * 0.6));
     p.emit(
         &t,
         x,
@@ -550,7 +551,7 @@ pub fn render(
     } else {
         "Save (Ctrl+S)"
     };
-    let sw = p.text(save_label, UiFont::Sans, 13.0, 500, None).width + p.s(24.0);
+    let sw = p.styled(save_label, BODY_MEDIUM, None).width + p.s(SPACE[6]);
     controls::draw_button(
         p,
         ui,
@@ -567,7 +568,7 @@ pub fn render(
         WidgetId::SettingsButton(SettingsButton::JsonSave),
         clip,
     );
-    y += ch + p.s(10.0);
+    y += ch + p.s(SPACE[4]);
 
     if json.leave.is_some() {
         y += bar(
@@ -585,7 +586,7 @@ pub fn render(
                 ("Cancel", SettingsButton::JsonCancel, ButtonStyle::Normal),
             ],
             clip,
-        ) + p.s(8.0);
+        ) + p.s(SPACE[3]);
     }
     if json.disk_changed {
         y += bar(
@@ -606,18 +607,18 @@ pub fn render(
                 ),
             ],
             clip,
-        ) + p.s(8.0);
+        ) + p.s(SPACE[3]);
     }
 
     // Diagnostics panel height (up to 5 rows), then the editor fills the rest.
-    let row_h = p.s(24.0);
+    let row_h = p.s(SPACE[6]);
     let panel_rows = json.diagnostics.len().min(5);
     let panel_h = if panel_rows > 0 {
-        row_h * panel_rows as f32 + p.s(12.0)
+        row_h * panel_rows as f32 + p.s(SPACE[4])
     } else {
         0.0
     };
-    let editor_h = (bottom - y - panel_h).max(p.s(120.0));
+    let editor_h = (bottom - y - panel_h).max(p.s(JSON_EDITOR_MIN_H));
     let area = Rect::new(x, y, w, editor_h);
     let marks: Vec<DocMark> = json
         .diagnostics
@@ -627,7 +628,7 @@ pub fn render(
             error: d.severity == Severity::Error,
         })
         .collect();
-    let r = p.s(6.0);
+    let r = p.s(RADIUS_MD);
     p.rect(area, [0.0; 4], Some(rgba(theme.ui.border, 1.0)), r, clip);
     p.out.finish_layer();
     let follow = json.follow;
@@ -650,10 +651,10 @@ pub fn render(
         hits,
     );
     p.out.finish_layer();
-    y += editor_h + p.s(8.0);
+    y += editor_h + p.s(SPACE[3]);
 
     if panel_rows > 0 {
-        let panel = Rect::new(x, y, w, panel_h - p.s(4.0));
+        let panel = Rect::new(x, y, w, panel_h - p.s(SPACE[2]));
         p.rect(
             panel,
             rgba(theme.ui.surface_elevated, 1.0),
@@ -663,14 +664,14 @@ pub fn render(
         );
         for (i, d) in json.diagnostics.iter().take(5).enumerate() {
             let row = Rect::new(
-                panel.x + p.s(6.0),
-                panel.y + p.s(6.0) + i as f32 * row_h,
-                panel.w - p.s(12.0),
+                panel.x + p.s(SPACE[3]),
+                panel.y + p.s(SPACE[3]) + i as f32 * row_h,
+                panel.w - p.s(SPACE[4]),
                 row_h,
             );
             let id = WidgetId::JsonDiagnostic(i);
             if ui.hovered == Some(id) {
-                let rr = p.s(4.0);
+                let rr = p.s(RADIUS_MD);
                 p.rect(row, rgba(theme.foreground, 0.06), None, rr, clip);
             }
             let color = if d.severity == Severity::Error {
@@ -679,10 +680,10 @@ pub fn render(
                 rgba(theme.ui.warning, 1.0)
             };
             let text = format!("Ln {}: {}", d.line + 1, d.message);
-            let t = p.text(&text, UiFont::Sans, 12.0, 400, Some(row.w - p.s(12.0)));
+            let t = p.styled(&text, CAPTION, Some(row.w - p.s(SPACE[4])));
             p.emit(
                 &t,
-                row.x + p.s(6.0),
+                row.x + p.s(SPACE[3]),
                 row.y + ((row_h - t.height) * 0.5).floor(),
                 color,
                 clip,
@@ -697,7 +698,7 @@ pub fn render(
         }
         y += panel_h;
     }
-    (y - y0).min(bottom - y0 + p.s(16.0))
+    (y - y0).min(bottom - y0 + p.s(SPACE[5]))
 }
 
 #[cfg(test)]

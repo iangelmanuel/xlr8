@@ -18,6 +18,8 @@ use super::theme_editor;
 use super::themes;
 use super::transfer;
 use super::{ConfirmTarget, PageContext, Painter, SettingsButton, SettingsState};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// Draws the body of `state.page` from `area.y` (only `x`, `y` and `w` are
 /// used). Returns the height used.
@@ -71,7 +73,7 @@ fn render_fields(
     clip: Rect,
 ) -> f32 {
     let mut y = y0;
-    let gap = p.s(18.0);
+    let gap = p.s(SPACE[5]);
     for (i, field) in fields_of(page) {
         if matches!(field.kind, FieldKind::Composite) {
             continue;
@@ -160,7 +162,7 @@ pub fn render_field(
                 clip,
             );
             if matches!(field.kind, FieldKind::Theme) {
-                let gy = rect.bottom() + p.s(6.0);
+                let gy = rect.bottom() + p.s(SPACE[3]);
                 let b = controls::draw_button(
                     p,
                     ui,
@@ -244,7 +246,7 @@ fn history_buttons(
     y: f32,
     clip: Rect,
 ) -> f32 {
-    let gap = p.s(8.0);
+    let gap = p.s(SPACE[3]);
     let pause_label = if ctx.history_paused {
         "Resume history"
     } else {

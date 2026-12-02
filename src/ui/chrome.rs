@@ -7,6 +7,8 @@
 //! macOS keeps the transparent title bar of SPEC 06 with the native traffic
 //! lights; nothing here applies there.
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use winit::window::{CursorIcon, ResizeDirection};
 
 use super::design::{SPACE, StateAlpha, TITLEBAR_H};
@@ -17,13 +19,6 @@ use super::widgets::{Interaction, Painter, text_on};
 
 #[cfg(windows)]
 pub mod win;
-
-/// Resize border on every side, in logical pixels.
-pub const RESIZE_BORDER: f32 = 6.0;
-/// Width of each window button, in logical pixels (the Windows size).
-pub const WINDOW_BUTTON_W: f32 = 46.0;
-/// Free drag zone always kept right of the `+` button, in logical pixels.
-pub const MIN_DRAG_ZONE: f32 = 48.0;
 
 /// What a point of the window is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

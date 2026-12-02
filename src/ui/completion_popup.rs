@@ -6,6 +6,8 @@ use crate::config::theme::Theme;
 use crate::editor::CompletionItem;
 use crate::event::TabId;
 use crate::renderer::Renderer;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 use super::design::{CAPTION, Elevation, MONO, RADIUS_LG, ROW_COMPACT_H, SPACE};
 use super::layout::{Rect, rgba};
@@ -16,9 +18,6 @@ use super::widgets::{self, Painter};
 
 /// Rows shown at once; the list scrolls with the selection.
 pub const MAX_VISIBLE_ROWS: usize = 10;
-/// Popup width limits, in logical pixels.
-const MIN_W: f32 = 224.0;
-const MAX_W: f32 = 560.0;
 
 /// Open popup: candidates of one tab's editor.
 #[derive(Debug, Clone)]
@@ -137,10 +136,10 @@ pub fn render_completion_popup(
         let tag = p.styled(item.kind.tag(), CAPTION, None).width;
         content_w = content_w.max(label + gap + tag);
     }
-    let max_w = p.s(MAX_W).min(bounds.w);
+    let max_w = p.s(COMPLETION_MAX_W).min(bounds.w);
     let w = (content_w + text_pad * 2.0 + pad * 2.0)
         .ceil()
-        .clamp(p.s(MIN_W).min(max_w), max_w);
+        .clamp(p.s(COMPLETION_MIN_W).min(max_w), max_w);
     let h = (visible as f32 * row_h + pad * 2.0).min(bounds.h);
 
     // Above the cursor; below it only when there is no room above.

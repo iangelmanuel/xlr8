@@ -6,6 +6,8 @@
 //! is the window's title bar: the window buttons sit at its right and a
 //! free drag zone is always kept right of `+`.
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::time::Instant;
 
 use winit::window::CursorIcon;
@@ -27,11 +29,6 @@ use super::primitives::{RectInstance, UiDrawList};
 use super::state::{HitRegion, TopbarAction, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
 use super::widgets::{self, Painter};
-
-/// Left margin reserved on macOS for the native window traffic-light buttons,
-/// in logical pixels.
-#[cfg(target_os = "macos")]
-const MACOS_TRAFFIC_LIGHT_INSET: f32 = 78.0;
 
 /// Physical pixel height of the top bar for effective scale `scale`
 /// (`ui_scale * window_scale`).
@@ -184,7 +181,7 @@ pub fn render_topbar(
         return;
     }
     let bar = Rect::new(0.0, 0.0, viewport_w, bar_h);
-    let border_h = (1.0 * scale).round().max(1.0);
+    let border_h = (BORDER_HAIRLINE * scale).round().max(1.0);
 
     // Background + 1 px bottom separator.
     out.push_rect(RectInstance::solid(
@@ -198,7 +195,7 @@ pub fn render_topbar(
         rgba(theme.ui.border, 1.0),
     ));
 
-    let pad_x = (8.0 * scale).round();
+    let pad_x = (SPACE[3] * scale).round();
     #[cfg(target_os = "macos")]
     let left_pad = (MACOS_TRAFFIC_LIGHT_INSET * scale).round() + pad_x;
     #[cfg(not(target_os = "macos"))]
@@ -215,12 +212,12 @@ pub fn render_topbar(
         bottom: border_h,
         left: left_pad,
     });
-    let gap = (4.0 * scale).round();
+    let gap = (SPACE[2] * scale).round();
     let mut row = Row::new(inner, gap, Align::Center);
 
-    let btn_size = (24.0 * scale).round().min(inner.h);
-    let icon_size = (14.0 * scale).round().max(10.0);
-    let radius = (5.0 * scale).round();
+    let btn_size = (CONTROL_H * scale).round().min(inner.h);
+    let icon_size = (ICON_MD * scale).round();
+    let radius = (RADIUS_MD * scale).round();
 
     // Left: sidebar toggle button (visible in "both" and "sidebar" modes).
     if params.show_sidebar_toggle {
@@ -343,7 +340,7 @@ pub fn render_topbar(
     let mut center = row.remaining_rect();
     if params.window_buttons.is_some() {
         // A free drag zone is always left right of the tabs and `+`.
-        center.w = (center.w - (chrome::MIN_DRAG_ZONE * scale).round()).max(0.0);
+        center.w = (center.w - (MIN_DRAG_ZONE * scale).round()).max(0.0);
     }
     if center.w <= 8.0 {
         return;
@@ -354,21 +351,21 @@ pub fn render_topbar(
     // Title view (when tabs are hidden or fading out).
     if tab_alpha < 0.99 {
         let title_alpha = 1.0 - tab_alpha;
-        let font_size = (13.0 * scale).round().max(9.0);
+        let font_size = (BODY_MEDIUM.size * scale).round();
         let shaped = text_cache
             .shape(
                 renderer.fonts_mut(),
                 params.title,
-                UiFont::Sans,
+                BODY_MEDIUM.font,
                 font_size,
-                500,
+                BODY_MEDIUM.weight,
                 Some(center.w),
             )
             .clone();
         let ty = center.y + ((center.h - shaped.height) * 0.5).floor();
         renderer.emit_ui_text(
             &shaped,
-            [center.x + (4.0 * scale).round(), ty],
+            [center.x + (SPACE[2] * scale).round(), ty],
             rgba(theme.foreground, title_alpha),
             center.clip_array(),
             out,

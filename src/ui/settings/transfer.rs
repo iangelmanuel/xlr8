@@ -22,6 +22,8 @@ use crate::ui::text::UiFont;
 
 use super::controls::{self, ButtonStyle, FORM_BASE};
 use super::{ConfirmTarget, Outcome, Painter, SettingsAction, SettingsButton, SettingsState};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// `Include history` checkbox.
 pub const EXPORT_HISTORY: u16 = FORM_BASE + 0x60;
@@ -177,11 +179,11 @@ pub fn render_advanced(
     clip: Rect,
 ) -> f32 {
     let theme = p.theme;
-    let mut y = y0 + p.s(6.0);
+    let mut y = y0 + p.s(SPACE[3]);
     let heading = |p: &mut Painter, y: &mut f32, text: &str| {
-        let t = p.text(text, UiFont::Sans, 14.0, 600, None);
+        let t = p.styled(text, TITLE, None);
         p.emit(&t, x, *y, rgba(theme.foreground, 1.0), clip);
-        *y += t.height + p.s(10.0);
+        *y += t.height + p.s(SPACE[4]);
     };
 
     heading(p, &mut y, "Export and import");
@@ -209,9 +211,9 @@ pub fn render_advanced(
             WidgetId::SettingsField(id),
             clip,
         );
-        y += row.height + p.s(12.0);
+        y += row.height + p.s(SPACE[4]);
     }
-    let gap = p.s(8.0);
+    let gap = p.s(SPACE[3]);
     let b = controls::draw_button(
         p,
         ui,
@@ -236,10 +238,10 @@ pub fn render_advanced(
         WidgetId::SettingsButton(SettingsButton::ImportSettings),
         clip,
     );
-    y = b2.bottom() + p.s(14.0);
+    y = b2.bottom() + p.s(SPACE[5]);
 
     if let Some((path, preview)) = &state.import_preview {
-        y += render_preview(p, ui, hits, path, preview, x, y, w, clip) + p.s(14.0);
+        y += render_preview(p, ui, hits, path, preview, x, y, w, clip) + p.s(SPACE[5]);
     }
 
     heading(p, &mut y, "Files");
@@ -255,7 +257,7 @@ pub fn render_advanced(
         WidgetId::SettingsButton(SettingsButton::OpenConfigFolder),
         clip,
     );
-    y = b.bottom() + p.s(18.0);
+    y = b.bottom() + p.s(SPACE[5]);
 
     heading(p, &mut y, "Reset");
     let note = p.text(
@@ -266,7 +268,7 @@ pub fn render_advanced(
         Some(w),
     );
     p.emit(&note, x, y, rgba(theme.foreground, 0.65), clip);
-    y += note.height + p.s(8.0);
+    y += note.height + p.s(SPACE[3]);
     let armed = state.confirm == Some(ConfirmTarget::ResetAll);
     let (label, style) = if armed {
         ("Click again to reset everything", ButtonStyle::Danger)
@@ -302,7 +304,7 @@ fn render_preview(
     clip: Rect,
 ) -> f32 {
     let theme = p.theme;
-    let pad = p.s(14.0);
+    let pad = p.s(SPACE[5]);
     let inner_w = w - pad * 2.0;
     let mut lines: Vec<(String, [f32; 4])> = Vec::new();
     let normal = rgba(theme.foreground, 0.85);
@@ -345,25 +347,23 @@ fn render_preview(
     }
 
     // Measure, then draw the card behind the text.
-    let title = p.text(
+    let title = p.styled(
         &format!(
             "Import {}?",
             path.file_name().unwrap_or_default().to_string_lossy()
         ),
-        UiFont::Sans,
-        14.0,
-        600,
+        TITLE,
         Some(inner_w),
     );
     let shaped: Vec<_> = lines
         .iter()
-        .map(|(t, c)| (p.text(t, UiFont::Sans, 12.0, 400, Some(inner_w)), *c))
+        .map(|(t, c)| (p.styled(t, CAPTION, Some(inner_w)), *c))
         .collect();
     let ch = controls::control_height(p);
-    let text_h: f32 = shaped.iter().map(|(t, _)| t.height + p.s(3.0)).sum();
-    let h = pad * 2.0 + title.height + p.s(8.0) + text_h + p.s(10.0) + ch;
+    let text_h: f32 = shaped.iter().map(|(t, _)| t.height + p.s(SPACE[1])).sum();
+    let h = pad * 2.0 + title.height + p.s(SPACE[3]) + text_h + p.s(SPACE[4]) + ch;
     let card = Rect::new(x, y0, w, h);
-    let r = p.s(8.0);
+    let r = p.s(RADIUS_LG);
     p.rect(
         card,
         rgba(theme.ui.surface_elevated, 1.0),
@@ -373,12 +373,12 @@ fn render_preview(
     );
     let mut y = y0 + pad;
     p.emit(&title, x + pad, y, rgba(theme.foreground, 1.0), clip);
-    y += title.height + p.s(8.0);
+    y += title.height + p.s(SPACE[3]);
     for (t, c) in &shaped {
         p.emit(t, x + pad, y, *c, clip);
-        y += t.height + p.s(3.0);
+        y += t.height + p.s(SPACE[1]);
     }
-    y += p.s(10.0);
+    y += p.s(SPACE[4]);
     let b = controls::draw_button(
         p,
         ui,
@@ -395,7 +395,7 @@ fn render_preview(
         p,
         ui,
         hits,
-        b.right() + p.s(8.0),
+        b.right() + p.s(SPACE[3]),
         y,
         "Cancel",
         None,

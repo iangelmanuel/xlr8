@@ -7,14 +7,12 @@ use crate::bindings::{Action, Keymap, Platform, format_combo_label};
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
-use crate::ui::text::UiFont;
 
 use super::Painter;
 use super::fields::{FIELDS, FieldKind, SettingsPage, search};
 use super::{SettingsState, keybindings, pages};
-
-/// Height of the empty search results, in logical pixels.
-const EMPTY_H: f32 = 200.0;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// One result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +103,7 @@ pub fn render(
     let groups = search_groups(&query, combo, &names);
     let mut y = y0;
     if groups.is_empty() {
-        let h = p.s(EMPTY_H);
+        let h = p.s(SETTINGS_EMPTY_H);
         crate::ui::widgets::empty_state(
             p,
             Rect::new(x, y, w, h),
@@ -123,16 +121,16 @@ pub fn render(
         .to_owned();
     for group in groups {
         // Page header: a click opens the page (and clears the search).
-        let t = p.text(group.page.title(), UiFont::Sans, 14.0, 600, None);
+        let t = p.styled(group.page.title(), TITLE, None);
         let header = Rect::new(
-            x - p.s(6.0),
-            y - p.s(3.0),
-            t.width + p.s(12.0),
-            t.height + p.s(6.0),
+            x - p.s(SPACE[3]),
+            y - p.s(SPACE[1]),
+            t.width + p.s(SPACE[4]),
+            t.height + p.s(SPACE[3]),
         );
         let id = WidgetId::SettingsPage(group.page);
         if ui.hovered == Some(id) {
-            let r = p.s(4.0);
+            let r = p.s(RADIUS_MD);
             p.rect(header, rgba(theme.foreground, 0.06), None, r, clip);
         }
         p.emit(&t, x, y, rgba(theme.ui.accent, 1.0), clip);
@@ -143,8 +141,8 @@ pub fn render(
             tooltip: None,
             enabled: true,
         });
-        y += t.height + p.s(12.0);
-        let gap = p.s(18.0);
+        y += t.height + p.s(SPACE[4]);
+        let gap = p.s(SPACE[5]);
         let mut themes = Vec::new();
         let mut any_action = false;
         for hit in &group.hits {
@@ -160,14 +158,14 @@ pub fn render(
         }
         if any_action {
             y += keybindings::render_rows(p, ui, hits, state, &keymap, &query, x, y, w, clip)
-                + p.s(8.0);
+                + p.s(SPACE[3]);
         }
-        let row_h = p.s(32.0);
+        let row_h = p.s(SPACE[7]);
         for i in themes {
-            let row = Rect::new(x, y, w.min(p.s(420.0)), row_h);
+            let row = Rect::new(x, y, w.min(p.s(SEARCH_ROW_MAX_W)), row_h);
             let id = WidgetId::ThemeCard(i);
             if ui.hovered == Some(id) {
-                let r = p.s(6.0);
+                let r = p.s(RADIUS_MD);
                 p.rect(row, rgba(theme.foreground, 0.05), None, r, clip);
             }
             let active = names[i].eq_ignore_ascii_case(&active_theme);
@@ -176,7 +174,7 @@ pub fn render(
             } else {
                 format!("{} · click to apply", names[i])
             };
-            let t = p.text(&label, UiFont::Sans, 13.0, 500, Some(row.w - p.s(16.0)));
+            let t = p.styled(&label, BODY_MEDIUM, Some(row.w - p.s(SPACE[5])));
             let color = if active {
                 rgba(theme.ui.accent, 1.0)
             } else {
@@ -184,7 +182,7 @@ pub fn render(
             };
             p.emit(
                 &t,
-                row.x + p.s(8.0),
+                row.x + p.s(SPACE[3]),
                 row.y + ((row_h - t.height) * 0.5).floor(),
                 color,
                 clip,
@@ -196,9 +194,9 @@ pub fn render(
                 tooltip: None,
                 enabled: true,
             });
-            y += row_h + p.s(4.0);
+            y += row_h + p.s(SPACE[2]);
         }
-        y += p.s(14.0);
+        y += p.s(SPACE[5]);
     }
     y - y0
 }

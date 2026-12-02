@@ -1,6 +1,8 @@
 //! Stackable toast notifications in the bottom-right corner (above the status
 //! bar), with auto-dismiss, hover-pause, manual close and entrance fade.
 
+#[allow(unused_imports)]
+use crate::ui::design::*;
 use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
@@ -19,9 +21,6 @@ use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
 use super::widgets::Painter;
-
-/// Toast width, in logical pixels.
-const TOAST_W: f32 = 360.0;
 
 /// Default lifetime of a toast before it auto-dismisses.
 pub const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -305,7 +304,7 @@ pub fn render_toasts(
     let gap = p.s(SPACE[3]);
     let max_toast_w = p
         .s(TOAST_W)
-        .min((viewport.w - 2.0 * margin).max(p.s(120.0)));
+        .min((viewport.w - 2.0 * margin).max(p.s(MIN_POPUP_W)));
     let pad_x = p.s(SPACE[4]);
     let pad_y = p.s(SPACE[3] + SPACE[1]);
     let icon_px = p.s(ICON_MD);

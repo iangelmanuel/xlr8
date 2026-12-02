@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-02
+
 ### Added
 
 - SPEC 12 — design system and visual polish:
@@ -37,6 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The start time in block headers is local time (it was UTC).
+
+### Removed
+
+- The grid's 3 px scrollbar indicator of the renderer overlay, and the separate scroll indicators of the blocks view and the `Tab` popup (replaced by the shared scrollbar).
+
+### Performance
+
+- Nothing animates at rest: overlay, toast, tab and scroll animations last at most 240 ms and stop; the copy check mark and the scrollbar hide with one scheduled wakeup each. A smooth scroll redraws the grid only while it moves (90 ms); with `scroll_dy` at 0 the grid passes are unchanged.
 
 ## [0.12.0] - 2026-12-02
 
@@ -360,7 +370,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/iangelmanuel/xlr8/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/iangelmanuel/xlr8/compare/v0.11.2...v0.12.0
 [0.11.2]: https://github.com/iangelmanuel/xlr8/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...v0.11.1

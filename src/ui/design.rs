@@ -3,13 +3,15 @@
 //! Every surface reads its measures from here and its colors from
 //! [`ResolvedUiTokens`]; `docs/design.md` describes them.
 
-// The surfaces adopt these tokens one by one along SPEC 12's plan.
-#![allow(dead_code)]
-
-use crate::config::theme::ResolvedUiTokens;
+use crate::config::theme::{ResolvedUiTokens, Rgb};
 
 use super::layout::rgba;
 use super::text::UiFont;
+
+/// Pure white and black, for text on a colored fill (whichever contrasts
+/// more).
+pub const WHITE: Rgb = Rgb(0xff, 0xff, 0xff);
+pub const BLACK: Rgb = Rgb(0, 0, 0);
 
 /// Spacing in logical pixels (base 4). `SPACE[4]` is 12 px.
 pub const SPACE: [f32; 8] = [0.0, 2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0];
@@ -34,11 +36,13 @@ impl StateAlpha {
     pub const PRESSED: f32 = 0.10;
     pub const SELECTED: f32 = 0.14;
     /// Opacity of disabled text.
+    #[allow(dead_code)] // Part of the scale; no control is disabled yet.
     pub const DISABLED_TEXT: f32 = 0.38;
 }
 
 /// Elevation level over the grid background (level 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Levels 0 and 1 are drawn as plain surfaces; kept for SPEC 13.
 pub enum Elevation {
     /// Level 0: the grid background; nothing is drawn.
     Base,
@@ -119,6 +123,25 @@ pub const CAPTION: TypeStyle = TypeStyle {
     size: 11.0,
     weight: WEIGHT_REGULAR,
     line_height: 16.0,
+};
+/// `BODY` in medium and semibold: row labels, emphasized values.
+pub const BODY_MEDIUM: TypeStyle = TypeStyle {
+    weight: WEIGHT_MEDIUM,
+    ..BODY
+};
+pub const BODY_STRONG: TypeStyle = TypeStyle {
+    weight: WEIGHT_SEMIBOLD,
+    ..BODY
+};
+/// `LABEL` in semibold: small headings.
+pub const LABEL_STRONG: TypeStyle = TypeStyle {
+    weight: WEIGHT_SEMIBOLD,
+    ..LABEL
+};
+/// `CAPTION` in the monospace font: JSON keys, shortcuts, small values.
+pub const CAPTION_MONO: TypeStyle = TypeStyle {
+    font: UiFont::Mono,
+    ..CAPTION
 };
 /// Page headings of full-window screens (settings).
 pub const HEADING: TypeStyle = TypeStyle {
@@ -223,6 +246,85 @@ impl Design {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Component measures (SPEC 12): every surface reads its sizes from here.
+
+/// Resize border of a custom title bar window, on every side.
+pub const RESIZE_BORDER: f32 = 6.0;
+/// Width of each window button (the Windows size).
+pub const WINDOW_BUTTON_W: f32 = 46.0;
+/// Free drag zone always kept right of the `+` button.
+pub const MIN_DRAG_ZONE: f32 = 48.0;
+/// `Tab` completion popup width limits.
+pub const COMPLETION_MIN_W: f32 = 224.0;
+pub const COMPLETION_MAX_W: f32 = 560.0;
+/// `Ctrl+R` popup width.
+pub const HISTORY_MAX_W: f32 = 720.0;
+/// Height of the empty state of the palette and `Ctrl+R`.
+pub const LIST_EMPTY_H: f32 = 160.0;
+/// Palette width.
+pub const PALETTE_W: f32 = 560.0;
+/// Profile menu width.
+pub const MENU_W: f32 = 224.0;
+/// Control column of a settings row.
+pub const SETTINGS_CONTROL_W: f32 = 280.0;
+/// Settings screen grid: header, category column, search field, content.
+pub const SETTINGS_HEADER_H: f32 = 56.0;
+pub const SETTINGS_CATEGORY_W: f32 = 200.0;
+pub const SETTINGS_SEARCH_W: f32 = 320.0;
+pub const SETTINGS_CONTENT_MAX_W: f32 = 760.0;
+/// Height of the empty settings search results.
+pub const SETTINGS_EMPTY_H: f32 = 200.0;
+/// Theme gallery card and its preview.
+pub const THEME_CARD_W: f32 = 232.0;
+pub const THEME_CARD_H: f32 = 204.0;
+pub const THEME_PREVIEW_H: f32 = 112.0;
+/// Statistics dialog: width, tallest height, header, 14-day chart.
+pub const STATS_W: f32 = 640.0;
+pub const STATS_MAX_H: f32 = 720.0;
+pub const STATS_HEADER_H: f32 = 48.0;
+pub const STATS_CHART_H: f32 = 96.0;
+pub const STATS_TILE_VALUE_LINE: f32 = 24.0;
+/// The big number of a summary tile and its line height.
+pub const STATS_TILE_VALUE: f32 = 20.0;
+/// Toast width.
+pub const TOAST_W: f32 = 360.0;
+/// Left margin kept on macOS for the system traffic lights.
+#[cfg(target_os = "macos")]
+pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 78.0;
+/// Welcome card width.
+pub const WELCOME_W: f32 = 480.0;
+/// Switch size.
+pub const SWITCH_W: f32 = 36.0;
+pub const SWITCH_H: f32 = 20.0;
+/// Widest tooltip.
+pub const TOOLTIP_MAX_W: f32 = 360.0;
+pub const SCROLLBAR_W_HOVER: f32 = 8.0;
+/// Scrollbar width at rest and hovered, and its shortest thumb.
+pub const SCROLLBAR_W: f32 = 4.0;
+pub const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+/// Narrowest text column (labels, names, tooltips).
+pub const MIN_TEXT_W: f32 = 80.0;
+/// Narrowest popup, toast or list.
+pub const MIN_POPUP_W: f32 = 120.0;
+/// Narrowest dialog, and the smallest dialog height.
+pub const MIN_DIALOG_W: f32 = 240.0;
+pub const MIN_DIALOG_H: f32 = 160.0;
+/// Number field with its steppers; also the room kept for a shortcut name.
+pub const NUMBER_FIELD_W: f32 = 160.0;
+/// Status bar: widest profile name and branch.
+pub const STATUS_NAME_MAX_W: f32 = 160.0;
+pub const STATUS_BRANCH_MAX_W: f32 = 180.0;
+/// Font picker, shortcut filter and settings search result widths.
+pub const FONT_PICKER_MIN_W: f32 = 320.0;
+pub const KEY_FILTER_W: f32 = 360.0;
+pub const SEARCH_ROW_MAX_W: f32 = 420.0;
+/// Theme editor: hex field and preview.
+pub const HEX_FIELD_W: f32 = 112.0;
+pub const THEME_EDITOR_PREVIEW_H: f32 = 152.0;
+/// Shortest `config.json` editor.
+pub const JSON_EDITOR_MIN_H: f32 = 120.0;
 
 #[cfg(test)]
 mod tests {

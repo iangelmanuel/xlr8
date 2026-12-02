@@ -4,6 +4,8 @@
 use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 use crate::shell::profiles::Profile;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 use super::design::{BODY, Elevation, ICON_MD, RADIUS_LG, ROW_COMPACT_H, SPACE};
 use super::layout::{Padding, Rect, rgba};
@@ -12,9 +14,6 @@ use super::state::{HitRegion, UiState, WidgetId};
 use super::statusbar;
 use super::text::TextCache;
 use super::widgets::{self, Painter};
-
-/// Menu width, in logical pixels.
-const MENU_W: f32 = 224.0;
 
 /// Active state of the open profile dropdown menu.
 #[derive(Debug, Clone)]
@@ -114,7 +113,7 @@ pub fn render_profile_menu(
     let item_h = p.s(ROW_COMPACT_H);
     let width = p
         .s(MENU_W)
-        .min((viewport.w - p.s(SPACE[5])).max(p.s(120.0)));
+        .min((viewport.w - p.s(SPACE[5])).max(p.s(MIN_POPUP_W)));
     let max_h = (viewport.h * 0.65).max(item_h + pad * 2.0);
     let height = (state.profiles.len() as f32 * item_h + pad * 2.0).min(max_h);
     let margin = p.s(SPACE[3]);

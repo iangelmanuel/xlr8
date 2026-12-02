@@ -7,10 +7,11 @@ use winit::window::CursorIcon;
 use crate::config::theme::{ANSI_NAMES, Rgb, Theme, UI_OPTIONAL_KEYS, resolve_ui};
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState};
-use crate::ui::text::UiFont;
 
 use super::Painter;
 use super::controls::{ControlPart, part};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// `"#rrggbb"` in lower case, as theme files are written.
 pub fn to_hex(c: Rgb) -> String {
@@ -258,13 +259,13 @@ pub fn draw_sliders(
     clip: Rect,
 ) -> ([Rect; 3], f32) {
     let theme = p.theme;
-    let row_h = p.s(26.0);
-    let label_w = p.s(22.0);
-    let value_w = p.s(44.0);
+    let row_h = p.s(ROW_COMPACT_H);
+    let label_w = p.s(SPACE[6]);
+    let value_w = p.s(SPACE[7] + SPACE[4]);
     let mut tracks = [Rect::default(); 3];
     for ch in 0..3 {
         let ry = y + ch as f32 * row_h;
-        let l = p.text(CHANNEL_NAMES[ch], UiFont::Sans, 12.0, 600, None);
+        let l = p.styled(CHANNEL_NAMES[ch], LABEL_STRONG, None);
         p.emit(
             &l,
             x,
@@ -273,12 +274,12 @@ pub fn draw_sliders(
             clip,
         );
         let hit = Rect::new(x + label_w, ry, (w - label_w - value_w).max(0.0), row_h);
-        let knob = p.s(12.0);
+        let knob = p.s(SPACE[4]);
         let track = Rect::new(
             hit.x + knob * 0.5,
-            ry + ((row_h - p.s(6.0)) * 0.5).floor(),
+            ry + ((row_h - p.s(SPACE[3])) * 0.5).floor(),
             (hit.w - knob).max(0.0),
-            p.s(6.0),
+            p.s(SPACE[3]),
         );
         // Gradient approximated by 24 steps of the channel.
         let steps = 24;
@@ -314,7 +315,7 @@ pub fn draw_sliders(
         } else {
             format!("{:.0}%", hsv[ch] * 100.0)
         };
-        let v = p.text(&value, UiFont::Mono, 11.0, 400, None);
+        let v = p.styled(&value, CAPTION_MONO, None);
         p.emit(
             &v,
             x + w - v.width,

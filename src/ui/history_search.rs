@@ -11,6 +11,8 @@ use crate::config::theme::Theme;
 use crate::event::TabId;
 use crate::history::{History, HistoryEntry};
 use crate::renderer::Renderer;
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 use super::design::{
     CAPTION, Elevation, INPUT_H, MONO, RADIUS_LG, ROW_COMPACT_H, SPACE, TypeStyle, WEIGHT_MEDIUM,
@@ -25,9 +27,6 @@ use super::widgets::{self, Painter};
 
 /// Rows shown at once; the list scrolls with the selection.
 pub const MAX_VISIBLE_ROWS: usize = 10;
-/// Popup width and the height of its empty state, in logical pixels.
-const MAX_W: f32 = 720.0;
-const EMPTY_H: f32 = 160.0;
 
 /// Open `Ctrl+R` search.
 #[derive(Debug, Clone)]
@@ -212,13 +211,13 @@ pub fn render_history_search(
         .saturating_sub(state.scroll)
         .min(MAX_VISIBLE_ROWS);
     let list_h = if empty {
-        p.s(EMPTY_H)
+        p.s(LIST_EMPTY_H)
     } else {
         visible.max(1) as f32 * row_h + pad * 2.0
     };
     let w = p
-        .s(MAX_W)
-        .min((anchor.w - p.s(SPACE[5])).max(p.s(200.0)))
+        .s(HISTORY_MAX_W)
+        .min((anchor.w - p.s(SPACE[5])).max(p.s(MIN_DIALOG_W)))
         .min(bounds.w);
     let h = (input_h + line + list_h).min(bounds.h);
     let x = (anchor.x + p.s(SPACE[3]))
