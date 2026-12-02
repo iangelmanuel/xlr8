@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
@@ -565,6 +565,100 @@ pub fn list_available(themes_dir: Option<&Path>) -> Vec<String> {
     names
 }
 
+/// `name`, or `name (2)`, `name (3)`…: the first one `taken` does not
+/// hold (case-insensitive).
+pub fn unique_name(name: &str, taken: &[String]) -> String {
+    let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if free(name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|i| format!("{name} ({i})"))
+        .find(|n| free(n))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// File for a theme called `name` in `dir`: `<slug>.json`, or
+/// `<slug>-2.json`… when another theme's file already uses the slug.
+/// `keep` is the theme's own current file (a rename may reuse it).
+pub fn theme_file(dir: &Path, name: &str, existing: &[PathBuf], keep: Option<&Path>) -> PathBuf {
+    let slug = super::transfer::slug(name);
+    let taken = |p: &Path| existing.iter().any(|e| e == p) && keep != Some(p);
+    let first = dir.join(format!("{slug}.json"));
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|i| dir.join(format!("{slug}-{i}.json")))
+        .find(|p| !taken(p))
+        .unwrap_or(first)
+}
+
+/// `*.json` files of `dir`, sorted; empty when it does not exist.
+pub fn theme_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Every theme for the settings gallery: bundled ones (in memory), then the
+/// valid user themes of `dir` with their file. A user theme with a bundled
+/// theme's name replaces it. Invalid files become warnings. Reads disk:
+/// call it off the UI thread.
+pub fn load_gallery(dir: &Path) -> (Vec<(Theme, Option<PathBuf>)>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut themes: Vec<(Theme, Option<PathBuf>)> = BUNDLED
+        .iter()
+        .filter_map(|(_, json)| parse_theme(json, &mut Vec::new()).ok())
+        .map(|t| (t, None))
+        .collect();
+    for path in theme_files(dir) {
+        let label = format!(
+            "themes/{}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                warnings.push(format!("{label}: {err}"));
+                continue;
+            }
+        };
+        let theme = match parse_theme(&text, &mut Vec::new()) {
+            Ok(theme) if !theme.name.trim().is_empty() => theme,
+            Ok(_) => {
+                warnings.push(format!("{label}: no \"name\"; skipped"));
+                continue;
+            }
+            Err(err) => {
+                warnings.push(format!("{label}: {err}"));
+                continue;
+            }
+        };
+        match themes
+            .iter()
+            .position(|(t, _)| t.name.eq_ignore_ascii_case(&theme.name))
+        {
+            // A bundled theme is replaced; a second user file with the same
+            // name loses (the first file wins, as in `resolve`).
+            Some(i) if themes[i].1.is_none() => themes[i] = (theme, Some(path)),
+            Some(_) => warnings.push(format!(
+                "{label}: duplicate theme {:?}; skipped",
+                theme.name
+            )),
+            None => themes.push((theme, Some(path))),
+        }
+    }
+    (themes, warnings)
+}
+
 /// The theme called `name` (case-insensitive): first in `themes_dir` (user
 /// themes win over bundled ones), then in [`BUNDLED`]. Unknown names fall back
 /// to xlr8 Dark with a warning.
@@ -676,6 +770,55 @@ fn join_file(file: &str, path: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn unique_names_get_a_number() {
+        let taken = vec!["Nord".to_owned(), "nord (2)".to_owned()];
+        assert_eq!(unique_name("Nord", &taken), "Nord (3)");
+        assert_eq!(unique_name("NORD", &taken), "NORD (3)");
+        assert_eq!(unique_name("Dracula", &taken), "Dracula");
+    }
+
+    #[test]
+    fn theme_files_follow_the_slug_without_clobbering() {
+        let dir = Path::new("themes");
+        let existing = vec![dir.join("my-theme.json")];
+        assert_eq!(
+            theme_file(dir, "Solar Flare", &existing, None),
+            dir.join("solar-flare.json")
+        );
+        // Another theme already has the slug.
+        assert_eq!(
+            theme_file(dir, "My Theme", &existing, None),
+            dir.join("my-theme-2.json")
+        );
+        // Renaming a theme whose own file has the slug keeps it.
+        let own = dir.join("my-theme.json");
+        assert_eq!(theme_file(dir, "my theme", &existing, Some(&own)), own);
+    }
+
+    #[test]
+    fn gallery_lists_bundled_then_user_themes() {
+        let dir = temp_dir("gallery");
+        std::fs::write(dir.join("a.json"), r#"{ "name": "Mine" }"#).unwrap();
+        std::fs::write(
+            dir.join("b.json"),
+            r#"{ "name": "xlr8 Dark", "author": "me" }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("c.json"), "{ nope").unwrap();
+        let (themes, warnings) = load_gallery(&dir);
+        assert_eq!(themes.len(), BUNDLED.len() + 1);
+        let dark = &themes[0];
+        assert_eq!(
+            (dark.0.name.as_str(), dark.0.author.as_str()),
+            ("xlr8 Dark", "me")
+        );
+        assert!(dark.1.is_some(), "user file replaces the bundled theme");
+        assert_eq!(themes.last().unwrap().0.name, "Mine");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Fresh empty directory under the system temp dir.
     fn temp_dir(tag: &str) -> PathBuf {

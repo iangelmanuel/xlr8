@@ -84,6 +84,10 @@ pub enum WidgetId {
     SettingsField(u16),
     /// Row of the settings profile list (SPEC 10).
     ProfileRow(usize),
+    /// Card of the settings theme gallery (SPEC 10).
+    ThemeCard(usize),
+    /// Action link of a theme card (SPEC 10).
+    ThemeCardAction(usize, super::settings::themes::ThemeAction),
     /// Row of the settings keybinding list (SPEC 10).
     KeybindingRow(crate::bindings::Action),
     /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).

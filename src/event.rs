@@ -12,7 +12,7 @@ use crate::history::History;
 use crate::history::stats::Stats;
 use crate::session::TermSession;
 use crate::shell::profiles::Profile;
-use crate::ui::settings::Diagnostic;
+use crate::ui::settings::{Diagnostic, ThemeCard};
 
 /// Monotonically increasing identifier of a tab within the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +91,11 @@ pub enum UserEvent {
     SettingsValidated {
         seq: u64,
         diagnostics: Vec<Diagnostic>,
+    },
+    /// `settings-worker` read the themes for the settings gallery.
+    ThemesLoaded {
+        cards: Vec<ThemeCard>,
+        warnings: Vec<String>,
     },
     /// A `settings-worker` job finished with something to tell the user
     /// (shown as a toast).
@@ -187,6 +192,11 @@ impl fmt::Debug for UserEvent {
                 .debug_struct("SettingsValidated")
                 .field("seq", seq)
                 .field("diagnostics", &diagnostics.len())
+                .finish(),
+            Self::ThemesLoaded { cards, warnings } => f
+                .debug_struct("ThemesLoaded")
+                .field("cards", &cards.len())
+                .field("warnings", warnings)
                 .finish(),
             Self::SettingsJobDone { message, error } => f
                 .debug_struct("SettingsJobDone")

@@ -19,6 +19,7 @@ use super::fields::{FIELDS, FieldKind, SettingsPage};
 use super::font_picker;
 use super::keybindings;
 use super::profiles;
+use super::themes;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
 };
@@ -148,6 +149,13 @@ impl SettingsState {
         let Some((id, edit)) = self.edit.take() else {
             return true;
         };
+        if let WidgetId::ThemeCardAction(i, themes::ThemeAction::Rename) = id {
+            let ok = themes::commit_rename(self, i, edit, out);
+            if ok {
+                self.edit_error = false;
+            }
+            return ok;
+        }
         if id == WidgetId::SettingsField(keybindings::FILTER) {
             self.kb_filter = edit.text;
             out.redraw = true;
@@ -248,7 +256,7 @@ impl SettingsState {
         }
 
         if let Some(target) = self.confirm
-            && id != Some(WidgetId::SettingsButton(target.button()))
+            && id != Some(target.widget())
         {
             self.confirm = None;
             out.redraw = true;
@@ -288,6 +296,10 @@ impl SettingsState {
             WidgetId::SettingsButton(
                 button @ (SettingsButton::NewProfile | SettingsButton::Profile(..)),
             ) => profiles::press_button(self, button, ctx, &mut out),
+            WidgetId::ThemeCard(i) => themes::apply(self, i, &mut out),
+            WidgetId::ThemeCardAction(i, action) => {
+                themes::press_action(self, i, action, ctx, &mut out);
+            }
             WidgetId::SettingsButton(SettingsButton::Key(action, op)) => {
                 keybindings::press_button(self, action, op, &mut out);
             }

@@ -70,6 +70,7 @@ use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
 use crate::ui::settings::fields::SettingsPage;
+use crate::ui::settings::themes::ThemeFileOp;
 use crate::ui::settings::worker::SettingsJob;
 use crate::ui::settings::worker::SettingsWorker;
 use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, render_settings};
@@ -725,6 +726,10 @@ impl App {
             None => {
                 let values = serde_json::to_value(&self.settings.config).unwrap_or_default();
                 self.settings_ui = Some(SettingsState::new(page, now, values));
+                // Gallery cards and theme names, read off the UI thread.
+                if let Some(worker) = &self.settings_worker {
+                    worker.send(SettingsJob::LoadThemes);
+                }
             }
         }
         self.ui_state.focused = None;
@@ -819,10 +824,16 @@ impl App {
 
     /// Data the settings pages show from the rest of the app.
     fn settings_page_context(&self) -> PageContext {
-        let mut theme_names: Vec<String> = theme::BUNDLED
-            .iter()
-            .map(|(name, _)| (*name).to_owned())
-            .collect();
+        // The gallery's list once `settings-worker` loaded it (user themes
+        // included); the bundled names until then.
+        let mut theme_names: Vec<String> =
+            match self.settings_ui.as_ref().and_then(|s| s.themes.as_ref()) {
+                Some(cards) => cards.iter().map(|c| c.theme.name.clone()).collect(),
+                None => theme::BUNDLED
+                    .iter()
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect(),
+            };
         let current = &self.settings.theme.name;
         if !theme_names.iter().any(|n| n.eq_ignore_ascii_case(current)) {
             theme_names.push(current.clone());
@@ -857,6 +868,7 @@ impl App {
             detected_profiles,
             profiles_ready,
             default_command: self.default_profile().command.display().to_string(),
+            themes_dir: self.themes_dir.clone(),
         }
     }
 
@@ -879,6 +891,24 @@ impl App {
                     self.schedule_redraw();
                 }
                 SettingsAction::Close => self.close_settings(),
+                SettingsAction::ThemeFile(op) => {
+                    let job = match op {
+                        ThemeFileOp::Write { file, theme } => {
+                            SettingsJob::WriteTheme { file, theme }
+                        }
+                        ThemeFileOp::Rename { from, theme } => {
+                            SettingsJob::RenameTheme { from, theme }
+                        }
+                        ThemeFileOp::Delete(file) => SettingsJob::DeleteTheme(file),
+                    };
+                    match &self.settings_worker {
+                        Some(worker) => worker.send(job),
+                        None => self.push_toast(
+                            ToastKind::Error,
+                            "No config directory: themes cannot be saved".to_owned(),
+                        ),
+                    }
+                }
                 SettingsAction::NeedFonts => {
                     // The font database is already in memory; listing it
                     // happens once per run, when the picker first opens.
@@ -4113,6 +4143,10 @@ impl ApplicationHandler<UserEvent> for App {
                     state.set_values(
                         serde_json::to_value(&self.settings.config).unwrap_or_default(),
                     );
+                    // A theme file may have changed: refresh the gallery.
+                    if let Some(worker) = &self.settings_worker {
+                        worker.send(SettingsJob::LoadThemes);
+                    }
                     self.schedule_redraw();
                 }
             }
@@ -4177,6 +4211,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.suggest.set_project_root(cwd, root);
             }
             UserEvent::GitRefsUpdated { root, refs } => self.suggest.set_git_refs(root, refs),
+            UserEvent::ThemesLoaded { cards, warnings } => {
+                if let Some(state) = &mut self.settings_ui {
+                    state.themes = Some(cards);
+                    state.theme_warnings = warnings;
+                    self.schedule_redraw();
+                }
+            }
             // The config.json page consumes validations (SPEC 10 Step 13).
             UserEvent::SettingsValidated { .. } => {}
             UserEvent::SettingsJobDone { message, error } => {

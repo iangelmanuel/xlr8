@@ -22,7 +22,7 @@ use crate::config::paths::Paths;
 use crate::config::theme::Theme;
 use crate::event::UserEvent;
 
-use super::{Diagnostic, Severity};
+use super::{Diagnostic, Severity, ThemeCard};
 
 /// Minimum time between two writes of `config.json` from patches.
 pub const PATCH_INTERVAL: Duration = Duration::from_millis(50);
@@ -34,12 +34,26 @@ pub const THEME_DEBOUNCE: Duration = Duration::from_millis(300);
 pub const SYNTAX_ERROR_TOAST: &str =
     "config.json has a syntax error — fix it in the config.json page";
 
-#[allow(dead_code)] // Validate/SaveConfigText: Step 13; WriteTheme: Step 11.
+#[allow(dead_code)] // Validate/SaveConfigText: Step 13.
 pub enum SettingsJob {
     Patch(ConfigPatch),
-    Validate { seq: u64, text: String },
+    Validate {
+        seq: u64,
+        text: String,
+    },
     SaveConfigText(String),
-    WriteTheme { file: PathBuf, theme: Theme }, // debounced 300 ms per file
+    LoadThemes,
+    WriteTheme {
+        file: PathBuf,
+        theme: Theme,
+    }, // debounced 300 ms per file
+    /// Writes `theme` (renamed) to the file of its new name and removes
+    /// `from`.
+    RenameTheme {
+        from: PathBuf,
+        theme: Theme,
+    },
+    DeleteTheme(PathBuf),
 }
 
 /// Handle to the `settings-worker` thread. Dropping it stops the thread
@@ -117,6 +131,36 @@ fn handle(
             seq,
             diagnostics: validate(&text),
         }),
+        SettingsJob::LoadThemes => {
+            let (themes, warnings) = crate::config::theme::load_gallery(&paths.themes_dir());
+            let cards = themes
+                .into_iter()
+                .map(|(theme, file)| ThemeCard {
+                    bundled: file.is_none(),
+                    theme: std::sync::Arc::new(theme),
+                    file,
+                })
+                .collect();
+            sink(UserEvent::ThemesLoaded { cards, warnings })
+        }
+        SettingsJob::RenameTheme { from, theme } => {
+            let result = rename_theme(paths, &from, &theme);
+            // A patch of `theme` sent with the rename lands after the file.
+            if !force_patches(paths, pending, sink) {
+                return false;
+            }
+            report(result, sink)
+        }
+        SettingsJob::DeleteTheme(file) => {
+            // `theme` moves to xlr8 Dark (queued patch) before the file goes.
+            if !force_patches(paths, pending, sink) {
+                return false;
+            }
+            pending.themes.retain(|(f, _, _)| *f != file);
+            let result = std::fs::remove_file(&file)
+                .map_err(|err| format!("Cannot delete {}: {err}", file.display()));
+            report(result, sink)
+        }
         SettingsJob::SaveConfigText(text) => match save_config_text(paths, &text) {
             Ok(()) => true,
             Err(message) => sink(UserEvent::SettingsJobDone {
@@ -125,6 +169,49 @@ fn handle(
             }),
         },
     }
+}
+
+/// Writes the pending patches now, whatever their interval.
+fn force_patches(paths: &Paths, pending: &mut Pending, sink: &dyn Fn(UserEvent) -> bool) -> bool {
+    let Some(patches) = pending.take_patches(Instant::now() + PATCH_INTERVAL * 2) else {
+        return true;
+    };
+    pending.wrote(Instant::now());
+    match write_patches(paths, &patches) {
+        Ok(()) => true,
+        Err(message) => sink(UserEvent::SettingsJobDone {
+            message,
+            error: true,
+        }),
+    }
+}
+
+/// An error becomes a toast. Returns `false` once the UI is gone.
+fn report(result: Result<(), String>, sink: &dyn Fn(UserEvent) -> bool) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(message) => {
+            log::warn!("settings: {message}");
+            sink(UserEvent::SettingsJobDone {
+                message,
+                error: true,
+            })
+        }
+    }
+}
+
+/// Moves a user theme to the file of its new name (`<slug>.json`).
+fn rename_theme(paths: &Paths, from: &Path, theme: &Theme) -> Result<(), String> {
+    let dir = paths.themes_dir();
+    let files = crate::config::theme::theme_files(&dir);
+    let target = crate::config::theme::theme_file(&dir, &theme.name, &files, Some(from));
+    write_theme(&target, theme)
+        .map_err(|err| format!("Cannot write {}: {err}", target.display()))?;
+    if target != from {
+        std::fs::remove_file(from)
+            .map_err(|err| format!("Cannot remove {}: {err}", from.display()))?;
+    }
+    Ok(())
 }
 
 /// Writes whatever is due. Returns `false` once the UI is gone.
@@ -481,6 +568,26 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(paths.config_file()).unwrap(),
             "{ \"version\": 1 }\n"
+        );
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn rename_theme_moves_the_file_to_the_new_slug() {
+        let paths = temp_paths("rename");
+        let dir = paths.themes_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("mine.json");
+        std::fs::write(&from, "{ \"name\": \"Mine\" }").unwrap();
+        let mut theme = Theme::base(Variant::Dark);
+        theme.name = "Solar Flare".to_owned();
+        rename_theme(&paths, &from, &theme).unwrap();
+        assert!(!from.exists());
+        let text = std::fs::read_to_string(dir.join("solar-flare.json")).unwrap();
+        assert!(text.contains("\"name\": \"Solar Flare\""));
+        assert!(
+            text.contains("\"background\""),
+            "the whole theme is written"
         );
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
     }

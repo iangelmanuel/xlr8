@@ -14,8 +14,10 @@ mod interact;
 pub mod keybindings;
 mod pages;
 pub mod profiles;
+pub mod themes;
 pub mod worker;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -81,19 +83,33 @@ pub enum ConfirmTarget {
     ResetStats,
     /// Row of the profile list.
     DeleteProfile(u16),
+    /// Card of the theme gallery.
+    DeleteTheme(u16),
 }
 
 impl ConfirmTarget {
-    /// The button that confirms this target with its second click.
-    pub fn button(self) -> SettingsButton {
+    /// The widget that confirms this target with its second click.
+    pub fn widget(self) -> WidgetId {
         match self {
-            ConfirmTarget::ClearHistory => SettingsButton::ClearHistory,
-            ConfirmTarget::ResetStats => SettingsButton::ResetStats,
+            ConfirmTarget::ClearHistory => WidgetId::SettingsButton(SettingsButton::ClearHistory),
+            ConfirmTarget::ResetStats => WidgetId::SettingsButton(SettingsButton::ResetStats),
             ConfirmTarget::DeleteProfile(row) => {
-                SettingsButton::Profile(row, profiles::ProfileOp::Delete)
+                WidgetId::SettingsButton(SettingsButton::Profile(row, profiles::ProfileOp::Delete))
+            }
+            ConfirmTarget::DeleteTheme(card) => {
+                WidgetId::ThemeCardAction(card as usize, themes::ThemeAction::Delete)
             }
         }
     }
+}
+
+/// One card of the theme gallery.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeCard {
+    pub theme: Arc<Theme>,
+    pub bundled: bool,
+    /// File of a user theme.
+    pub file: Option<PathBuf>,
 }
 
 /// What the settings screen asks `App` to do.
@@ -107,6 +123,8 @@ pub enum SettingsAction {
     Close,
     /// The font picker opened: fill `SettingsState::fonts` (once per run).
     NeedFonts,
+    /// A theme file operation for `settings-worker`.
+    ThemeFile(themes::ThemeFileOp),
 }
 
 /// Result of an input event on the settings screen.
@@ -139,6 +157,8 @@ pub struct PageContext {
     pub profiles_ready: bool,
     /// Command of the platform default profile (prefills `New profile`).
     pub default_command: String,
+    /// `themes/` (where duplicated themes are written).
+    pub themes_dir: Option<PathBuf>,
 }
 
 /// A slider being dragged: its value is shown live and written on release.
@@ -191,6 +211,10 @@ pub struct SettingsState {
     /// `Apply to all platforms`: write `keybindings` instead of
     /// `keybindings.<os>`.
     pub kb_all: bool,
+    /// Gallery cards, filled by `settings-worker` (`None` until then).
+    pub themes: Option<Vec<ThemeCard>>,
+    /// Theme files that could not be read.
+    pub theme_warnings: Vec<String>,
 }
 
 impl SettingsState {
@@ -218,6 +242,8 @@ impl SettingsState {
             kb_conflict: None,
             kb_filter: String::new(),
             kb_all: false,
+            themes: None,
+            theme_warnings: Vec::new(),
         }
     }
 
