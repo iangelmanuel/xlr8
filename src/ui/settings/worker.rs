@@ -59,6 +59,7 @@ pub enum SettingsJob {
     DeleteTheme(PathBuf),
     /// A dialog created on the UI thread (Windows, macOS): awaited on a
     /// short-lived thread, then its file is exported or imported.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     AwaitDialog(DialogKind, DialogFuture),
     /// Linux: the dialog is created here through the xdg portal, or the
     /// `data_dir/exports/` fallback is used.

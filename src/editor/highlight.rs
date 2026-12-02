@@ -371,21 +371,23 @@ fn check_explicit_path(token: &str, cwd: Option<&Path>) -> bool {
     let Some(path) = path else {
         return false;
     };
-    if path.is_file() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        let pathext =
-            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_owned());
-        for ext in pathext.split(';').filter(|e| !e.is_empty()) {
-            let mut candidate = path.as_os_str().to_os_string();
-            candidate.push(ext);
-            if Path::new(&candidate).is_file() {
-                return true;
-            }
-        }
-    }
+    path.is_file() || has_pathext_match(&path)
+}
+
+/// Windows: `path` plus one of the `PATHEXT` extensions is a file.
+#[cfg(windows)]
+fn has_pathext_match(path: &Path) -> bool {
+    let pathext =
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_owned());
+    pathext.split(';').filter(|e| !e.is_empty()).any(|ext| {
+        let mut candidate = path.as_os_str().to_os_string();
+        candidate.push(ext);
+        Path::new(&candidate).is_file()
+    })
+}
+
+#[cfg(not(windows))]
+fn has_pathext_match(_path: &Path) -> bool {
     false
 }
 
