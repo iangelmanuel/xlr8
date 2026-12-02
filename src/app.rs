@@ -15,7 +15,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::bench::{self, BENCH_BYTES, BenchKind, BenchReport, FrameStats};
+use crate::bench::{self, BENCH_BYTES, BenchKey, BenchKind, BenchReport, FrameStats};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
@@ -174,6 +174,8 @@ pub struct App {
     editor_last_click: Option<(Instant, (usize, usize), u8)>,
     /// Brief visual check feedback on a block copy button.
     copied_feedback: Option<(WidgetId, Instant)>,
+    /// Process start to the first `present` (`--bench` report).
+    first_frame: Option<Duration>,
     /// Usage statistics (SPEC 09); empty until `HistoryLoaded`.
     stats: Stats,
     /// Background writer of `history.json`/`stats.json` (mirror of
@@ -209,18 +211,83 @@ struct SidebarTabDrag {
 /// State of an `xlr8 --bench` run.
 pub struct BenchRun {
     kind: BenchKind,
-    /// File dumped through the PTY.
-    file: PathBuf,
-    /// When the dump command was spawned.
+    /// File dumped through the PTY (`None` in `--bench typing`).
+    file: Option<PathBuf>,
+    /// When the dump command (or the shell, in `--bench typing`) was spawned.
     started: Option<Instant>,
+    /// `Some` in `--bench typing`.
+    typing: Option<TypingRun>,
 }
 
 impl BenchRun {
-    pub fn new(kind: BenchKind, file: PathBuf) -> Self {
+    pub fn new(kind: BenchKind, file: Option<PathBuf>) -> Self {
         Self {
             kind,
             file,
             started: None,
+            typing: (kind == BenchKind::Typing).then(TypingRun::new),
+        }
+    }
+
+    /// Whether the active tab is forced to classic mode: always in the
+    /// dump benches, in the classic phase of `--bench typing`.
+    fn forces_classic(&self) -> bool {
+        self.typing
+            .as_ref()
+            .is_none_or(|t| t.phase == TypingPhase::Classic)
+    }
+}
+
+/// Pause before each `--bench typing` phase, so the shell's startup output
+/// and the resize to classic mode settle first.
+const TYPING_SETTLE: Duration = Duration::from_secs(1);
+/// Pause between a key's frame and the next key in `--bench typing`. Longer
+/// than any refresh interval, so frame pacing never delays a key (as with
+/// real typing) and the latency reflects xlr8's work, not the pacing.
+const TYPING_KEY_GAP: Duration = Duration::from_millis(20);
+/// How long `--bench typing` waits for the input editor (shell integration
+/// and blocks on) before measuring only classic mode.
+const TYPING_EDITOR_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Phase of `--bench typing`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypingPhase {
+    /// Waiting for the shell prompt to bring up the input editor.
+    WaitEditor,
+    /// Keys go to the input editor.
+    Editor,
+    /// Keys go through the PTY and the shell echoes them.
+    Classic,
+}
+
+/// State of `xlr8 --bench typing`: keys are injected one at a time, the
+/// next one after the previous one is on screen.
+struct TypingRun {
+    phase: TypingPhase,
+    keys: Vec<BenchKey>,
+    /// Index of the next key to inject in this phase.
+    next: usize,
+    /// Arrival of the injected key not yet presented, and whether it is
+    /// already in the state the next frame draws (in classic mode, once the
+    /// shell's echo was parsed).
+    pending: Option<(Instant, bool)>,
+    /// When `about_to_wait` acts next: the editor timeout while waiting for
+    /// it, the next key afterwards.
+    deadline: Option<Instant>,
+    editor: FrameStats,
+    classic: FrameStats,
+}
+
+impl TypingRun {
+    fn new() -> Self {
+        Self {
+            phase: TypingPhase::WaitEditor,
+            keys: bench::typing_keys(),
+            next: 0,
+            pending: None,
+            deadline: Some(Instant::now() + TYPING_EDITOR_TIMEOUT),
+            editor: FrameStats::default(),
+            classic: FrameStats::default(),
         }
     }
 }
@@ -327,6 +394,7 @@ impl App {
             editor_dragging: false,
             editor_last_click: None,
             copied_feedback: None,
+            first_frame: None,
             stats: Stats::default(),
             history_store,
             settings_worker,
@@ -1138,7 +1206,7 @@ impl App {
 
     /// Computes and stores the active tab's [`InputMode`].
     fn sync_active_input_mode(&mut self) -> InputMode {
-        if self.bench.is_some() {
+        if self.bench.as_ref().is_some_and(BenchRun::forces_classic) {
             if let Some(tab) = self.tabs.active_mut() {
                 tab.input_mode = InputMode::Classic;
             }
@@ -1222,6 +1290,111 @@ impl App {
         x < insets.left || y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
     }
 
+    /// Runs after every `present`: records the first frame and drives
+    /// `--bench typing`.
+    fn after_present(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self.first_frame.is_none() {
+            let first = bench::since_process_start();
+            log::debug!("first frame after {:.1} ms", bench::ms(first));
+            self.first_frame = Some(first);
+        }
+        let mode = self.active_input_mode();
+        let Some(typing) = self.bench.as_mut().and_then(|r| r.typing.as_mut()) else {
+            return;
+        };
+        match typing.phase {
+            TypingPhase::WaitEditor => {
+                if mode == InputMode::Editor {
+                    log::info!("bench: input editor up, measuring it");
+                    typing.phase = TypingPhase::Editor;
+                    typing.deadline = Some(now + TYPING_SETTLE);
+                }
+            }
+            TypingPhase::Editor | TypingPhase::Classic => {
+                let Some((at, true)) = typing.pending else {
+                    return;
+                };
+                typing.pending = None;
+                let latency = now.saturating_duration_since(at);
+                let phase = typing.phase;
+                if phase == TypingPhase::Editor {
+                    typing.editor.push(latency);
+                } else {
+                    typing.classic.push(latency);
+                }
+                if typing.next < typing.keys.len() {
+                    typing.deadline = Some(now + TYPING_KEY_GAP);
+                } else if phase == TypingPhase::Editor {
+                    log::info!("bench: editor done, measuring classic mode");
+                    typing.phase = TypingPhase::Classic;
+                    typing.next = 0;
+                    typing.deadline = Some(now + TYPING_SETTLE);
+                    if let Some(tab) = self.tabs.active_mut() {
+                        tab.editor.clear();
+                    }
+                    self.schedule_redraw();
+                } else {
+                    self.finish_bench(event_loop);
+                }
+            }
+        }
+    }
+
+    /// `--bench typing`, from `about_to_wait`: once the deadline passes,
+    /// gives up on the editor (no shell integration, or blocks off) or
+    /// injects the next key into the input editor or the PTY. The key's
+    /// arrival here is the start of the measured latency.
+    fn bench_typing_tick(&mut self, now: Instant) {
+        let Some(typing) = self.bench.as_mut().and_then(|r| r.typing.as_mut()) else {
+            return;
+        };
+        if typing.deadline.is_none_or(|d| now < d) {
+            return;
+        }
+        typing.deadline = None;
+        if typing.phase == TypingPhase::WaitEditor {
+            log::warn!(
+                "bench: no input editor after {} s (shell integration or blocks off), measuring classic mode only",
+                TYPING_EDITOR_TIMEOUT.as_secs()
+            );
+            typing.phase = TypingPhase::Classic;
+            typing.deadline = Some(now + TYPING_SETTLE);
+            self.schedule_redraw();
+            return;
+        }
+        if typing.pending.is_some() {
+            return;
+        }
+        let at = Instant::now();
+        let Some(&key) = typing.keys.get(typing.next) else {
+            return;
+        };
+        typing.next += 1;
+        let phase = typing.phase;
+        typing.pending = Some((at, phase == TypingPhase::Editor));
+        if phase == TypingPhase::Editor {
+            if let Some(tab) = self.tabs.active_mut() {
+                match key {
+                    BenchKey::Char(c) => tab.editor.insert_str(c.encode_utf8(&mut [0; 4])),
+                    BenchKey::Backspace => {
+                        tab.editor.backspace();
+                    }
+                }
+            }
+            self.schedule_redraw();
+        } else {
+            let Some(session) = self.active_session() else {
+                return;
+            };
+            match key {
+                BenchKey::Char(c) => session.write(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                BenchKey::Backspace => session.write(b"\x7f"),
+            }
+            self.scroll_viewport(Scroll::Bottom);
+        }
+    }
+
     /// Ends `--bench`: writes the report, logs it and exits.
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(run), Some(renderer), Some(tab)) =
@@ -1235,6 +1408,7 @@ impl App {
         let (adapter, backend) = renderer.adapter();
         let size = tab.session.size();
         let raster = renderer.raster_stats();
+        let bytes = if run.file.is_some() { BENCH_BYTES } else { 0 };
         let report = BenchReport {
             kind: run.kind,
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1243,10 +1417,10 @@ impl App {
             backend,
             present_mode: format!("{:?}", renderer.present_mode()),
             grid: [size.cols, size.rows],
-            bytes: BENCH_BYTES,
+            bytes,
             seconds,
             mb_per_s: if seconds > 0.0 {
-                BENCH_BYTES as f64 / 1e6 / seconds
+                bytes as f64 / 1e6 / seconds
             } else {
                 0.0
             },
@@ -1257,6 +1431,23 @@ impl App {
             builtin_box_drawing: self.settings.config.font.builtin_box_drawing,
             raster_builtin_us: raster.builtin.mean_us(),
             raster_font_us: raster.font.mean_us(),
+            first_frame_ms: self.first_frame.map_or(0.0, bench::ms),
+            key_to_present_editor_ms_mean: run
+                .typing
+                .as_ref()
+                .map_or(0.0, |t| bench::ms(t.editor.mean())),
+            key_to_present_editor_ms_p99: run
+                .typing
+                .as_ref()
+                .map_or(0.0, |t| bench::ms(t.editor.p99())),
+            key_to_present_classic_ms_mean: run
+                .typing
+                .as_ref()
+                .map_or(0.0, |t| bench::ms(t.classic.mean())),
+            key_to_present_classic_ms_p99: run
+                .typing
+                .as_ref()
+                .map_or(0.0, |t| bench::ms(t.classic.p99())),
         };
         match report.write() {
             Ok(path) => log::info!("bench report written to {}", path.display()),
@@ -4027,12 +4218,13 @@ impl ApplicationHandler<UserEvent> for App {
             renderer.padding(),
             renderer.insets(),
         );
-        let (launch, notice, profile) = match &self.bench {
-            Some(run) => (
-                Launch::classic(bench::command(&run.file)),
+        let (launch, notice, profile) = match self.bench.as_ref().and_then(|r| r.file.as_ref()) {
+            Some(file) => (
+                Launch::classic(bench::command(file)),
                 None,
                 Profile::detected(APP_NAME, PathBuf::from("bench")),
             ),
+            // A normal run, or `--bench typing` (the real shell).
             None => self.startup_launch(),
         };
         let initial_cwd = launch.cwd.clone();
@@ -4057,6 +4249,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(run) = &mut self.bench {
             renderer.enable_stats();
             run.started = Some(Instant::now());
+            if let Some(typing) = &mut run.typing {
+                typing.deadline = Some(Instant::now() + TYPING_EDITOR_TIMEOUT);
+            }
         }
         self.renderer = Some(renderer);
         let millihertz = window
@@ -4091,6 +4286,15 @@ impl ApplicationHandler<UserEvent> for App {
                     // under the opaque settings screen nothing is visible
                     // (the damage stays for the frame after it closes).
                     if self.settings_ui.is_none() && has_damage(&mut tab.session.term().lock()) {
+                        // `--bench typing`, classic phase: the echo is in.
+                        if let Some((_, shown)) = self
+                            .bench
+                            .as_mut()
+                            .and_then(|r| r.typing.as_mut())
+                            .and_then(|t| t.pending.as_mut())
+                        {
+                            *shown = true;
+                        }
                         self.schedule_redraw();
                     }
                 } else {
@@ -4438,6 +4642,12 @@ impl ApplicationHandler<UserEvent> for App {
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
         let now = Instant::now();
+        self.bench_typing_tick(now);
+        let typing_at = self
+            .bench
+            .as_ref()
+            .and_then(|r| r.typing.as_ref())
+            .and_then(|t| t.deadline);
         // Once the sidebar collapse/expand animation finishes, resize PTYs once
         // instead of spamming SIGWINCH on every intermediate frame.
         if !self.sidebar_resizing
@@ -4514,6 +4724,7 @@ impl ApplicationHandler<UserEvent> for App {
             scrollbar_at,
             bell_at,
             validate_at,
+            typing_at,
         ]
         .into_iter()
         .flatten()
@@ -5141,6 +5352,7 @@ impl ApplicationHandler<UserEvent> for App {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
                 }
+                self.after_present(event_loop);
                 if let Some(opened) = self.settings_ui.as_mut().and_then(|s| s.opened_at.take()) {
                     log::debug!(
                         "settings opened in {} ms",

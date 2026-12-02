@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SPEC 12 — design system and visual polish:
+  - `xlr8 --bench typing`: key-to-present latency of 2,000 printable keys and 200 Backspaces, in the input editor and then in classic mode (`key_to_present_editor_ms_*`, `key_to_present_classic_ms_*`). Every bench report also has `first_frame_ms` (process start to the first `present`).
+
 ## [0.12.0] - 2026-12-02
 
 ### Added

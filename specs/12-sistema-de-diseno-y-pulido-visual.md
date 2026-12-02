@@ -477,7 +477,44 @@ pub struct BenchReport {
 
 ## Auditoría
 
-Se completa en el paso 1 del plan con la lista de problemas por superficie y los enlaces a `docs/images/spec-12/before/`.
+### Capturas `before/` (v0.12.0)
+
+Ventana completa, una captura por superficie abierta, en `docs/images/spec-12/before/` con el nombre `<superficie>-<tema>-<escala>.png`: tema `dark` (`xlr8 Dark`) o `light` (`xlr8 Light`), escala `100` (`ui_scale` 1.0) o `150` (1.5). 11 superficies × 2 temas × 2 escalas = 44 capturas.
+
+| Superficie        | Qué se ve                                                                    | Estado    |
+| ----------------- | ---------------------------------------------------------------------------- | --------- |
+| `window`          | Barra superior con 3 pestañas, bloques (uno con exit ≠ 0), editor, barra de estado | Pendiente |
+| `sidebar`         | `layout.mode: "sidebar"` con el menú lateral abierto y 3 pestañas          | Pendiente |
+| `palette`         | Paleta abierta con resultados                                                | Pendiente |
+| `completion`      | Popup de `Tab` en el editor                                                  | Pendiente |
+| `history-search`  | `Ctrl+R` con resultados                                                      | Pendiente |
+| `stats`           | Panel de estadísticas con datos                                              | Pendiente |
+| `toast`           | Un toast visible (p. ej. al guardar `config.json` con un error)              | Pendiente |
+| `settings-appearance` | Ajustes, página Appearance                                               | Pendiente |
+| `settings-themes` | Ajustes, página Themes                                                       | Pendiente |
+| `settings-keybindings` | Ajustes, página Keybindings                                             | Pendiente |
+| `settings-json`   | Ajustes, página config.json                                                  | Pendiente |
+
+### Problemas encontrados en el código (v0.12.0)
+
+- **Medidas sueltas.** 34 constantes `*_LOGICAL`/`f32` repartidas en 12 archivos de `src/ui/` y `src/renderer/overlay.rs`, sin escala común:
+  - Barra superior 34 y barra de estado 26 (la spec pide 40 y 24).
+  - Fila de lista: 24 (`completion_popup.rs`), 26 (`history_search.rs`), 30 (`profile_menu.rs`), 32 (categorías de ajustes), 34 (`palette.rs`), 48 (`sidebar.rs`). Seis alturas para el mismo elemento.
+  - Campo de texto: 32 (`history_search.rs`) y 42 (`palette.rs`). Control de ajustes: 30.
+  - Cabeceras: 30 (`sidebar.rs`), 44 (`stats_panel.rs`), 52 (ajustes).
+- **Literales escalados en línea.** Unas 330 expresiones `N.0 * scale` o equivalentes en la UI. Las que más tienen son `sidebar.rs` (59), `topbar.rs` (46), `palette.rs` (39), `toast.rs` (21), `history_search.rs` (19), `profile_menu.rs` (18), `completion_popup.rs` (17), `statusbar.rs` (15) y `stats_panel.rs` (15). Ninguna sigue la base 4 de forma sistemática.
+- **Scrollbar.** Solo existe en la grid (`renderer/overlay.rs`, 3 px de ancho fijo, sin hover ni arrastre). Paleta, popups, `Ctrl+R`, ajustes y estadísticas no tienen.
+- **Tipografía.** `ShapedText` no tiene peso: toda la UI sale en Regular y la jerarquía depende solo de tamaño y color.
+- **Elevación.** No hay niveles: cada superficie elige su fondo de `surface`/`surface_elevated` y mezcla a mano su borde. No hay `scrim` ni sombras.
+- **Hora de bloque.** Sigue el fix pendiente «hora en UTC» del ROADMAP.
+
+### Problemas visuales por superficie
+
+Se completan al revisar las capturas `before/`.
+
+### Medidas base (v0.12.0)
+
+En `docs/PERFORMANCE.md`, sección «Baseline for SPEC 12».
 
 ## Qué **no** entra en esta spec
 

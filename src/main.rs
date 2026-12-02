@@ -4,7 +4,8 @@
 //! `xlr8` opens the terminal window; `xlr8 --export-settings <path>` and
 //! `xlr8 --import-settings <path>` transfer the settings without a window;
 //! `xlr8 --bench` runs the throughput bench; `xlr8 --bench drawing` the
-//! drawing characters bench (SPEC 11).
+//! drawing characters bench (SPEC 11); `xlr8 --bench typing` the
+//! key-to-present latency bench (SPEC 12).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -45,6 +46,7 @@ use crate::event::UserEvent;
 use crate::ui::settings::worker::SettingsWorker;
 
 fn main() -> Result<(), winit::error::EventLoopError> {
+    bench::mark_process_start();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,xlr8=info"))
         .init();
     let (bench, profile) = match parse_args(std::env::args().skip(1)) {
@@ -175,7 +177,8 @@ enum Command {
 /// Parses the arguments (without the program name). `--export-settings`,
 /// `--import-settings`, `--list-profiles` and `--bench` exclude each other;
 /// `--profile <name>` goes with a normal run, `--bench` or
-/// `--list-profiles`. `--bench drawing` picks the drawing bench. Other
+/// `--list-profiles`. `--bench drawing` and `--bench typing` pick the
+/// drawing and typing benches. Other
 /// unknown arguments are logged and ignored.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut bench: Option<BenchKind> = None;
@@ -186,11 +189,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     while let Some(arg) = args.next() {
         let flag = match arg.as_str() {
             "--bench" => {
-                bench = Some(if args.peek().is_some_and(|a| a == "drawing") {
-                    args.next();
-                    BenchKind::Drawing
-                } else {
-                    BenchKind::Throughput
+                bench = Some(match args.peek().map(String::as_str) {
+                    Some("drawing") => {
+                        args.next();
+                        BenchKind::Drawing
+                    }
+                    Some("typing") => {
+                        args.next();
+                        BenchKind::Typing
+                    }
+                    _ => BenchKind::Throughput,
                 });
                 continue;
             }
@@ -386,6 +394,10 @@ mod tests {
         assert_eq!(
             parse_args(args(&["--bench", "drawing"])),
             run(Some(BenchKind::Drawing))
+        );
+        assert_eq!(
+            parse_args(args(&["--bench", "typing"])),
+            run(Some(BenchKind::Typing))
         );
         // Only right after `--bench`.
         assert_eq!(

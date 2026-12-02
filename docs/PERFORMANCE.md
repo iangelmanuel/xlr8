@@ -32,6 +32,42 @@ Report fields:
 | `frame_mean_ms`, `frame_p99_ms`, `frame_max_ms` | CPU time per frame: rebuilding the damaged lines plus `RedrawRequested` until `present()` returns. GPU time is not measured. |
 | `grid` | Columns and rows of the window during the run. |
 | `adapter`, `backend`, `present_mode` | GPU and swapchain used. |
+| `first_frame_ms` | From the start of `main` until the first `present()` returns (SPEC 12). Includes the GPU adapter and font setup and spawning the shell. |
+
+### Typing latency (`xlr8 --bench typing`)
+
+Added in SPEC 12. It starts the default shell profile (as a normal run does,
+so shell integration and blocks follow `config.json`) and measures from a key
+event to the `present()` of the first frame that shows it:
+
+1. **Input editor.** Waits until the shell prompt brings up the editor, waits
+   1 s more, then injects 2,000 printable keys (letters and digits from a
+   fixed-seed LCG) with a Backspace after every tenth (200), straight into the
+   editor. A key's latency runs from the event loop handling it to the
+   `present()` of the next frame.
+2. **Classic mode.** Clears the editor, forces classic mode on the same
+   shell, waits 1 s and injects the same keys into the PTY. A key counts once
+   the shell's echo has been parsed and the next frame is presented, so it
+   includes ConPTY and the shell's line editor.
+
+Keys go one at a time, 20 ms after the previous key's frame. The gap is
+longer than any refresh interval, so frame pacing never holds a key back (as
+with real typing) and the number reflects xlr8's own work. Without shell
+integration or with `blocks.enabled: false` the editor never shows up: after
+15 s the bench logs a warning and measures classic mode only (the editor
+fields stay `0`).
+
+| Field | Meaning |
+| ----- | ------- |
+| `key_to_present_editor_ms_mean`, `key_to_present_editor_ms_p99` | Input editor. |
+| `key_to_present_classic_ms_mean`, `key_to_present_classic_ms_p99` | Classic mode. |
+
+`bytes` and `mb_per_s` are `0` in this bench; `frames` and the frame times
+cover the whole run.
+
+```powershell
+.\target\release\xlr8.exe --bench typing
+```
 
 ## How to run it
 
@@ -252,3 +288,38 @@ and inside a single 165 Hz refresh interval (6.06 ms). As noted in v0.3.0 and
 v0.4.0, absolute throughput (`seconds` / `mb_per_s`) is dominated by ConPTY and
 laptop power-state variance across sessions (matching v0.3.0's 249–273 s /
 0.37–0.40 MB/s).
+
+## Baseline for SPEC 12 (v0.12.0, Windows)
+
+Measured on 2026-12-02 on the reference machine with the v0.12.0 tree plus
+the SPEC 12 bench changes (`--bench typing`, `first_frame_ms`), before any
+visual change; the report still says `0.11.2` because v0.12.0 shipped
+without bumping `Cargo.toml`. Default settings (xlr8 Dark), Git Bash as the
+default profile with shell integration and blocks on. These are the numbers
+SPEC 12's performance criteria compare against.
+
+xlr8 `--bench`, two runs, Mailbox present mode:
+
+| Run | Grid | Seconds | MB/s | Frames | Frame mean | Frame p99 | Frame max | First frame |
+| --- | ---- | ------- | ---- | ------ | ---------- | --------- | --------- | ----------- |
+| 1 | 88×31 | 140.8 | 0.710 | 22,640 | 1.10 ms | 1.85 ms | 20.9 ms | 1,599 ms |
+| 2 | 86×31 | 188.5 | 0.531 | 30,092 | 1.43 ms | 2.26 ms | 70.8 ms | 1,318 ms |
+
+xlr8 `--bench typing`, two runs:
+
+| Run | Editor mean | Editor p99 | Classic mean | Classic p99 | First frame |
+| --- | ----------- | ---------- | ------------ | ----------- | ----------- |
+| 1 | 1.73 ms | 3.15 ms | 10.99 ms | 13.01 ms | 1,286 ms |
+| 2 | 1.58 ms | 2.71 ms | 10.99 ms | 13.01 ms | 1,281 ms |
+
+Release binary (`target/release/xlr8.exe`): 10,079,744 bytes.
+
+- **Throughput variance.** The two runs differ by 25 %, more than the 10–15 %
+  seen before; SPEC 12's "no more than 2 % slower" is far below that noise,
+  so the comparison at the close alternates builds in one session, as SPEC 05
+  did.
+- **Typing.** In the editor a key is on screen in under 2 ms on average, well
+  inside one 165 Hz refresh. Classic mode also includes the round trip
+  through ConPTY and bash's echo, about 9 ms more.
+- **First frame.** 1.3–1.6 s (not broken down by phase yet). SPEC 12
+  only requires it not to grow by more than 10 ms.

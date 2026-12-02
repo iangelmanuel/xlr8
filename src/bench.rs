@@ -1,12 +1,16 @@
 //! `xlr8 --bench`: dumps a deterministic 100 MB file through the real PTY and
 //! measures throughput and frame times. `xlr8 --bench drawing` (SPEC 11)
 //! does the same with box drawing, block, mosaic, Braille and Powerline
-//! characters, and reports the first-use rasterizing times.
+//! characters, and reports the first-use rasterizing times. `xlr8 --bench
+//! typing` (SPEC 12) injects key presses into the input editor and then in
+//! classic mode, and measures from each key event to the `present` of the
+//! frame that shows it.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portable_pty::CommandBuilder;
 use serde::Serialize;
@@ -24,16 +28,49 @@ pub enum BenchKind {
     Throughput,
     /// `--bench drawing` (SPEC 11): the built-in drawing characters.
     Drawing,
+    /// `--bench typing` (SPEC 12): key-to-present latency.
+    Typing,
 }
 
 impl BenchKind {
-    /// Name of the bench file in the temp directory.
-    fn file_name(self) -> &'static str {
+    /// Name of the bench file in the temp directory (`None`: the bench
+    /// dumps no file).
+    fn file_name(self) -> Option<&'static str> {
         match self {
-            Self::Throughput => "xlr8-bench-100mb.txt",
-            Self::Drawing => "xlr8-bench-drawing-100mb.txt",
+            Self::Throughput => Some("xlr8-bench-100mb.txt"),
+            Self::Drawing => Some("xlr8-bench-drawing-100mb.txt"),
+            Self::Typing => None,
         }
     }
+}
+
+/// Printable keys injected by `--bench typing` in each mode.
+pub const TYPING_PRINTABLE: usize = 2_000;
+/// Backspaces injected by `--bench typing` in each mode: one after every
+/// tenth printable key.
+pub const TYPING_BACKSPACES: usize = 200;
+
+/// One key injected by `--bench typing`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchKey {
+    Char(char),
+    Backspace,
+}
+
+/// The deterministic key sequence of `--bench typing`: lowercase letters
+/// and digits, with a Backspace after every tenth one.
+pub fn typing_keys() -> Vec<BenchKey> {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = Lcg(SEED);
+    let mut keys = Vec::with_capacity(TYPING_PRINTABLE + TYPING_BACKSPACES);
+    for i in 1..=TYPING_PRINTABLE {
+        let c = CHARS[rng.below(CHARS.len() as u32) as usize];
+        keys.push(BenchKey::Char(char::from(c)));
+        if i % (TYPING_PRINTABLE / TYPING_BACKSPACES) == 0 {
+            keys.push(BenchKey::Backspace);
+        }
+    }
+    keys
 }
 
 /// Code point ranges drawn in code (SPEC 11), used by the drawing bench.
@@ -51,6 +88,19 @@ const SEED: u64 = 0x786c_7238_6265_6e63; // "xlr8benc"
 
 /// Rough line length in tokens; lines wrap freely in the terminal.
 const TOKENS_PER_LINE: u32 = 14;
+
+/// Instant `main` started, for `first_frame_ms`.
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// Records the process start; call first thing in `main`.
+pub fn mark_process_start() {
+    let _ = PROCESS_START.set(Instant::now());
+}
+
+/// Time since [`mark_process_start`] (zero if it was never called).
+pub fn since_process_start() -> Duration {
+    PROCESS_START.get().map_or(Duration::ZERO, Instant::elapsed)
+}
 
 /// Per-frame CPU time: instance rebuild plus `RedrawRequested` → `present()`.
 #[derive(Debug, Default)]
@@ -116,6 +166,16 @@ pub struct BenchReport {
     /// Mean first-use time (shaping, rasterizing and upload) of a font
     /// glyph, in microseconds.
     pub raster_font_us: f64,
+    /// From process start to the first `present`.
+    pub first_frame_ms: f64,
+    /// `--bench typing` only (0 otherwise): key event to the `present` of
+    /// the frame that shows it, in the input editor.
+    pub key_to_present_editor_ms_mean: f64,
+    pub key_to_present_editor_ms_p99: f64,
+    /// Same, in classic mode (the key goes through the PTY and the shell
+    /// echoes it).
+    pub key_to_present_classic_ms_mean: f64,
+    pub key_to_present_classic_ms_p99: f64,
 }
 
 impl BenchReport {
@@ -138,9 +198,12 @@ pub fn ms(duration: Duration) -> f64 {
 }
 
 /// Path of the bench file of `kind`, generating it if it is missing or has
-/// the wrong size.
-pub fn prepare_file(kind: BenchKind) -> io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(kind.file_name());
+/// the wrong size. `None` for a bench without a file.
+pub fn prepare_file(kind: BenchKind) -> io::Result<Option<PathBuf>> {
+    let Some(name) = kind.file_name() else {
+        return Ok(None);
+    };
+    let path = std::env::temp_dir().join(name);
     match std::fs::metadata(&path) {
         Ok(meta) if meta.len() == BENCH_BYTES => {
             log::info!("bench: reusing {}", path.display());
@@ -151,11 +214,12 @@ pub fn prepare_file(kind: BenchKind) -> io::Result<PathBuf> {
             match kind {
                 BenchKind::Throughput => generate(&mut out, BENCH_BYTES)?,
                 BenchKind::Drawing => generate_drawing(&mut out, BENCH_BYTES)?,
+                BenchKind::Typing => return Ok(None),
             }
             out.flush()?;
         }
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
 /// Command that dumps `file` through the PTY.
@@ -473,9 +537,28 @@ mod tests {
             BenchKind::Drawing.file_name(),
             BenchKind::Throughput.file_name()
         );
+        assert_eq!(BenchKind::Typing.file_name(), None);
         assert_eq!(
             serde_json::to_string(&BenchKind::Drawing).expect("json"),
             "\"drawing\""
+        );
+    }
+
+    #[test]
+    fn typing_keys_are_deterministic_with_backspaces() {
+        let keys = typing_keys();
+        assert_eq!(keys.len(), TYPING_PRINTABLE + TYPING_BACKSPACES);
+        let backspaces = keys.iter().filter(|k| **k == BenchKey::Backspace).count();
+        assert_eq!(backspaces, TYPING_BACKSPACES);
+        assert!(keys.iter().all(|k| match k {
+            BenchKey::Char(c) => c.is_ascii_alphanumeric(),
+            BenchKey::Backspace => true,
+        }));
+        assert_eq!(keys[10], BenchKey::Backspace);
+        assert_eq!(keys, typing_keys());
+        assert_eq!(
+            serde_json::to_string(&BenchKind::Typing).expect("json"),
+            "\"typing\""
         );
     }
 
