@@ -11,6 +11,7 @@ use super::controls::{self, ButtonStyle, ControlPart, part};
 use super::fields::{FieldDesc, FieldKind, SettingsPage, fields_of};
 use super::font_picker;
 use super::interact::{dropdown_label, is_modified, slider_fraction, slider_text, value_at};
+use super::keybindings;
 use super::profiles;
 use super::{ConfirmTarget, PageContext, Painter, SettingsButton, SettingsState};
 
@@ -29,6 +30,9 @@ pub fn render_page(
     y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
     if state.page == SettingsPage::History {
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
+    }
+    if state.page == SettingsPage::Keybindings {
+        y += keybindings::render(p, ui, hits, state, area.x, y, area.w, clip);
     }
     if state.page == SettingsPage::Profiles {
         y += profiles::render(p, ui, hits, state, ctx, area.x, y, area.w, clip);

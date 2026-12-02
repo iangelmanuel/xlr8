@@ -84,6 +84,8 @@ pub enum WidgetId {
     SettingsField(u16),
     /// Row of the settings profile list (SPEC 10).
     ProfileRow(usize),
+    /// Row of the settings keybinding list (SPEC 10).
+    KeybindingRow(crate::bindings::Action),
     /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).
     SettingsPart(u16, ControlPart),
 }

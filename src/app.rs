@@ -752,6 +752,13 @@ impl App {
         let Some(state) = &mut self.settings_ui else {
             return;
         };
+        if state.capture.is_some() {
+            // Keybinding capture: the key without modifiers and the exact
+            // modifiers, as the keymap matches them.
+            let outcome = state.capture_key(&event.key_without_modifiers(), mods);
+            self.run_settings_outcome(outcome, event_loop);
+            return;
+        }
         let text = event.text.as_ref().map(|t| t.as_str());
         if let Some(outcome) = state.key(&event.logical_key, text, mods, &ctx) {
             self.run_settings_outcome(outcome, event_loop);

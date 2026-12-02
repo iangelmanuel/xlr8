@@ -17,6 +17,7 @@ use super::controls::{
 };
 use super::fields::{FIELDS, FieldKind, SettingsPage};
 use super::font_picker;
+use super::keybindings;
 use super::profiles;
 use super::{
     ConfirmTarget, Outcome, PageContext, SettingsAction, SettingsButton, SettingsState, SliderDrag,
@@ -90,9 +91,12 @@ fn set_local(root: &mut Value, path: &[String], value: Value) {
     };
     let mut node = root;
     for key in parents {
-        let Some(child) = node.as_object_mut().and_then(|m| m.get_mut(key)) else {
+        let Some(map) = node.as_object_mut() else {
             return;
         };
+        let child = map
+            .entry(key.clone())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         node = child;
     }
     if let Some(map) = node.as_object_mut() {
@@ -144,6 +148,11 @@ impl SettingsState {
         let Some((id, edit)) = self.edit.take() else {
             return true;
         };
+        if id == WidgetId::SettingsField(keybindings::FILTER) {
+            self.kb_filter = edit.text;
+            out.redraw = true;
+            return true;
+        }
         if let WidgetId::SettingsField(i) | WidgetId::SettingsPart(i, _) = id
             && profiles::owns(i)
         {
@@ -247,6 +256,13 @@ impl SettingsState {
         if id != Some(WidgetId::SettingsSearch) && self.focus.take().is_some() {
             out.redraw = true;
         }
+        // Capture and conflicts end on any click outside their buttons.
+        if !matches!(id, Some(WidgetId::SettingsButton(SettingsButton::Key(..))))
+            && (self.capture.take().is_some() || self.kb_conflict.take().is_some())
+        {
+            self.kb_notice = None;
+            out.redraw = true;
+        }
 
         let Some((id, rect)) = hit else {
             return out;
@@ -272,7 +288,13 @@ impl SettingsState {
             WidgetId::SettingsButton(
                 button @ (SettingsButton::NewProfile | SettingsButton::Profile(..)),
             ) => profiles::press_button(self, button, ctx, &mut out),
+            WidgetId::SettingsButton(SettingsButton::Key(action, op)) => {
+                keybindings::press_button(self, action, op, &mut out);
+            }
             WidgetId::SettingsButton(button) => self.press_button(button, &mut out),
+            WidgetId::SettingsField(i) if keybindings::owns(i) => {
+                keybindings::press(self, i, &mut out);
+            }
             WidgetId::SettingsField(i) if profiles::owns(i) => {
                 profiles::press(self, i, None, rect, ctx, &mut out);
             }
@@ -307,8 +329,8 @@ impl SettingsState {
             SettingsButton::ResetStats => {
                 self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
             }
-            // Handled by the profile page.
-            SettingsButton::NewProfile | SettingsButton::Profile(..) => {}
+            // Handled by the profile and keybinding pages.
+            SettingsButton::NewProfile | SettingsButton::Profile(..) | SettingsButton::Key(..) => {}
         }
     }
 
@@ -517,6 +539,10 @@ impl SettingsState {
                 EditOutcome::Changed => {
                     self.edit_error = false;
                     out.redraw = true;
+                    // The keybinding filter applies while typing.
+                    if let Some((WidgetId::SettingsField(keybindings::FILTER), edit)) = &self.edit {
+                        self.kb_filter = edit.text.clone();
+                    }
                 }
                 EditOutcome::Moved => out.redraw = true,
                 EditOutcome::Submit => {

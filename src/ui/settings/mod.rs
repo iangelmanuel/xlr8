@@ -11,6 +11,7 @@ pub mod controls;
 pub mod fields;
 pub mod font_picker;
 mod interact;
+pub mod keybindings;
 mod pages;
 pub mod profiles;
 pub mod worker;
@@ -69,6 +70,8 @@ pub enum SettingsButton {
     NewProfile,
     /// Operation on a row of the profile list.
     Profile(u16, profiles::ProfileOp),
+    /// Operation on a row of the keybinding list.
+    Key(Action, keybindings::KeyOp),
 }
 
 /// Destructive buttons waiting for their second click.
@@ -179,6 +182,15 @@ pub struct SettingsState {
     /// Profile selected in the `Profiles` page (by name, stable across
     /// reloads).
     pub profile_sel: Option<String>,
+    /// Keybinding capture mode: the next key press binds this action.
+    pub capture: Option<Action>,
+    /// Message on the capturing row (`Add a modifier`).
+    pub kb_notice: Option<(Action, &'static str)>,
+    pub kb_conflict: Option<keybindings::Conflict>,
+    pub kb_filter: String,
+    /// `Apply to all platforms`: write `keybindings` instead of
+    /// `keybindings.<os>`.
+    pub kb_all: bool,
 }
 
 impl SettingsState {
@@ -201,6 +213,11 @@ impl SettingsState {
             fonts: None,
             font_picker: None,
             profile_sel: None,
+            capture: None,
+            kb_notice: None,
+            kb_conflict: None,
+            kb_filter: String::new(),
+            kb_all: false,
         }
     }
 
@@ -209,6 +226,8 @@ impl SettingsState {
         self.dropdown = None;
         self.font_picker = None;
         self.confirm = None;
+        self.capture = None;
+        self.kb_conflict = None;
         if self.page == page && self.scroll == 0.0 {
             return false;
         }

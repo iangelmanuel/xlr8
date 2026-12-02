@@ -250,7 +250,7 @@ pub enum KeyId {
 
 impl KeyId {
     /// The key of a winit event (use `key_without_modifiers`).
-    fn from_key(key: &Key) -> Option<Self> {
+    pub fn from_key(key: &Key) -> Option<Self> {
         match key {
             Key::Named(named) => Some(KeyId::Named(*named)),
             Key::Character(s) => {
@@ -284,6 +284,10 @@ impl ModMask {
         ModMask(self.0 | other.0)
     }
 
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
     pub fn from_mods(mods: Mods) -> ModMask {
         let mut mask = ModMask::NONE;
         for (held, bit) in [
@@ -306,7 +310,8 @@ pub struct Keymap {
     map: HashMap<(KeyId, ModMask), Action>,
 }
 
-type Combo = (KeyId, ModMask);
+/// A key and its exact modifiers.
+pub type Combo = (KeyId, ModMask);
 
 impl Keymap {
     /// The SPEC 03 table of `platform`.
@@ -401,6 +406,19 @@ impl Keymap {
     pub fn lookup(&self, key: &Key, mods: Mods) -> Option<Action> {
         let key = KeyId::from_key(key)?;
         self.map.get(&(key, ModMask::from_mods(mods))).copied()
+    }
+
+    /// The action bound to `combo`, if any.
+    pub fn action_for(&self, combo: Combo) -> Option<Action> {
+        self.map.get(&combo).copied()
+    }
+
+    /// The combination bound to `action`, if any.
+    pub fn combo_of(&self, action: Action) -> Option<Combo> {
+        self.map
+            .iter()
+            .find(|&(_, &a)| a == action)
+            .map(|(&combo, _)| combo)
     }
 
     /// Human-readable label of the shortcut currently bound to `action` for
@@ -574,7 +592,7 @@ fn function_key(n: u8) -> Option<NamedKey> {
 }
 
 /// Formats `combo` for UI display (`Ctrl+Shift+T` on Windows/Linux, `⌘T` on macOS).
-fn format_combo_label(combo: Combo, platform: Platform) -> String {
+pub fn format_combo_label(combo: Combo, platform: Platform) -> String {
     let (key, mods) = combo;
     let mut out = String::new();
     match platform {
@@ -633,6 +651,61 @@ fn format_combo_label(combo: Combo, platform: Platform) -> String {
     out
 }
 
+/// A combination as `config.json` writes it (`"ctrl+shift+t"`, `"cmd+,"`,
+/// `"f5"`); [`parse_combo`] reads it back to the same combination.
+pub fn combo_to_config(combo: Combo) -> String {
+    let (key, mods) = combo;
+    let mut out = String::new();
+    for (bit, name) in [
+        (ModMask::CTRL, "ctrl+"),
+        (ModMask::SHIFT, "shift+"),
+        (ModMask::ALT, "alt+"),
+        (ModMask::CMD, "cmd+"),
+    ] {
+        if mods.0 & bit.0 != 0 {
+            out.push_str(name);
+        }
+    }
+    let key = match key {
+        KeyId::Char('+') => "plus".to_owned(),
+        KeyId::Char(c) => c.to_lowercase().collect(),
+        KeyId::Named(named) => match named {
+            NamedKey::PageUp => "pageup".to_owned(),
+            NamedKey::PageDown => "pagedown".to_owned(),
+            NamedKey::Home => "home".to_owned(),
+            NamedKey::End => "end".to_owned(),
+            NamedKey::Insert => "insert".to_owned(),
+            NamedKey::Delete => "delete".to_owned(),
+            NamedKey::ArrowUp => "up".to_owned(),
+            NamedKey::ArrowDown => "down".to_owned(),
+            NamedKey::ArrowLeft => "left".to_owned(),
+            NamedKey::ArrowRight => "right".to_owned(),
+            NamedKey::Enter => "enter".to_owned(),
+            NamedKey::Tab => "tab".to_owned(),
+            NamedKey::Escape => "escape".to_owned(),
+            NamedKey::Space => "space".to_owned(),
+            NamedKey::Backspace => "backspace".to_owned(),
+            other => match function_key_number(other) {
+                Some(n) => format!("f{n}"),
+                None => format!("{other:?}").to_lowercase(),
+            },
+        },
+    };
+    out.push_str(&key);
+    out
+}
+
+/// `Some(n)` for `F1`–`F24`.
+pub fn function_key_number(key: NamedKey) -> Option<u8> {
+    (1..=24).find(|&n| function_key(n) == Some(key))
+}
+
+/// Whether `key` is a key the settings capture can bind: anything
+/// [`parse_combo`] can read back.
+pub fn is_bindable(key: KeyId) -> bool {
+    parse_combo(&combo_to_config((key, ModMask::CTRL))).is_ok_and(|(k, _)| k == key)
+}
+
 /// A combination written back as text, for warnings.
 struct ComboText(Combo);
 
@@ -659,6 +732,36 @@ impl fmt::Display for ComboText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combo_to_config_round_trips() {
+        for text in [
+            "ctrl+shift+t",
+            "cmd+,",
+            "f5",
+            "ctrl+plus",
+            "alt+pageup",
+            "shift+up",
+            "ctrl+alt+cmd+delete",
+            "ctrl+space",
+            "f24",
+        ] {
+            let combo = parse_combo(text).unwrap();
+            assert_eq!(combo_to_config(combo), text);
+        }
+        assert!(is_bindable(KeyId::Char('k')));
+        assert!(is_bindable(KeyId::Named(NamedKey::F12)));
+        assert!(!is_bindable(KeyId::Named(NamedKey::CapsLock)));
+    }
+
+    #[test]
+    fn keymap_finds_actions_and_combos() {
+        let map = Keymap::defaults(Platform::Windows);
+        let combo = parse_combo("ctrl+shift+t").unwrap();
+        assert_eq!(map.action_for(combo), Some(Action::NewTab));
+        assert_eq!(map.combo_of(Action::NewTab), Some(combo));
+        assert_eq!(map.combo_of(Action::OpenStats), None);
+    }
 
     fn mods(shift: bool, ctrl: bool, alt: bool, cmd: bool) -> Mods {
         Mods {
