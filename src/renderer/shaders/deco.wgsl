@@ -9,7 +9,7 @@ struct Globals {
     cursor_text: vec4<f32>, // glyph color under the block cursor
     cols: u32,              // grid columns
     text_contrast: f32,     // enhanced contrast (SPEC 11)
-    _pad1: u32,
+    scroll_dy: f32,         // smooth scroll offset of the grid passes, px
     _pad2: u32,
     text_gamma: vec4<f32>,  // gamma correction ratios (SPEC 11)
 };
@@ -48,7 +48,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> VertexOut {
     }
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
     let local = corner * inst.rect.zw;
-    let px = inst.rect.xy + local;
+    let px = inst.rect.xy + local + vec2<f32>(0.0, globals.scroll_dy);
     out.position = vec4<f32>(
         px.x / globals.screen.x * 2.0 - 1.0,
         1.0 - px.y / globals.screen.y * 2.0,

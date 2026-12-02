@@ -9,7 +9,7 @@ struct Globals {
     cursor_text: vec4<f32>,
     cols: u32,
     text_contrast: f32,     // enhanced contrast (SPEC 11)
-    _pad1: u32,
+    scroll_dy: f32,         // smooth scroll offset of the grid passes, px
     _pad2: u32,
     text_gamma: vec4<f32>,  // gamma correction ratios (SPEC 11)
 };

@@ -114,6 +114,11 @@ impl Paths {
     pub fn stats_file(&self) -> PathBuf {
         self.data_dir.join("stats.json")
     }
+
+    /// `data_dir/state.json` (SPEC 12): local state, never exported.
+    pub fn state_file(&self) -> PathBuf {
+        self.data_dir.join("state.json")
+    }
 }
 
 #[cfg(test)]

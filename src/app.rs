@@ -15,6 +15,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
+use crate::app_state::AppState;
 use crate::bench::{self, BENCH_BYTES, BenchKey, BenchKind, BenchReport, FrameStats};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -47,7 +48,8 @@ use crate::input::{Mods, focus_report, is_modifier_key, key_to_bytes};
 use crate::links::{Link, allowed_scheme, link_at};
 use crate::pointer::{MULTI_CLICK_MS, PointerState, pixel_to_block_cell, pixel_to_cell};
 use crate::renderer::{
-    BarStyle, FontParams, Highlights, OverlayBar, RenderError, Renderer, ViewportInsets, has_damage,
+    BarStyle, FontParams, Highlights, OverlayBar, ProjectedRow, RenderError, Renderer,
+    ViewportInsets, has_damage,
 };
 use crate::scroll::{WheelAccel, alternate_scroll_bytes};
 use crate::search::{SearchState, scroll_delta};
@@ -61,7 +63,7 @@ use crate::suggest::providers::common_insertion;
 use crate::suggest::worker::{SuggestWorker, WorkerEvent};
 use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
-use crate::ui::anim::AnimKey;
+use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
 use crate::ui::chrome::{self, ChromeHit, WindowButton};
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::design;
@@ -85,6 +87,7 @@ use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
 use crate::ui::topbar::{self, TabBarLayout, TabItem, TopbarParams, WindowButtons};
+use crate::ui::welcome::{WelcomeState, render_welcome};
 use crate::ui::widgets::{Painter, ScrollMetrics};
 
 const APP_NAME: &str = "xlr8";
@@ -189,6 +192,13 @@ pub struct App {
     overlay_motion: OverlayMotion,
     /// The shared scrollbars of the frame (SPEC 12).
     scrollbars: Scrollbars,
+    /// Tab and display offset of the last frame's grid cursor (a smooth
+    /// cursor jumps when the view scrolled).
+    cursor_display: Option<(TabId, usize)>,
+    /// `state.json` (SPEC 12) and where it lives (`None`: no data
+    /// directory, or `--bench`).
+    app_state: AppState,
+    state_file: Option<PathBuf>,
     /// Custom decorations failed in this session (no compositor support for
     /// `drag_window`/`drag_resize_window`): native ones until restart.
     chrome_fallback: bool,
@@ -229,6 +239,9 @@ struct SidebarTabDrag {
     start_y: f32,
     active: bool,
 }
+
+/// How long a copy button shows its check mark (SPEC 12).
+const COPY_FEEDBACK: Duration = Duration::from_millis(1_200);
 
 /// State of an `xlr8 --bench` run.
 pub struct BenchRun {
@@ -325,6 +338,8 @@ impl App {
         themes_dir: Option<PathBuf>,
         history_store: Option<HistoryStore>,
         settings_worker: Option<SettingsWorker>,
+        app_state: AppState,
+        state_file: Option<PathBuf>,
     ) -> Self {
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
@@ -426,6 +441,9 @@ impl App {
             window_focused: true,
             overlay_motion: OverlayMotion::default(),
             scrollbars: Scrollbars::default(),
+            cursor_display: None,
+            app_state,
+            state_file,
             chrome_fallback: false,
             last_titlebar_click: None,
             #[cfg(windows)]
@@ -715,6 +733,13 @@ impl App {
             shortcut: None,
             icon: Icon::Settings,
         });
+        entries.push(PaletteEntry {
+            kind: PaletteKind::ShowWelcome,
+            category: "Action",
+            title: "Show welcome".to_owned(),
+            shortcut: None,
+            icon: Icon::Info,
+        });
 
         // 2. Open tabs.
         let active_id = self.tabs.active_id();
@@ -790,6 +815,7 @@ impl App {
                 self.schedule_redraw();
             }
             PaletteKind::SettingsPage(page) => self.open_settings(page),
+            PaletteKind::ShowWelcome => self.open_welcome(),
         }
     }
 
@@ -2316,7 +2342,125 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        if tab.session.scroll(scroll) {
+        let key = AnimKey::SmoothScroll(tab.id.0);
+        let moved = tab.session.scroll(scroll);
+        // A direct scroll ends a smooth one where it is.
+        self.ui_state.anims.remove(key);
+        if moved {
+            self.schedule_redraw();
+        }
+    }
+
+    /// Opens the welcome screen with the real shortcuts (SPEC 12).
+    fn open_welcome(&mut self) {
+        let platform = crate::bindings::Platform::current();
+        let keymap = &self.settings.keymap;
+        let state = WelcomeState::new(|action| {
+            keymap
+                .combo_of(action)
+                .map(|c| crate::bindings::format_combo_label(c, platform))
+        });
+        self.prompt = Prompt::Welcome(state);
+        self.schedule_redraw();
+    }
+
+    /// Closes the welcome screen; the first time, records it in
+    /// `state.json` (off the UI thread).
+    fn dismiss_welcome(&mut self) {
+        if !matches!(self.prompt, Prompt::Welcome(_)) {
+            return;
+        }
+        self.prompt = Prompt::None;
+        if !self.app_state.welcome_seen {
+            self.app_state.welcome_seen = true;
+            if let Some(path) = &self.state_file {
+                self.app_state.save_in_background(path.clone());
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Smooth scroll key of the active tab (grid or blocks).
+    fn smooth_key(&self) -> Option<AnimKey> {
+        self.tabs.active().map(|t| AnimKey::SmoothScroll(t.id.0))
+    }
+
+    /// Smoothly scrolls the grid by `lines` (positive: into the history),
+    /// retargeting a scroll in progress (SPEC 12, `ui.smooth_scroll`).
+    fn smooth_grid_scroll(&mut self, lines: i32) {
+        let (Some(key), Some(tab)) = (self.smooth_key(), self.tabs.active()) else {
+            return;
+        };
+        let (current, history) = {
+            let term = tab.session.term().lock();
+            let grid = term.grid();
+            (grid.display_offset() as f32, grid.history_size() as f32)
+        };
+        let now = Instant::now();
+        let anims = &mut self.ui_state.anims;
+        if !anims.has(key) {
+            anims.set_immediate(key, current, now);
+        }
+        let base = anims.target(key).unwrap_or(current);
+        let target = (base + lines as f32).clamp(0.0, history).round();
+        let from = anims.value(key, current, now);
+        anims.start(
+            key,
+            from,
+            target,
+            anim::FAST,
+            Easing::OutCubic,
+            MotionKind::Move,
+            now,
+        );
+        self.schedule_redraw();
+    }
+
+    /// Smoothly moves the blocks view from `from` to `to` pixels.
+    fn smooth_blocks_scroll(&mut self, from: f32, to: f32) {
+        let Some(key) = self.smooth_key() else {
+            return;
+        };
+        let now = Instant::now();
+        let anims = &mut self.ui_state.anims;
+        let start = if anims.has(key) {
+            anims.value(key, from, now)
+        } else {
+            from
+        };
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.blocks.scroll_y = start;
+        }
+        anims.start(
+            key,
+            start,
+            to,
+            anim::FAST,
+            Easing::OutCubic,
+            MotionKind::Move,
+            now,
+        );
+        self.schedule_redraw();
+    }
+
+    /// Runs `op` on the active tab's blocks view; with smooth scrolling the
+    /// view slides from where it was to where `op` left it.
+    fn scroll_blocks_with(&mut self, op: impl FnOnce(&mut crate::blocks::BlockViewport, f32)) {
+        let vh = self.block_viewport_rect().h;
+        let smooth = self.settings.config.ui.smooth_scroll;
+        let Some(key) = self.smooth_key() else {
+            return;
+        };
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let from = tab.blocks.scroll_y;
+        op(&mut tab.blocks, vh);
+        let to = tab.blocks.scroll_y;
+        if smooth && (to - from).abs() >= 0.5 {
+            self.smooth_blocks_scroll(from, to);
+        } else {
+            self.ui_state.anims.remove(key);
             self.schedule_redraw();
         }
     }
@@ -2808,6 +2952,20 @@ impl App {
                 }
             }
             self.settings_mouse(pressed, button, pos, event_loop);
+            return;
+        }
+        // The welcome screen takes every click; `Get started` closes it.
+        if matches!(self.prompt, Prompt::Welcome(_)) {
+            if pressed && button == MouseButton::Left {
+                let hit = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if hit == Some(WidgetId::WelcomeStart) {
+                    self.dismiss_welcome();
+                }
+            }
             return;
         }
         if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
@@ -3458,11 +3616,25 @@ impl App {
                 MouseScrollDelta::LineDelta(_, y) => -y * cell_h * 3.0,
                 MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
             };
-            if delta_y.abs() > 0.0
-                && let Some(tab) = self.tabs.active_mut()
-            {
-                tab.blocks.scroll_by(delta_y, area.h);
-                self.schedule_redraw();
+            if delta_y.abs() > 0.0 {
+                let line_delta = matches!(delta, MouseScrollDelta::LineDelta(..));
+                if self.settings.config.ui.smooth_scroll && line_delta {
+                    // Retarget a scroll in progress.
+                    let key = self.smooth_key();
+                    if let (Some(key), Some(tab)) = (key, self.tabs.active()) {
+                        let base = self
+                            .ui_state
+                            .anims
+                            .target(key)
+                            .unwrap_or(tab.blocks.scroll_y);
+                        let to = (base + delta_y).clamp(0.0, tab.blocks.max_scroll(area.h));
+                        let from = tab.blocks.scroll_y;
+                        self.smooth_blocks_scroll(from, to);
+                    }
+                } else {
+                    // Touchpad pixels apply directly.
+                    self.scroll_blocks_with(|blocks, vh| blocks.scroll_by(delta_y, vh));
+                }
             }
             return;
         }
@@ -3515,7 +3687,12 @@ impl App {
             }
             return;
         }
-        self.scroll_viewport(Scroll::Delta(lines));
+        if self.settings.config.ui.smooth_scroll && matches!(delta, MouseScrollDelta::LineDelta(..))
+        {
+            self.smooth_grid_scroll(lines);
+        } else {
+            self.scroll_viewport(Scroll::Delta(lines));
+        }
     }
 
     /// The selected text, if anything is selected.
@@ -3597,6 +3774,15 @@ impl App {
         }
         if matches!(self.prompt, Prompt::Stats(_)) {
             self.stats_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::Welcome(_)) {
+            if matches!(
+                event.logical_key,
+                Key::Named(NamedKey::Escape | NamedKey::Enter)
+            ) {
+                self.dismiss_welcome();
+            }
             return;
         }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
@@ -4059,16 +4245,12 @@ impl App {
             | Action::ScrollTop
             | Action::ScrollBottom => {
                 if self.blocks_view_active() {
-                    let vh = self.block_viewport_rect().h;
-                    if let Some(tab) = self.tabs.active_mut() {
-                        match action {
-                            Action::ScrollPageUp => tab.blocks.scroll_by(-vh * 0.85, vh),
-                            Action::ScrollPageDown => tab.blocks.scroll_by(vh * 0.85, vh),
-                            Action::ScrollTop => tab.blocks.scroll_to_top(),
-                            _ => tab.blocks.scroll_to_bottom(vh),
-                        }
-                        self.schedule_redraw();
-                    }
+                    self.scroll_blocks_with(|blocks, vh| match action {
+                        Action::ScrollPageUp => blocks.scroll_by(-vh * 0.85, vh),
+                        Action::ScrollPageDown => blocks.scroll_by(vh * 0.85, vh),
+                        Action::ScrollTop => blocks.scroll_to_top(),
+                        _ => blocks.scroll_to_bottom(vh),
+                    });
                     return true;
                 }
                 let Some(session) = self.active_session() else {
@@ -4078,6 +4260,23 @@ impl App {
                 // key (less, vim).
                 if session.mode().contains(TermMode::ALT_SCREEN) {
                     return false;
+                }
+                if self.settings.config.ui.smooth_scroll {
+                    let (rows, history) = {
+                        let term = session.term().lock();
+                        (
+                            term.screen_lines() as i32,
+                            i32::try_from(term.grid().history_size()).unwrap_or(i32::MAX),
+                        )
+                    };
+                    let lines = match action {
+                        Action::ScrollPageUp => rows,
+                        Action::ScrollPageDown => -rows,
+                        Action::ScrollTop => history,
+                        _ => -history,
+                    };
+                    self.smooth_grid_scroll(lines);
+                    return true;
                 }
                 let scroll = match action {
                     Action::ScrollPageUp => Scroll::PageUp,
@@ -4185,24 +4384,18 @@ impl App {
                 if !self.blocks_view_active() {
                     return false;
                 }
-                let vh = self.block_viewport_rect().h;
-                if let Some(tab) = self.tabs.active_mut()
-                    && tab.blocks.select_prev(vh).is_some()
-                {
-                    self.schedule_redraw();
-                }
+                self.scroll_blocks_with(|blocks, vh| {
+                    blocks.select_prev(vh);
+                });
                 true
             }
             Action::NextBlock => {
                 if !self.blocks_view_active() {
                     return false;
                 }
-                let vh = self.block_viewport_rect().h;
-                if let Some(tab) = self.tabs.active_mut()
-                    && tab.blocks.select_next(vh).is_some()
-                {
-                    self.schedule_redraw();
-                }
+                self.scroll_blocks_with(|blocks, vh| {
+                    blocks.select_next(vh);
+                });
                 true
             }
             // Only the input editor has a history search; elsewhere (classic
@@ -4397,6 +4590,8 @@ enum Prompt {
     HistorySearch(Box<HistorySearchState>),
     /// Usage statistics modal (SPEC 09).
     Stats(StatsPanelState),
+    /// Welcome screen (SPEC 12).
+    Welcome(WelcomeState),
 }
 
 /// What a key in the search bar asks for.
@@ -4599,6 +4794,10 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(text) = notice {
             self.push_toast(ToastKind::Warning, text);
         }
+        // First run: the welcome screen (SPEC 12).
+        if self.state_file.is_some() && !self.app_state.welcome_seen {
+            self.open_welcome();
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -4609,6 +4808,9 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 tab.session.ack_output();
+                // New output never animates the view: a smooth scroll ends
+                // where it is.
+                self.ui_state.anims.remove(AnimKey::SmoothScroll(tab_id.0));
                 if is_active {
                     if let Some(renderer) = &mut self.renderer {
                         renderer.note_activity(Instant::now());
@@ -5044,6 +5246,8 @@ impl ApplicationHandler<UserEvent> for App {
             validate_at = json.validate_at;
         }
         let bell_at = self.tabs.active().and_then(|tab| tab.bell.hide_at());
+        // The copy check mark goes back with one wakeup, no frames between.
+        let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let scrollbar_at = self.scrollbars.next_hide(now);
         let next = [
             self.redraw_at,
@@ -5053,6 +5257,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.toasts.next_expiry(),
             scrollbar_at,
             bell_at,
+            copy_at,
             validate_at,
             typing_at,
         ]
@@ -5190,7 +5395,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw_at = None;
                 let now = Instant::now();
                 if let Some((_, at)) = self.copied_feedback
-                    && now.saturating_duration_since(at) > Duration::from_millis(1_500)
+                    && now.saturating_duration_since(at) >= COPY_FEEDBACK
                 {
                     self.copied_feedback = None;
                 }
@@ -5271,6 +5476,19 @@ impl ApplicationHandler<UserEvent> for App {
                             metrics,
                             block_area.h,
                         );
+                        let smooth = AnimKey::SmoothScroll(tab.id.0);
+                        if self.ui_state.anims.has(smooth) {
+                            let max = tab.blocks.max_scroll(block_area.h);
+                            tab.blocks.scroll_y = self
+                                .ui_state
+                                .anims
+                                .value(smooth, tab.blocks.scroll_y, now)
+                                .clamp(0.0, max);
+                            if !self.ui_state.anims.is_key_active(smooth, now) {
+                                self.ui_state.anims.remove(smooth);
+                            }
+                        }
+                        renderer.set_grid_scroll(0.0);
                         let (matches, current_match) = match self.prompt {
                             Prompt::Search => {
                                 let vis_range = tab.blocks.visible_range(block_area.h);
@@ -5418,9 +5636,15 @@ impl ApplicationHandler<UserEvent> for App {
                                 && self.settings_ui.is_none(),
                             last_status,
                         };
+                        let caret_motion = self.settings.config.ui.smooth_cursor.then_some((
+                            &mut self.ui_state.anims,
+                            tab.id.0,
+                            now,
+                        ));
                         tab.editor_layout = render_editor(
                             &mut tab.editor,
                             &ed_ctx,
+                            caret_motion,
                             renderer,
                             &mut self.text_cache,
                             &mut self.ui_draw,
@@ -5482,6 +5706,31 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 } else if let Some(tab) = self.tabs.active_mut() {
                     let mut term = tab.session.term().lock();
+                    // Smooth scroll (SPEC 12): the whole lines go to the
+                    // display offset, the fraction moves the grid in pixels.
+                    let cell_h = renderer.cell().height;
+                    let smooth = AnimKey::SmoothScroll(tab.id.0);
+                    let mut frac = 0.0;
+                    if self.ui_state.anims.has(smooth) {
+                        let history = term.grid().history_size() as f32;
+                        let f = self
+                            .ui_state
+                            .anims
+                            .value(smooth, 0.0, now)
+                            .clamp(0.0, history);
+                        let whole = f.floor();
+                        let current = term.grid().display_offset() as i32;
+                        let wanted = whole as i32;
+                        if wanted != current {
+                            term.scroll_display(Scroll::Delta(wanted - current));
+                        }
+                        if self.ui_state.anims.is_key_active(smooth, now) {
+                            frac = f - whole;
+                        } else {
+                            self.ui_state.anims.remove(smooth);
+                        }
+                    }
+                    renderer.set_grid_scroll((frac * cell_h).round());
                     let (matches, current_match) = match self.prompt {
                         Prompt::Search => {
                             tab.search.update_visible(&term);
@@ -5496,7 +5745,66 @@ impl ApplicationHandler<UserEvent> for App {
                         hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
                     };
                     renderer.update_grid(&mut term, &highlights);
-                    let cell_h = renderer.cell().height;
+                    let layout = renderer.layout();
+                    if frac > 0.0 {
+                        // The line coming in at the top, above the screen.
+                        let display = term.grid().display_offset() as u64;
+                        let lth = tab
+                            .session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .lines_to_history();
+                        if lth > display {
+                            let clip = Rect::new(
+                                insets.left,
+                                insets.top,
+                                (viewport.w - insets.left).max(0.0),
+                                (viewport.h - insets.top - insets.bottom).max(0.0),
+                            );
+                            let row = ProjectedRow {
+                                abs_line: AbsLine(lth - display - 1),
+                                x_px: layout.origin[0],
+                                y_px: layout.origin[1] - cell_h + (frac * cell_h).round(),
+                                clip: clip.clip_array(),
+                            };
+                            renderer.emit_projected_rows(
+                                &term,
+                                &[row],
+                                lth,
+                                &highlights,
+                                &mut self.ui_draw,
+                            );
+                        }
+                    }
+                    // Smooth cursor (SPEC 12, `ui.smooth_cursor`): it slides
+                    // to its new cell; never on the alternate screen, and it
+                    // jumps while the view scrolls.
+                    let display_now = term.grid().display_offset();
+                    let cursor_keys = (
+                        AnimKey::SmoothCursor(tab.id.0 << 2),
+                        AnimKey::SmoothCursor((tab.id.0 << 2) | 1),
+                    );
+                    let slide = self.settings.config.ui.smooth_cursor
+                        && !term.mode().contains(TermMode::ALT_SCREEN);
+                    let mut offset = [0.0; 2];
+                    if slide && let Some((col, row)) = renderer.cursor_cell() {
+                        let cell = renderer.cell();
+                        let tx = col as f32 * cell.width;
+                        let ty = row as f32 * cell.height;
+                        let anims = &mut self.ui_state.anims;
+                        let snap = !anims.has(cursor_keys.0)
+                            || frac > 0.0
+                            || self.cursor_display != Some((tab.id, display_now));
+                        let x = anims.slide(cursor_keys.0, tx, anim::CURSOR, snap, now);
+                        let y = anims.slide(cursor_keys.1, ty, anim::CURSOR, snap, now);
+                        offset = [(x - tx).round(), (y - ty).round()];
+                    } else {
+                        self.ui_state.anims.remove(cursor_keys.0);
+                        self.ui_state.anims.remove(cursor_keys.1);
+                    }
+                    self.cursor_display = Some((tab.id, display_now));
+                    renderer.set_cursor_offset(offset);
                     let grid = term.grid();
                     let (history, rows, display) = (
                         grid.history_size(),
@@ -5862,6 +6170,21 @@ impl ApplicationHandler<UserEvent> for App {
                         );
                     }
                     overlay_drawn = Some((OverlayKind::Palette, from, self.ui_draw.mark()));
+                }
+                if let Prompt::Welcome(state) = &mut self.prompt {
+                    let from = self.ui_draw.mark();
+                    render_welcome(
+                        state,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                    overlay_drawn = Some((OverlayKind::Welcome, from, self.ui_draw.mark()));
                 }
                 self.overlay_motion.frame(
                     overlay_drawn,

@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_state;
 mod bench;
 mod bindings;
 mod blocks;
@@ -85,6 +86,15 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         config::init::spawn(paths.clone());
     }
     let data_dir = paths.as_ref().map(|paths| paths.data_dir.clone());
+    // Local state (SPEC 12): tiny, read once; not used by `--bench`.
+    let state_file = paths
+        .as_ref()
+        .filter(|_| bench.is_none())
+        .map(|paths| paths.state_file());
+    let app_state = state_file
+        .as_deref()
+        .map(app_state::AppState::load)
+        .unwrap_or_default();
     let themes_dir = paths.as_ref().map(|paths| paths.themes_dir());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     // History and statistics load on their own thread: startup never waits.
@@ -116,6 +126,8 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         themes_dir,
         history_store,
         settings_worker,
+        app_state,
+        state_file,
     );
     event_loop.run_app(&mut app)
 }

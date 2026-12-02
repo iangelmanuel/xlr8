@@ -28,12 +28,13 @@ pub enum OverlayKind {
     ProfileMenu,
     HistorySearch,
     Completion,
+    Welcome,
 }
 
 impl OverlayKind {
     fn key(self) -> AnimKey {
         match self {
-            OverlayKind::Palette | OverlayKind::Stats => AnimKey::ModalEnter,
+            OverlayKind::Palette | OverlayKind::Stats | OverlayKind::Welcome => AnimKey::ModalEnter,
             OverlayKind::ProfileMenu => AnimKey::PopupEnter(WidgetId::NewTabMenu),
             OverlayKind::HistorySearch | OverlayKind::Completion => {
                 AnimKey::PopupEnter(WidgetId::InputEditor)

@@ -15,6 +15,7 @@ use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 use crate::shell::profiles::{Profile, ShellKind};
 use crate::shell::record::CommandState;
+use crate::ui::anim::{self, AnimKey, AnimationMap};
 use crate::ui::design::{CAPTION, Elevation, ICON_SM, RADIUS_LG, SPACE, STATUSBAR_H, TypeStyle};
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
@@ -214,9 +215,12 @@ pub fn build_line_segments(
 /// Renders either the active multiline input editor or its dimmed
 /// `DirectCommand` bar into `out`, appending hit regions to `hits`.
 #[allow(dead_code)]
+/// `caret_motion` (with `ui.smooth_cursor`): the animation map, the tab id
+/// and the frame time; the caret slides to its new place (SPEC 12).
 pub fn render_editor(
     editor: &mut InputEditor,
     ctx: &EditorRenderContext<'_>,
+    caret_motion: Option<(&mut AnimationMap, u64, std::time::Instant)>,
     renderer: &mut Renderer,
     text_cache: &mut TextCache,
     out: &mut UiDrawList,
@@ -454,10 +458,27 @@ pub fn render_editor(
     let cursor_rect = Rect::new(cursor_pixel_x, cursor_pixel_y, caret_w, ctx.line_height_px);
     editor.set_cursor_pixel_rect(cursor_rect);
 
+    let caret_pos = match caret_motion {
+        Some((anims, tab, now)) => {
+            let keys = (
+                AnimKey::SmoothCursor((tab << 2) | 2),
+                AnimKey::SmoothCursor((tab << 2) | 3),
+            );
+            let snap = !anims.has(keys.0);
+            [
+                anims.slide(keys.0, cursor_rect.x, anim::CURSOR, snap, now),
+                anims.slide(keys.1, cursor_rect.y, anim::CURSOR, snap, now),
+            ]
+        }
+        None => [cursor_rect.x, cursor_rect.y],
+    };
     if ctx.cursor_visible && cursor_line >= scroll_line && cursor_line < scroll_line + visible_lines
     {
         let mut caret = RectInstance::solid(
-            [cursor_rect.x, cursor_rect.y + (1.0 * ctx.scale).round()],
+            [
+                caret_pos[0].round(),
+                caret_pos[1].round() + (1.0 * ctx.scale).round(),
+            ],
             [cursor_rect.w, (cursor_rect.h - 2.0 * ctx.scale).max(4.0)],
             rgba(ctx.theme.ui.accent, 1.0),
         );

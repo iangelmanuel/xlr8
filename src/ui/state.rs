@@ -17,7 +17,7 @@ use super::settings::fields::SettingsPage;
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 
 /// Duration of hover tint transitions.
-pub const HOVER_ANIM_DURATION: Duration = Duration::from_millis(120);
+pub const HOVER_ANIM_DURATION: Duration = super::anim::FAST;
 
 /// Duration of tooltip/toast fade transitions.
 pub const FADE_ANIM_DURATION: Duration = Duration::from_millis(150);
@@ -43,6 +43,8 @@ pub enum SidebarSectionId {
 #[allow(dead_code)] // Variants used across topbar, sidebar, overlays, statusbar and toasts.
 pub enum WidgetId {
     TopbarAction(TopbarAction),
+    /// `Get started` of the welcome screen (SPEC 12).
+    WelcomeStart,
     /// Minimize, maximize/restore or close of the custom title bar.
     WindowButton(super::chrome::WindowButton),
     SidebarToggle,

@@ -91,7 +91,10 @@ struct Globals {
     cols: u32,
     /// Enhanced contrast of the text coverage correction (SPEC 11).
     text_contrast: f32,
-    _pad: [u32; 2],
+    /// Vertical offset of the grid passes, in physical pixels: the fraction
+    /// of a line of a smooth scroll (SPEC 12).
+    scroll_dy: f32,
+    _pad: u32,
     /// Gamma correction ratios of the text coverage correction.
     text_gamma: [f32; 4],
 }
@@ -180,6 +183,10 @@ pub struct Renderer {
     /// When true (blocks view active), skip the native terminal grid pass so
     /// only projected block rows and UI layers are drawn.
     suppress_native_grid: bool,
+    /// Fraction of a line of a smooth scroll, in physical pixels (SPEC 12).
+    grid_scroll_dy: f32,
+    /// Where a smooth cursor is, relative to its cell, in physical pixels.
+    cursor_offset: [f32; 2],
 }
 
 impl Renderer {
@@ -292,6 +299,8 @@ impl Renderer {
             ui_rects: None,
             ui_glyphs: None,
             suppress_native_grid: false,
+            grid_scroll_dy: 0.0,
+            cursor_offset: [0.0; 2],
             config,
             fonts,
             atlas,
@@ -546,6 +555,24 @@ impl Renderer {
     /// Controls whether the native terminal grid pass is skipped (true in
     /// blocks view; false in `DirectTui` and `Classic` modes).
     #[allow(dead_code)]
+    /// Moves the grid passes down by `dy` physical pixels (the fraction of
+    /// a line of a smooth scroll; `0` at rest).
+    pub fn set_grid_scroll(&mut self, dy: f32) {
+        self.grid_scroll_dy = dy;
+    }
+
+    /// Draws the cursor `offset` physical pixels away from its cell (a
+    /// smooth cursor sliding there; `[0, 0]` at rest).
+    pub fn set_cursor_offset(&mut self, offset: [f32; 2]) {
+        self.cursor_offset = offset;
+    }
+
+    /// Cell of the visible cursor, `(col, row)`, after the last
+    /// [`Renderer::update_grid`].
+    pub fn cursor_cell(&self) -> Option<(usize, usize)> {
+        self.cursor.cell()
+    }
+
     pub fn set_suppress_native_grid(&mut self, suppress: bool) {
         self.suppress_native_grid = suppress;
     }
@@ -704,7 +731,11 @@ impl Renderer {
         );
         let layout = self.layout();
         self.next_blink = self.cursor.tick(Instant::now());
-        let cursor = self.cursor.instances(layout, self.palette.cursor);
+        let mut cursor = self.cursor.instances(layout, self.palette.cursor);
+        let sliding = self.cursor_offset != [0.0; 2];
+        if sliding {
+            cursor.offset(layout, self.cursor_offset);
+        }
         if let Some(bg) = &cursor.bg {
             self.queue
                 .write_buffer(&self.cursor_bg, 0, bytemuck::bytes_of(bg));
@@ -729,6 +760,7 @@ impl Renderer {
         let block_cell = self
             .cursor
             .block_cell()
+            .filter(|_| !sliding)
             .filter(|&(_, row)| self.bar.as_ref().is_none_or(|bar| bar.row != row));
         let bar_slots = self.upload_bar();
         if !ui.rects.is_empty() {
@@ -757,6 +789,7 @@ impl Renderer {
             self.grid.cols(),
             block_cell,
             self.palette.cursor_text,
+            self.grid_scroll_dy,
         );
         self.queue
             .write_buffer(&self.pipelines.globals, 0, bytemuck::bytes_of(&globals));
@@ -785,6 +818,16 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             if !self.suppress_native_grid {
+                // A smooth scroll moves the grid passes by a fraction of a
+                // line: keep them inside the terminal viewport.
+                let shifted = self.grid_scroll_dy != 0.0;
+                if shifted {
+                    let (w, h) = (self.config.width, self.config.height);
+                    let top = (self.insets.top.round().max(0.0) as u32).min(h);
+                    let left = (self.insets.left.round().max(0.0) as u32).min(w);
+                    let bottom = (self.insets.bottom.round().max(0.0) as u32).min(h - top);
+                    pass.set_scissor_rect(left, top, w - left, h - top - bottom);
+                }
                 let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
                 pass.set_pipeline(&self.pipelines.bg);
                 pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
@@ -821,6 +864,9 @@ impl Renderer {
                     pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
                     pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
                     pass.draw(0..4, 0..count);
+                }
+                if shifted {
+                    pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
                 }
             }
             for layer in ui_layers {
@@ -1061,6 +1107,7 @@ fn globals(
     cols: usize,
     block_cursor: Option<(usize, usize)>,
     cursor_text: [u8; 4],
+    scroll_dy: f32,
 ) -> Globals {
     let to_i32 = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
     Globals {
@@ -1071,7 +1118,8 @@ fn globals(
         cursor_text: cursor_text.map(|c| f32::from(c) / 255.0),
         cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
         text_contrast: text_gamma::TEXT_ENHANCED_CONTRAST,
-        _pad: [0; 2],
+        scroll_dy,
+        _pad: 0,
         text_gamma: text_gamma::gamma_ratios(text_gamma::TEXT_GAMMA),
     }
 }
@@ -1261,17 +1309,18 @@ mod tests {
             underline_thickness: 1.0,
             strikeout_pos: 10.0,
         };
-        let g = globals([800, 600], cell, [4.0, 38.0], 80, Some((3, 2)), [0; 4]);
+        let g = globals([800, 600], cell, [4.0, 38.0], 80, Some((3, 2)), [0; 4], 7.0);
         assert_eq!(g.cursor, [3, 2]);
         assert_eq!(g.cols, 80);
         assert_eq!(g.cell, [9.0, 18.0]);
         assert_eq!(g.origin, [4.0, 38.0]);
+        assert_eq!(g.scroll_dy, 7.0);
         assert_eq!(
-            globals([800, 600], cell, [4.0, 4.0], 0, None, [0; 4]).cursor,
+            globals([800, 600], cell, [4.0, 4.0], 0, None, [0; 4], 0.0).cursor,
             [-1, -1]
         );
         assert_eq!(std::mem::size_of::<Globals>(), 80);
-        let g = globals([800, 600], cell, [4.0, 4.0], 80, None, [0; 4]);
+        let g = globals([800, 600], cell, [4.0, 4.0], 80, None, [0; 4], 0.0);
         assert_eq!(g.text_contrast, 0.5);
         assert_eq!(g.text_gamma, text_gamma::gamma_ratios(1.8));
     }

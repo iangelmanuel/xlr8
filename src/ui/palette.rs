@@ -14,7 +14,7 @@ use super::layout::{Rect, rgba};
 use super::primitives::UiDrawList;
 use super::settings::fields::SettingsPage;
 use super::state::{HitRegion, UiState, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
 use super::widgets::{self, Painter};
 
 /// Palette width and the height of its empty state, in logical pixels.
@@ -31,6 +31,8 @@ pub enum PaletteKind {
     Theme(String),
     /// Opens the settings screen on a page (SPEC 10).
     SettingsPage(SettingsPage),
+    /// Shows the welcome screen again (SPEC 12).
+    ShowWelcome,
 }
 
 /// One searchable entry in the command palette.
@@ -468,7 +470,7 @@ pub fn render_palette(
             let cap_h = p.s(CAPTION.line_height + SPACE[1] * 2.0);
             let cap_y = row.y + ((row.h - cap_h) * 0.5).floor();
             // Measure, then draw right-aligned.
-            let w = measure_keycaps(&mut p, shortcut);
+            let w = widgets::keycaps_width(&mut p, shortcut);
             right -= w;
             widgets::keycaps(&mut p, right, cap_y, shortcut, row);
             right -= p.s(SPACE[3]);
@@ -493,23 +495,6 @@ pub fn render_palette(
             );
         }
     }
-}
-
-/// Width [`widgets::keycaps`] takes for `shortcut`.
-fn measure_keycaps(p: &mut Painter, shortcut: &str) -> f32 {
-    let style = TypeStyle {
-        font: UiFont::Mono,
-        ..CAPTION
-    };
-    let pad = p.s(SPACE[2] + SPACE[1]) * 2.0;
-    let gap = p.s(SPACE[2]);
-    let h = p.s(CAPTION.line_height + SPACE[1] * 2.0);
-    let keys: Vec<f32> = shortcut
-        .split('+')
-        .filter(|k| !k.is_empty())
-        .map(|k| (p.styled(k, style, None).width + pad).ceil().max(h))
-        .collect();
-    keys.iter().sum::<f32>() + gap * keys.len().saturating_sub(1) as f32
 }
 
 #[cfg(test)]

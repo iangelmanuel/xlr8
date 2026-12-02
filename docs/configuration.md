@@ -34,7 +34,7 @@ its default removes the key) and applies at once through hot reload. If
 
 ## Where the files are
 
-| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts, `history.json`, `stats.json`; session in a future version) |
+| OS      | Configuration (`config.json`, `themes/`, schemas) | Data (shell integration scripts, `history.json`, `stats.json`, `state.json`; session in a future version) |
 | ------- | ------------------------------------------------- | ------------------------------------------------ |
 | Windows | `%APPDATA%\xlr8`                                  | `%LOCALAPPDATA%\xlr8`                            |
 | Linux   | `$XDG_CONFIG_HOME/xlr8`, or `~/.config/xlr8`      | `$XDG_DATA_HOME/xlr8`, or `~/.local/share/xlr8`  |
@@ -42,6 +42,11 @@ its default removes the key) and applies at once through hot reload. If
 
 On macOS the configuration lives in `~/.config/xlr8` (like Alacritty, WezTerm and
 Ghostty) so it fits in your dotfiles; machine data follows Apple's convention.
+
+`state.json` holds local state of this machine, not preferences: today only
+`"welcome_seen"`, set when you dismiss the welcome screen of the first run (the palette's
+`Show welcome` shows it again). It is never exported. A missing or invalid file is read as
+the defaults.
 
 On first start xlr8 creates the configuration directory, `themes/`,
 `config.schema.json`, `theme.schema.json` and a minimal `config.json`:

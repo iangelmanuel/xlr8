@@ -117,6 +117,11 @@ impl CursorState {
     }
 
     /// Cell under a block cursor, whose glyph takes the background color.
+    /// Cell of the cursor while it is drawn (any shape).
+    pub fn cell(&self) -> Option<(usize, usize)> {
+        self.point
+    }
+
     pub fn block_cell(&self) -> Option<(usize, usize)> {
         (self.visible_phase && self.shape() == CursorShape::Block)
             .then_some(self.point)
@@ -226,6 +231,31 @@ fn instances(
     }
 }
 
+impl CursorInstances {
+    /// Moves the cursor `offset` physical pixels (a smooth cursor sliding
+    /// to its cell). A block becomes a solid stroke, which can sit between
+    /// cells; the glyph under it keeps its color while it slides.
+    pub fn offset(&mut self, layout: GridLayout, offset: [f32; 2]) {
+        if let Some(bg) = self.bg.take() {
+            let cell = layout.cell;
+            self.deco.push(DecoInstance {
+                rect: [
+                    layout.origin[0] + f32::from(bg.cell[0]) * cell.width,
+                    layout.origin[1] + f32::from(bg.cell[1]) * cell.height,
+                    f32::from(bg.span) * cell.width,
+                    cell.height,
+                ],
+                color: bg.color,
+                kind: DecoKind::Solid as u32,
+            });
+        }
+        for d in &mut self.deco {
+            d.rect[0] += offset[0];
+            d.rect[1] += offset[1];
+        }
+    }
+}
+
 /// Most cursor stroke instances ever drawn (hollow block: 4 sides).
 pub const MAX_DECO: usize = 4;
 
@@ -256,6 +286,31 @@ mod tests {
         },
         origin: [4.0, 4.0],
     };
+
+    #[test]
+    fn offset_turns_a_block_into_a_stroke_and_moves_every_shape() {
+        let layout = GridLayout {
+            cell: CellMetrics {
+                width: 10.0,
+                height: 20.0,
+                baseline: 15.0,
+                underline_pos: 17.0,
+                underline_thickness: 1.0,
+                strikeout_pos: 10.0,
+            },
+            origin: [4.0, 40.0],
+        };
+        let mut block = instances(CursorShape::Block, 2, 3, 1, layout, [1, 2, 3, 255]);
+        block.offset(layout, [-5.0, 8.0]);
+        assert!(block.bg.is_none());
+        assert_eq!(block.deco.len(), 1);
+        assert_eq!(block.deco[0].rect, [19.0, 108.0, 10.0, 20.0]);
+        let mut beam = instances(CursorShape::Beam, 0, 0, 1, layout, [0; 4]);
+        let before = beam.deco[0].rect;
+        beam.offset(layout, [3.0, -2.0]);
+        assert_eq!(beam.deco[0].rect[0], before[0] + 3.0);
+        assert_eq!(beam.deco[0].rect[1], before[1] - 2.0);
+    }
 
     #[test]
     fn shape_follows_decscusr_and_focus() {

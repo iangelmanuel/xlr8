@@ -333,6 +333,7 @@ impl SettingsState {
             ) => self.json_button(button, std::time::Instant::now(), &mut out),
             WidgetId::SettingsSearch => {
                 self.focus = Some(WidgetId::SettingsSearch);
+                self.focus_visible = false;
                 out.redraw = true;
             }
             WidgetId::ProfileRow(row) => {
@@ -604,6 +605,7 @@ impl SettingsState {
             self.dropdown = None;
             self.font_picker = None;
             self.focus = Some(WidgetId::SettingsSearch);
+            self.focus_visible = true;
             return Some(out);
         }
         if self.focus == Some(WidgetId::SettingsSearch) {

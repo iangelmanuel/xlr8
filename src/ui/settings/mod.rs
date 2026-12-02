@@ -37,7 +37,7 @@ use crate::renderer::Renderer;
 use self::controls::{DropdownState, LineEdit};
 use self::fields::SettingsPage;
 use self::font_picker::FontPicker;
-use super::design::{BODY, CONTROL_H, HEADING, ICON_MD, INPUT_H, ROW_H, SPACE, TITLE};
+use super::design::{self, BODY, CONTROL_H, HEADING, ICON_MD, INPUT_H, ROW_H, SPACE, TITLE};
 use super::icons::Icon;
 use super::layout::{Rect, rgba};
 use super::primitives::UiDrawList;
@@ -220,6 +220,9 @@ pub struct SettingsState {
     pub scroll: f32,
     pub max_scroll: f32,
     pub focus: Option<WidgetId>,
+    /// The focus came from the keyboard: it shows a focus ring (a click
+    /// focuses without one, SPEC 12).
+    pub focus_visible: bool,
     /// Scrollable page area of the last frame.
     pub content_rect: Rect,
     /// When the screen was opened, until its first frame is presented (for
@@ -275,6 +278,7 @@ impl SettingsState {
             scroll: 0.0,
             max_scroll: 0.0,
             focus: None,
+            focus_visible: false,
             content_rect: Rect::default(),
             opened_at: Some(now),
             values,
@@ -428,6 +432,10 @@ pub fn render_settings(
         );
         let focused = state.focus == Some(WidgetId::SettingsSearch);
         widgets::field_box(&mut p, search, focused, false, header);
+        if focused && state.focus_visible {
+            let r = p.s(design::RADIUS_MD);
+            widgets::focus_ring(&mut p, search, r, header);
+        }
         let icon_px = p.s(ICON_MD);
         let icon_slot = Rect::new(search.x + p.s(SPACE[3]), search.y, icon_px, search.h);
         p.icon(Icon::Search, icon_slot, icon_px, muted, search);

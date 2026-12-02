@@ -444,6 +444,23 @@ pub fn keycap(p: &mut Painter, x: f32, y: f32, label: &str, clip: Rect) -> Rect 
     rect
 }
 
+/// Width [`keycaps`] takes for `shortcut`.
+pub fn keycaps_width(p: &mut Painter, shortcut: &str) -> f32 {
+    let style = TypeStyle {
+        font: UiFont::Mono,
+        ..CAPTION
+    };
+    let pad = p.s(SPACE[2] + SPACE[1]) * 2.0;
+    let gap = p.s(SPACE[2]);
+    let h = tag_h(p);
+    let keys: Vec<f32> = shortcut
+        .split('+')
+        .filter(|k| !k.is_empty())
+        .map(|k| (p.styled(k, style, None).width + pad).ceil().max(h))
+        .collect();
+    keys.iter().sum::<f32>() + gap * keys.len().saturating_sub(1) as f32
+}
+
 /// Keycaps of a shortcut, `+`-separated (`"Ctrl+Shift+P"`), left to right
 /// from `x`. Returns the total width.
 pub fn keycaps(p: &mut Painter, x: f32, y: f32, shortcut: &str, clip: Rect) -> f32 {

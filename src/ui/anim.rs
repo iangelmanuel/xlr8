@@ -263,6 +263,21 @@ impl AnimationMap {
         self.value(key, target, now)
     }
 
+    /// Whether `key` has a value (animating or settled).
+    pub fn has(&self, key: AnimKey) -> bool {
+        self.items.contains_key(&key)
+    }
+
+    /// Where `key` is heading, if it has a value.
+    pub fn target(&self, key: AnimKey) -> Option<f32> {
+        self.items.get(&key).map(|a| a.to)
+    }
+
+    /// Drops `key`: it stops at once and reads as never started.
+    pub fn remove(&mut self, key: AnimKey) {
+        self.items.remove(&key);
+    }
+
     /// Sets `key` immediately to `value` without animating.
     pub fn set_immediate(&mut self, key: AnimKey, value: f32, now: Instant) {
         self.items.insert(

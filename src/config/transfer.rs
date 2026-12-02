@@ -626,6 +626,23 @@ mod tests {
     }
 
     #[test]
+    fn export_never_includes_state_json() {
+        let root = temp_dir("transfer-state");
+        let paths = paths_in(&root);
+        write(&paths.config_file(), r#"{ "version": 1 }"#);
+        write(
+            &paths.state_file(),
+            r#"{ "version": 1, "welcome_seen": true }"#,
+        );
+        let out = root.join("s.json");
+        export(&paths, &out, ExportOptions::ALL).expect("export");
+        let text = std::fs::read_to_string(&out).expect("bundle");
+        assert!(!text.contains("welcome_seen"), "{text}");
+        assert!(read_json(&out).get("state").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn inspect_reports_overwrites_and_writes_nothing() {
         let root = temp_dir("transfer-inspect");
         let from = paths_in(&root.join("a"));
