@@ -84,6 +84,7 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `font.line_height` | number | `1.2` | 1.0–2.0 | Row height as a multiple of the font size. |
 | `font.weight` | integer | `400` | 100–900 | Weight of regular text. |
 | `font.bold_weight` | integer | `700` | 100–900 | Weight of bold text. Fonts without that weight get synthetic bold. |
+| `font.builtin_box_drawing` | boolean | `true` | | Draw box drawing (U+2500–257F), blocks (U+2580–259F), sextants, smooth mosaics and eighths (U+1FB00–1FB8B), octants (U+1CD00–1CDE5), Braille (U+2800–28FF) and Powerline (U+E0B0–E0BF) in code, sized to the cell, so TUI art has no gaps. `false` uses the font's glyphs. Bold does not thicken them. |
 | `ui_scale` | number | `1.0` | 0.5–3.0 | Interface scale. Validated and stored; used from xlr8 0.7. |
 | `padding` | number | `4` | 0–64 | Space between the window edge and the text, in logical pixels. |
 | `cursor.shape` | string | `"block"` | `"block"`, `"beam"`, `"underline"` | Default cursor shape. Apps can still change it (DECSCUSR). |

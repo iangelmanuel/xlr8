@@ -155,6 +155,9 @@ pub struct FontConfig {
     /// Weight of bold text.
     #[schemars(range(min = 100, max = 900))]
     pub bold_weight: u16,
+    /// Draw box drawing, block, mosaic, Braille and Powerline characters in
+    /// code, sized to the cell; `false` uses the font's glyphs.
+    pub builtin_box_drawing: bool,
 }
 
 impl Default for FontConfig {
@@ -165,6 +168,7 @@ impl Default for FontConfig {
             line_height: 1.2,
             weight: 400,
             bold_weight: 700,
+            builtin_box_drawing: true,
         }
     }
 }
@@ -562,7 +566,14 @@ pub fn parse_config(
             r.unknown_keys(
                 obj,
                 p,
-                &["family", "size", "line_height", "weight", "bold_weight"],
+                &[
+                    "family",
+                    "size",
+                    "line_height",
+                    "weight",
+                    "bold_weight",
+                    "builtin_box_drawing",
+                ],
             );
             FontConfig {
                 family: r.opt_string(obj, "family", p, d.font.family.clone()),
@@ -576,6 +587,12 @@ pub fn parse_config(
                     d.font.bold_weight.into(),
                     WEIGHT_RANGE,
                 ) as u16,
+                builtin_box_drawing: r.boolean(
+                    obj,
+                    "builtin_box_drawing",
+                    p,
+                    d.font.builtin_box_drawing,
+                ),
             }
         }
         None => d.font.clone(),
@@ -1413,6 +1430,18 @@ mod tests {
             d.behavior.word_separators,
             alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS
         );
+    }
+
+    #[test]
+    fn builtin_box_drawing_defaults_on_and_parses() {
+        assert!(Config::default().font.builtin_box_drawing);
+        let (cfg, warnings) = parse(r#"{ "font": { "builtin_box_drawing": false } }"#);
+        assert!(!cfg.font.builtin_box_drawing);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (cfg, warnings) = parse(r#"{ "font": { "builtin_box_drawing": "no" } }"#);
+        assert!(cfg.font.builtin_box_drawing);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "font.builtin_box_drawing");
     }
 
     #[test]

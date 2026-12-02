@@ -150,6 +150,13 @@ pub static FIELDS: &[FieldDesc] = &[
         kind: int(WEIGHT_RANGE, 100),
     },
     FieldDesc {
+        path: "font.builtin_box_drawing",
+        page: Appearance,
+        label: "Built-in box drawing",
+        help: "Draw box drawing, block, mosaic, Braille and Powerline characters in code, sized to the cell; `false` uses the font's glyphs.",
+        kind: Bool,
+    },
+    FieldDesc {
         path: "ui_scale",
         page: Appearance,
         label: "Interface scale",
@@ -469,6 +476,7 @@ mod tests {
         assert_eq!(paths("max_height"), ["editor.max_height_lines"]);
         // By label only.
         assert!(paths("blinking").contains(&"cursor.blink"));
+        assert_eq!(paths("box drawing"), ["font.builtin_box_drawing"]);
         assert!(paths("").is_empty());
         assert!(paths("   ").is_empty());
         assert!(paths("no such option").is_empty());

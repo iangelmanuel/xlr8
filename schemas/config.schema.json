@@ -15,7 +15,8 @@
         "size": 15.0,
         "line_height": 1.2,
         "weight": 400,
-        "bold_weight": 700
+        "bold_weight": 700,
+        "builtin_box_drawing": true
       },
       "description": "Terminal font.",
       "allOf": [
@@ -204,6 +205,11 @@
           "maximum": 900,
           "description": "Weight of bold text.",
           "default": 700
+        },
+        "builtin_box_drawing": {
+          "type": "boolean",
+          "description": "Draw box drawing, block, mosaic, Braille and Powerline characters in code, sized to the cell; `false` uses the font's glyphs.",
+          "default": true
         }
       },
       "description": "Terminal font."

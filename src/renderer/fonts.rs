@@ -30,6 +30,9 @@ pub struct FontParams {
     pub line_height: f32,
     pub weight: u16,
     pub bold_weight: u16,
+    /// Draw box drawing, block, mosaic, Braille and Powerline characters in
+    /// code instead of taking them from the font.
+    pub builtin_box_drawing: bool,
 }
 
 impl Default for FontParams {
@@ -46,6 +49,7 @@ impl From<&FontConfig> for FontParams {
             line_height: font.line_height,
             weight: font.weight,
             bold_weight: font.bold_weight,
+            builtin_box_drawing: font.builtin_box_drawing,
         }
     }
 }
