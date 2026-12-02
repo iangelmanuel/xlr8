@@ -8,9 +8,10 @@ struct Globals {
     cursor: vec2<i32>,      // block cursor cell (col, row); -1 = none
     cursor_text: vec4<f32>, // glyph color under the block cursor
     cols: u32,              // grid columns
-    _pad0: u32,
+    text_contrast: f32,     // enhanced contrast (SPEC 11)
     _pad1: u32,
     _pad2: u32,
+    text_gamma: vec4<f32>,  // gamma correction ratios (SPEC 11)
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

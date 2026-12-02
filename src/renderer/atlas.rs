@@ -29,6 +29,9 @@ pub struct AtlasEntry {
     pub uv: [u16; 2],
     pub size: [u16; 2],
     pub offset: [i16; 2],
+    /// Built-in drawing character (SPEC 11): drawn without the text
+    /// coverage correction.
+    pub builtin: bool,
 }
 
 /// Alpha-mask bitmap of one rasterized glyph.
@@ -125,7 +128,10 @@ impl GlyphAtlas {
         key: BuiltinKey,
         bitmap: &GlyphBitmap<'_>,
     ) -> Option<AtlasEntry> {
-        let entry = self.pack(device, queue, bitmap)?;
+        let entry = AtlasEntry {
+            builtin: true,
+            ..self.pack(device, queue, bitmap)?
+        };
         self.builtins.insert(key, entry);
         Some(entry)
     }
@@ -228,6 +234,7 @@ impl GlyphAtlas {
             uv: [x, y],
             size: [w, h],
             offset,
+            builtin: false,
         })
     }
 

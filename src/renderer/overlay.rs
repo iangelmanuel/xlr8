@@ -304,6 +304,7 @@ mod tests {
                 uv: [c as u16, 0],
                 size: [5, 7],
                 offset: [1, 7],
+                builtin: false,
             })
         }
     }

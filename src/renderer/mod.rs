@@ -8,6 +8,7 @@ mod fonts;
 mod grid;
 mod overlay;
 mod palette;
+mod text_gamma;
 
 pub use self::grid::{GridLayout, Highlights, ProjectedRow, ViewportInsets, has_damage};
 
@@ -88,7 +89,11 @@ struct Globals {
     cursor_text: [f32; 4],
     /// Grid columns, to map an instance slot back to its cell.
     cols: u32,
-    _pad: [u32; 3],
+    /// Enhanced contrast of the text coverage correction (SPEC 11).
+    text_contrast: f32,
+    _pad: [u32; 2],
+    /// Gamma correction ratios of the text coverage correction.
+    text_gamma: [f32; 4],
 }
 
 /// Render pipelines of the cell passes, with their bind groups and uniforms.
@@ -1078,7 +1083,9 @@ fn globals(
         cursor: block_cursor.map_or([-1, -1], |(col, row)| [to_i32(col), to_i32(row)]),
         cursor_text: cursor_text.map(|c| f32::from(c) / 255.0),
         cols: u32::try_from(cols).unwrap_or(u32::MAX).max(1),
-        _pad: [0; 3],
+        text_contrast: text_gamma::TEXT_ENHANCED_CONTRAST,
+        _pad: [0; 2],
+        text_gamma: text_gamma::gamma_ratios(text_gamma::TEXT_GAMMA),
     }
 }
 
@@ -1276,6 +1283,9 @@ mod tests {
             globals([800, 600], cell, [4.0, 4.0], 0, None, [0; 4]).cursor,
             [-1, -1]
         );
-        assert_eq!(std::mem::size_of::<Globals>(), 64);
+        assert_eq!(std::mem::size_of::<Globals>(), 80);
+        let g = globals([800, 600], cell, [4.0, 4.0], 80, None, [0; 4]);
+        assert_eq!(g.text_contrast, 0.5);
+        assert_eq!(g.text_gamma, text_gamma::gamma_ratios(1.8));
     }
 }

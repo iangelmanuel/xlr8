@@ -617,6 +617,16 @@ pub fn cell_u16(v: usize) -> u16 {
     u16::try_from(v).unwrap_or(u16::MAX)
 }
 
+/// Bit 15 of [`GlyphInstance`]`.size[1]`: a built-in drawing character,
+/// drawn without the text coverage correction. No bitmap is 32 768 px tall,
+/// so the instance does not grow.
+pub const BUILTIN_FLAG: u16 = 0x8000;
+
+/// Added to the `y` atlas coordinates of a [`UiGlyphInstance`] that draws a
+/// built-in drawing character (block mode); `ui_glyph.wgsl` removes it and
+/// skips the coverage correction. Atlas sides never exceed 8192.
+pub const UI_BUILTIN_UV_OFFSET: f32 = 65536.0;
+
 /// Instance for `entry` drawn in cell (`col`, `row`). The pen sits at the
 /// left edge of the cell on its baseline: `x = col * cell.width`, so shaping
 /// never moves a glyph off its column.
@@ -636,7 +646,10 @@ pub fn glyph_instance(
             baseline - f32::from(entry.offset[1]),
         ],
         uv: entry.uv,
-        size: entry.size,
+        size: [
+            entry.size[0],
+            entry.size[1] | if entry.builtin { BUILTIN_FLAG } else { 0 },
+        ],
         color,
     }
 }
@@ -788,7 +801,10 @@ pub fn emit_projected_rows<T: EventListener>(
             let gw = f32::from(entry.size[0]);
             let gh = f32::from(entry.size[1]);
             let u0 = f32::from(entry.uv[0]);
-            let v0 = f32::from(entry.uv[1]);
+            let mut v0 = f32::from(entry.uv[1]);
+            if entry.builtin {
+                v0 += UI_BUILTIN_UV_OFFSET;
+            }
             out.push_glyph(UiGlyphInstance {
                 pos: [gx, gy],
                 size: [gw, gh],
@@ -833,6 +849,7 @@ mod tests {
                 uv: [c as u16, style as u16],
                 size: [5, 7],
                 offset: [1, 7],
+                builtin: c == '█',
             })
         }
     }
@@ -870,6 +887,13 @@ mod tests {
         assert_eq!(grid.glyphs[2].size, [0, 0]);
         assert_eq!(grid.glyphs[4].uv, ['c' as u16, 0]);
         assert_eq!(grid.glyphs[5].size, [0, 0]);
+    }
+
+    #[test]
+    fn builtin_glyphs_carry_the_flag() {
+        let grid = rebuilt(term_with(4, 1, "a█".as_bytes()));
+        assert_eq!(grid.glyphs[0].size, [5, 7]);
+        assert_eq!(grid.glyphs[1].size, [5, 7 | BUILTIN_FLAG]);
     }
 
     #[test]
