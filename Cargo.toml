@@ -37,8 +37,10 @@ winit = "0.30"
 [target.'cfg(windows)'.dependencies]
 # Same version winit already pulls in; MapVirtualKeyW for win32-input-mode,
 # AttachConsole for the --export-settings/--import-settings output,
-# GetTimeZoneInformation for the local day of the usage statistics.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse"] }
+# GetTimeZoneInformation for the local day of the usage statistics;
+# SetWindowSubclass, DwmSetWindowAttribute and friends for the custom title
+# bar's snap layouts and rounded corners (SPEC 12).
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 # Already in the tree via portable-pty; gethostname for the OSC 7 host check,

@@ -30,7 +30,7 @@ use crate::clipboard::{
     ClipboardKind, ClipboardWorker, PASTE_THREAD_BYTES, PasteTarget, line_count, paste_bytes,
 };
 use crate::config::theme;
-use crate::config::{ConfigWarning, LayoutMode, Settings};
+use crate::config::{ConfigWarning, Decorations, LayoutMode, Settings};
 use crate::editor::highlight::CommandIndex;
 use crate::editor::render::{
     EditorRenderContext, compute_editor_height_px, hit_test_line_col, render_editor,
@@ -62,6 +62,7 @@ use crate::suggest::worker::{SuggestWorker, WorkerEvent};
 use crate::suggest::{SuggestionEngine, ghost_next_word, navigation_history};
 use crate::tabs::{Tab, TabActivity, TabManager};
 use crate::ui::anim::AnimKey;
+use crate::ui::chrome::{self, ChromeHit, WindowButton};
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
@@ -80,7 +81,7 @@ use crate::ui::stats_panel::{StatsPanelState, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
-use crate::ui::topbar::{self, TabBarLayout, TabItem, TopbarParams};
+use crate::ui::topbar::{self, TabBarLayout, TabItem, TopbarParams, WindowButtons};
 
 const APP_NAME: &str = "xlr8";
 const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 640);
@@ -176,6 +177,15 @@ pub struct App {
     copied_feedback: Option<(WidgetId, Instant)>,
     /// Process start to the first `present` (`--bench` report).
     first_frame: Option<Duration>,
+    /// Custom decorations failed in this session (no compositor support for
+    /// `drag_window`/`drag_resize_window`): native ones until restart.
+    chrome_fallback: bool,
+    /// Last press on the free title bar, for double click (custom
+    /// decorations).
+    last_titlebar_click: Option<Instant>,
+    /// Snap layouts subclass of the window (Windows, custom decorations).
+    #[cfg(windows)]
+    snap: Option<Arc<chrome::win::SnapState>>,
     /// Usage statistics (SPEC 09); empty until `HistoryLoaded`.
     stats: Stats,
     /// Background writer of `history.json`/`stats.json` (mirror of
@@ -396,6 +406,10 @@ impl App {
             editor_last_click: None,
             copied_feedback: None,
             first_frame: None,
+            chrome_fallback: false,
+            last_titlebar_click: None,
+            #[cfg(windows)]
+            snap: None,
             stats: Stats::default(),
             history_store,
             settings_worker,
@@ -1291,6 +1305,124 @@ impl App {
         x < insets.left || y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
     }
 
+    /// Whether xlr8 draws the window's title bar: Windows and Linux with
+    /// `window.decorations: "custom"`, unless it failed in this session.
+    fn custom_chrome(&self) -> bool {
+        cfg!(not(target_os = "macos"))
+            && self.settings.config.window.decorations == Decorations::Custom
+            && !self.chrome_fallback
+    }
+
+    /// Window buttons of the custom title bar this frame.
+    fn window_buttons_state(&self) -> Option<WindowButtons> {
+        if !self.custom_chrome() {
+            return None;
+        }
+        let maximized = self.window.as_ref().is_some_and(|w| w.is_maximized());
+        #[cfg(windows)]
+        let max_hovered = self.snap.as_ref().is_some_and(|s| s.hovered());
+        #[cfg(not(windows))]
+        let max_hovered = false;
+        Some(WindowButtons {
+            maximized,
+            max_hovered,
+        })
+    }
+
+    /// Applies `window.decorations` (or the fallback) to the open window.
+    fn apply_decorations(&mut self) {
+        let custom = self.custom_chrome();
+        if let Some(window) = &self.window {
+            window.set_decorations(!custom);
+        }
+        #[cfg(windows)]
+        if let Some(snap) = &self.snap {
+            snap.set_enabled(custom);
+        }
+        self.last_titlebar_click = None;
+        self.schedule_redraw();
+    }
+
+    /// The compositor refused a move or resize: native decorations for the
+    /// rest of the session, with a warning in the log and one toast.
+    fn chrome_failed(&mut self, what: &str, err: &dyn std::fmt::Display) {
+        log::warn!("chrome: {what} failed ({err}); using the system title bar");
+        if self.chrome_fallback {
+            return;
+        }
+        self.chrome_fallback = true;
+        self.apply_decorations();
+        self.push_toast(
+            ToastKind::Warning,
+            "This desktop cannot move a window with a custom title bar; using the system one"
+                .to_owned(),
+        );
+    }
+
+    /// What a point is for the custom decorations (`None` without them).
+    fn chrome_hit(&self, pos: [f32; 2]) -> ChromeHit {
+        if !self.custom_chrome() {
+            return ChromeHit::None;
+        }
+        let (Some(window), Some(renderer)) = (&self.window, &self.renderer) else {
+            return ChromeHit::None;
+        };
+        let [w, h] = renderer.surface_size();
+        let full = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let bar = Rect::new(0.0, 0.0, w as f32, renderer.insets().top);
+        chrome::hit_test((pos[0], pos[1]), full, bar, window.is_maximized())
+    }
+
+    /// Minimize, maximize/restore or close from the custom title bar.
+    fn window_button(&mut self, button: WindowButton, event_loop: &ActiveEventLoop) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        match button {
+            WindowButton::Minimize => window.set_minimized(true),
+            WindowButton::MaximizeRestore => window.set_maximized(!window.is_maximized()),
+            WindowButton::Close => {
+                for tab in self.tabs.tabs_mut() {
+                    tab.session.kill();
+                }
+                event_loop.exit();
+            }
+        }
+    }
+
+    /// Left press on the custom title bar where no widget is, or on a resize
+    /// border: moves, maximizes/restores (double click) or resizes the
+    /// window. Returns whether the press was taken.
+    fn chrome_press(&mut self, hit: ChromeHit, now: Instant) -> bool {
+        let Some(window) = self.window.clone() else {
+            return false;
+        };
+        match hit {
+            ChromeHit::Resize(dir) => {
+                if let Err(err) = window.drag_resize_window(dir) {
+                    self.chrome_failed("resizing", &err);
+                }
+                true
+            }
+            ChromeHit::Drag => {
+                let double = self.last_titlebar_click.is_some_and(|t| {
+                    now.saturating_duration_since(t) < Duration::from_millis(MULTI_CLICK_MS)
+                });
+                if double {
+                    self.last_titlebar_click = None;
+                    window.set_maximized(!window.is_maximized());
+                } else {
+                    self.last_titlebar_click = Some(now);
+                    if let Err(err) = window.drag_window() {
+                        self.chrome_failed("moving", &err);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Runs after every `present`: records the first frame and drives
     /// `--bench typing`.
     fn after_present(&mut self, event_loop: &ActiveEventLoop) {
@@ -1492,7 +1624,11 @@ impl App {
             return false;
         }
         let old_history = self.settings.config.history.clone();
+        let old_decorations = self.settings.config.window.decorations;
         self.settings = settings;
+        if self.settings.config.window.decorations != old_decorations {
+            self.apply_decorations();
+        }
         self.ui_state
             .anims
             .set_mode(self.settings.config.ui.animations);
@@ -2323,6 +2459,17 @@ impl App {
             }
             return;
         }
+        if let ChromeHit::Resize(dir) = self.chrome_hit([position.x as f32, position.y as f32]) {
+            let ui_out = self.ui_state.on_cursor_leave(now);
+            if ui_out {
+                self.schedule_redraw();
+            }
+            self.pointer_over_chrome = true;
+            if let Some(window) = &self.window {
+                window.set_cursor(chrome::resize_cursor(dir));
+            }
+            return;
+        }
         let ui_out = self
             .ui_state
             .on_cursor_move([position.x as f32, position.y as f32], now);
@@ -2507,6 +2654,27 @@ impl App {
             self.pointer.position.y as f32,
         ];
         if self.settings_ui.is_some() {
+            // The custom title bar stays live above the settings screen.
+            if button == MouseButton::Left && self.custom_chrome() {
+                let hit = self.chrome_hit(pos);
+                if hit != ChromeHit::None {
+                    if pressed {
+                        match hit {
+                            ChromeHit::Minimize => {
+                                self.window_button(WindowButton::Minimize, event_loop)
+                            }
+                            ChromeHit::MaximizeRestore => {
+                                self.window_button(WindowButton::MaximizeRestore, event_loop)
+                            }
+                            ChromeHit::Close => self.window_button(WindowButton::Close, event_loop),
+                            other => {
+                                self.chrome_press(other, Instant::now());
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
             self.settings_mouse(pressed, button, pos, event_loop);
             return;
         }
@@ -2661,6 +2829,15 @@ impl App {
                     .hit_test(pos[0], pos[1])
                     .filter(|h| h.enabled)
                     .map(|h| h.id);
+                // Custom decorations: resize borders win over everything;
+                // the free title bar moves the window.
+                let chrome_hit = self.chrome_hit(pos);
+                if matches!(chrome_hit, ChromeHit::Resize(_))
+                    || (chrome_hit == ChromeHit::Drag && hit_id.is_none())
+                {
+                    self.chrome_press(chrome_hit, now);
+                    return;
+                }
                 if self.ui_state.on_mouse_down(pos, now) {
                     match hit_id {
                         Some(WidgetId::SidebarResizeHandle) => {
@@ -2775,6 +2952,9 @@ impl App {
                         match clicked {
                             WidgetId::ToastClose(id) => {
                                 self.toasts.dismiss(id);
+                            }
+                            WidgetId::WindowButton(button) => {
+                                self.window_button(button, event_loop);
                             }
                             WidgetId::SidebarToggle => self.toggle_sidebar(),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
@@ -4169,7 +4349,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let attrs = Window::default_attributes()
             .with_title(APP_NAME)
-            .with_inner_size(DEFAULT_SIZE);
+            .with_inner_size(DEFAULT_SIZE)
+            .with_decorations(!self.custom_chrome());
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            // The system shadow (and snap) also for the undecorated window.
+            attrs.with_undecorated_shadow(true)
+        };
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -4182,6 +4369,14 @@ impl ApplicationHandler<UserEvent> for App {
         let window = match event_loop.create_window(attrs) {
             Ok(window) => {
                 window.set_cursor(CursorIcon::Text);
+                #[cfg(windows)]
+                {
+                    chrome::win::round_corners(&window);
+                    self.snap = chrome::win::install(&window);
+                    if let Some(snap) = &self.snap {
+                        snap.set_enabled(self.custom_chrome());
+                    }
+                }
                 Arc::new(window)
             }
             Err(err) => {
@@ -4869,6 +5064,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let mode = self.sync_active_input_mode();
                 let blocks_active = matches!(mode, InputMode::Editor | InputMode::DirectCommand);
+                let window_buttons = self.window_buttons_state();
                 let (surface_w, surface_h, win_scale, cell_metrics) = match &self.renderer {
                     Some(r) => {
                         let [w, h] = r.surface_size();
@@ -5164,7 +5360,17 @@ impl ApplicationHandler<UserEvent> for App {
                     tab_bar_opacity,
                     dragging_tab: self.tab_drag.as_ref().filter(|d| d.active).map(|d| d.id),
                     now,
+                    window_buttons,
                 };
+                #[cfg(windows)]
+                if let Some(snap) = &self.snap {
+                    let bar = Rect::new(0.0, 0.0, viewport.w, insets.top);
+                    let max = topbar_params
+                        .window_buttons
+                        .map(|_| chrome::window_buttons(bar)[1].1)
+                        .unwrap_or_default();
+                    snap.set_button(max);
+                }
                 topbar::render_topbar(
                     &topbar_params,
                     &mut self.tab_bar,
@@ -5246,12 +5452,24 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut hits,
                 );
                 if let Some(state) = &mut self.settings_ui {
+                    // With custom decorations the title bar stays visible
+                    // (it moves, resizes and closes the window).
+                    let settings_area = if window_buttons.is_some() {
+                        Rect::new(
+                            0.0,
+                            insets.top,
+                            viewport.w,
+                            (viewport.h - insets.top).max(0.0),
+                        )
+                    } else {
+                        viewport
+                    };
                     render_settings(
                         state,
                         &settings_ctx,
                         &self.ui_state,
                         &self.settings.theme,
-                        viewport,
+                        settings_area,
                         ui_scale,
                         renderer,
                         &mut self.text_cache,

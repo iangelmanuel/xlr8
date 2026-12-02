@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - WCAG 2.x contrast helpers (`relative_luminance`, `contrast_ratio`).
   - Design system tokens in `src/ui/design.rs` (spacing, radii, borders, state opacities, elevation levels, type scale, icon sizes, chrome heights) and motion tokens in `src/ui/anim.rs` (`FAST` 90 ms, `BASE` 160 ms, `SLOW` 240 ms, cubic easings). `ui.animations` applies to every animation of the interface map: `"off"` settles them at once, `"reduced"` keeps only fades of at most 90 ms.
   - Shared components in `src/ui/widgets.rs`: buttons (primary, secondary, ghost, danger, icon), chip, status badge, keycap, switch, text field, selectable list row, tooltip, empty state and scrollbar. The settings controls are drawn with them.
+  - Custom window decorations on Windows and Linux (`window.decorations: "custom"`, the default): the top bar is the title bar, with minimize, maximize/restore and close at its right, a drag zone (always at least 48 px right of `+`), double click to maximize/restore and 6 px resize borders on every side and corner. On Windows the system shadow and rounded corners stay, and hovering maximize shows the snap layouts menu. If the desktop refuses to move or resize the window, xlr8 logs it, switches to the system title bar for the session and shows a toast once. `"native"` switches back live. The settings screen opens below the custom title bar.
+
+### Changed
+
+- The top bar is 40 px high (was 34).
 
 ## [0.12.0] - 2026-12-02
 

@@ -2,7 +2,9 @@
 //! profile icon, title, inline rename, background activity indicator, close
 //! button, drag-to-reorder and horizontal overflow scroll), split `+` / `▾`
 //! new-tab button, action buttons (Files, Browser, Settings), and macOS
-//! transparent titlebar integration.
+//! transparent titlebar integration. With custom decorations (SPEC 12) it
+//! is the window's title bar: the window buttons sit at its right and a
+//! free drag zone is always kept right of `+`.
 
 use std::time::Instant;
 
@@ -13,14 +15,13 @@ use crate::event::TabId;
 use crate::renderer::Renderer;
 use crate::tabs::TabActivity;
 
+use super::chrome;
+use super::design::TITLEBAR_H;
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
 use super::state::{HitRegion, TopbarAction, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
-
-/// Base logical height of the top bar, in logical pixels (scaled by `ui_scale`).
-pub const TOPBAR_HEIGHT_LOGICAL: f32 = 34.0;
 
 /// Minimum and maximum width of a horizontal tab, in logical pixels.
 const MIN_TAB_W_LOGICAL: f32 = 110.0;
@@ -34,7 +35,7 @@ const MACOS_TRAFFIC_LIGHT_INSET: f32 = 78.0;
 /// Physical pixel height of the top bar for effective scale `scale`
 /// (`ui_scale * window_scale`).
 pub fn height_px(scale: f32) -> f32 {
-    (TOPBAR_HEIGHT_LOGICAL * scale).round().max(24.0)
+    (TITLEBAR_H * scale).round().max(24.0)
 }
 
 /// Resolves the primary text shown in the top bar:
@@ -142,6 +143,17 @@ pub struct TopbarParams<'a> {
     pub tab_bar_opacity: f32,
     pub dragging_tab: Option<TabId>,
     pub now: Instant,
+    /// `Some` with custom decorations: draw the window buttons.
+    pub window_buttons: Option<WindowButtons>,
+}
+
+/// State of the window buttons of a custom title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowButtons {
+    pub maximized: bool,
+    /// Hover of the maximize button reported by the OS (Windows snap
+    /// layouts, where it is non-client).
+    pub max_hovered: bool,
 }
 
 /// Renders the unified top bar into `out`, updates `tab_layout` and appends
@@ -186,9 +198,14 @@ pub fn render_topbar(
     #[cfg(not(target_os = "macos"))]
     let left_pad = pad_x;
 
+    let buttons_w = if params.window_buttons.is_some() {
+        chrome::window_buttons_width(Rect::new(0.0, 0.0, bar.w, bar.h))
+    } else {
+        0.0
+    };
     let inner = bar.inset(Padding {
         top: 0.0,
-        right: pad_x,
+        right: pad_x + buttons_w,
         bottom: border_h,
         left: left_pad,
     });
@@ -305,7 +322,23 @@ pub fn render_topbar(
         });
     }
 
-    let center = row.remaining_rect();
+    if let Some(buttons) = params.window_buttons {
+        let mut p = super::widgets::Painter::new(renderer, text_cache, out, theme, scale);
+        chrome::draw_window_buttons(
+            &mut p,
+            ui_state,
+            hits,
+            bar,
+            buttons.maximized,
+            buttons.max_hovered,
+        );
+    }
+
+    let mut center = row.remaining_rect();
+    if params.window_buttons.is_some() {
+        // A free drag zone is always left right of the tabs and `+`.
+        center.w = (center.w - (chrome::MIN_DRAG_ZONE * scale).round()).max(0.0);
+    }
     if center.w <= 8.0 {
         return;
     }
@@ -768,8 +801,8 @@ mod tests {
 
     #[test]
     fn height_scales_with_ui_scale() {
-        assert_eq!(height_px(1.0), 34.0);
-        assert_eq!(height_px(1.5), 51.0);
+        assert_eq!(height_px(1.0), 40.0);
+        assert_eq!(height_px(1.5), 60.0);
     }
 
     #[test]

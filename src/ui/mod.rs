@@ -1,6 +1,7 @@
 //! Custom GPU UI toolkit built on `wgpu` and `cosmic-text`.
 
 pub mod anim;
+pub mod chrome;
 pub mod completion_popup;
 pub mod design;
 pub mod history_search;

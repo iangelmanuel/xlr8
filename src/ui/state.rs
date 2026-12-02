@@ -43,6 +43,8 @@ pub enum SidebarSectionId {
 #[allow(dead_code)] // Variants used across topbar, sidebar, overlays, statusbar and toasts.
 pub enum WidgetId {
     TopbarAction(TopbarAction),
+    /// Minimize, maximize/restore or close of the custom title bar.
+    WindowButton(super::chrome::WindowButton),
     SidebarToggle,
     Tab(TabId),
     TabClose(TabId),
