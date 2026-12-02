@@ -969,6 +969,15 @@ mod tests {
     }
 
     #[test]
+    fn light_stroke_follows_font_and_scale() {
+        // Default face metrics, 15 px: 1 px at scale 1.0, 2 px at 2.0.
+        for (scale, light) in [(1.0, 1), (2.0, 2)] {
+            let cell = cell_metrics(DEFAULT_FACE_METRICS, 15.0 * scale, 1.2);
+            assert_eq!(DrawMetrics::from_cell(&cell).light, light, "{scale}");
+        }
+    }
+
+    #[test]
     fn underline_stays_inside_cell() {
         let face = FaceMetrics {
             underline_offset: -900.0,
