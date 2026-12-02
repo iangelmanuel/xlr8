@@ -37,17 +37,19 @@ use crate::renderer::Renderer;
 use self::controls::{DropdownState, LineEdit};
 use self::fields::SettingsPage;
 use self::font_picker::FontPicker;
+use super::design::{BODY, CONTROL_H, HEADING, ICON_MD, INPUT_H, ROW_H, SPACE, TITLE};
 use super::icons::Icon;
 use super::layout::{Rect, rgba};
 use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{TextCache, UiFont};
+use super::widgets;
 
-const HEADER_HEIGHT_LOGICAL: f32 = 52.0;
-const CATEGORY_WIDTH_LOGICAL: f32 = 200.0;
-const CATEGORY_ROW_LOGICAL: f32 = 32.0;
-const SEARCH_WIDTH_LOGICAL: f32 = 320.0;
-const CONTENT_MAX_WIDTH_LOGICAL: f32 = 760.0;
+/// Screen grid, in logical pixels.
+const HEADER_H: f32 = 56.0;
+const CATEGORY_W: f32 = 200.0;
+const SEARCH_W: f32 = 320.0;
+const CONTENT_MAX_W: f32 = 760.0;
 
 /// Problem found in the config.json editor text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,17 +376,15 @@ pub fn render_settings(
     }
     out.finish_layer();
     let mut p = Painter::new(renderer, text_cache, out, theme, scale);
-    let border = rgba(theme.ui.border, 1.0);
-    let line_w = p.s(1.0).max(1.0);
-    p.rect(viewport, rgba(theme.ui.surface, 1.0), None, 0.0, viewport);
+    let t = *p.tokens();
+    let border = rgba(t.border, 1.0);
+    let line_w = p.hairline();
+    let fg = p.fg(1.0);
+    let muted = rgba(t.text_muted, 1.0);
+    p.rect(viewport, rgba(t.surface, 1.0), None, 0.0, viewport);
 
-    // Header: title, search box, close button.
-    let header = Rect::new(
-        viewport.x,
-        viewport.y,
-        viewport.w,
-        p.s(HEADER_HEIGHT_LOGICAL),
-    );
+    // Header: title, search field, close button.
+    let header = Rect::new(viewport.x, viewport.y, viewport.w, p.s(HEADER_H));
     p.rect(
         Rect::new(header.x, header.bottom(), header.w, line_w),
         border,
@@ -392,40 +392,30 @@ pub fn render_settings(
         0.0,
         viewport,
     );
-    let pad = p.s(20.0);
-    let title = p.text("Settings", UiFont::Sans, 16.0, 600, None);
-    p.emit(
-        &title,
-        header.x + pad,
-        header.y + ((header.h - title.height) * 0.5).floor(),
-        rgba(theme.foreground, 1.0),
-        header,
-    );
+    let pad = p.s(SPACE[6]);
+    let title = p.styled("Settings", TITLE, None);
+    p.emit_centered_y(&title, header.x + pad, header.y, header.h, fg, header);
 
-    let btn = p.s(28.0);
+    let btn = p.s(CONTROL_H);
     let close = Rect::new(
         header.right() - pad - btn,
         header.y + ((header.h - btn) * 0.5).floor(),
         btn,
         btn,
     );
-    let close_id = WidgetId::SettingsButton(SettingsButton::Close);
-    if ui_state.hovered == Some(close_id) {
-        p.rect(close, rgba(theme.foreground, 0.08), None, p.s(6.0), header);
-    }
-    let icon_size = p.s(16.0);
-    p.icon(
-        Icon::Close,
+    widgets::icon_button(
+        &mut p,
+        ui_state,
+        hits,
         close,
-        icon_size,
-        rgba(theme.foreground, 0.85),
+        Icon::Close,
+        WidgetId::SettingsButton(SettingsButton::Close),
         header,
     );
-    hit(hits, close_id, close, CursorIcon::Pointer);
 
-    let search_h = p.s(30.0);
+    let search_h = p.s(INPUT_H);
     let search_w = p
-        .s(SEARCH_WIDTH_LOGICAL)
+        .s(SEARCH_W)
         .min((close.x - header.x - title.width - pad * 3.0).max(0.0));
     if search_w > p.s(80.0) {
         let search = Rect::new(
@@ -437,57 +427,31 @@ pub fn render_settings(
             search_h,
         );
         let focused = state.focus == Some(WidgetId::SettingsSearch);
-        let edge = if focused {
-            rgba(theme.ui.accent, 1.0)
-        } else {
-            border
-        };
-        p.rect(
-            search,
-            rgba(theme.background, 1.0),
-            Some(edge),
-            p.s(6.0),
-            header,
+        widgets::field_box(&mut p, search, focused, false, header);
+        let icon_px = p.s(ICON_MD);
+        let icon_slot = Rect::new(search.x + p.s(SPACE[3]), search.y, icon_px, search.h);
+        p.icon(Icon::Search, icon_slot, icon_px, muted, search);
+        let text_x = icon_slot.right() + p.s(SPACE[3]);
+        let text_rect = Rect::new(
+            text_x - p.s(SPACE[3]),
+            search.y,
+            (search.right() - text_x).max(0.0),
+            search.h,
         );
-        let icon_slot = Rect::new(search.x + p.s(4.0), search.y, search_h, search_h);
-        let small_icon = p.s(14.0);
-        p.icon(
-            Icon::Search,
-            icon_slot,
-            small_icon,
-            rgba(theme.ui.text_muted, 1.0),
-            search,
-        );
-        let (label, color) = if state.search.is_empty() {
-            ("Search settings", rgba(theme.ui.text_muted, 1.0))
-        } else {
-            (state.search.as_str(), rgba(theme.foreground, 1.0))
+        let edit = widgets::EditView {
+            text: &state.search,
+            cursor: state.search.len(),
+            all_selected: false,
         };
-        let text_x = icon_slot.right();
-        let text = p.text(
-            label,
+        widgets::field_text(
+            &mut p,
+            text_rect,
+            &state.search,
+            focused.then_some(edit),
+            "Search settings",
             UiFont::Sans,
-            13.0,
-            400,
-            Some((search.right() - text_x - p.s(8.0)).max(0.0)),
+            search,
         );
-        let ty = search.y + ((search.h - text.height) * 0.5).floor();
-        p.emit(&text, text_x, ty, color, search);
-        if focused {
-            let cx = if state.search.is_empty() {
-                text_x
-            } else {
-                text_x + text.width
-            };
-            let cw = p.s(1.0).max(1.0);
-            p.rect(
-                Rect::new(cx, ty, cw, text.height),
-                rgba(theme.cursor, 1.0),
-                None,
-                0.0,
-                search,
-            );
-        }
         hit(hits, WidgetId::SettingsSearch, search, CursorIcon::Text);
     }
 
@@ -496,7 +460,7 @@ pub fn render_settings(
     let column = Rect::new(
         viewport.x,
         body_y,
-        p.s(CATEGORY_WIDTH_LOGICAL).min(viewport.w * 0.4),
+        p.s(CATEGORY_W).min(viewport.w * 0.4),
         (viewport.bottom() - body_y).max(0.0),
     );
     p.rect(
@@ -506,39 +470,19 @@ pub fn render_settings(
         0.0,
         viewport,
     );
-    let row_h = p.s(CATEGORY_ROW_LOGICAL);
-    let inset = p.s(8.0);
-    let mut y = column.y + p.s(12.0);
+    let row_h = p.s(ROW_H);
+    let inset = p.s(SPACE[3]);
+    let mut y = column.y + p.s(SPACE[4]);
     for page in SettingsPage::ALL {
         let row = Rect::new(column.x + inset, y, column.w - inset * 2.0, row_h);
         let id = WidgetId::SettingsPage(page);
         let selected = state.page == page && state.search.is_empty();
-        if selected {
-            p.rect(row, rgba(theme.ui.accent, 0.18), None, p.s(6.0), column);
-        } else if ui_state.hovered == Some(id) {
-            p.rect(row, rgba(theme.foreground, 0.05), None, p.s(6.0), column);
-        }
-        let label = p.text(
-            page.title(),
-            UiFont::Sans,
-            13.0,
-            500,
-            Some(row.w - p.s(20.0)),
-        );
-        let color = if selected {
-            rgba(theme.foreground, 1.0)
-        } else {
-            rgba(theme.foreground, 0.75)
-        };
-        p.emit(
-            &label,
-            row.x + p.s(12.0),
-            row.y + ((row.h - label.height) * 0.5).floor(),
-            color,
-            column,
-        );
-        hit(hits, id, row, CursorIcon::Pointer);
-        y += row_h + p.s(2.0);
+        widgets::list_row(&mut p, ui_state, hits, row, selected, Some(id), column);
+        let label_x = row.x + p.s(SPACE[4]);
+        let label = p.styled(page.title(), BODY, Some(row.right() - label_x));
+        let color = if selected { fg } else { muted };
+        p.emit_centered_y(&label, label_x, row.y, row.h, color, column);
+        y += row_h + p.s(SPACE[1]);
     }
 
     // Page content (scrollable).
@@ -549,20 +493,18 @@ pub fn render_settings(
         (viewport.bottom() - body_y).max(0.0),
     );
     state.content_rect = content;
-    let inner_w = p
-        .s(CONTENT_MAX_WIDTH_LOGICAL)
-        .min((content.w - pad * 2.0).max(0.0));
+    let inner_w = p.s(CONTENT_MAX_W).min((content.w - pad * 2.0).max(0.0));
     let x0 = content.x + pad;
-    let start_y = content.y + p.s(20.0) - state.scroll;
+    let start_y = content.y + p.s(SPACE[6]) - state.scroll;
     let searching = !state.search.trim().is_empty();
     let title = if searching {
         "Search results".to_owned()
     } else {
         state.page.title().to_owned()
     };
-    let heading = p.text(&title, UiFont::Sans, 20.0, 600, Some(inner_w));
-    p.emit(&heading, x0, start_y, rgba(theme.foreground, 1.0), content);
-    let page_y = start_y + heading.height + p.s(16.0);
+    let heading = p.styled(&title, HEADING, Some(inner_w));
+    p.emit(&heading, x0, start_y, fg, content);
+    let page_y = start_y + heading.height + p.s(SPACE[5]);
     state.tracks.clear();
     let page_h = if searching {
         search::render(&mut p, ui_state, hits, state, x0, page_y, inner_w, content)
@@ -579,7 +521,7 @@ pub fn render_settings(
     };
     let end_y = page_y + page_h;
 
-    let content_h = end_y - start_y + p.s(20.0);
+    let content_h = end_y - start_y + p.s(SPACE[6]);
     state.max_scroll = (content_h - content.h).max(0.0);
     state.scroll = state.scroll.min(state.max_scroll);
     p.out.finish_layer();

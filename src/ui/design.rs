@@ -120,6 +120,13 @@ pub const CAPTION: TypeStyle = TypeStyle {
     weight: WEIGHT_REGULAR,
     line_height: 16.0,
 };
+/// Page headings of full-window screens (settings).
+pub const HEADING: TypeStyle = TypeStyle {
+    font: UiFont::Sans,
+    size: 20.0,
+    weight: WEIGHT_SEMIBOLD,
+    line_height: 28.0,
+};
 /// Commands, paths, values.
 pub const MONO: TypeStyle = TypeStyle {
     font: UiFont::Mono,
@@ -230,7 +237,7 @@ mod tests {
     fn spacing_is_on_the_4_px_grid_and_line_heights_on_4() {
         assert!(SPACE[3..].iter().all(|s| s % 4.0 == 0.0));
         assert_eq!(SPACE[4], 12.0);
-        for t in [TITLE, BODY, LABEL, CAPTION, MONO] {
+        for t in [TITLE, BODY, LABEL, CAPTION, MONO, HEADING] {
             assert_eq!(t.line_height % 4.0, 0.0, "{t:?}");
             assert!(t.line_height > t.size, "{t:?}");
         }

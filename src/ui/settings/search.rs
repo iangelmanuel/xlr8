@@ -4,6 +4,7 @@
 //! box shows the page that was open.
 
 use crate::bindings::{Action, Keymap, Platform, format_combo_label};
+use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::text::UiFont;
@@ -11,6 +12,9 @@ use crate::ui::text::UiFont;
 use super::Painter;
 use super::fields::{FIELDS, FieldKind, SettingsPage, search};
 use super::{SettingsState, keybindings, pages};
+
+/// Height of the empty search results, in logical pixels.
+const EMPTY_H: f32 = 200.0;
 
 /// One result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,15 +105,15 @@ pub fn render(
     let groups = search_groups(&query, combo, &names);
     let mut y = y0;
     if groups.is_empty() {
-        let t = p.text(
+        let h = p.s(EMPTY_H);
+        crate::ui::widgets::empty_state(
+            p,
+            Rect::new(x, y, w, h),
+            Icon::Search,
             &format!("No settings match “{}”", query.trim()),
-            UiFont::Sans,
-            13.0,
-            400,
-            Some(w),
+            "Try another word: a setting's name, its description or its JSON key.",
         );
-        p.emit(&t, x, y, rgba(theme.ui.text_muted, 1.0), clip);
-        return t.height;
+        return h;
     }
     let active_theme = state
         .values

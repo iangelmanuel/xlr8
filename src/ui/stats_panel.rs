@@ -17,13 +17,25 @@ use crate::history::stats::Stats;
 use crate::localtime;
 use crate::renderer::Renderer;
 
+use super::design::{
+    BODY, CAPTION, Elevation, LABEL, MONO, RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE, TITLE,
+    TypeStyle, WEIGHT_SEMIBOLD,
+};
+use super::icons::Icon;
 use super::layout::{Rect, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
+use super::widgets::{self, Painter};
 
-const MODAL_WIDTH_LOGICAL: f32 = 640.0;
-const HEADER_HEIGHT_LOGICAL: f32 = 44.0;
+/// Dialog size and parts, in logical pixels.
+const MODAL_W: f32 = 640.0;
+const MODAL_MAX_H: f32 = 720.0;
+const HEADER_H: f32 = 48.0;
+const CHART_H: f32 = 96.0;
+/// The big number of a summary tile.
+const TILE_VALUE: f32 = 20.0;
+const TILE_VALUE_LINE: f32 = 24.0;
 const TOP_N: usize = 10;
 const DAYS: i64 = 14;
 
@@ -97,7 +109,9 @@ fn abbreviate(path: &str, home: Option<&Path>) -> String {
     path.to_owned()
 }
 
-/// Draws the panel over `viewport`.
+/// Draws the panel over `viewport`: a level 3 dialog over the scrim, with a
+/// fixed header and a scrolling body (summary tiles, bars, the last 14 days
+/// and the slowest commands), or an empty state without data.
 #[allow(clippy::too_many_arguments)]
 pub fn render_stats_panel(
     state: &mut StatsPanelState,
@@ -118,20 +132,17 @@ pub fn render_stats_panel(
         return;
     }
     out.finish_layer();
-    // Level 3 dialog over the scrim (SPEC 12).
-    let style = crate::ui::design::Design::new(scale, crate::config::theme::resolve_ui(theme))
-        .elevation(crate::ui::design::Elevation::Overlay);
+    let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
+    let p = &mut painter;
+    let t = *p.tokens();
+    let style = p.design.elevation(Elevation::Overlay);
     if let Some(scrim) = style.scrim {
-        let mut veil =
-            RectInstance::solid([viewport.x, viewport.y], [viewport.w, viewport.h], scrim);
-        veil.clip = viewport.clip_array();
-        out.push_rect(veil);
+        p.rect(viewport, scrim, None, 0.0, viewport);
     }
 
-    let s = |v: f32| (v * scale).round();
-    let border_w = s(1.0).max(1.0);
-    let w = s(MODAL_WIDTH_LOGICAL).min((viewport.w - s(32.0)).max(240.0));
-    let h = (viewport.h - s(64.0)).clamp(s(160.0).min(viewport.h), s(720.0));
+    let margin = p.s(SPACE[7]);
+    let w = p.s(MODAL_W).min((viewport.w - margin).max(p.s(240.0)));
+    let h = (viewport.h - margin * 2.0).clamp(p.s(160.0).min(viewport.h), p.s(MODAL_MAX_H));
     let modal = Rect::new(
         (viewport.x + (viewport.w - w) * 0.5).round(),
         (viewport.y + (viewport.h - h) * 0.5).round(),
@@ -146,76 +157,55 @@ pub fn render_stats_panel(
         tooltip: None,
         enabled: true,
     });
-    let shadow = style.shadow.unwrap_or(crate::ui::design::Shadow {
-        blur: 0.0,
-        offset_y: 0.0,
-        color: [0.0; 4],
-    });
-    out.push_rect(RectInstance {
-        pos: [modal.x, modal.y],
-        size: [modal.w, modal.h],
-        color: style.surface,
-        border_color: style.border,
-        clip: [0.0; 4],
-        radius: [s(crate::ui::design::RADIUS_LG); 4],
-        border_width: border_w,
-        shadow_blur: shadow.blur,
-        shadow_offset: [0.0, shadow.offset_y],
-        shadow_color: shadow.color,
-    });
+    let radius = p.s(RADIUS_LG);
+    p.surface(modal, &style, radius, viewport);
 
-    let mut draw = Draw {
-        renderer,
-        text_cache,
-        out,
-        theme,
-        scale,
-    };
-
-    // Header (fixed).
-    let header_h = s(HEADER_HEIGHT_LOGICAL);
-    let pad = s(20.0);
-    let title = draw.text("Statistics", UiFont::Sans, 15.0, 600, None);
-    draw.emit(
-        &title,
-        modal.x + pad,
-        modal.y + ((header_h - title.height) * 0.5).floor(),
-        rgba(theme.foreground, 1.0),
+    // Fixed header.
+    let header_h = p.s(HEADER_H);
+    let pad = p.s(SPACE[6]);
+    let title = p.styled("Statistics", TITLE, None);
+    let fg = p.fg(1.0);
+    p.emit_centered_y(&title, modal.x + pad, modal.y, header_h, fg, modal);
+    let line = p.hairline();
+    p.rect(
+        Rect::new(
+            modal.x + line,
+            modal.y + header_h,
+            (modal.w - line * 2.0).max(0.0),
+            line,
+        ),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
         modal,
     );
-    draw.out.push_rect(RectInstance::solid(
-        [modal.x + border_w, modal.y + header_h],
-        [(modal.w - border_w * 2.0).max(0.0), border_w],
-        rgba(theme.ui.border, 1.0),
-    ));
 
     let body = Rect::new(
         modal.x,
-        modal.y + header_h + border_w,
+        modal.y + header_h + line,
         modal.w,
-        (modal.h - header_h - border_w).max(0.0),
+        (modal.h - header_h - line).max(0.0),
     );
     if stats.is_empty() {
-        let empty = draw.text("No statistics yet", UiFont::Sans, 13.0, 400, None);
-        draw.emit(
-            &empty,
-            body.x + ((body.w - empty.width) * 0.5).floor(),
-            body.y + ((body.h - empty.height) * 0.5).floor(),
-            rgba(theme.ui.text_muted, 1.0),
+        widgets::empty_state(
+            p,
             body,
+            Icon::Chart,
+            "No statistics yet",
+            "Run a few commands: counts, durations and usage show up here.",
         );
         state.max_scroll = 0.0;
         state.scroll = 0.0;
-        draw.out.finish_layer();
+        p.out.finish_layer();
         return;
     }
 
     let inner_w = (body.w - pad * 2.0).max(0.0);
     let x0 = body.x + pad;
-    let mut y = body.y + s(16.0) - state.scroll;
+    let mut y = body.y + p.s(SPACE[5]) - state.scroll;
     let start_y = y;
 
-    // Summary tiles.
+    // Summary tiles (level 1 inside the dialog).
     let tiles = [
         ("Commands run", stats.totals.executed.to_string()),
         (
@@ -227,41 +217,32 @@ pub fn render_stats_panel(
             average_duration(stats).map_or_else(|| "—".to_owned(), format_duration),
         ),
     ];
-    let gap = s(10.0);
+    let gap = p.s(SPACE[4]);
     let tile_w = ((inner_w - gap * 2.0) / 3.0).floor().max(0.0);
-    let tile_h = s(58.0);
+    let tile_pad = p.s(SPACE[4]);
+    let value_style = TypeStyle {
+        size: TILE_VALUE,
+        line_height: TILE_VALUE_LINE,
+        ..TITLE
+    };
+    let tile_h = p.s(CAPTION.line_height + TILE_VALUE_LINE + SPACE[4] * 2.0 + SPACE[1]);
+    let tile_radius = p.s(RADIUS_MD);
     for (i, (label, value)) in tiles.iter().enumerate() {
         let tile = Rect::new(x0 + i as f32 * (tile_w + gap), y, tile_w, tile_h);
-        draw.out.push_rect(RectInstance {
-            pos: [tile.x, tile.y],
-            size: [tile.w, tile.h],
-            color: rgba(theme.ui.surface, 1.0),
-            border_color: rgba(theme.ui.border, 1.0),
-            clip: body.clip_array(),
-            radius: [s(8.0); 4],
-            border_width: border_w,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-        let l = draw.text(label, UiFont::Sans, 11.0, 400, Some(tile.w - s(20.0)));
-        draw.emit(
+        p.rect(tile, rgba(t.surface, 1.0), None, tile_radius, body);
+        let l = p.styled(label, CAPTION, Some(tile.w - tile_pad * 2.0));
+        p.emit(
             &l,
-            tile.x + s(10.0),
-            tile.y + s(8.0),
-            rgba(theme.ui.text_muted, 1.0),
+            tile.x + tile_pad,
+            tile.y + tile_pad,
+            rgba(t.text_muted, 1.0),
             body,
         );
-        let v = draw.text(value, UiFont::Sans, 18.0, 600, Some(tile.w - s(20.0)));
-        draw.emit(
-            &v,
-            tile.x + s(10.0),
-            tile.y + s(26.0),
-            rgba(theme.foreground, 1.0),
-            body,
-        );
+        let v = p.styled(value, value_style, Some(tile.w - tile_pad * 2.0));
+        let vy = tile.bottom() - tile_pad - v.height;
+        p.emit(&v, tile.x + tile_pad, vy, fg, body);
     }
-    y += tile_h + s(20.0);
+    y += tile_h + p.s(SPACE[6]);
 
     // Most used programs and directories.
     let programs: Vec<(String, u64)> = stats
@@ -269,224 +250,170 @@ pub fn render_stats_panel(
         .into_iter()
         .map(|(name, p)| (name.to_owned(), p.count))
         .collect();
-    y = draw.bars_section("Most used programs", &programs, x0, y, inner_w, body);
+    y = bars_section(p, "Most used programs", &programs, x0, y, inner_w, body);
     let dirs: Vec<(String, u64)> = stats
         .top_dirs(TOP_N)
         .into_iter()
         .map(|(dir, n)| (abbreviate(dir, home), n))
         .collect();
-    y = draw.bars_section("Most used directories", &dirs, x0, y, inner_w, body);
+    y = bars_section(p, "Most used directories", &dirs, x0, y, inner_w, body);
 
     // Focused time of the last 14 days.
     let days = last_days(stats, now_secs, offset);
     let total: u64 = days.iter().map(|(_, secs)| secs).sum();
-    y = draw.section_title(
+    y = section_title(
+        p,
         &format!("Usage, last 14 days · {}", format_active(total)),
         x0,
         y,
         body,
     );
-    let chart_h = s(96.0);
+    let chart_h = p.s(CHART_H);
     let max = days.iter().map(|(_, secs)| *secs).max().unwrap_or(0).max(1);
     let col_w = (inner_w / DAYS as f32).floor();
     let bar_w = (col_w * 0.6).floor().max(2.0);
+    let min_bar = p.s(SPACE[1]);
+    let caption_gap = p.s(SPACE[2]);
     for (i, (day, secs)) in days.iter().enumerate() {
         let col_x = x0 + i as f32 * col_w;
         let bar_h = (chart_h * (*secs as f32 / max as f32)).round();
         if *secs > 0 {
-            draw.bar(
+            bar(
+                p,
                 Rect::new(
                     col_x + ((col_w - bar_w) * 0.5).floor(),
-                    y + chart_h - bar_h.max(s(2.0)),
+                    y + chart_h - bar_h.max(min_bar),
                     bar_w,
-                    bar_h.max(s(2.0)),
+                    bar_h.max(min_bar),
                 ),
                 body,
             );
         }
-        let label = draw.text(day.get(8..).unwrap_or(day), UiFont::Sans, 10.0, 400, None);
-        draw.emit(
+        let label = p.styled(day.get(8..).unwrap_or(day), CAPTION, None);
+        p.emit(
             &label,
             col_x + ((col_w - label.width) * 0.5).floor(),
-            y + chart_h + s(4.0),
-            rgba(theme.ui.text_muted, 1.0),
+            y + chart_h + caption_gap,
+            rgba(t.text_muted, 1.0),
             body,
         );
     }
-    y += chart_h + s(4.0) + s(14.0) + s(18.0);
+    y += chart_h + caption_gap + p.s(CAPTION.line_height + SPACE[6]);
 
     // Slowest commands.
-    y = draw.section_title("Slowest commands", x0, y, body);
-    if stats.slowest.is_empty() {
-        let none = draw.text("No commands yet", UiFont::Sans, 12.0, 400, None);
-        draw.emit(&none, x0, y, rgba(theme.ui.text_muted, 1.0), body);
-        y += s(22.0);
-    }
+    y = section_title(p, "Slowest commands", x0, y, body);
+    let mono = MONO;
+    let strong = TypeStyle {
+        weight: WEIGHT_SEMIBOLD,
+        ..BODY
+    };
     for cmd in stats.slowest.iter().take(TOP_N) {
-        let dur = draw.text(
+        let dur = p.styled(
             &format_duration(Duration::from_millis(cmd.duration_ms)),
-            UiFont::Sans,
-            12.0,
-            600,
+            strong,
             None,
         );
-        let line_w = (inner_w - dur.width - s(12.0)).max(8.0);
+        let line_w = (inner_w - dur.width - p.s(SPACE[4])).max(8.0);
         let first_line = cmd.command.lines().next().unwrap_or("");
-        let c = draw.text(first_line, UiFont::Mono, 12.0, 400, Some(line_w));
-        draw.emit(&c, x0, y, rgba(theme.foreground, 1.0), body);
-        draw.emit(
-            &dur,
-            x0 + inner_w - dur.width,
-            y,
-            rgba(theme.foreground, 1.0),
-            body,
-        );
+        let c = p.styled(first_line, mono, Some(line_w));
+        p.emit(&c, x0, y, fg, body);
+        p.emit(&dur, x0 + inner_w - dur.width, y, fg, body);
         let when =
             localtime::date_string(i64::try_from(cmd.finished_at).unwrap_or(i64::MAX), offset);
         let place = cmd
             .cwd
             .as_deref()
-            .map(|p| abbreviate(&crate::history::json_path::to_json(p), home))
+            .map(|path| abbreviate(&crate::history::json_path::to_json(path), home))
             .unwrap_or_default();
         let meta_text = if place.is_empty() {
             when
         } else {
             format!("{place} · {when}")
         };
-        let meta = draw.text(&meta_text, UiFont::Sans, 11.0, 400, Some(inner_w));
-        draw.emit(
+        let meta = p.styled(&meta_text, CAPTION, Some(inner_w));
+        let row_h = c.height.max(dur.height);
+        p.emit(
             &meta,
             x0,
-            y + c.height.max(dur.height) + s(2.0),
-            rgba(theme.ui.text_muted, 1.0),
+            y + row_h + p.s(SPACE[1]),
+            rgba(t.text_muted, 1.0),
             body,
         );
-        y += c.height.max(dur.height) + meta.height + s(12.0);
+        y += row_h + meta.height + p.s(SPACE[4]);
     }
-    y += s(8.0);
+    y += p.s(SPACE[3]);
 
-    let content_h = y - start_y + s(16.0);
+    let content_h = y - start_y + p.s(SPACE[5]);
     state.max_scroll = (content_h - body.h).max(0.0);
     state.scroll = state.scroll.min(state.max_scroll);
-    draw.out.finish_layer();
+    p.out.finish_layer();
 }
 
-/// Drawing helpers sharing the renderer, cache and theme.
-struct Draw<'a> {
-    renderer: &'a mut Renderer,
-    text_cache: &'a mut TextCache,
-    out: &'a mut UiDrawList,
-    theme: &'a Theme,
-    scale: f32,
+fn bar(p: &mut Painter, rect: Rect, clip: Rect) {
+    let accent = rgba(p.tokens().accent, 1.0);
+    let r = p.s(RADIUS_SM * 0.5);
+    p.rect(rect, accent, None, r, clip);
 }
 
-impl Draw<'_> {
-    fn text(
-        &mut self,
-        text: &str,
-        font: UiFont,
-        size: f32,
-        weight: u16,
-        max_w: Option<f32>,
-    ) -> crate::ui::text::ShapedText {
-        let px = (size * self.scale).round().max(8.0);
-        self.text_cache
-            .shape(self.renderer.fonts_mut(), text, font, px, weight, max_w)
-            .clone()
-    }
+/// Section heading; returns the `y` below it.
+fn section_title(p: &mut Painter, title: &str, x: f32, y: f32, clip: Rect) -> f32 {
+    let style = TypeStyle {
+        weight: WEIGHT_SEMIBOLD,
+        ..LABEL
+    };
+    let shaped = p.styled(title, style, None);
+    let muted = rgba(p.tokens().text_muted, 1.0);
+    p.emit(&shaped, x, y, muted, clip);
+    y + shaped.height + p.s(SPACE[3])
+}
 
-    fn emit(
-        &mut self,
-        shaped: &crate::ui::text::ShapedText,
-        x: f32,
-        y: f32,
-        color: [f32; 4],
-        clip: Rect,
-    ) {
-        self.renderer.emit_ui_text(
-            shaped,
-            [x.round(), y.round()],
-            color,
-            clip.clip_array(),
-            self.out,
+/// Titled list of horizontal bars (label, bar, count); returns the `y`
+/// below it.
+fn bars_section(
+    p: &mut Painter,
+    title: &str,
+    rows: &[(String, u64)],
+    x: f32,
+    y: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let mut y = section_title(p, title, x, y, clip);
+    let label_w = (w * 0.34).floor();
+    let row_h = p.s(BODY.line_height);
+    let bar_h = p.s(SPACE[4] - SPACE[1]);
+    let max = rows.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
+    let fg = p.fg(1.0);
+    let muted = rgba(p.tokens().text_muted, 1.0);
+    for (label, count) in rows {
+        let l = p.styled(label, MONO, Some(label_w - p.s(SPACE[3])));
+        p.emit_centered_y(&l, x, y, row_h, fg, clip);
+        let n = p.styled(&count.to_string(), CAPTION, None);
+        let bar_space = (w - label_w - n.width - p.s(SPACE[4])).max(0.0);
+        let bar_w = (bar_space * (*count as f32 / max as f32))
+            .round()
+            .max(p.s(SPACE[1]));
+        bar(
+            p,
+            Rect::new(
+                x + label_w,
+                y + ((row_h - bar_h) * 0.5).floor(),
+                bar_w,
+                bar_h,
+            ),
+            clip,
         );
+        p.emit_centered_y(
+            &n,
+            x + label_w + bar_w + p.s(SPACE[3]),
+            y,
+            row_h,
+            muted,
+            clip,
+        );
+        y += row_h + p.s(SPACE[2]);
     }
-
-    fn bar(&mut self, rect: Rect, clip: Rect) {
-        let r = (2.0 * self.scale).round();
-        self.out.push_rect(RectInstance {
-            pos: [rect.x, rect.y],
-            size: [rect.w, rect.h],
-            color: rgba(self.theme.ui.accent, 0.75),
-            border_color: [0.0; 4],
-            clip: clip.clip_array(),
-            radius: [r; 4],
-            border_width: 0.0,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
-    }
-
-    /// Section heading; returns the `y` below it.
-    fn section_title(&mut self, title: &str, x: f32, y: f32, clip: Rect) -> f32 {
-        let t = self.text(title, UiFont::Sans, 12.0, 600, None);
-        self.emit(&t, x, y, rgba(self.theme.ui.text_muted, 1.0), clip);
-        y + t.height + (8.0 * self.scale).round()
-    }
-
-    /// Titled list of horizontal bars (label, bar, count); returns the `y`
-    /// below it.
-    fn bars_section(
-        &mut self,
-        title: &str,
-        rows: &[(String, u64)],
-        x: f32,
-        y: f32,
-        w: f32,
-        clip: Rect,
-    ) -> f32 {
-        let scale = self.scale;
-        let s = move |v: f32| (v * scale).round();
-        let mut y = self.section_title(title, x, y, clip);
-        let label_w = (w * 0.34).floor();
-        let row_h = s(20.0);
-        let max = rows.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
-        for (label, count) in rows {
-            let l = self.text(label, UiFont::Mono, 12.0, 400, Some(label_w - s(8.0)));
-            self.emit(
-                &l,
-                x,
-                y + ((row_h - l.height) * 0.5).floor(),
-                rgba(self.theme.foreground, 1.0),
-                clip,
-            );
-            let n = self.text(&count.to_string(), UiFont::Sans, 11.0, 400, None);
-            let bar_space = (w - label_w - n.width - s(10.0)).max(0.0);
-            let bar_w = (bar_space * (*count as f32 / max as f32))
-                .round()
-                .max(s(2.0));
-            let bar_h = s(10.0);
-            self.bar(
-                Rect::new(
-                    x + label_w,
-                    y + ((row_h - bar_h) * 0.5).floor(),
-                    bar_w,
-                    bar_h,
-                ),
-                clip,
-            );
-            self.emit(
-                &n,
-                x + label_w + bar_w + s(6.0),
-                y + ((row_h - n.height) * 0.5).floor(),
-                rgba(self.theme.ui.text_muted, 1.0),
-                clip,
-            );
-            y += row_h + s(4.0);
-        }
-        y + s(16.0)
-    }
+    y + p.s(SPACE[5])
 }
 
 #[cfg(test)]

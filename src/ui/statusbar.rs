@@ -10,20 +10,18 @@ use crate::git::GitStatus;
 use crate::renderer::Renderer;
 use crate::shell::profiles::{Profile, ShellKind};
 
+use super::design::{ACTIVITY_DOT, CAPTION, ICON_SM, SPACE, STATUSBAR_H, TypeStyle, WEIGHT_MEDIUM};
 use super::icons::Icon;
-use super::layout::{Align, Padding, Rect, Row, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::layout::{Padding, Rect, rgba};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, WidgetId};
 use super::text::{TextCache, UiFont};
-
-/// Base logical height of the status bar, in logical pixels (scaled by
-/// `ui_scale`).
-pub const STATUSBAR_HEIGHT_LOGICAL: f32 = 26.0;
+use super::widgets::Painter;
 
 /// Physical pixel height of the status bar for effective scale `scale`
 /// (`ui_scale * window_scale`).
 pub fn height_px(scale: f32) -> f32 {
-    (STATUSBAR_HEIGHT_LOGICAL * scale).round().max(20.0)
+    (STATUSBAR_H * scale).round().max(1.0)
 }
 
 /// Resolves the icon for the active shell profile.
@@ -138,8 +136,9 @@ fn git_tooltip(git: &GitStatus) -> String {
     parts.join(" · ")
 }
 
-/// Renders the bottom status bar into `out` and appends its tooltip hit
-/// regions to `hits`.
+/// Renders the status bar: a level 1 surface 24 px high with the profile,
+/// the abbreviated cwd and, right-aligned, the git block (branch, ahead /
+/// behind, dirty dot, `+N −M`), all in `CAPTION`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_statusbar(
     profile: Option<&Profile>,
@@ -159,263 +158,142 @@ pub fn render_statusbar(
     if bar_h <= 0.0 || viewport.w <= 0.0 {
         return;
     }
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
     let bar = Rect::new(0.0, viewport.h - bar_h, viewport.w, bar_h);
-    let border_h = (1.0 * scale).round().max(1.0);
+    let line = p.hairline();
+    p.rect(bar, rgba(t.surface, 1.0), None, 0.0, bar);
+    p.rect(
+        Rect::new(bar.x, bar.y, bar.w, line),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        bar,
+    );
 
-    // Background + 1 px top separator.
-    out.push_rect(RectInstance::solid(
-        [bar.x, bar.y],
-        [bar.w, bar.h],
-        rgba(theme.ui.surface, 1.0),
-    ));
-    out.push_rect(RectInstance::solid(
-        [bar.x, bar.y],
-        [bar.w, border_h],
-        rgba(theme.ui.border, 1.0),
-    ));
-
-    let pad_x = (10.0 * scale).round();
+    let pad_x = p.s(SPACE[4]);
     let inner = bar.inset(Padding {
-        top: border_h,
+        top: line,
         right: pad_x,
         bottom: 0.0,
         left: pad_x,
     });
-    let gap = (6.0 * scale).round();
-    let mut row = Row::new(inner, gap, Align::Center);
+    let gap = p.s(SPACE[2]);
+    let group_gap = p.s(SPACE[4]);
+    let icon_px = p.s(ICON_SM);
+    let fg = p.fg(1.0);
+    let muted = rgba(t.text_muted, 1.0);
+    let mono = TypeStyle {
+        font: UiFont::Mono,
+        ..CAPTION
+    };
+    let medium = TypeStyle {
+        weight: WEIGHT_MEDIUM,
+        ..CAPTION
+    };
 
-    let font_size = (12.0 * scale).round().max(9.0);
-    let mono_size = (11.5 * scale).round().max(9.0);
-    let icon_size = (13.0 * scale).round().max(9.0);
-    let fg = rgba(theme.foreground, 1.0);
-    let muted = rgba(theme.ui.text_muted, 1.0);
-    let accent = rgba(theme.ui.accent, 1.0);
-
-    // Left: profile icon + name.
-    let mut icon_buf = [0u8; 4];
-    let prof_icon_str = profile_icon(profile).codepoint().encode_utf8(&mut icon_buf);
-    let shaped_picon = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            prof_icon_str,
-            UiFont::Icon,
-            icon_size,
-            400,
-            None,
-        )
-        .clone();
-    let picon_slot = row.next(shaped_picon.width.ceil(), shaped_picon.height);
-    renderer.emit_ui_text(
-        &shaped_picon,
-        [picon_slot.x, picon_slot.y],
-        accent,
-        bar.clip_array(),
-        out,
+    // Left: profile icon and name.
+    let mut x = inner.x;
+    p.icon(
+        profile_icon(profile),
+        Rect::new(x, inner.y, icon_px, inner.h),
+        icon_px,
+        rgba(t.accent, 1.0),
+        bar,
     );
+    x += icon_px + gap;
+    let name = p.styled(profile_name, medium, Some(p.s(160.0)));
+    p.emit_centered_y(&name, x, inner.y, inner.h, fg, bar);
+    x += name.width.ceil() + group_gap;
 
-    let shaped_pname = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            profile_name,
-            UiFont::Sans,
-            font_size,
-            500,
-            Some((160.0 * scale).round()),
-        )
-        .clone();
-    let pname_slot = row.next(shaped_pname.width.ceil(), shaped_pname.height);
-    renderer.emit_ui_text(
-        &shaped_pname,
-        [pname_slot.x, pname_slot.y],
-        fg,
-        bar.clip_array(),
-        out,
-    );
-
-    // Right: git status block (hidden when `git` is `None`).
+    // Right: the git block, laid out right to left.
+    let mut right = inner.right();
     if let Some(git) = git {
-        let git_right_edge = inner.right();
-
-        // Diff lines: −M then +N (allocated right-to-left).
+        let git_right = right;
+        let text_right = |p: &mut Painter, right: &mut f32, text: &str, color: [f32; 4]| {
+            let shaped = p.styled(text, mono, None);
+            *right -= shaped.width.ceil();
+            p.emit_centered_y(&shaped, *right, inner.y, inner.h, color, bar);
+            *right -= gap;
+        };
         if git.deleted > 0 {
-            let txt = format!("−{}", git.deleted);
-            let shaped = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &txt,
-                    UiFont::Mono,
-                    mono_size,
-                    500,
-                    None,
-                )
-                .clone();
-            let slot = row.next_right(shaped.width.ceil(), shaped.height);
-            renderer.emit_ui_text(
-                &shaped,
-                [slot.x, slot.y],
-                rgba(theme.ui.git_deleted, 1.0),
-                bar.clip_array(),
-                out,
-            );
+            let color = rgba(t.git_deleted, 1.0);
+            text_right(&mut p, &mut right, &format!("−{}", git.deleted), color);
         }
         if git.added > 0 {
-            let txt = format!("+{}", git.added);
-            let shaped = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &txt,
-                    UiFont::Mono,
-                    mono_size,
-                    500,
-                    None,
-                )
-                .clone();
-            let slot = row.next_right(shaped.width.ceil(), shaped.height);
-            renderer.emit_ui_text(
-                &shaped,
-                [slot.x, slot.y],
-                rgba(theme.ui.git_added, 1.0),
-                bar.clip_array(),
-                out,
-            );
+            let color = rgba(t.git_added, 1.0);
+            text_right(&mut p, &mut right, &format!("+{}", git.added), color);
         }
-
-        // Dirty dot indicator.
         if git.dirty {
-            let dot = (6.0 * scale).round().max(4.0);
-            let slot = row.next_right(dot, dot);
-            out.push_rect(RectInstance {
-                pos: [slot.x, slot.y],
-                size: [slot.w, slot.h],
-                color: rgba(theme.ui.warning, 1.0),
-                border_color: [0.0; 4],
-                clip: bar.clip_array(),
-                radius: [dot * 0.5; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
+            let dot = p.s(ACTIVITY_DOT).max(4.0);
+            right -= dot;
+            p.rect(
+                Rect::new(right, inner.y + ((inner.h - dot) * 0.5).floor(), dot, dot),
+                rgba(t.warning, 1.0),
+                None,
+                dot * 0.5,
+                bar,
+            );
+            right -= gap;
         }
-
-        // Behind / ahead counts.
         if git.behind > 0 {
-            let txt = format!("↓{}", git.behind);
-            let shaped = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &txt,
-                    UiFont::Mono,
-                    mono_size,
-                    400,
-                    None,
-                )
-                .clone();
-            let slot = row.next_right(shaped.width.ceil(), shaped.height);
-            renderer.emit_ui_text(&shaped, [slot.x, slot.y], muted, bar.clip_array(), out);
+            text_right(&mut p, &mut right, &format!("↓{}", git.behind), muted);
         }
         if git.ahead > 0 {
-            let txt = format!("↑{}", git.ahead);
-            let shaped = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &txt,
-                    UiFont::Mono,
-                    mono_size,
-                    400,
-                    None,
-                )
-                .clone();
-            let slot = row.next_right(shaped.width.ceil(), shaped.height);
-            renderer.emit_ui_text(&shaped, [slot.x, slot.y], muted, bar.clip_array(), out);
+            text_right(&mut p, &mut right, &format!("↑{}", git.ahead), muted);
         }
-
-        // Branch name + branch icon.
-        let shaped_branch = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                &git.branch,
-                UiFont::Sans,
-                font_size,
-                500,
-                Some((180.0 * scale).round()),
-            )
-            .clone();
-        let b_slot = row.next_right(shaped_branch.width.ceil(), shaped_branch.height);
-        renderer.emit_ui_text(
-            &shaped_branch,
-            [b_slot.x, b_slot.y],
-            fg,
-            bar.clip_array(),
-            out,
+        let branch = p.styled(&git.branch, medium, Some(p.s(180.0)));
+        right -= branch.width.ceil();
+        p.emit_centered_y(&branch, right, inner.y, inner.h, fg, bar);
+        right -= gap + icon_px;
+        p.icon(
+            Icon::GitBranch,
+            Rect::new(right, inner.y, icon_px, inner.h),
+            icon_px,
+            rgba(t.accent, 1.0),
+            bar,
         );
-
-        let mut g_buf = [0u8; 4];
-        let g_str = Icon::GitBranch.codepoint().encode_utf8(&mut g_buf);
-        let shaped_gicon = text_cache
-            .shape(
-                renderer.fonts_mut(),
-                g_str,
-                UiFont::Icon,
-                icon_size,
-                400,
-                None,
-            )
-            .clone();
-        let gi_slot = row.next_right(shaped_gicon.width.ceil(), shaped_gicon.height);
-        let git_left_edge = gi_slot.x;
-        renderer.emit_ui_text(
-            &shaped_gicon,
-            [gi_slot.x, gi_slot.y],
-            accent,
-            bar.clip_array(),
-            out,
-        );
-
         hits.push(HitRegion {
             id: WidgetId::StatusGit,
             rect: Rect::new(
-                git_left_edge - (4.0 * scale).round(),
+                right - gap,
                 bar.y,
-                (git_right_edge - git_left_edge + (8.0 * scale).round()).max(0.0),
+                (git_right - right + gap * 2.0).max(0.0),
                 bar.h,
             ),
             cursor: CursorIcon::Default,
             tooltip: Some(git_tooltip(git)),
             enabled: false,
         });
+        right -= group_gap;
     }
 
-    // Middle-left: subtle divider + abbreviated cwd.
+    // Middle: a hairline divider and the abbreviated cwd.
     if let Some(cwd_path) = cwd {
-        let sep_w = (1.0 * scale).round().max(1.0);
-        let sep_h = (12.0 * scale).round();
-        let sep_slot = row.next(sep_w, sep_h);
-        out.push_rect(RectInstance::solid(
-            [sep_slot.x, sep_slot.y],
-            [sep_slot.w, sep_slot.h],
-            rgba(theme.ui.border, 1.0),
-        ));
-
-        let rem = row.remaining_rect();
-        if rem.w > 16.0 {
-            let approx_chars = ((rem.w / (mono_size * 0.62)).floor() as usize).max(12);
+        let div_h = p.s(CAPTION.line_height - SPACE[2]);
+        p.rect(
+            Rect::new(
+                x - group_gap * 0.5,
+                inner.y + ((inner.h - div_h) * 0.5).floor(),
+                line,
+                div_h,
+            ),
+            rgba(t.border, 1.0),
+            None,
+            0.0,
+            bar,
+        );
+        let rem_w = (right - x).max(0.0);
+        if rem_w > p.s(SPACE[5]) {
+            let char_w = (CAPTION.size * scale * 0.62).max(1.0);
+            let approx_chars = ((rem_w / char_w).floor() as usize).max(12);
             let abbrev = abbreviate_cwd(cwd_path, home, approx_chars);
-            let shaped_cwd = text_cache
-                .shape(
-                    renderer.fonts_mut(),
-                    &abbrev,
-                    UiFont::Mono,
-                    mono_size,
-                    400,
-                    Some(rem.w),
-                )
-                .clone();
-            let cy = rem.y + ((rem.h - shaped_cwd.height) * 0.5).floor();
-            renderer.emit_ui_text(&shaped_cwd, [rem.x, cy], muted, rem.clip_array(), out);
+            let shaped = p.styled(&abbrev, mono, Some(rem_w));
+            let clip = Rect::new(x, bar.y, rem_w, bar.h);
+            p.emit_centered_y(&shaped, x, inner.y, inner.h, muted, clip);
             hits.push(HitRegion {
                 id: WidgetId::StatusCwd,
-                rect: Rect::new(rem.x, bar.y, shaped_cwd.width.min(rem.w), bar.h),
+                rect: Rect::new(x, bar.y, shaped.width.min(rem_w), bar.h),
                 cursor: CursorIcon::Default,
                 tooltip: Some(cwd_path.to_string_lossy().into_owned()),
                 enabled: false,
