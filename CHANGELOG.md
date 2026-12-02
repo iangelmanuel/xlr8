@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fish >= 4 emits its own `OSC 133` marks, and its `133;C` arrives before xlr8's `633;E`: commands were recorded without their text. The command text now fills the running record when it arrives late.
 - A profile `command` written with `\` separators (a Windows path in a `config.json` from another machine) is recognised on Linux and macOS too.
 - Tests: the fish blocks-mode check used POSIX syntax.
+- CI: zsh on the Ubuntu runner stopped at compinit's "insecure directories" question; the workflow fixes the runner's directory permissions.
+
+### Known issues
+
+- macOS's bash 3.2: a line that is only a subshell (`(exit 7)`) creates no block.
 
 ## [0.11.1] - 2026-12-01
 

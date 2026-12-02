@@ -31,7 +31,11 @@ jobs:
       # runner, Git Bash on Windows, zsh on macOS).
       - name: Install zsh and fish (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y zsh fish
+        run: |
+          sudo apt-get install -y zsh fish
+          # The runner ships group-writable fpath dirs: compinit would stop
+          # at its "insecure directories" question and no prompt appears.
+          zsh -c 'autoload -U compaudit; compaudit' | { grep '^/' || true; } | xargs -r sudo chmod g-w,o-w
       - name: Install fish (macOS)
         if: runner.os == 'macOS'
         run: brew install fish
