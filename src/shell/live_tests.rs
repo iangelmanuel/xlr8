@@ -942,6 +942,8 @@ fn check_blocks_minimal_prompt(profile: &Profile) {
     let live = Live::start_with_blocks(profile, &env, &home.0, true);
     let check_env = if is_pwsh(profile) {
         r#"if ($env:XLR8_BLOCKS) { throw 'XLR8_BLOCKS leaked' }"#
+    } else if profile.kind() == crate::shell::profiles::ShellKind::Fish {
+        "not set -q XLR8_BLOCKS"
     } else {
         r#"[ -z "${XLR8_BLOCKS-}" ]"#
     };

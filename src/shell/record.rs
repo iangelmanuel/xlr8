@@ -191,6 +191,16 @@ impl CommandLog {
                 false
             }
             Mark::CommandText(text) => {
+                // fish >= 4 emits its own `133;C` before `fish_preexec`
+                // runs, so the text can arrive after the command started.
+                if let Some(record) = self
+                    .records
+                    .back_mut()
+                    .filter(|r| r.state == CommandState::Running && r.command.is_none())
+                {
+                    record.command = Some(text);
+                    return true;
+                }
                 self.pending_command = Some(text);
                 false
             }
@@ -452,6 +462,24 @@ mod tests {
         let mut f = Feed::new();
         f.mark(Mark::PromptStart);
         f.mark(Mark::CommandText("stale".to_owned()));
+        f.mark(Mark::PromptStart);
+        f.mark(Mark::OutputStart);
+        assert_eq!(f.last().command, None);
+    }
+
+    #[test]
+    fn command_text_after_output_start_fills_the_running_record() {
+        // fish >= 4: native `C`, then our `E` and `C`, then two `D`.
+        let mut f = Feed::new();
+        f.mark(Mark::PromptStart);
+        f.mark(Mark::OutputStart);
+        assert!(f.mark(Mark::CommandText("true".to_owned())));
+        assert!(!f.mark(Mark::OutputStart));
+        f.mark(Mark::CommandEnd(Some(0)));
+        assert!(!f.mark(Mark::CommandEnd(Some(0))));
+        assert_eq!(f.log.records().len(), 1);
+        assert_eq!(f.last().command.as_deref(), Some("true"));
+        // The text of a finished command does not leak into the next one.
         f.mark(Mark::PromptStart);
         f.mark(Mark::OutputStart);
         assert_eq!(f.last().command, None);

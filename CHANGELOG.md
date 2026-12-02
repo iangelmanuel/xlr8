@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-01
+
+### Fixed
+
+- Shells started without `TERM` in their environment (xlr8 opened from the Finder or a desktop launcher, CI runners) fell back to a dumb terminal: zsh drew no prompt and macOS's bash 3.2 showed `<`, so the integration never saw its marks. Every profile now gets `TERM=xterm-256color` and `COLORTERM=truecolor` (a profile's `env` can still override them).
+- fish >= 4 emits its own `OSC 133` marks, and its `133;C` arrives before xlr8's `633;E`: commands were recorded without their text. The command text now fills the running record when it arrives late.
+- A profile `command` written with `\` separators (a Windows path in a `config.json` from another machine) is recognised on Linux and macOS too.
+- Tests: the fish blocks-mode check used POSIX syntax.
+
 ## [0.11.1] - 2026-12-01
 
 ### Fixed
@@ -295,7 +304,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/iangelmanuel/xlr8/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/iangelmanuel/xlr8/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/iangelmanuel/xlr8/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/iangelmanuel/xlr8/compare/v0.9.0...v0.10.0

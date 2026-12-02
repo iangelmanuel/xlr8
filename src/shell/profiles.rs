@@ -52,10 +52,13 @@ impl Profile {
         }
     }
 
-    /// The shell, from the executable's name without extension.
+    /// The shell, from the executable's name without extension. Both `/`
+    /// and `\` separate directories, on every OS (a `config.json` may come
+    /// from another machine).
     pub fn kind(&self) -> ShellKind {
-        let stem = self
-            .command
+        let text = self.command.to_string_lossy();
+        let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = Path::new(name)
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
@@ -98,6 +101,12 @@ impl Profile {
     pub fn command_builder(&self, start_dir: Option<&Path>) -> CommandBuilder {
         let mut cmd = CommandBuilder::new(&self.command);
         cmd.args(&self.args);
+        // What the emulator speaks. Without TERM (an app started from the
+        // Finder or a desktop launcher, a CI runner) readline and zle fall
+        // back to a dumb terminal and do not draw the prompt. The profile's
+        // env below can still override both.
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
         for (key, value) in &self.env {
             match value {
                 Some(value) => cmd.env(key, value),
