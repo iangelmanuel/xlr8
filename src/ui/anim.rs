@@ -1,13 +1,71 @@
-//! Lightweight time-based UI animations (hover tint, toast/tooltip fade).
+//! Lightweight time-based UI animations (hover tint, toast/tooltip fade)
+//! and the motion tokens of the design system (SPEC 12).
 //!
 //! Animations are strictly demand-driven: once all transitions reach their
 //! target, [`AnimationMap::is_active`] returns `false` and the event loop
-//! schedules zero wakeups.
+//! schedules zero wakeups. `ui.animations` is applied here, in one place:
+//! `"off"` settles every animation at once and `"reduced"` keeps only short
+//! fades.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::config::Animations;
+
 use super::state::WidgetId;
+
+/// Hover and press.
+pub const FAST: Duration = Duration::from_millis(90);
+/// Popups and dialogs appearing.
+#[allow(dead_code)] // Popups and dialogs (SPEC 12 step 10).
+pub const BASE: Duration = Duration::from_millis(160);
+/// Panels and the sidebar.
+#[allow(dead_code)] // Panels and the tab indicator (SPEC 12 step 7).
+pub const SLOW: Duration = Duration::from_millis(240);
+/// Smooth cursor slide.
+#[allow(dead_code)] // Smooth cursor (SPEC 12 step 13).
+pub const CURSOR: Duration = Duration::from_millis(80);
+/// An exit lasts this fraction of its entrance.
+#[allow(dead_code)] // Popup and dialog exits (SPEC 12 step 10).
+pub const EXIT_FACTOR: f32 = 0.75;
+
+/// Duration of the exit matching an entrance of `entrance`.
+#[allow(dead_code)] // Popup and dialog exits (SPEC 12 step 10).
+pub fn exit(entrance: Duration) -> Duration {
+    entrance.mul_f32(EXIT_FACTOR)
+}
+
+/// Easing curve of an animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // `InCubic` and `InOutCubic` arrive with exits and scrolling.
+#[allow(clippy::enum_variant_names)] // The spec's names: every curve is cubic.
+pub enum Easing {
+    /// Entrances.
+    OutCubic,
+    /// Exits.
+    InCubic,
+    /// Movements from one place to another.
+    InOutCubic,
+}
+
+impl Easing {
+    pub fn apply(self, t: f32) -> f32 {
+        match self {
+            Easing::OutCubic => ease_out_cubic(t),
+            Easing::InCubic => ease_in_cubic(t),
+            Easing::InOutCubic => ease_in_out_cubic(t),
+        }
+    }
+}
+
+/// What an animation changes, which decides how `ui.animations` treats it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionKind {
+    /// Opacity: kept by `"reduced"`, capped at [`FAST`].
+    Fade,
+    /// Position, size, scroll or cursor: instant with `"reduced"`.
+    Move,
+}
 
 /// Identifies one animated scalar channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +77,41 @@ pub enum AnimKey {
     SidebarWidth,
     TabBarOpacity,
     OverlayFade,
+    /// Active tab indicator position (SPEC 12).
+    TabIndicator,
+    /// Offset of a tab while the strip reorders (tab id).
+    TabOffset(u64),
+    /// Entrance progress of a popup or menu.
+    PopupEnter(WidgetId),
+    /// Entrance progress of a dialog (palette, statistics, welcome).
+    ModalEnter,
+    /// Pixel scroll offset of a session.
+    SmoothScroll(u64),
+    /// Cursor slide of a session.
+    SmoothCursor(u64),
+    /// Copy feedback of a button (a single wakeup, no frames in between).
+    CopyFeedback(WidgetId),
+}
+
+impl AnimKey {
+    /// Kind of motion of this channel, used by [`AnimationMap::set_target`].
+    pub fn kind(self) -> MotionKind {
+        match self {
+            AnimKey::SidebarWidth
+            | AnimKey::TabIndicator
+            | AnimKey::TabOffset(_)
+            | AnimKey::SmoothScroll(_)
+            | AnimKey::SmoothCursor(_) => MotionKind::Move,
+            AnimKey::Hover(_)
+            | AnimKey::TooltipFade
+            | AnimKey::ToastFade(_)
+            | AnimKey::TabBarOpacity
+            | AnimKey::OverlayFade
+            | AnimKey::PopupEnter(_)
+            | AnimKey::ModalEnter
+            | AnimKey::CopyFeedback(_) => MotionKind::Fade,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +120,7 @@ struct Anim {
     to: f32,
     start: Instant,
     duration: Duration,
+    easing: Easing,
 }
 
 impl Anim {
@@ -36,7 +130,7 @@ impl Anim {
         }
         let t =
             now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32();
-        let eased = ease_out_cubic(t.clamp(0.0, 1.0));
+        let eased = self.easing.apply(t.clamp(0.0, 1.0));
         self.from + (self.to - self.from) * eased
     }
 
@@ -51,41 +145,97 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
+/// Ease-in curve (`t^3`).
+pub fn ease_in_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t
+}
+
+/// Ease-in-out curve: cubic in, then cubic out.
+pub fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        let u = -2.0 * t + 2.0;
+        1.0 - u * u * u / 2.0
+    }
+}
+
+/// Duration `ui.animations` allows for a `kind` animation of `duration`.
+pub fn allowed(mode: Animations, kind: MotionKind, duration: Duration) -> Duration {
+    match (mode, kind) {
+        (Animations::On, _) => duration,
+        (Animations::Reduced, MotionKind::Fade) => duration.min(FAST),
+        (Animations::Reduced, MotionKind::Move) | (Animations::Off, _) => Duration::ZERO,
+    }
+}
+
 /// Tracks active and settled UI scalar transitions.
 #[derive(Debug, Default)]
 pub struct AnimationMap {
     items: HashMap<AnimKey, Anim>,
+    /// `ui.animations`.
+    mode: Animations,
 }
 
 #[allow(dead_code)] // Used by UiState, toasts and widgets.
 impl AnimationMap {
-    /// Starts or smoothly retargets an animation toward `target`.
+    /// Applies `ui.animations` to the animations started from now on.
+    pub fn set_mode(&mut self, mode: Animations) {
+        self.mode = mode;
+    }
+
+    pub fn mode(&self) -> Animations {
+        self.mode
+    }
+
+    /// Starts `key` from `from` to `to`. `ui.animations` decides the real
+    /// duration (see [`allowed`]); with none left it settles at `to` at
+    /// once, so it never asks for a frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        &mut self,
+        key: AnimKey,
+        from: f32,
+        to: f32,
+        duration: Duration,
+        easing: Easing,
+        kind: MotionKind,
+        now: Instant,
+    ) {
+        let duration = allowed(self.mode, kind, duration);
+        let from = if duration.is_zero() { to } else { from };
+        self.items.insert(
+            key,
+            Anim {
+                from,
+                to,
+                start: now,
+                duration,
+                easing,
+            },
+        );
+    }
+
+    /// Starts or smoothly retargets an animation toward `target`, from its
+    /// current value (`0.0` the first time), easing out, with the kind of
+    /// motion of `key`.
     pub fn set_target(&mut self, key: AnimKey, target: f32, duration: Duration, now: Instant) {
-        if let Some(existing) = self.items.get(&key) {
-            if (existing.to - target).abs() < f32::EPSILON {
-                return;
-            }
-            let current = existing.value(now);
-            self.items.insert(
-                key,
-                Anim {
-                    from: current,
-                    to: target,
-                    start: now,
-                    duration,
-                },
-            );
-        } else {
-            self.items.insert(
-                key,
-                Anim {
-                    from: 0.0,
-                    to: target,
-                    start: now,
-                    duration,
-                },
-            );
-        }
+        let from = match self.items.get(&key) {
+            Some(existing) if (existing.to - target).abs() < f32::EPSILON => return,
+            Some(existing) => existing.value(now),
+            None => 0.0,
+        };
+        self.start(
+            key,
+            from,
+            target,
+            duration,
+            Easing::OutCubic,
+            key.kind(),
+            now,
+        );
     }
 
     /// Sets `key` immediately to `value` without animating.
@@ -97,6 +247,7 @@ impl AnimationMap {
                 to: value,
                 start: now,
                 duration: Duration::ZERO,
+                easing: Easing::OutCubic,
             },
         );
     }
@@ -144,5 +295,109 @@ mod tests {
         let end = t0 + dur;
         assert!(!map.is_active(end));
         assert_eq!(map.value(AnimKey::TooltipFade, 0.0, end), 1.0);
+    }
+
+    /// Every key, for the mode tests.
+    fn keys() -> Vec<AnimKey> {
+        let w = WidgetId::NewTab;
+        vec![
+            AnimKey::Hover(w),
+            AnimKey::TooltipFade,
+            AnimKey::ToastFade(1),
+            AnimKey::SidebarWidth,
+            AnimKey::TabBarOpacity,
+            AnimKey::OverlayFade,
+            AnimKey::TabIndicator,
+            AnimKey::TabOffset(1),
+            AnimKey::PopupEnter(w),
+            AnimKey::ModalEnter,
+            AnimKey::SmoothScroll(1),
+            AnimKey::SmoothCursor(1),
+            AnimKey::CopyFeedback(w),
+        ]
+    }
+
+    #[test]
+    fn off_settles_every_animation_at_once() {
+        let t0 = Instant::now();
+        for key in keys() {
+            for kind in [MotionKind::Fade, MotionKind::Move] {
+                let mut map = AnimationMap::default();
+                map.set_mode(Animations::Off);
+                map.start(key, 0.0, 1.0, SLOW, Easing::OutCubic, kind, t0);
+                assert!(!map.is_active(t0), "{key:?} {kind:?}");
+                assert_eq!(map.value(key, 0.0, t0), 1.0);
+            }
+            let mut map = AnimationMap::default();
+            map.set_mode(Animations::Off);
+            map.set_target(key, 1.0, SLOW, t0);
+            assert!(!map.is_active(t0), "{key:?}");
+            assert_eq!(map.value(key, 0.0, t0), 1.0);
+        }
+    }
+
+    #[test]
+    fn reduced_keeps_only_fades_capped_at_fast() {
+        let t0 = Instant::now();
+        let mut map = AnimationMap::default();
+        map.set_mode(Animations::Reduced);
+        map.start(
+            AnimKey::ModalEnter,
+            0.0,
+            1.0,
+            SLOW,
+            Easing::OutCubic,
+            MotionKind::Fade,
+            t0,
+        );
+        assert!(map.is_active(t0));
+        assert!(map.is_active(t0 + FAST - Duration::from_millis(1)));
+        assert!(!map.is_active(t0 + FAST));
+        // Movement (scroll, cursor, sidebar, tab indicator) is instant.
+        for key in keys().into_iter().filter(|k| k.kind() == MotionKind::Move) {
+            map.set_target(key, 5.0, BASE, t0);
+            assert!(!map.is_key_active(key, t0), "{key:?}");
+            assert_eq!(map.value(key, 0.0, t0), 5.0);
+        }
+        assert_eq!(
+            allowed(
+                Animations::Reduced,
+                MotionKind::Fade,
+                Duration::from_millis(40)
+            ),
+            Duration::from_millis(40)
+        );
+    }
+
+    #[test]
+    fn on_keeps_the_requested_duration_and_easing() {
+        let t0 = Instant::now();
+        let mut map = AnimationMap::default();
+        assert_eq!(map.mode(), Animations::On);
+        map.start(
+            AnimKey::SmoothScroll(1),
+            0.0,
+            100.0,
+            BASE,
+            Easing::InOutCubic,
+            MotionKind::Move,
+            t0,
+        );
+        assert!(map.is_active(t0 + BASE / 2));
+        let mid = map.value(AnimKey::SmoothScroll(1), 0.0, t0 + BASE / 2);
+        assert!((mid - 50.0).abs() < 0.5, "{mid}");
+        assert!(!map.is_active(t0 + BASE));
+    }
+
+    #[test]
+    fn easing_curves_start_at_0_and_end_at_1() {
+        for e in [Easing::OutCubic, Easing::InCubic, Easing::InOutCubic] {
+            assert_eq!(e.apply(0.0), 0.0, "{e:?}");
+            assert_eq!(e.apply(1.0), 1.0, "{e:?}");
+        }
+        assert!(Easing::OutCubic.apply(0.25) > 0.25);
+        assert!(Easing::InCubic.apply(0.25) < 0.25);
+        assert_eq!(Easing::InOutCubic.apply(0.5), 0.5);
+        assert_eq!(exit(Duration::from_millis(160)), Duration::from_millis(120));
     }
 }

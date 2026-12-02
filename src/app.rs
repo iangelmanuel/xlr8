@@ -325,6 +325,7 @@ impl App {
         let sidebar_open = settings.config.layout.sidebar_open;
         let sidebar_width_logical = settings.config.layout.sidebar_width;
         let mut ui_state = UiState::new();
+        ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
         let initial_tabs_visible =
             layout_mode == LayoutMode::Tabs || (layout_mode == LayoutMode::Both && !sidebar_open);
@@ -1492,6 +1493,9 @@ impl App {
         }
         let old_history = self.settings.config.history.clone();
         self.settings = settings;
+        self.ui_state
+            .anims
+            .set_mode(self.settings.config.ui.animations);
         self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());

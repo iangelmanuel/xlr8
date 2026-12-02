@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `config.json` keys `ui.animations` (`"on"`, `"reduced"`, `"off"`), `ui.smooth_scroll`, `ui.smooth_cursor` and `window.decorations` (`"custom"`, `"native"`), in the JSON Schema and in Settings → Appearance (the title bar row is hidden on macOS).
   - Optional theme tokens `ui.surface_overlay`, `ui.scrim`, `ui.shadow`, `ui.focus`, `ui.accent_soft` and `ui.on_accent`, derived from the theme's own colors when missing (see [themes](docs/themes.md)); the theme `version` does not change. The theme editor lists them as optional (`auto`).
   - WCAG 2.x contrast helpers (`relative_luminance`, `contrast_ratio`).
+  - Design system tokens in `src/ui/design.rs` (spacing, radii, borders, state opacities, elevation levels, type scale, icon sizes, chrome heights) and motion tokens in `src/ui/anim.rs` (`FAST` 90 ms, `BASE` 160 ms, `SLOW` 240 ms, cubic easings). `ui.animations` applies to every animation of the interface map: `"off"` settles them at once, `"reduced"` keeps only fades of at most 90 ms.
 
 ## [0.12.0] - 2026-12-02
 

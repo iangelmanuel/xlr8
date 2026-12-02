@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod completion_popup;
+pub mod design;
 pub mod history_search;
 pub mod icons;
 pub mod layout;
