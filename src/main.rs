@@ -3,7 +3,8 @@
 //!
 //! `xlr8` opens the terminal window; `xlr8 --export-settings <path>` and
 //! `xlr8 --import-settings <path>` transfer the settings without a window;
-//! `xlr8 --bench` runs the throughput bench.
+//! `xlr8 --bench` runs the throughput bench; `xlr8 --bench drawing` the
+//! drawing characters bench (SPEC 11).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -37,6 +38,7 @@ use std::time::Instant;
 use winit::event_loop::{ControlFlow, EventLoop};
 
 use crate::app::{App, BenchRun};
+use crate::bench::BenchKind;
 use crate::config::Settings;
 use crate::config::paths::Paths;
 use crate::event::UserEvent;
@@ -64,9 +66,9 @@ fn main() -> Result<(), winit::error::EventLoopError> {
             std::process::exit(1);
         }
     };
-    let bench = if bench {
-        match bench::prepare_file() {
-            Ok(file) => Some(BenchRun::new(file)),
+    let bench = if let Some(kind) = bench {
+        match bench::prepare_file(kind) {
+            Ok(file) => Some(BenchRun::new(kind, file)),
             Err(err) => {
                 log::error!("bench: cannot prepare the bench file: {err}");
                 std::process::exit(1);
@@ -155,10 +157,10 @@ fn load_settings() -> (Option<Paths>, Settings) {
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    /// Open the window (`--bench`: run the throughput bench; `--profile`:
+    /// Open the window (`--bench [drawing]`: run a bench; `--profile`:
     /// launch that profile).
     Run {
-        bench: bool,
+        bench: Option<BenchKind>,
         profile: Option<String>,
     },
     /// `--list-profiles`: print the profiles, no window. `--profile` marks
@@ -173,17 +175,23 @@ enum Command {
 /// Parses the arguments (without the program name). `--export-settings`,
 /// `--import-settings`, `--list-profiles` and `--bench` exclude each other;
 /// `--profile <name>` goes with a normal run, `--bench` or
-/// `--list-profiles`. Other unknown arguments are logged and ignored.
+/// `--list-profiles`. `--bench drawing` picks the drawing bench. Other
+/// unknown arguments are logged and ignored.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut bench = false;
+    let mut bench: Option<BenchKind> = None;
     let mut list = false;
     let mut profile: Option<String> = None;
     let mut transfer: Option<Command> = None;
-    let mut args = args;
+    let mut args = args.peekable();
     while let Some(arg) = args.next() {
         let flag = match arg.as_str() {
             "--bench" => {
-                bench = true;
+                bench = Some(if args.peek().is_some_and(|a| a == "drawing") {
+                    args.next();
+                    BenchKind::Drawing
+                } else {
+                    BenchKind::Throughput
+                });
                 continue;
             }
             "--list-profiles" => {
@@ -221,7 +229,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         });
     }
     match transfer {
-        Some(_) if bench => {
+        Some(_) if bench.is_some() => {
             Err("--bench cannot be combined with --export-settings or --import-settings".to_owned())
         }
         Some(_) if list => Err(
@@ -232,7 +240,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--profile cannot be combined with --export-settings or --import-settings".to_owned(),
         ),
         Some(command) => Ok(command),
-        None if list && bench => Err("--list-profiles cannot be combined with --bench".to_owned()),
+        None if list && bench.is_some() => {
+            Err("--list-profiles cannot be combined with --bench".to_owned())
+        }
         None if list => Ok(Command::ListProfiles { profile }),
         None => Ok(Command::Run { bench, profile }),
     }
@@ -363,10 +373,25 @@ mod tests {
                 profile: None,
             })
         };
-        assert_eq!(parse_args(args(&["--bench"])), run(true));
-        assert_eq!(parse_args(args(&["--foo", "--bench"])), run(true));
-        assert_eq!(parse_args(args(&[])), run(false));
-        assert_eq!(parse_args(args(&["bench"])), run(false));
+        assert_eq!(
+            parse_args(args(&["--bench"])),
+            run(Some(BenchKind::Throughput))
+        );
+        assert_eq!(
+            parse_args(args(&["--foo", "--bench"])),
+            run(Some(BenchKind::Throughput))
+        );
+        assert_eq!(parse_args(args(&[])), run(None));
+        assert_eq!(parse_args(args(&["bench"])), run(None));
+        assert_eq!(
+            parse_args(args(&["--bench", "drawing"])),
+            run(Some(BenchKind::Drawing))
+        );
+        // Only right after `--bench`.
+        assert_eq!(
+            parse_args(args(&["drawing", "--bench"])),
+            run(Some(BenchKind::Throughput))
+        );
     }
 
     #[test]
@@ -393,11 +418,11 @@ mod tests {
         };
         assert_eq!(
             parse_args(args(&["--profile", "Command Prompt"])),
-            run(false, "Command Prompt")
+            run(None, "Command Prompt")
         );
         assert_eq!(
             parse_args(args(&["--bench", "--profile", "Git Bash"])),
-            run(true, "Git Bash")
+            run(Some(BenchKind::Throughput), "Git Bash")
         );
         assert!(parse_args(args(&["--profile"])).is_err());
         assert!(parse_args(args(&["--profile", "--bench"])).is_err());

@@ -15,7 +15,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::bench::{self, BENCH_BYTES, BenchReport, FrameStats};
+use crate::bench::{self, BENCH_BYTES, BenchKind, BenchReport, FrameStats};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
@@ -208,6 +208,7 @@ struct SidebarTabDrag {
 
 /// State of an `xlr8 --bench` run.
 pub struct BenchRun {
+    kind: BenchKind,
     /// File dumped through the PTY.
     file: PathBuf,
     /// When the dump command was spawned.
@@ -215,8 +216,9 @@ pub struct BenchRun {
 }
 
 impl BenchRun {
-    pub fn new(file: PathBuf) -> Self {
+    pub fn new(kind: BenchKind, file: PathBuf) -> Self {
         Self {
+            kind,
             file,
             started: None,
         }
@@ -1232,7 +1234,9 @@ impl App {
         let stats = renderer.stats().unwrap_or(&empty);
         let (adapter, backend) = renderer.adapter();
         let size = tab.session.size();
+        let raster = renderer.raster_stats();
         let report = BenchReport {
+            kind: run.kind,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
             adapter: adapter.to_owned(),
@@ -1250,6 +1254,9 @@ impl App {
             frame_mean_ms: bench::ms(stats.mean()),
             frame_p99_ms: bench::ms(stats.p99()),
             frame_max_ms: bench::ms(stats.max()),
+            builtin_box_drawing: self.settings.config.font.builtin_box_drawing,
+            raster_builtin_us: raster.builtin.mean_us(),
+            raster_font_us: raster.font.mean_us(),
         };
         match report.write() {
             Ok(path) => log::info!("bench report written to {}", path.display()),

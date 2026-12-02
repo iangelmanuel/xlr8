@@ -1,5 +1,7 @@
 //! `xlr8 --bench`: dumps a deterministic 100 MB file through the real PTY and
-//! measures throughput and frame times.
+//! measures throughput and frame times. `xlr8 --bench drawing` (SPEC 11)
+//! does the same with box drawing, block, mosaic, Braille and Powerline
+//! characters, and reports the first-use rasterizing times.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -14,8 +16,35 @@ use crate::session::BENCH_DONE_TITLE;
 /// Size of the bench file: 100 MB (decimal).
 pub const BENCH_BYTES: u64 = 100_000_000;
 
-/// Name of the bench file in the temp directory.
-const BENCH_FILE: &str = "xlr8-bench-100mb.txt";
+/// Which bench `--bench` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BenchKind {
+    /// `--bench` (SPEC 02): words, colors, attributes and CJK.
+    Throughput,
+    /// `--bench drawing` (SPEC 11): the built-in drawing characters.
+    Drawing,
+}
+
+impl BenchKind {
+    /// Name of the bench file in the temp directory.
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Throughput => "xlr8-bench-100mb.txt",
+            Self::Drawing => "xlr8-bench-drawing-100mb.txt",
+        }
+    }
+}
+
+/// Code point ranges drawn in code (SPEC 11), used by the drawing bench.
+const DRAWING_RANGES: [(u32, u32); 6] = [
+    (0x2500, 0x257F),
+    (0x2580, 0x259F),
+    (0x2800, 0x28FF),
+    (0xE0B0, 0xE0BF),
+    (0x1FB00, 0x1FB8B),
+    (0x1CD00, 0x1CDE5),
+];
 
 /// LCG seed; changing it changes the file (and invalidates old results).
 const SEED: u64 = 0x786c_7238_6265_6e63; // "xlr8benc"
@@ -65,6 +94,7 @@ impl FrameStats {
 /// Result of one bench run, written as `xlr8-bench-<unix_secs>.json`.
 #[derive(Debug, Serialize)]
 pub struct BenchReport {
+    pub kind: BenchKind,
     pub version: String,
     pub os: String,
     pub adapter: String,
@@ -78,6 +108,14 @@ pub struct BenchReport {
     pub frame_mean_ms: f64,
     pub frame_p99_ms: f64,
     pub frame_max_ms: f64,
+    /// `font.builtin_box_drawing` during the run.
+    pub builtin_box_drawing: bool,
+    /// Mean first-use time (lookup, rasterizing and upload) of a built-in
+    /// drawing glyph, in microseconds.
+    pub raster_builtin_us: f64,
+    /// Mean first-use time (shaping, rasterizing and upload) of a font
+    /// glyph, in microseconds.
+    pub raster_font_us: f64,
 }
 
 impl BenchReport {
@@ -99,10 +137,10 @@ pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// Path of the bench file, generating it if it is missing or has the wrong
-/// size.
-pub fn prepare_file() -> io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(BENCH_FILE);
+/// Path of the bench file of `kind`, generating it if it is missing or has
+/// the wrong size.
+pub fn prepare_file(kind: BenchKind) -> io::Result<PathBuf> {
+    let path = std::env::temp_dir().join(kind.file_name());
     match std::fs::metadata(&path) {
         Ok(meta) if meta.len() == BENCH_BYTES => {
             log::info!("bench: reusing {}", path.display());
@@ -110,7 +148,10 @@ pub fn prepare_file() -> io::Result<PathBuf> {
         _ => {
             log::info!("bench: generating {}", path.display());
             let mut out = BufWriter::with_capacity(1 << 20, File::create(&path)?);
-            generate(&mut out, BENCH_BYTES)?;
+            match kind {
+                BenchKind::Throughput => generate(&mut out, BENCH_BYTES)?,
+                BenchKind::Drawing => generate_drawing(&mut out, BENCH_BYTES)?,
+            }
             out.flush()?;
         }
     }
@@ -141,6 +182,21 @@ pub fn command(file: &Path) -> CommandBuilder {
 /// the bench sentinel title. `size` must leave room for the final reset and
 /// sentinel.
 pub fn generate(out: &mut impl Write, size: u64) -> io::Result<()> {
+    generate_lines(out, size, push_line)
+}
+
+/// Like [`generate`], with lines of characters from every built-in drawing
+/// range (SPEC 11) in 256-color and truecolor SGR, plus some plain words.
+pub fn generate_drawing(out: &mut impl Write, size: u64) -> io::Result<()> {
+    generate_lines(out, size, push_drawing_line)
+}
+
+/// Writes exactly `size` bytes of lines made by `push`, then the sentinel.
+fn generate_lines(
+    out: &mut impl Write,
+    size: u64,
+    push: fn(&mut Lcg, &mut Vec<u8>),
+) -> io::Result<()> {
     let tail = sentinel();
     let budget = size
         .checked_sub(tail.len() as u64)
@@ -150,7 +206,7 @@ pub fn generate(out: &mut impl Write, size: u64) -> io::Result<()> {
     let mut written = 0u64;
     loop {
         line.clear();
-        push_line(&mut rng, &mut line);
+        push(&mut rng, &mut line);
         if written + line.len() as u64 > budget {
             break;
         }
@@ -242,6 +298,50 @@ fn push_line(rng: &mut Lcg, line: &mut Vec<u8>) {
                     line.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                 }
             }
+        }
+    }
+    line.extend_from_slice(b"\x1b[0m\r\n");
+}
+
+fn push_drawing_line(rng: &mut Lcg, line: &mut Vec<u8>) {
+    for token in 0..TOKENS_PER_LINE {
+        if token > 0 && rng.below(4) == 0 {
+            line.push(b' ');
+        }
+        if rng.below(8) == 0 {
+            push_word(rng, line);
+            continue;
+        }
+        // A run of 3-10 characters from one range, sometimes colored.
+        let color = rng.below(3);
+        match color {
+            0 => {}
+            1 => {
+                line.extend_from_slice(b"\x1b[38;5;");
+                push_u8(line, rng.byte());
+                line.push(b'm');
+            }
+            _ => {
+                for (lead, rgb) in [(b"38", rng_rgb(rng)), (b"48", rng_rgb(rng))] {
+                    line.extend_from_slice(b"\x1b[");
+                    line.extend_from_slice(lead);
+                    line.extend_from_slice(b";2");
+                    for c in rgb {
+                        line.push(b';');
+                        push_u8(line, c);
+                    }
+                    line.push(b'm');
+                }
+            }
+        }
+        let (first, last) = DRAWING_RANGES[rng.below(DRAWING_RANGES.len() as u32) as usize];
+        for _ in 0..3 + rng.below(8) {
+            let c = char::from_u32(first + rng.below(last - first + 1)).unwrap_or('█');
+            let mut buf = [0; 4];
+            line.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+        if color != 0 {
+            line.extend_from_slice(b"\x1b[0m");
         }
     }
     line.extend_from_slice(b"\x1b[0m\r\n");
@@ -343,6 +443,40 @@ mod tests {
             assert!(text.contains(needle), "missing {needle:?}");
         }
         assert!(text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+    }
+
+    #[test]
+    fn drawing_generator_covers_every_range() {
+        let mut out = Vec::new();
+        generate_drawing(&mut out, 400_000).expect("generate");
+        assert_eq!(out.len(), 400_000);
+        assert!(out.ends_with(&sentinel()));
+        let text = String::from_utf8(out).expect("valid UTF-8");
+        for (first, last) in DRAWING_RANGES {
+            assert!(
+                text.chars().any(|c| (first..=last).contains(&(c as u32))),
+                "no U+{first:04X}..U+{last:04X}"
+            );
+        }
+        for needle in ["\x1b[38;5;", "\x1b[38;2;", "\x1b[48;2;"] {
+            assert!(text.contains(needle), "missing {needle:?}");
+        }
+        // Deterministic.
+        let mut again = Vec::new();
+        generate_drawing(&mut again, 400_000).expect("generate");
+        assert_eq!(text.as_bytes(), again.as_slice());
+    }
+
+    #[test]
+    fn drawing_bench_has_its_own_file() {
+        assert_ne!(
+            BenchKind::Drawing.file_name(),
+            BenchKind::Throughput.file_name()
+        );
+        assert_eq!(
+            serde_json::to_string(&BenchKind::Drawing).expect("json"),
+            "\"drawing\""
+        );
     }
 
     #[test]

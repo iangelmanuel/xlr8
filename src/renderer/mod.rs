@@ -26,7 +26,7 @@ use winit::window::Window;
 use self::atlas::{AtlasEntry, GlyphAtlas};
 use self::cursor::CursorState;
 use self::fonts::FontStyle;
-pub use self::fonts::{FontParams, FontSet};
+pub use self::fonts::{FontParams, FontSet, RasterStats};
 use self::grid::{BgInstance, DecoInstance, GlyphInstance, GlyphSource, GridInstances};
 use self::overlay::{BarInstances, Overlay, bar_instances, scrollbar_geom};
 pub use self::overlay::{BarStyle, OverlayBar};
@@ -501,6 +501,11 @@ impl Renderer {
     }
 
     /// Frame times recorded since [`Renderer::enable_stats`].
+    /// First-use glyph rasterizing times (`--bench drawing`).
+    pub fn raster_stats(&self) -> RasterStats {
+        self.fonts.raster_stats()
+    }
+
     pub fn stats(&self) -> Option<&FrameStats> {
         self.stats.as_ref()
     }

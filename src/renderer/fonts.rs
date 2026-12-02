@@ -5,6 +5,7 @@ use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cosmic_text::fontdb::{self, Family, Query, Stretch, Style, Weight};
 use cosmic_text::{
@@ -65,6 +66,39 @@ const PREFERRED_FAMILIES: &[&str] = &["Menlo"];
 #[cfg(not(any(windows, target_os = "macos")))]
 const PREFERRED_FAMILIES: &[&str] = &[];
 
+/// Count and total time of first-use glyph rasterizing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RasterTotals {
+    pub count: u64,
+    pub total: Duration,
+}
+
+impl RasterTotals {
+    fn add(&mut self, elapsed: Duration) {
+        self.count += 1;
+        self.total += elapsed;
+    }
+
+    /// Mean time in microseconds (0 without samples).
+    pub fn mean_us(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.total.as_secs_f64() * 1e6 / self.count as f64
+        }
+    }
+}
+
+/// First-use rasterizing times of grid glyphs (`--bench drawing`, SPEC 11):
+/// classification, rasterizing and atlas upload, measured only on a miss.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RasterStats {
+    /// Built-in drawing characters.
+    pub builtin: RasterTotals,
+    /// Font glyphs (single and composed).
+    pub font: RasterTotals,
+}
+
 /// Fonts, glyph rasterizer cache and the resolved primary family.
 pub struct FontSet {
     system: FontSystem,
@@ -82,6 +116,8 @@ pub struct FontSet {
     /// Drawing measures and baseline of the current cell, computed on first
     /// use and dropped with `lookup`.
     draw_metrics: Option<(DrawMetrics, i32)>,
+    /// First-use rasterizing times.
+    raster: RasterStats,
     /// swash scaler state for synthetic bold, which `SwashCache` cannot do.
     scale_ctx: ScaleContext,
     /// Installed monospace families, listed the first time the font picker
@@ -275,6 +311,7 @@ impl FontSet {
             params: params.clone(),
             lookup: HashMap::new(),
             draw_metrics: None,
+            raster: RasterStats::default(),
             scale_ctx: ScaleContext::new(),
             monospace: None,
             preview_family: None,
@@ -314,6 +351,11 @@ impl FontSet {
         self.size_px = self.params.size * scale;
         self.lookup.clear();
         self.draw_metrics = None;
+    }
+
+    /// First-use rasterizing times since startup.
+    pub fn raster_stats(&self) -> RasterStats {
+        self.raster
     }
 
     /// Font settings in use.
@@ -407,9 +449,12 @@ impl FontSet {
         style: FontStyle,
     ) -> Option<AtlasEntry> {
         let query: &dyn ClusterRef = &(cluster, style);
+        // Timing starts only on a miss: cache hits never read the clock.
+        let mut first_use = None;
         let glyphs = match self.lookup.get(query) {
             Some(glyphs) => *glyphs,
             None => {
+                first_use = Some(Instant::now());
                 let glyphs = self.classify(cluster, style);
                 if glyphs == ClusterGlyphs::Missing {
                     log::debug!("no font has a glyph for {cluster:?}");
@@ -428,15 +473,30 @@ impl FontSet {
             ClusterGlyphs::Missing => return None,
             ClusterGlyphs::Single(key) => match atlas.get(&key) {
                 Some(entry) => return Some(entry),
-                None => self.rasterize(atlas, device, queue, key),
+                None => {
+                    let start = first_use.unwrap_or_else(Instant::now);
+                    let entry = self.rasterize(atlas, device, queue, key);
+                    self.raster.font.add(start.elapsed());
+                    entry
+                }
             },
             ClusterGlyphs::Composed => match atlas.get_cluster(query) {
                 Some(entry) => return Some(entry),
-                None => self.compose(atlas, device, queue, cluster, style),
+                None => {
+                    let start = first_use.unwrap_or_else(Instant::now);
+                    let entry = self.compose(atlas, device, queue, cluster, style);
+                    self.raster.font.add(start.elapsed());
+                    entry
+                }
             },
             ClusterGlyphs::Builtin(key) => match atlas.get_builtin(&key) {
                 Some(entry) => return Some(entry),
-                None => self.draw_builtin(atlas, device, queue, key),
+                None => {
+                    let start = first_use.unwrap_or_else(Instant::now);
+                    let entry = self.draw_builtin(atlas, device, queue, key);
+                    self.raster.builtin.add(start.elapsed());
+                    entry
+                }
             },
         };
         if entry.is_none() {
@@ -1085,6 +1145,16 @@ mod tests {
             &*alpha_mask(SwashContent::SubpixelMask, &[1, 9, 3, 0]),
             &[9]
         );
+    }
+
+    #[test]
+    fn raster_mean_in_microseconds() {
+        let mut t = RasterTotals::default();
+        assert_eq!(t.mean_us(), 0.0);
+        t.add(Duration::from_micros(10));
+        t.add(Duration::from_micros(30));
+        assert_eq!(t.count, 2);
+        assert!((t.mean_us() - 20.0).abs() < 1e-9);
     }
 
     #[test]
