@@ -338,6 +338,28 @@ pub fn render(
     y += fh + p.s(12.0);
 
     let filter = filter_edit.map_or(state.kb_filter.as_str(), |e| e.text.as_str());
+    y += render_rows(p, ui, hits, state, &keymap, filter, x, y, w, clip);
+    y - y0
+}
+
+/// Rows of the actions matching `filter` (the page list and the settings
+/// search). Returns the height used.
+#[allow(clippy::too_many_arguments)]
+pub fn render_rows(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &SettingsState,
+    keymap: &Keymap,
+    filter: &str,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let theme = p.theme;
+    let platform = Platform::current();
+    let mut y = y0;
     let row_h = p.s(44.0);
     let gap = p.s(4.0);
     let ch = controls::control_height(p);

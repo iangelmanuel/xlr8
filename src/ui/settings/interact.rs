@@ -589,6 +589,42 @@ impl SettingsState {
         mods: Mods,
         ctx: &PageContext,
     ) -> Option<Outcome> {
+        // `Ctrl+F` (`Cmd+F`) focuses the search box from anywhere.
+        let cmd = if cfg!(target_os = "macos") {
+            mods.super_key()
+        } else {
+            mods.ctrl()
+        };
+        if cmd && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("f")) {
+            let mut out = Outcome::redraw();
+            if !self.commit_edit(&mut out, ctx) {
+                self.edit = None;
+                self.edit_error = false;
+            }
+            self.dropdown = None;
+            self.font_picker = None;
+            self.focus = Some(WidgetId::SettingsSearch);
+            return Some(out);
+        }
+        if self.focus == Some(WidgetId::SettingsSearch) {
+            let mut out = Outcome::redraw();
+            match key {
+                Key::Named(NamedKey::Escape) if !self.search.is_empty() => self.search.clear(),
+                Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Tab) => self.focus = None,
+                Key::Named(NamedKey::Backspace) => {
+                    self.search.pop();
+                }
+                _ => match text.filter(|t| !t.chars().any(char::is_control)) {
+                    Some(t) if !cmd && !t.is_empty() => {
+                        self.search.push_str(t);
+                        self.scroll = 0.0;
+                        self.dropdown = None;
+                    }
+                    _ => out.redraw = false,
+                },
+            }
+            return Some(out);
+        }
         if let Some(picker) = &mut self.font_picker {
             let families = self.fonts.clone().unwrap_or_default();
             let n = picker.options(&families).len();
@@ -671,6 +707,7 @@ impl SettingsState {
             return Some(Outcome::redraw());
         }
         if self.page == SettingsPage::ConfigJson
+            && self.search.trim().is_empty()
             && self.focus.is_none()
             && let Some(json) = &mut self.json
             && json.loaded

@@ -371,7 +371,11 @@ impl SettingsState {
     /// With unsaved changes the bar asks first and this returns `false`.
     pub fn request_leave(&mut self, intent: LeaveIntent) -> bool {
         match &mut self.json {
-            Some(json) if self.page == SettingsPage::ConfigJson && json.dirty() => {
+            Some(json)
+                if self.page == SettingsPage::ConfigJson
+                    && self.search.trim().is_empty()
+                    && json.dirty() =>
+            {
                 json.leave = Some(intent);
                 false
             }

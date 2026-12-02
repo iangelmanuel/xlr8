@@ -306,7 +306,6 @@ pub static FIELDS: &[FieldDesc] = &[
 
 /// Indices into [`FIELDS`] whose label, help or JSON key contains `query`,
 /// case-insensitively. An empty (or blank) query matches nothing.
-#[allow(dead_code)] // Used by the settings search from SPEC 10 Step 14.
 pub fn search(query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {

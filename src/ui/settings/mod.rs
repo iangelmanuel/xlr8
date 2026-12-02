@@ -16,6 +16,7 @@ pub mod json_page;
 pub mod keybindings;
 mod pages;
 pub mod profiles;
+mod search;
 pub mod theme_editor;
 pub mod themes;
 pub mod transfer;
@@ -551,13 +552,23 @@ pub fn render_settings(
             400,
             Some((search.right() - text_x - p.s(8.0)).max(0.0)),
         );
-        p.emit(
-            &text,
-            text_x,
-            search.y + ((search.h - text.height) * 0.5).floor(),
-            color,
-            search,
-        );
+        let ty = search.y + ((search.h - text.height) * 0.5).floor();
+        p.emit(&text, text_x, ty, color, search);
+        if focused {
+            let cx = if state.search.is_empty() {
+                text_x
+            } else {
+                text_x + text.width
+            };
+            let cw = p.s(1.0).max(1.0);
+            p.rect(
+                Rect::new(cx, ty, cw, text.height),
+                rgba(theme.cursor, 1.0),
+                None,
+                0.0,
+                search,
+            );
+        }
         hit(hits, WidgetId::SettingsSearch, search, CursorIcon::Text);
     }
 
@@ -624,19 +635,29 @@ pub fn render_settings(
         .min((content.w - pad * 2.0).max(0.0));
     let x0 = content.x + pad;
     let start_y = content.y + p.s(20.0) - state.scroll;
-    let heading = p.text(state.page.title(), UiFont::Sans, 20.0, 600, Some(inner_w));
+    let searching = !state.search.trim().is_empty();
+    let title = if searching {
+        "Search results".to_owned()
+    } else {
+        state.page.title().to_owned()
+    };
+    let heading = p.text(&title, UiFont::Sans, 20.0, 600, Some(inner_w));
     p.emit(&heading, x0, start_y, rgba(theme.foreground, 1.0), content);
     let page_y = start_y + heading.height + p.s(16.0);
     state.tracks.clear();
-    let page_h = pages::render_page(
-        &mut p,
-        ui_state,
-        hits,
-        state,
-        ctx,
-        Rect::new(x0, page_y, inner_w, 0.0),
-        content,
-    );
+    let page_h = if searching {
+        search::render(&mut p, ui_state, hits, state, x0, page_y, inner_w, content)
+    } else {
+        pages::render_page(
+            &mut p,
+            ui_state,
+            hits,
+            state,
+            ctx,
+            Rect::new(x0, page_y, inner_w, 0.0),
+            content,
+        )
+    };
     let end_y = page_y + page_h;
 
     let content_h = end_y - start_y + p.s(20.0);
