@@ -586,6 +586,7 @@ Las medidas de componentes (anchos de diálogos, tarjetas, bordes de redimension
 - **Costes:** estimados con precios de lista (USD por millón de tokens; Claude según la página de precios de Anthropic). Los modelos sin precio cuentan tokens y coste 0; OpenCode usa el coste que guarda; los modelos locales cuestan 0.
 - **Búsqueda de la barra lateral:** con un filtro activo no se reordenan sesiones arrastrando.
 - **Barrido completo de literales** (opción elegida al cierre): medidas de ajustes llevadas a la retícula de 4, con pequeños cambios visuales.
+- **Cierre en dos versiones:** el tag `v0.13.0` se publicó sin parte del trabajo de la spec (logo, Stats con pestaña AI, avatares de sesión, búsqueda lateral, zoom, `clear`, revisión de diseño y arreglos). Ese trabajo sale en `v0.13.1`, un patch que trae funcionalidad para no reescribir un tag ya publicado.
 
 ## Qué **no** entra en esta spec
 
