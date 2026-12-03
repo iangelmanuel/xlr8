@@ -1,8 +1,8 @@
 //! GPU rendering for the built-in multiline input editor and its
-//! `DirectCommand` strip (SPEC 08). SPEC 12: the editor is a floating level 2
-//! card 8 px from the edges and the status bar, with a prompt row of chips
-//! (cwd, branch, last command status), a focus ring while it has the
-//! keyboard, and a 24 px strip while a command runs.
+//! `DirectCommand` strip (SPEC 08). SPEC 12: the editor is docked to the
+//! bottom across the full width, on the terminal background with a hairline
+//! on top, with a prompt row of bordered chips (cwd, branch, last command
+//! status) and a 24 px strip while a command runs.
 
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use crate::renderer::Renderer;
 use crate::shell::profiles::{Profile, ShellKind};
 use crate::shell::record::CommandState;
 use crate::ui::anim::{self, AnimKey, AnimationMap};
-use crate::ui::design::{CAPTION, Elevation, ICON_SM, RADIUS_LG, SPACE, STATUSBAR_H, TypeStyle};
+use crate::ui::design::{CAPTION, ICON_SM, SPACE, STATUSBAR_H, TypeStyle};
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::primitives::{RectInstance, UiDrawList};
@@ -229,6 +229,8 @@ pub fn render_editor(
     if ctx.area.is_empty() {
         return EditorLayout::default();
     }
+    // Docked to the bottom across the full width, on the terminal
+    // background, set apart from the blocks by a hairline on top.
     let margin = (MARGIN * ctx.scale).round();
     let panel = Rect::new(
         ctx.area.x + margin,
@@ -239,20 +241,24 @@ pub fn render_editor(
     if panel.is_empty() {
         return EditorLayout::default();
     }
-
-    // Floating level 2 card, with the focus ring while it has the keyboard.
     {
         let mut p = Painter::new(renderer, text_cache, out, ctx.theme, ctx.scale);
-        let style = p.design.elevation(Elevation::Floating);
-        let radius = if ctx.dimmed_direct {
-            (panel.h * 0.5).floor()
-        } else {
-            p.s(RADIUS_LG)
-        };
-        p.surface(panel, &style, radius, ctx.area);
-        if ctx.focused && !ctx.dimmed_direct {
-            widgets::focus_ring(&mut p, panel, radius, ctx.area);
-        }
+        let t = *p.tokens();
+        p.rect(
+            ctx.area,
+            rgba(ctx.theme.background, 1.0),
+            None,
+            0.0,
+            ctx.area,
+        );
+        let line = p.hairline();
+        p.rect(
+            Rect::new(ctx.area.x, ctx.area.y, ctx.area.w, line),
+            rgba(t.border, 1.0),
+            None,
+            0.0,
+            ctx.area,
+        );
         if ctx.dimmed_direct {
             render_direct_strip(&mut p, panel, ctx, hits);
         }
@@ -525,7 +531,7 @@ fn render_prompt_row(p: &mut Painter, rect: Rect, ctx: &EditorRenderContext<'_>)
     let gap = p.s(SPACE[2]);
     let clip = rect;
     let mut x = rect.x;
-    let fg = ctx.theme.foreground;
+    let fg = t.chip_text;
 
     let cwd_text = ctx
         .cwd
@@ -552,7 +558,7 @@ fn render_prompt_row(p: &mut Painter, rect: Rect, ctx: &EditorRenderContext<'_>)
             rect.y,
             Some(Icon::GitBranch),
             branch,
-            t.text_muted,
+            t.chip_branch,
             clip,
         );
         x = chip.right() + gap;
@@ -561,18 +567,20 @@ fn render_prompt_row(p: &mut Painter, rect: Rect, ctx: &EditorRenderContext<'_>)
     if let Some((state, code, duration)) = ctx.last_status
         && x < rect.right()
     {
-        let (mark, color) = match state {
-            CommandState::Succeeded => ("✓".to_owned(), t.success),
+        // An icon, not a Unicode mark (SPEC 12).
+        let (icon, mark, color) = match state {
+            CommandState::Succeeded => (Icon::Check, String::new(), t.success),
             CommandState::Failed | CommandState::Interrupted => {
-                (format!("✗ {}", code.unwrap_or(1)), t.error)
+                (Icon::Close, code.unwrap_or(1).to_string(), t.error)
             }
             CommandState::Running => return,
         };
-        let label = match duration {
-            Some(d) => format!("{mark} · {}", format_duration(d)),
-            None => mark,
+        let label = match (duration, mark.is_empty()) {
+            (Some(d), true) => format_duration(d),
+            (Some(d), false) => format!("{mark} · {}", format_duration(d)),
+            (None, _) => mark,
         };
-        widgets::chip(p, x, rect.y, None, &label, color, clip);
+        widgets::chip(p, x, rect.y, Some(icon), &label, color, clip);
     }
 }
 
@@ -1032,9 +1040,9 @@ mod tests {
 
         let dimmed = compute_editor_height_px(10, 8, 20.0, 1.0, true);
         assert!(dimmed < h4, "DirectCommand bar should stay compact");
-        // The strip is 24 px with 8 px above and below.
-        assert_eq!(dimmed, 40.0);
-        assert_eq!(compute_editor_height_px(1, 8, 20.0, 1.5, true), 60.0);
+        // The strip is a status bar high (28 px) with 8 px above and below.
+        assert_eq!(dimmed, 44.0);
+        assert_eq!(compute_editor_height_px(1, 8, 20.0, 1.5, true), 66.0);
         // One line: margins 16, padding 16, prompt 20, gap 4, the line 20.
         assert_eq!(h1, 76.0);
     }

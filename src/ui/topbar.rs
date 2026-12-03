@@ -39,15 +39,25 @@ pub fn height_px(scale: f32) -> f32 {
 /// Resolves the primary text shown in the top bar:
 /// `OSC 0/2 title` → `abbreviated cwd` → `active profile name` → `"xlr8"`.
 pub fn resolve_title(
+    running: Option<&str>,
     osc_title: Option<&str>,
-    cwd_display: Option<&str>,
+    shell_label: Option<&str>,
     profile_name: &str,
 ) -> String {
-    if let Some(title) = osc_title.map(str::trim).filter(|s| !s.is_empty()) {
+    // What runs (`Claude Code`, `pnpm dev`) says most (SPEC 12).
+    if let Some(label) = running.and_then(super::brands::running_label) {
+        return label;
+    }
+    // A title that is only a path or an executable says nothing the tab
+    // does not show already.
+    if let Some(title) = osc_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !super::brands::is_path_title(s))
+    {
         return title.to_owned();
     }
-    if let Some(cwd) = cwd_display.map(str::trim).filter(|s| !s.is_empty()) {
-        return cwd.to_owned();
+    if let Some(shell) = shell_label {
+        return shell.to_owned();
     }
     let prof = profile_name.trim();
     if !prof.is_empty() {
@@ -61,6 +71,8 @@ pub struct TabItem<'a> {
     pub id: TabId,
     pub title: &'a str,
     pub icon: Icon,
+    /// Logo of what runs in the session (SPEC 12); `None`: `icon`.
+    pub brand: Option<super::brands::Brand>,
     pub activity: TabActivity,
     pub active: bool,
     /// When `Some`, this tab is being renamed inline and displays this buffer.
@@ -187,7 +199,7 @@ pub fn render_topbar(
     out.push_rect(RectInstance::solid(
         [bar.x, bar.y],
         [bar.w, bar.h],
-        rgba(theme.ui.surface, 1.0),
+        rgba(crate::config::theme::resolve_ui(theme).chrome, 1.0),
     ));
     out.push_rect(RectInstance::solid(
         [bar.x, bar.bottom() - border_h],
@@ -513,7 +525,14 @@ fn render_tab_strip(
         } else {
             rgba(t.text_muted, alpha)
         };
-        p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip);
+        match tab.brand {
+            // Logos keep their brand color, dimmed on inactive tabs.
+            Some(brand) => {
+                let a = if tab.active { alpha } else { alpha * 0.7 };
+                p.brand(brand, icon_slot, icon_px, rgba(brand.color(), a), clip);
+            }
+            None => p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip),
+        }
 
         if !tab.active
             && let Some(color) = activity_color(&t, tab.activity)
@@ -725,17 +744,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_priority_follows_osc_then_cwd_then_profile() {
+    fn title_priority_follows_command_then_osc_then_shell() {
         assert_eq!(
-            resolve_title(Some("vim main.rs"), Some("~/dev/xlr8"), "PowerShell"),
+            resolve_title(Some("claude"), Some("x"), Some("Bash"), "Git Bash"),
+            "Claude Code"
+        );
+        assert_eq!(
+            resolve_title(Some("pnpm dev"), None, Some("Bash"), "Git Bash"),
+            "pnpm dev"
+        );
+        assert_eq!(
+            resolve_title(None, Some("vim main.rs"), Some("Bash"), "Git Bash"),
             "vim main.rs"
         );
         assert_eq!(
-            resolve_title(Some("   "), Some("~/dev/xlr8"), "PowerShell"),
-            "~/dev/xlr8"
+            resolve_title(
+                None,
+                Some("C:/Program Files/Git/bin/bash.exe"),
+                Some("Bash"),
+                "Git Bash"
+            ),
+            "Bash"
         );
-        assert_eq!(resolve_title(None, None, "PowerShell"), "PowerShell");
-        assert_eq!(resolve_title(None, None, ""), "xlr8");
+        assert_eq!(resolve_title(None, Some("   "), None, "Custom"), "Custom");
+        assert_eq!(resolve_title(None, None, None, ""), "xlr8");
     }
 
     #[test]

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo/xlr8-256.png" width="128" height="128" alt="xlr8 logo"></p>
+
 # xlr8
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
@@ -96,11 +98,17 @@ characters:
   subcommands and aliases), `↑`/`↓` across the session and the history, and a
   fuzzy `Ctrl+R` search. All local: no AI, no network, and nothing touches the
   disk on the UI thread.
-- **Usage statistics:** commands run, success rate, average duration, most used
-  programs and directories, the slowest commands and focused time per day, in a
-  panel opened from the palette or the sidebar. History and statistics are JSON
-  files (`history.json`, `stats.json`) written atomically in the background,
-  exportable with `--export-settings`.
+- **Stats:** commands run, success rate, average duration, a year of activity,
+  most used programs and directories, the slowest commands and focused time per
+  day; and an **AI** tab with the tokens, estimated cost and active time of
+  Claude Code, Codex CLI, Gemini CLI and OpenCode (per tool, model, hour and
+  day), read from their local logs. History and statistics are JSON files
+  (`history.json`, `stats.json`, `ai_usage.json`) written atomically in the
+  background, exportable with `--export-settings`.
+- **Sessions that say what runs:** each session shows the logo of its tool or
+  shell (Claude, Gemini, Codex, OpenCode, pnpm, Node, Bash, PowerShell…) and is
+  titled by the running command (`Claude Code`, `pnpm dev`) or the shell, with
+  its git branch underneath; a search field filters them.
 - **Multi-session tabs & sidebar:** open multiple shell sessions in one window
   with non-blocking async spawning (`tab-spawn`) and active-`cwd` inheritance
   (`OSC 7`). Background tabs keep processing PTY output and shell marks without
@@ -187,7 +195,9 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–9 | Ctrl+1 .. Ctrl+9 | Cmd+1 .. Cmd+9 |
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
-| Toggle sidebar | Ctrl+Shift+S | Cmd+Shift+S |
+| Toggle sidebar | Ctrl+B | Cmd+B |
+| Zoom in / out / reset | Ctrl+= / Ctrl+- / Ctrl+0 | Cmd+= / Cmd+- / Cmd+0 |
+| Clear the blocks view / remove the blocks | Ctrl+L / Ctrl+Shift+K | Ctrl+L / Cmd+K |
 | Command palette | Ctrl+Shift+P | Cmd+Shift+P |
 | Settings | Ctrl+, | Cmd+, |
 | Previous / next block | Ctrl+↑ / Ctrl+↓ | Cmd+↑ / Cmd+↓ |

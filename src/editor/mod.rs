@@ -748,6 +748,19 @@ pub fn session_history<'a>(commands: impl IntoIterator<Item = &'a str>) -> Vec<S
     out
 }
 
+/// Prepends a NUL to `bytes` for a shell that loses the first key after a
+/// resize, when the PTY was `resized` since the last input at the prompt.
+///
+/// Git Bash (MSYS bash) under ConPTY drops the first key that arrives after
+/// the console is resized about half the time (`echo` runs as `cho`). The
+/// NUL takes that loss; when it does arrive, readline reads it as
+/// `set-mark` and the line is unchanged.
+pub fn guard_after_resize(bytes: &mut Vec<u8>, shell: ShellKind, resized: bool) {
+    if resized && cfg!(windows) && shell == ShellKind::Bash {
+        bytes.insert(0, 0);
+    }
+}
+
 /// Encodes `text` for writing to the PTY and executing it.
 ///
 /// - Single-line commands are terminated with `\r`.
@@ -1117,6 +1130,20 @@ mod tests {
             format_for_pty("echo 1\r\necho 2", false, ShellKind::Pwsh),
             b"echo 1\necho 2\r"
         );
+    }
+
+    #[test]
+    fn nul_guard_only_for_bash_after_a_resize_on_windows() {
+        let guarded = |shell, resized| {
+            let mut bytes = b"ls\r".to_vec();
+            guard_after_resize(&mut bytes, shell, resized);
+            bytes
+        };
+        let expected: &[u8] = if cfg!(windows) { b"\0ls\r" } else { b"ls\r" };
+        assert_eq!(guarded(ShellKind::Bash, true), expected);
+        assert_eq!(guarded(ShellKind::Bash, false), b"ls\r");
+        assert_eq!(guarded(ShellKind::Pwsh, true), b"ls\r");
+        assert_eq!(guarded(ShellKind::Zsh, true), b"ls\r");
     }
 
     #[test]

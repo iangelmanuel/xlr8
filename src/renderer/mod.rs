@@ -130,6 +130,10 @@ impl GlyphSource for AtlasGlyphs<'_> {
     }
 }
 
+/// First atlas shape slot of the logo's color layers (brand logos use the
+/// slots below it).
+const LOGO_SHAPE_BASE: u8 = 128;
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -140,6 +144,8 @@ pub struct Renderer {
     palette: Palette,
     fonts: FontSet,
     atlas: GlyphAtlas,
+    /// Layers of the logo mark per pixel size: atlas shape slot and color.
+    logo_layers: std::collections::HashMap<u16, Vec<(u8, crate::config::theme::Rgb)>>,
     grid: GridInstances,
     pipelines: Pipelines,
     cell: CellMetrics,
@@ -304,6 +310,7 @@ impl Renderer {
             config,
             fonts,
             atlas,
+            logo_layers: std::collections::HashMap::new(),
             grid,
             pipelines,
             cell,
@@ -328,6 +335,124 @@ impl Renderer {
     /// Rasterizes every glyph of `shaped` into the shared atlas and pushes its
     /// [`UiGlyphInstance`]s into `out` at top-left `pos` (physical pixels).
     #[allow(dead_code)] // Used by UI builders in Steps 5–7.
+    /// Draws a logo (SPEC 12) as a `px` square mask at `pos`, in `color`.
+    /// Rasterized once per size into the glyph atlas.
+    pub fn emit_brand(
+        &mut self,
+        brand: crate::ui::brands::Brand,
+        pos: [f32; 2],
+        px: f32,
+        color: [f32; 4],
+        clip: [f32; 4],
+        out: &mut UiDrawList,
+    ) {
+        let size = px.round().clamp(1.0, 256.0) as u16;
+        let key = (brand.index(), size);
+        let entry = match self.atlas.get_shape(key) {
+            Some(entry) => entry,
+            None => {
+                let s = f32::from(size) / 24.0;
+                let (mask, _) = zeno::Mask::new(brand.path())
+                    .transform(Some(zeno::Transform::scale(s, s)))
+                    .size(u32::from(size), u32::from(size))
+                    .render();
+                let bitmap = atlas::GlyphBitmap {
+                    width: u32::from(size),
+                    height: u32::from(size),
+                    left: 0,
+                    top: 0,
+                    alpha: &mask,
+                };
+                match self
+                    .atlas
+                    .insert_shape(&self.device, &self.queue, key, &bitmap)
+                {
+                    Some(entry) => entry,
+                    None => return,
+                }
+            }
+        };
+        if entry.size[0] == 0 || entry.size[1] == 0 {
+            return;
+        }
+        let w = f32::from(entry.size[0]);
+        let h = f32::from(entry.size[1]);
+        let u0 = f32::from(entry.uv[0]);
+        let v0 = f32::from(entry.uv[1]);
+        out.push_glyph(UiGlyphInstance {
+            pos: [pos[0].round(), pos[1].round()],
+            size: [w, h],
+            uv_min: [u0, v0],
+            uv_max: [u0 + w, v0 + h],
+            color,
+            clip,
+        });
+    }
+
+    /// Draws the xlr8 logo at `px` (square) with its top-left at `pos`, at
+    /// `alpha`. Its color layers are rasterized once per size into the atlas
+    /// (shape slots from [`LOGO_SHAPE_BASE`]).
+    pub fn emit_logo(
+        &mut self,
+        pos: [f32; 2],
+        px: f32,
+        alpha: f32,
+        clip: [f32; 4],
+        out: &mut UiDrawList,
+    ) {
+        let size = px.round().clamp(1.0, f32::from(crate::ui::logo::MAX_SIZE)) as u16;
+        let cached = self.logo_layers.get(&size).is_some_and(|layers| {
+            layers.iter().all(|&(slot, _)| {
+                self.atlas
+                    .get_shape((LOGO_SHAPE_BASE + slot, size))
+                    .is_some()
+            })
+        });
+        if !cached {
+            let mut present = Vec::new();
+            for layer in crate::ui::logo::layers(size) {
+                let bitmap = atlas::GlyphBitmap {
+                    width: u32::from(size),
+                    height: u32::from(size),
+                    left: 0,
+                    top: 0,
+                    alpha: &layer.mask,
+                };
+                let key = (LOGO_SHAPE_BASE + layer.slot, size);
+                if self
+                    .atlas
+                    .insert_shape(&self.device, &self.queue, key, &bitmap)
+                    .is_none()
+                {
+                    return;
+                }
+                present.push((layer.slot, layer.color));
+            }
+            self.logo_layers.insert(size, present);
+        }
+        let Some(layers) = self.logo_layers.get(&size) else {
+            return;
+        };
+        let pos = [pos[0].round(), pos[1].round()];
+        for &(slot, color) in layers {
+            let Some(entry) = self.atlas.get_shape((LOGO_SHAPE_BASE + slot, size)) else {
+                continue;
+            };
+            let w = f32::from(entry.size[0]);
+            let h = f32::from(entry.size[1]);
+            let u0 = f32::from(entry.uv[0]);
+            let v0 = f32::from(entry.uv[1]);
+            out.push_glyph(UiGlyphInstance {
+                pos,
+                size: [w, h],
+                uv_min: [u0, v0],
+                uv_max: [u0 + w, v0 + h],
+                color: crate::ui::layout::rgba(color, alpha),
+                clip,
+            });
+        }
+    }
+
     pub fn emit_ui_text(
         &mut self,
         shaped: &crate::ui::text::ShapedText,

@@ -35,6 +35,10 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 
 | Idea | Notas |
 | ---- | ----- |
+| Uso de IA de OpenCode en SQLite | Las versiones de OpenCode que guardan en `opencode.db` no se leen en Stats (SPEC 12 lee `storage/message`); requiere SQLite. |
+| Precios de modelos actualizables | Stats estima costes con una tabla de precios de lista en el código (SPEC 12); un archivo de precios o su descarga evitaría publicar una versión al cambiar precios. |
+| Uso de IA de más herramientas | Copilot CLI, Cursor, Aider y APIs directas no dejan registros que SPEC 12 lea. |
+| Identidad visual de xlr8 | El logo ya está (SPEC 12: icono de ventana, del ejecutable, barra superior y bienvenida). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 15) y recursos gráficos para la web y las capturas. |
 | Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
 | Stage/commit desde el panel de diff | Extiende SPEC 13. |
@@ -56,7 +60,6 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Caps Lock / Num Lock en los modificadores kitty | winit 0.30 no informa de su estado; en win32-input-mode se leen con `GetKeyState`. |
 | Comentarios en JSON (JSONC) en `config.json` y temas | `serde_json` no los admite; SPEC 04 usa JSON estricto. |
 | Varias combinaciones por acción, atajos de ratón y acordes | SPEC 04 admite una combinación por acción. |
-| Zoom de fuente con atajos (Ctrl+= / Ctrl+-) | Fuera de SPEC 04; hoy se cambia `font.size` y se recarga en caliente. |
 | Cambiar de tema automáticamente con el modo claro/oscuro del SO | Fuera de SPEC 04. |
 | Cerrar el aviso de la fila overlay al recargar sin errores | SPEC 04 lo deja visible sus 5 s; el toast de SPEC 06 lo sustituye. |
 | Integración en WSL, script propio para `nu` e integración en `cmd.exe` vía `PROMPT` | Fuera de SPEC 05; hoy funcionan en modo clásico (`nu` emite sus propias marcas OSC 133/7). |

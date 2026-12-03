@@ -1,0 +1,163 @@
+//! The xlr8 logo: the window icon and the mark drawn in the interface.
+//!
+//! The interface draws through a one-channel glyph atlas, so the logo is
+//! kept as color layers: `assets/logo/xlr8-mark.bin` is the logo at 256 px
+//! with a 64-color palette (an index and an alpha per pixel). Each layer is
+//! the coverage of one palette color, scaled down with a box filter to the
+//! drawn size and drawn as a mask in its color, back to front.
+//!
+//! Format: `XLR8`, the side `N` (`u16` LE), the color count `K` (`u8`),
+//! `K` RGB triples, `N * N` indices, `N * N` alphas.
+
+use crate::config::theme::Rgb;
+
+const MARK: &[u8] = include_bytes!("../../assets/logo/xlr8-mark.bin");
+/// The logo at 64 × 64, straight RGBA, for the window icon.
+const WINDOW_ICON: &[u8] = include_bytes!("../../assets/logo/xlr8-64.rgba");
+const WINDOW_ICON_SIDE: u32 = 64;
+
+/// Largest size the mark is drawn at (its source side).
+pub const MAX_SIZE: u16 = 256;
+
+/// The window and taskbar icon (Windows and X11; macOS takes the bundle's).
+pub fn window_icon() -> Option<winit::window::Icon> {
+    winit::window::Icon::from_rgba(WINDOW_ICON.to_vec(), WINDOW_ICON_SIDE, WINDOW_ICON_SIDE)
+        .map_err(|err| log::warn!("window icon: {err}"))
+        .ok()
+}
+
+/// The decoded mark.
+struct Mark<'a> {
+    side: usize,
+    palette: Vec<Rgb>,
+    index: &'a [u8],
+    alpha: &'a [u8],
+}
+
+fn mark() -> Option<Mark<'static>> {
+    let rest = MARK.strip_prefix(b"XLR8")?;
+    let (head, rest) = rest.split_at_checked(3)?;
+    let side = usize::from(u16::from_le_bytes([head[0], head[1]]));
+    let colors = usize::from(head[2]);
+    let (palette, rest) = rest.split_at_checked(colors * 3)?;
+    let (index, alpha) = rest.split_at_checked(side * side)?;
+    if alpha.len() != side * side || index.iter().any(|&i| usize::from(i) >= colors) {
+        return None;
+    }
+    Some(Mark {
+        side,
+        palette: palette
+            .chunks_exact(3)
+            .map(|c| Rgb(c[0], c[1], c[2]))
+            .collect(),
+        index,
+        alpha,
+    })
+}
+
+/// One color layer of the mark at a size: its palette slot, color and
+/// `size * size` coverage mask.
+pub struct Layer {
+    pub slot: u8,
+    pub color: Rgb,
+    pub mask: Vec<u8>,
+}
+
+/// The non-empty layers of the mark at `size` px (`1..=MAX_SIZE`), in
+/// palette order.
+pub fn layers(size: u16) -> Vec<Layer> {
+    let Some(mark) = mark() else {
+        log::warn!("logo: malformed mark data");
+        return Vec::new();
+    };
+    let size = usize::from(size.clamp(1, MAX_SIZE));
+    let n = mark.side;
+    let k = mark.palette.len();
+    // Box filter: every source pixel adds its alpha to its layer in the
+    // target pixel it falls in; the sums are divided by the pixel count.
+    let mut sums = vec![0u32; k * size * size];
+    let mut counts = vec![0u32; size * size];
+    for sy in 0..n {
+        let ty = sy * size / n;
+        for sx in 0..n {
+            let tx = sx * size / n;
+            let src = sy * n + sx;
+            let dst = ty * size + tx;
+            counts[dst] += 1;
+            sums[usize::from(mark.index[src]) * size * size + dst] += u32::from(mark.alpha[src]);
+        }
+    }
+    // The layers are drawn back to front with `over`, so a layer's alpha is
+    // its coverage divided by what the layers above leave visible: the
+    // result equals the coverage-weighted sum, without the background
+    // showing through the seams between colors.
+    let mut above = vec![0.0f32; size * size];
+    let mut out: Vec<Layer> = (0..k)
+        .rev()
+        .filter_map(|layer| {
+            let sums = &sums[layer * size * size..(layer + 1) * size * size];
+            if sums.iter().all(|&s| s == 0) {
+                return None;
+            }
+            let mask = sums
+                .iter()
+                .zip(&counts)
+                .zip(above.iter_mut())
+                .map(|((&s, &c), above)| {
+                    let cov = s as f32 / (c.max(1) as f32 * 255.0);
+                    let visible = 1.0 - *above;
+                    *above += cov;
+                    let a = if visible <= f32::EPSILON {
+                        0.0
+                    } else {
+                        cov / visible
+                    };
+                    (a.clamp(0.0, 1.0) * 255.0).round() as u8
+                })
+                .collect();
+            Some(Layer {
+                slot: layer as u8,
+                color: mark.palette[layer],
+                mask,
+            })
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_and_icon_decode() {
+        let mark = mark().expect("valid mark data");
+        assert_eq!(mark.side, usize::from(MAX_SIZE));
+        assert!(mark.palette.len() <= 64);
+        assert_eq!(
+            WINDOW_ICON.len(),
+            (WINDOW_ICON_SIDE * WINDOW_ICON_SIDE * 4) as usize
+        );
+        assert!(window_icon().is_some());
+    }
+
+    #[test]
+    fn layers_cover_the_logo_and_not_the_corners() {
+        for size in [16u16, 20, 64, 256] {
+            let layers = layers(size);
+            assert!(!layers.is_empty());
+            let s = usize::from(size);
+            // Alpha of the layers composited with `over`.
+            let coverage = |x: usize, y: usize| -> f32 {
+                1.0 - layers
+                    .iter()
+                    .map(|l| 1.0 - f32::from(l.mask[y * s + x]) / 255.0)
+                    .product::<f32>()
+            };
+            // Transparent corner, opaque center (within rounding).
+            assert!(coverage(0, 0) < 0.01, "size {size}");
+            assert!(coverage(s / 2, s / 2) > 0.98, "size {size}");
+        }
+    }
+}

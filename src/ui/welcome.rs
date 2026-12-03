@@ -84,7 +84,10 @@ pub fn render_welcome(
         Some(p.s(WELCOME_W) - pad * 2.0),
     );
     let button_h = p.s(super::design::CONTROL_H);
+    let logo = p.s(super::design::LOGO_HERO).round();
     let h = pad
+        + logo
+        + p.s(SPACE[5])
         + title.height
         + p.s(SPACE[2])
         + hint.height
@@ -113,6 +116,8 @@ pub fn render_welcome(
     let mut y = card.y + pad;
     let fg = p.fg(1.0);
     let muted = rgba(t.text_muted, 1.0);
+    p.logo(Rect::new(x, y, logo, logo), logo, 1.0, card);
+    y += logo + p.s(SPACE[5]);
     p.emit(&title, x, y, fg, card);
     y += title.height + p.s(SPACE[2]);
     p.emit(&hint, x, y, muted, card);

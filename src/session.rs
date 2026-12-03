@@ -235,6 +235,8 @@ pub struct TermSession {
     /// the reader thread; always `false` outside Windows.
     win32_input: Arc<AtomicBool>,
     size: TermSize,
+    /// The PTY was resized since the last [`TermSession::take_resized`].
+    resized: AtomicBool,
 }
 
 /// Terminal options from `config.json`: default cursor style (DECSCUSR still
@@ -341,6 +343,7 @@ impl TermSession {
             output_pending,
             win32_input,
             size,
+            resized: AtomicBool::new(false),
         })
     }
 
@@ -411,6 +414,7 @@ impl TermSession {
         }
         log::debug!("resize to {}x{}", size.cols, size.rows);
         self.size = size;
+        self.resized.store(true, Ordering::Relaxed);
         self.term.lock().resize(size);
         if let Err(err) = self.master.resize(size.pty_size()) {
             log::warn!("PTY resize to {}x{} failed: {err}", size.cols, size.rows);
@@ -422,6 +426,11 @@ impl TermSession {
     /// drops the oldest lines.
     pub fn set_options(&self, settings: &settings::Config) {
         self.term.lock().set_options(term_config(settings));
+    }
+
+    /// Whether the PTY was resized since the last call (and clears it).
+    pub fn take_resized(&self) -> bool {
+        self.resized.swap(false, Ordering::Relaxed)
     }
 
     /// Sends input bytes (keyboard) to the shell.

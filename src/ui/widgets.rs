@@ -172,6 +172,47 @@ impl<'a> Painter<'a> {
         self.emit(&shaped, x, y, color, clip);
     }
 
+    /// Draws a logo (SPEC 12) of `size` pixels centered in `slot`.
+    pub fn brand(
+        &mut self,
+        brand: super::brands::Brand,
+        slot: Rect,
+        size: f32,
+        color: [f32; 4],
+        clip: Rect,
+    ) {
+        let size = size.round();
+        let x = slot.x + ((slot.w - size) * 0.5).floor();
+        let y = slot.y + ((slot.h - size) * 0.5).floor();
+        self.renderer
+            .emit_brand(brand, [x, y], size, color, clip.clip_array(), self.out);
+    }
+
+    /// The xlr8 logo, `size` px square, centered in `slot`.
+    pub fn logo(&mut self, slot: Rect, size: f32, alpha: f32, clip: Rect) {
+        let size = size.round();
+        let x = slot.x + ((slot.w - size) * 0.5).floor();
+        let y = slot.y + ((slot.h - size) * 0.5).floor();
+        self.renderer
+            .emit_logo([x, y], size, alpha, clip.clip_array(), self.out);
+    }
+
+    /// A ring of `width` around the edge of `rect` (nothing inside).
+    pub fn ring(&mut self, rect: Rect, color: [f32; 4], width: f32, radius: f32, clip: Rect) {
+        self.out.push_rect(RectInstance {
+            pos: [rect.x, rect.y],
+            size: [rect.w, rect.h],
+            color: [0.0; 4],
+            border_color: color,
+            clip: clip.clip_array(),
+            radius: [radius; 4],
+            border_width: width,
+            shadow_blur: 0.0,
+            shadow_offset: [0.0; 2],
+            shadow_color: [0.0; 4],
+        });
+    }
+
     /// `foreground` at `alpha`: the hover, press and selection overlays.
     pub fn fg(&self, alpha: f32) -> [f32; 4] {
         rgba(self.theme.foreground, alpha)
@@ -362,9 +403,9 @@ pub fn chip(
     let rect = Rect::new(x, y, (label_t.width + icon_w + pad * 2.0).ceil(), h);
     p.rect(
         rect,
-        rgba(t.surface_elevated, 1.0),
+        rgba(t.chip_background, 1.0),
         Some(rgba(t.border, 1.0)),
-        design::radius_pill(h),
+        p.s(design::RADIUS_SM),
         clip,
     );
     let mut tx = rect.x + pad;
@@ -388,7 +429,15 @@ pub enum Tone {
 }
 
 /// Status badge (`✓`, `✗ 1`): the tone's color as text on a 14 % tint of it.
-pub fn badge(p: &mut Painter, x: f32, y: f32, label: &str, tone: Tone, clip: Rect) -> Rect {
+pub fn badge(
+    p: &mut Painter,
+    x: f32,
+    y: f32,
+    icon: Option<Icon>,
+    label: &str,
+    tone: Tone,
+    clip: Rect,
+) -> Rect {
     let t = *p.tokens();
     let color = match tone {
         Tone::Neutral => t.text_muted,
@@ -397,17 +446,46 @@ pub fn badge(p: &mut Painter, x: f32, y: f32, label: &str, tone: Tone, clip: Rec
         Tone::Error => t.error,
     };
     let h = tag_h(p);
-    let pad = p.s(SPACE[2] + SPACE[1]);
-    let style = TypeStyle {
-        weight: design::WEIGHT_MEDIUM,
-        ..CAPTION
-    };
-    let label_t = p.styled(label, style, None);
-    let rect = Rect::new(x, y, (label_t.width + pad * 2.0).ceil(), h);
+    let w = badge_width(p, icon, label);
+    let rect = Rect::new(x, y, w, h);
     let radius = p.s(RADIUS_SM);
     p.rect(rect, rgba(color, StateAlpha::SELECTED), None, radius, clip);
-    p.emit_centered_y(&label_t, rect.x + pad, rect.y, h, rgba(color, 1.0), clip);
+    let pad = p.s(SPACE[2] + SPACE[1]);
+    let mut tx = rect.x + pad;
+    let c = rgba(color, 1.0);
+    if let Some(icon) = icon {
+        let px = p.s(ICON_SM);
+        p.icon(icon, Rect::new(tx, rect.y, px, h), px, c, clip);
+        tx += px + if label.is_empty() { 0.0 } else { p.s(SPACE[1]) };
+    }
+    if !label.is_empty() {
+        let label_t = p.styled(label, badge_style(), None);
+        p.emit_centered_y(&label_t, tx, rect.y, h, c, clip);
+    }
     rect
+}
+
+fn badge_style() -> TypeStyle {
+    TypeStyle {
+        weight: design::WEIGHT_MEDIUM,
+        ..CAPTION
+    }
+}
+
+/// Width [`badge`] takes for an icon and a label.
+pub fn badge_width(p: &mut Painter, icon: Option<Icon>, label: &str) -> f32 {
+    let pad = p.s(SPACE[2] + SPACE[1]);
+    let mut w = pad * 2.0;
+    if icon.is_some() {
+        w += p.s(ICON_SM);
+        if !label.is_empty() {
+            w += p.s(SPACE[1]);
+        }
+    }
+    if !label.is_empty() {
+        w += p.styled(label, badge_style(), None).width;
+    }
+    w.ceil()
 }
 
 /// A key of a shortcut (`Ctrl`, `Shift`, `P`), at least as wide as high.

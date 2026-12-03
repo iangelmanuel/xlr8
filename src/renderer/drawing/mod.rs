@@ -6,6 +6,7 @@
 //! corner. Straight parts use whole pixels (coverage 0 or 255); partitions
 //! cut at [`cut`] so neighbouring pieces share an exact edge.
 
+mod agent;
 mod blocks;
 mod box_lines;
 mod braille;
@@ -123,6 +124,7 @@ pub fn is_builtin(c: char) -> bool {
         || mosaic::covers(c)
         || braille::covers(c)
         || powerline::covers(c)
+        || agent::covers(c)
 }
 
 /// Bitmap of `c` sized to the cell; `None` if `c` is not built in. A built-in
@@ -134,6 +136,7 @@ pub fn rasterize(c: char, m: &DrawMetrics) -> Option<Canvas> {
         || mosaic::draw(c, m, &mut canvas)
         || braille::draw(c, m, &mut canvas)
         || powerline::draw(c, m, &mut canvas)
+        || agent::draw(c, m, &mut canvas)
     {
         return Some(canvas);
     }
@@ -199,7 +202,11 @@ pub(crate) mod tests {
             0x1FB00..=0x1FB8B,
             0x1CD00..=0x1CDE5,
         ];
-        let inside = |cp: u32| ranges.iter().any(|r| r.contains(&cp));
+        // SPEC 12: the agents' status glyphs.
+        let agent = [
+            0x23FA, 0x25CF, 0x23BF, 0x273B, 0x2733, 0x2736, 0x2722, 0x273D,
+        ];
+        let inside = |cp: u32| ranges.iter().any(|r| r.contains(&cp)) || agent.contains(&cp);
         for cp in (0..=0x10FFFF).filter(|cp| !(0xD800..=0xDFFF).contains(cp)) {
             let c = char::from_u32(cp).expect("scalar value");
             assert_eq!(is_builtin(c), inside(cp), "U+{cp:04X}");

@@ -17,8 +17,8 @@ use crate::localtime::local_time_string;
 use crate::renderer::{Highlights, ProjectedRow, Renderer};
 use crate::shell::record::{CommandRecord, CommandState};
 use crate::ui::design::{
-    ACTION_BUTTON, CAPTION, Elevation, ICON_SM, INDICATOR, LABEL, MONO, RADIUS_LG, RADIUS_MD,
-    RADIUS_SM, SPACE, StateAlpha, TypeStyle, WEIGHT_MEDIUM,
+    ACTION_BUTTON, CAPTION, Elevation, ICON_SM, LABEL, MONO, RADIUS_MD, RADIUS_SM, SPACE,
+    StateAlpha, TypeStyle, WEIGHT_MEDIUM,
 };
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
@@ -32,8 +32,10 @@ use super::{BlockId, BlockLayoutEntry, BlockMetrics, BlockViewport};
 
 /// Margin between the blocks and the sides of the viewport, and padding
 /// inside a block, in logical pixels.
-const CARD_MARGIN_X: f32 = SPACE[4];
-const CARD_PAD_X: f32 = SPACE[4];
+/// Blocks are not cards (SPEC 12): they span the view and are set apart by
+/// space and a hairline; the content is inset from the edge.
+const CARD_MARGIN_X: f32 = SPACE[0];
+const CARD_PAD_X: f32 = SPACE[5];
 
 /// Inputs needed to render the block viewport for one frame.
 pub struct BlocksRenderContext<'a> {
@@ -71,16 +73,25 @@ pub fn format_duration(d: Duration) -> String {
 
 /// Status badge of a command: `✓` (success), `✗ <code>` (any exit other
 /// than 0, an interrupt included) or `…` while it runs.
-pub fn exit_badge(state: CommandState, exit_code: Option<i32>) -> (String, Tone) {
+pub fn exit_badge(state: CommandState, exit_code: Option<i32>) -> (Option<Icon>, String, Tone) {
     match state {
-        CommandState::Succeeded => ("✓".to_owned(), Tone::Success),
-        CommandState::Failed => (format!("✗ {}", exit_code.unwrap_or(1)), Tone::Error),
-        CommandState::Interrupted => (format!("✗ {}", exit_code.unwrap_or(130)), Tone::Error),
-        CommandState::Running => ("…".to_owned(), Tone::Neutral),
+        CommandState::Succeeded => (Some(Icon::Check), String::new(), Tone::Success),
+        CommandState::Failed => (
+            Some(Icon::Close),
+            exit_code.unwrap_or(1).to_string(),
+            Tone::Error,
+        ),
+        CommandState::Interrupted => (
+            Some(Icon::Close),
+            exit_code.unwrap_or(130).to_string(),
+            Tone::Error,
+        ),
+        CommandState::Running => (None, "running".to_owned(), Tone::Neutral),
     }
 }
 
-/// Whether a block failed: it gets the `error` accent.
+/// Whether a block failed (any exit other than 0).
+#[cfg(test)]
 fn failed(state: CommandState) -> bool {
     matches!(state, CommandState::Failed | CommandState::Interrupted)
 }
@@ -231,24 +242,23 @@ fn draw_card(
     card: Rect,
 ) {
     let t = *p.tokens();
-    let radius = p.s(RADIUS_LG);
-    let selected = viewport.selected == Some(entry.id);
-    if selected {
+    let _ = record;
+    // The selected block is a neutral tint across the view: no border.
+    if viewport.selected == Some(entry.id) {
+        p.rect(card, rgba(t.accent_soft, 1.0), None, 0.0, ctx.area);
+    }
+    // A hairline in the gap above every block but the first.
+    if entry.y_start > ctx.metrics.block_gap_px + 0.5 {
+        let line = p.hairline();
+        let pad = p.s(CARD_PAD_X);
+        let y = (card.y - ctx.metrics.block_gap_px * 0.5).floor();
         p.rect(
-            card,
-            rgba(t.accent_soft, 1.0),
-            Some(rgba(t.focus, 1.0)),
-            radius,
+            Rect::new(card.x + pad, y, (card.w - pad * 2.0).max(0.0), line),
+            rgba(t.border, 1.0),
+            None,
+            0.0,
             ctx.area,
         );
-    } else {
-        p.rect(card, rgba(t.surface, 1.0), None, radius, ctx.area);
-    }
-    if record.is_some_and(|r| failed(r.state)) {
-        let w = p.s(INDICATOR).max(1.0);
-        let inset = p.s(SPACE[3]);
-        let bar = Rect::new(card.x, card.y + inset, w, (card.h - inset * 2.0).max(w));
-        p.rect(bar, rgba(t.error, 1.0), None, w * 0.5, ctx.area);
     }
 }
 
@@ -270,31 +280,20 @@ fn render_block_header(
     // The sticky header covers the scrolled output: raised, with a hairline
     // under it.
     if is_sticky {
-        let radius = p.s(RADIUS_LG);
-        let style = p.design.elevation(Elevation::Floating);
         let surface = if viewport.selected == Some(entry.id) {
-            rgba(t.accent_soft, 1.0)
+            t.accent_soft
         } else {
-            style.surface
+            p.theme.background
         };
-        p.out.push_rect(crate::ui::primitives::RectInstance {
-            pos: [rect.x, rect.y],
-            size: [rect.w, rect.h],
-            color: surface,
-            border_color: style.border,
-            clip: area.clip_array(),
-            radius: [0.0, 0.0, radius, radius],
-            border_width: p.hairline(),
-            shadow_blur: style.shadow.map_or(0.0, |s| s.blur),
-            shadow_offset: [0.0, style.shadow.map_or(0.0, |s| s.offset_y)],
-            shadow_color: style.shadow.map_or([0.0; 4], |s| s.color),
-        });
-        if failed(rec.state) {
-            let w = p.s(INDICATOR).max(1.0);
-            let inset = p.s(SPACE[3]);
-            let bar = Rect::new(rect.x, rect.y + inset, w, (rect.h - inset * 2.0).max(w));
-            p.rect(bar, rgba(t.error, 1.0), None, w * 0.5, area);
-        }
+        p.rect(rect, rgba(surface, 1.0), None, 0.0, area);
+        let line = p.hairline();
+        p.rect(
+            Rect::new(rect.x, rect.bottom() - line, rect.w, line),
+            rgba(t.border, 1.0),
+            None,
+            0.0,
+            area,
+        );
     }
 
     // Header click region (before the buttons, so they win hit-testing).
@@ -323,10 +322,10 @@ fn render_block_header(
     // Right of the metadata row, right to left: status badge, duration,
     // local start time.
     let mut right = meta.right();
-    let (badge_txt, tone) = exit_badge(rec.state, rec.exit_code);
-    let badge_w = measure_badge(p, &badge_txt);
+    let (badge_icon, badge_txt, tone) = exit_badge(rec.state, rec.exit_code);
+    let badge_w = widgets::badge_width(p, badge_icon, &badge_txt);
     right -= badge_w;
-    widgets::badge(p, right, meta.y, &badge_txt, tone, clip);
+    widgets::badge(p, right, meta.y, badge_icon, &badge_txt, tone, clip);
 
     let caption_mono = TypeStyle {
         font: UiFont::Mono,
@@ -373,7 +372,7 @@ fn render_block_header(
             meta.y,
             Some(Icon::GitBranch),
             branch,
-            t.text_muted,
+            t.chip_branch,
             clip,
         );
         x = chip.right() + gap;
@@ -501,16 +500,6 @@ fn render_actions(
     }
 }
 
-/// Width [`widgets::badge`] takes for `label`.
-fn measure_badge(p: &mut Painter, label: &str) -> f32 {
-    let style = TypeStyle {
-        weight: WEIGHT_MEDIUM,
-        ..CAPTION
-    };
-    let shaped = p.styled(label, style, None);
-    (shaped.width + p.s(SPACE[2] + SPACE[1]) * 2.0).ceil()
-}
-
 fn render_truncation_banner(p: &mut Painter, rect: Rect, area: Rect) {
     if rect.is_empty() {
         return;
@@ -566,19 +555,19 @@ mod tests {
     fn badge_is_a_check_or_a_cross_with_the_exit_code() {
         assert_eq!(
             exit_badge(CommandState::Succeeded, Some(0)),
-            ("✓".to_owned(), Tone::Success)
+            (Some(Icon::Check), String::new(), Tone::Success)
         );
         assert_eq!(
             exit_badge(CommandState::Failed, Some(2)),
-            ("✗ 2".to_owned(), Tone::Error)
+            (Some(Icon::Close), "2".to_owned(), Tone::Error)
         );
         assert_eq!(
             exit_badge(CommandState::Interrupted, Some(130)),
-            ("✗ 130".to_owned(), Tone::Error)
+            (Some(Icon::Close), "130".to_owned(), Tone::Error)
         );
         assert_eq!(
             exit_badge(CommandState::Running, None),
-            ("…".to_owned(), Tone::Neutral)
+            (None, "running".to_owned(), Tone::Neutral)
         );
         assert!(failed(CommandState::Failed) && failed(CommandState::Interrupted));
         assert!(!failed(CommandState::Succeeded) && !failed(CommandState::Running));

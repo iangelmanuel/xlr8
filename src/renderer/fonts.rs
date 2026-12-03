@@ -509,8 +509,9 @@ impl FontSet {
     /// with its pen position in whole pixels (x right, y down, origin on the
     /// baseline); glyphs no font has (`.notdef`) are dropped.
     fn shape(&mut self, cluster: &str, style: FontStyle) -> Vec<(GlyphKey, i32, i32)> {
+        let family = self.family.clone();
         let attrs = Attrs::new()
-            .family(Family::Name(&self.family))
+            .family(Family::Name(&family))
             .weight(Weight(if style.is_bold() {
                 self.params.bold_weight
             } else {
@@ -521,18 +522,19 @@ impl FontSet {
             } else {
                 Style::Normal
             });
-        let mut buffer = Buffer::new_empty(Metrics::new(self.size_px, self.size_px));
-        buffer.set_text(&mut self.system, cluster, &attrs, Shaping::Advanced);
-        buffer.shape_until_scroll(&mut self.system, false);
-        let glyphs: Vec<_> = buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs.iter())
-            .filter(|glyph| glyph.glyph_id != 0)
-            .map(|glyph| {
-                let physical = glyph.physical((0.0, 0.0), 1.0);
-                (glyph.font_id, glyph.glyph_id, physical.x, physical.y)
-            })
-            .collect();
+        let mut glyphs = self.shape_with(cluster, &attrs);
+        // The family has no face of this style (a variable font has one):
+        // fontdb then matches another family by weight, often proportional.
+        // Shape with the regular face and synthesize the style (SPEC 12).
+        if style != FontStyle::Regular && glyphs.iter().any(|(id, ..)| !self.in_family(*id)) {
+            let regular = attrs
+                .weight(Weight(self.params.weight))
+                .style(Style::Normal);
+            let plain = self.shape_with(cluster, &regular);
+            if !plain.is_empty() && plain.iter().all(|(id, ..)| self.in_family(*id)) {
+                glyphs = plain;
+            }
+        }
         glyphs
             .into_iter()
             .map(|(font_id, glyph_id, x, y)| {
@@ -547,6 +549,31 @@ impl FontSet {
                 (key, x, y)
             })
             .collect()
+    }
+
+    /// Glyphs of `cluster` shaped with `attrs`: `(font, glyph, x, y)`.
+    fn shape_with(&mut self, cluster: &str, attrs: &Attrs<'_>) -> Vec<(fontdb::ID, u16, i32, i32)> {
+        let mut buffer = Buffer::new_empty(Metrics::new(self.size_px, self.size_px));
+        buffer.set_text(&mut self.system, cluster, attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(&mut self.system, false);
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .filter(|glyph| glyph.glyph_id != 0)
+            .map(|glyph| {
+                let physical = glyph.physical((0.0, 0.0), 1.0);
+                (glyph.font_id, glyph.glyph_id, physical.x, physical.y)
+            })
+            .collect()
+    }
+
+    /// Whether face `id` belongs to the terminal family.
+    fn in_family(&self, id: fontdb::ID) -> bool {
+        self.system.db().face(id).is_some_and(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&self.family))
+        })
     }
 
     /// Whether `cluster` draws as nothing, one glyph, or several glyphs
@@ -1024,7 +1051,7 @@ mod tests {
     fn default_font_params_match_v0_4_0() {
         let p = FontParams::default();
         assert_eq!(p.family, None);
-        assert_eq!((p.size, p.line_height), (15.0, 1.2));
+        assert_eq!((p.size, p.line_height), (16.0, 1.3));
         assert_eq!((p.weight, p.bold_weight), (400, 700));
     }
 
@@ -1090,6 +1117,24 @@ mod tests {
             glyph_id: 43,
             ..key
         }));
+    }
+
+    /// A bold or italic cell keeps the terminal family even when it has
+    /// only one face (a variable font): the style is synthesized instead of
+    /// falling back to a proportional font (SPEC 12).
+    #[test]
+    fn styles_stay_in_the_family() {
+        let mut f = FontSet::new(1.0, &FontParams::default());
+        let family = f.family.clone();
+        for style in [FontStyle::Bold, FontStyle::Italic, FontStyle::BoldItalic] {
+            for c in ["l", "a", "m"] {
+                let glyphs = f.shape(c, style);
+                let Some((key, _, _)) = glyphs.first() else {
+                    continue;
+                };
+                assert!(f.in_family(key.font_id), "{c} {style:?} left {family}");
+            }
+        }
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub const CHANNEL_MAX: [f32; 3] = [360.0, 1.0, 1.0];
 pub const CHANNEL_NAMES: [&str; 3] = ["H", "S", "V"];
 
 /// Number of editable colors of a theme.
-pub const COLOR_COUNT: usize = 42;
+pub const COLOR_COUNT: usize = 46;
 /// Index of the first optional `ui` token (SPEC 12).
 const FIRST_OPTIONAL_UI: usize = 36;
 
@@ -136,6 +136,10 @@ pub fn fallback(t: &Theme, i: usize) -> Option<Rgb> {
         39 => r.focus,
         40 => r.accent_soft,
         41 => r.on_accent,
+        42 => r.chip_background,
+        43 => r.chip_text,
+        44 => r.chip_branch,
+        45 => r.chrome,
         _ => return None,
     })
 }
@@ -177,6 +181,10 @@ pub fn get(t: &Theme, i: usize) -> Option<Rgb> {
         39 => return u.focus,
         40 => return u.accent_soft,
         41 => return u.on_accent,
+        42 => return u.chip_background,
+        43 => return u.chip_text,
+        44 => return u.chip_branch,
+        45 => return u.chrome,
         _ => return None,
     })
 }
@@ -192,6 +200,10 @@ pub fn set(t: &mut Theme, i: usize, c: Option<Rgb>) {
         39 => Some(&mut u.focus),
         40 => Some(&mut u.accent_soft),
         41 => Some(&mut u.on_accent),
+        42 => Some(&mut u.chip_background),
+        43 => Some(&mut u.chip_text),
+        44 => Some(&mut u.chip_branch),
+        45 => Some(&mut u.chrome),
         _ => None,
     };
     if let Some(slot) = optional {
@@ -416,6 +428,10 @@ mod tests {
                 "ui.focus",
                 "ui.accent_soft",
                 "ui.on_accent",
+                "ui.chip_background",
+                "ui.chip_text",
+                "ui.chip_branch",
+                "ui.chrome",
             ]
         );
         assert_eq!(unset_label(5), "none");

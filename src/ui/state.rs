@@ -31,13 +31,6 @@ pub enum TopbarAction {
     Settings,
 }
 
-/// Extensible section identifiers inside the left sidebar (SPEC 12 adds Files).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
-pub enum SidebarSectionId {
-    Sessions,
-}
-
 /// Stable identifier of an interactive UI region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // Variants used across topbar, sidebar, overlays, statusbar and toasts.
@@ -54,7 +47,8 @@ pub enum WidgetId {
     NewTabMenu,
     ProfileMenuItem(usize),
     SidebarResizeHandle,
-    SidebarSectionHeader(SidebarSectionId),
+    /// The search field at the top of the sidebar (SPEC 12).
+    SidebarSearch,
     SidebarTab(TabId),
     SidebarTabClose(TabId),
     PaletteItem(usize),
@@ -75,6 +69,8 @@ pub enum WidgetId {
     HistorySearchItem(usize),
     /// The statistics modal (SPEC 09).
     StatsPanel,
+    /// A tab of the Stats screen: `false` General, `true` AI (SPEC 12).
+    StatsTab(bool),
     /// `Statistics` entry at the foot of the sidebar (SPEC 09).
     SidebarStats,
     /// Category of the settings screen (SPEC 10).

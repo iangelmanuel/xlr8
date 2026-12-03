@@ -11,7 +11,8 @@ use crate::scroll::{BELL_FLASH_MS, Timed};
 use crate::search::SearchState;
 use crate::session::TermSession;
 use crate::shell::profiles::Profile;
-use crate::ui::{statusbar, topbar};
+use crate::ui::brands::{self, Brand};
+use crate::ui::topbar;
 
 /// Background indicator shown on inactive tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -55,6 +56,9 @@ pub struct Tab<S = TermSession> {
     /// `↑`/`↓` list (session + persistent history), built when the walk
     /// starts and reused while it lasts.
     pub history_nav: Vec<String>,
+    /// Command line of the command running now (shell integration), for
+    /// the title and the avatar (SPEC 12).
+    pub running_command: Option<String>,
 }
 
 impl<S> Tab<S> {
@@ -79,11 +83,15 @@ impl<S> Tab<S> {
             private_cmd_id: None,
             last_recorded_cmd_id: 0,
             history_nav: Vec::new(),
+            running_command: None,
         }
     }
 
-    /// Display title priority: `custom_title` -> `osc_title` -> abbreviated `cwd` -> profile name.
-    pub fn display_title(&self, home_dir: Option<&Path>) -> String {
+    /// Display title priority (SPEC 12): `custom_title` -> what runs
+    /// (`Claude Code`, `pnpm dev`) -> `osc_title` unless it is only a path
+    /// -> the shell (`Bash`, `PowerShell`) -> the profile name. The cwd is
+    /// shown under the title in the sidebar, not in it.
+    pub fn display_title(&self, _home_dir: Option<&Path>) -> String {
         if let Some(custom) = self
             .custom_title
             .as_deref()
@@ -91,15 +99,21 @@ impl<S> Tab<S> {
         {
             return custom.to_owned();
         }
-        let cwd_short = self
-            .cwd
-            .as_deref()
-            .map(|p| statusbar::abbreviate_cwd(p, home_dir, 48));
         topbar::resolve_title(
+            self.running_command.as_deref(),
             self.osc_title.as_deref(),
-            cwd_short.as_deref(),
+            brands::shell_label(&self.profile),
             &self.profile.name,
         )
+    }
+
+    /// The logo of the session's avatar: the running tool's, else the
+    /// shell's (`None`: the generic terminal icon).
+    pub fn brand(&self) -> Option<Brand> {
+        self.running_command
+            .as_deref()
+            .and_then(brands::detect)
+            .or_else(|| brands::shell_brand(&self.profile))
     }
 }
 
@@ -442,7 +456,11 @@ mod tests {
         let mut mgr = TabManager::<()>::new();
         let id = make_tab(&mut mgr, "PowerShell", Some("/work/xlr8"));
         let tab = mgr.get(id).unwrap();
-        assert!(tab.display_title(None).contains("xlr8"));
+        assert_eq!(tab.display_title(None), "PowerShell");
+
+        mgr.get_mut(id).unwrap().running_command = Some("pnpm dev".to_owned());
+        assert_eq!(mgr.get(id).unwrap().display_title(None), "pnpm dev");
+        mgr.get_mut(id).unwrap().running_command = None;
 
         mgr.get_mut(id).unwrap().osc_title = Some("cargo test".to_owned());
         assert_eq!(mgr.get(id).unwrap().display_title(None), "cargo test");

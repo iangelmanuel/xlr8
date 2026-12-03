@@ -89,10 +89,14 @@ color and shows a warning; JSON syntax errors make xlr8 skip the file.
 | `ui.focus` | Optional. Keyboard focus ring and border of selected items. |
 | `ui.accent_soft` | Optional. Background of selected rows and blocks. |
 | `ui.on_accent` | Optional. Text drawn on `ui.accent`. |
+| `ui.chip_background` | Optional. Fill of the chips (cwd, branch, last status) of the input editor and blocks. |
+| `ui.chip_text` | Optional. Text of the chips. |
+| `ui.chip_branch` | Optional. The git branch chip and the branch under each sidebar session. |
+| `ui.chrome` | Optional. Window chrome: the top bar (title bar), the sidebar and the status bar. |
 
 ### Optional interface tokens
 
-The last six `ui` tokens (added in xlr8 0.13) are optional and do not change the theme
+The last ten `ui` tokens (added in xlr8 0.13) are optional and do not change the theme
 `version`, so older themes load unchanged. When one is missing or `null`, it is derived
 from the theme's own colors (never from the base theme), mixing linearly in sRGB:
 
@@ -104,6 +108,10 @@ from the theme's own colors (never from the base theme), mixing linearly in sRGB
 | `ui.focus` | `ui.accent` |
 | `ui.accent_soft` | `ui.surface` with 18 % of `ui.accent` |
 | `ui.on_accent` | `#ffffff` or `#000000`, whichever has more contrast with `ui.accent` |
+| `ui.chip_background` | `ui.surface_elevated` |
+| `ui.chip_text` | halfway between `ui.text_muted` and `foreground` |
+| `ui.chip_branch` | `ui.chip_text` |
+| `ui.chrome` | `ui.surface` |
 
 A malformed value is reported and derived as if missing. In the theme editor these
 rows show `auto` and their derived color; `Set color` starts from that color and

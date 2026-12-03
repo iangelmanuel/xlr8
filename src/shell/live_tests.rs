@@ -190,6 +190,16 @@ impl Live {
         }
     }
 
+    /// Lets the shell run for `duration`, handling its output.
+    pub fn pump(&self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            let _ = self.rx.recv_timeout(Duration::from_millis(20));
+            self.session.ack_output();
+            self.session.ack_command_log();
+        }
+    }
+
     /// The visible screen as text, for failure messages.
     pub fn screen(&self) -> String {
         use alacritty_terminal::grid::Dimensions;
@@ -1010,5 +1020,34 @@ fn blocks_minimal_prompt_zsh() {
 fn blocks_minimal_prompt_fish() {
     if let Some(profile) = detected("fish") {
         check_blocks_minimal_prompt(&profile);
+    }
+}
+
+/// Git Bash loses the first key after a console resize about half the time
+/// (`echo` ran as `cho`); the editor's NUL guard keeps the command whole.
+#[test]
+fn bash_first_command_after_resize() {
+    let Some(profile) = bash() else {
+        return;
+    };
+    let home = TempDir::new("resize");
+    for _ in 0..3 {
+        let mut live = Live::start_with_blocks(&profile, &[], &home.0, true);
+        live.pump(Duration::from_millis(1000));
+        live.session.resize(TermSize { cols: 90, rows: 25 });
+        live.pump(Duration::from_millis(500));
+        let mut bytes = crate::editor::format_for_pty("echo hola", false, profile.kind());
+        crate::editor::guard_after_resize(&mut bytes, profile.kind(), live.session.take_resized());
+        live.session.write(&bytes);
+        live.wait("`echo hola` to finish", COMMAND_TIMEOUT, |live| {
+            live.with_log(|log| {
+                log.records()
+                    .back()
+                    .is_some_and(|r| r.state != CommandState::Running)
+            })
+        });
+        let record = live.records().pop().expect("a record");
+        assert_eq!(record.command.as_deref(), Some("echo hola"));
+        assert_eq!(record.exit_code, Some(0));
     }
 }

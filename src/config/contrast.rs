@@ -42,6 +42,18 @@ pub fn ui_text_pairs(theme: &Theme) -> Vec<(&'static str, f32)> {
             contrast_ratio(fg, u.accent_soft),
         ),
         ("on_accent on accent", contrast_ratio(u.on_accent, u.accent)),
+        (
+            "chip_text on chip_background",
+            contrast_ratio(u.chip_text, u.chip_background),
+        ),
+        (
+            "chip_branch on chip_background",
+            contrast_ratio(u.chip_branch, u.chip_background),
+        ),
+        (
+            "text_muted on chrome",
+            contrast_ratio(u.text_muted, u.chrome),
+        ),
     ]
 }
 

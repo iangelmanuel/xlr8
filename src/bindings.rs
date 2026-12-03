@@ -67,11 +67,22 @@ pub enum Action {
     OpenBrowser,
     /// Reserved for SPEC 12.
     OpenInEditor,
+    /// Larger terminal font for this session (SPEC 12).
+    ZoomIn,
+    /// Smaller terminal font for this session.
+    ZoomOut,
+    /// Back to `font.size`.
+    ZoomReset,
+    /// In the blocks view, scrolls the blocks out of sight like `clear`
+    /// (they stay above). Elsewhere the key goes to the shell (SPEC 12).
+    ClearScreen,
+    /// Removes the blocks from the view for good (SPEC 12).
+    ClearBlocks,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 41;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -111,6 +122,11 @@ impl Action {
         Action::ToggleFiles,
         Action::OpenBrowser,
         Action::OpenInEditor,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::ZoomReset,
+        Action::ClearScreen,
+        Action::ClearBlocks,
     ];
 
     /// Name in `config.json`.
@@ -152,6 +168,11 @@ impl Action {
             Action::ToggleFiles => "toggle_files",
             Action::OpenBrowser => "open_browser",
             Action::OpenInEditor => "open_in_editor",
+            Action::ZoomIn => "zoom_in",
+            Action::ZoomOut => "zoom_out",
+            Action::ZoomReset => "zoom_reset",
+            Action::ClearScreen => "clear_screen",
+            Action::ClearBlocks => "clear_blocks",
         }
     }
 
@@ -187,7 +208,7 @@ impl Action {
             Action::PrevBlock => "Previous Block",
             Action::NextBlock => "Next Block",
             Action::HistorySearch => "Search History",
-            Action::OpenStats => "Statistics",
+            Action::OpenStats => "Stats",
             Action::PauseHistory => "Pause history",
             Action::ClearHistory => "Clear history",
             Action::ResetStats => "Reset statistics",
@@ -195,6 +216,11 @@ impl Action {
             Action::ToggleFiles => "Toggle Files Panel",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
+            Action::ZoomIn => "Zoom In",
+            Action::ZoomOut => "Zoom Out",
+            Action::ZoomReset => "Reset Zoom",
+            Action::ClearScreen => "Clear Screen",
+            Action::ClearBlocks => "Clear Blocks",
         }
     }
 
@@ -497,7 +523,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some((ch('8'), tab_num_mod)),
         Some((ch('9'), tab_num_mod)),
         Some(rename_combo),
-        Some((ch('s'), secondary)),
+        // SPEC 12: Ctrl+B (Cmd+B) shows and hides the sidebar.
+        Some((ch('b'), primary_single)),
         Some((ch('p'), secondary)),
         // SPEC 08: block navigation
         Some((named(NamedKey::ArrowUp), tab_num_mod)),
@@ -515,6 +542,13 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),
         Some((ch('o'), secondary)),
+        // SPEC 12: zoom.
+        Some((ch('='), primary_single)),
+        Some((ch('-'), primary_single)),
+        Some((ch('0'), primary_single)),
+        // SPEC 12: clear (Ctrl+L on every platform, like the shells).
+        Some((ch('l'), ctrl)),
+        Some((ch('k'), primary)),
     ]
 }
 
@@ -1053,10 +1087,12 @@ mod tests {
                 map.lookup(&Key::Named(NamedKey::F2), NONE),
                 Some(Action::RenameTab)
             );
-            assert_eq!(
-                map.lookup(&ch("s"), ctrl_shift),
-                Some(Action::ToggleSidebar)
-            );
+            assert_eq!(map.lookup(&ch("b"), ctrl), Some(Action::ToggleSidebar));
+            assert_eq!(map.lookup(&ch("="), ctrl), Some(Action::ZoomIn));
+            assert_eq!(map.lookup(&ch("-"), ctrl), Some(Action::ZoomOut));
+            assert_eq!(map.lookup(&ch("0"), ctrl), Some(Action::ZoomReset));
+            assert_eq!(map.lookup(&ch("l"), ctrl), Some(Action::ClearScreen));
+            assert_eq!(map.lookup(&ch("k"), ctrl_shift), Some(Action::ClearBlocks));
             assert_eq!(map.lookup(&ch("p"), ctrl_shift), Some(Action::OpenPalette));
             assert_eq!(map.lookup(&ch("e"), ctrl_shift), Some(Action::ToggleFiles));
             assert_eq!(map.lookup(&ch("b"), ctrl_shift), Some(Action::OpenBrowser));
@@ -1081,7 +1117,7 @@ mod tests {
         assert_eq!(mac.lookup(&ch("1"), cmd), Some(Action::SelectTab1));
         assert_eq!(mac.lookup(&ch("9"), cmd), Some(Action::SelectTab9));
         assert_eq!(mac.lookup(&ch("r"), cmd_shift), Some(Action::RenameTab));
-        assert_eq!(mac.lookup(&ch("s"), cmd_shift), Some(Action::ToggleSidebar));
+        assert_eq!(mac.lookup(&ch("b"), cmd), Some(Action::ToggleSidebar));
         assert_eq!(mac.lookup(&ch("p"), cmd_shift), Some(Action::OpenPalette));
         assert_eq!(mac.lookup(&ch("e"), cmd_shift), Some(Action::ToggleFiles));
         assert_eq!(mac.lookup(&ch("b"), cmd_shift), Some(Action::OpenBrowser));

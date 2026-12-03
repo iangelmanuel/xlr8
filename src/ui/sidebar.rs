@@ -6,23 +6,27 @@ use std::time::Instant;
 use winit::window::CursorIcon;
 
 use crate::config::SIDEBAR_WIDTH_RANGE;
-use crate::config::theme::Theme;
+use crate::config::theme::{Theme, mix};
 use crate::event::TabId;
 use crate::renderer::Renderer;
 use crate::tabs::TabActivity;
 
-use super::anim::{AnimKey, BASE, SLOW};
+use super::anim::{AnimKey, BASE};
+use super::brands::Brand;
 use super::design::{
     ACTIVITY_DOT, BODY, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD,
-    RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha, TypeStyle, WEIGHT_SEMIBOLD,
+    RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha,
 };
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
-use super::state::{HitRegion, SidebarSectionId, UiState, WidgetId};
+use super::state::{HitRegion, UiState, WidgetId};
 use super::text::TextCache;
+use super::text::UiFont;
 use super::topbar::activity_color;
-use super::widgets::{self, Painter};
+use super::widgets::{self, EditView, Painter};
+#[allow(unused_imports)]
+use crate::ui::design::*;
 
 /// Maximum fraction of the window width the sidebar may occupy.
 const MAX_WIDTH_FRACTION: f32 = 0.45;
@@ -44,18 +48,12 @@ pub fn clamp_width_logical(width_logical: f32, viewport_w_px: f32, scale: f32) -
     width_logical.clamp(lower, upper)
 }
 
-/// One collapsible section inside the sidebar.
-#[derive(Debug, Clone)]
-pub struct SidebarSection {
-    pub id: SidebarSectionId,
-    pub title: &'static str,
-    pub collapsed: bool,
-}
-
-/// Persistent UI state of the sidebar (sections, vertical scroll, hit rects).
-#[derive(Debug)]
+/// Persistent UI state of the sidebar (filter, vertical scroll, hit rects).
+#[derive(Debug, Default)]
 pub struct SidebarState {
-    pub sections: Vec<SidebarSection>,
+    /// Text of the search field: sessions whose title, cwd or branch
+    /// contain it (case ignored) are listed.
+    pub filter: String,
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub panel_rect: Rect,
@@ -64,42 +62,17 @@ pub struct SidebarState {
     pub item_rects: Vec<(TabId, Rect)>,
     /// Sessions drawn last frame: a new one appears at its slot at once.
     pub seen: Vec<TabId>,
-    /// The active indicator was drawn last frame.
-    pub indicator_shown: bool,
-}
-
-impl Default for SidebarState {
-    fn default() -> Self {
-        Self {
-            sections: vec![SidebarSection {
-                id: SidebarSectionId::Sessions,
-                title: "SESSIONS",
-                collapsed: false,
-            }],
-            scroll_y: 0.0,
-            max_scroll: 0.0,
-            panel_rect: Rect::default(),
-            list_rect: Rect::default(),
-            item_rects: Vec::new(),
-            seen: Vec::new(),
-            indicator_shown: false,
-        }
-    }
 }
 
 impl SidebarState {
-    pub fn toggle_section(&mut self, id: SidebarSectionId) {
-        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == id) {
-            sec.collapsed = !sec.collapsed;
-        }
-    }
-
-    #[cfg(test)]
-    pub fn is_collapsed(&self, id: SidebarSectionId) -> bool {
-        self.sections
-            .iter()
-            .find(|s| s.id == id)
-            .is_some_and(|s| s.collapsed)
+    /// Whether a session matches the search field.
+    pub fn matches(&self, title: &str, cwd: Option<&str>, branch: Option<&str>) -> bool {
+        let needle = self.filter.trim().to_lowercase();
+        needle.is_empty()
+            || [Some(title), cwd, branch]
+                .into_iter()
+                .flatten()
+                .any(|h| h.to_lowercase().contains(&needle))
     }
 
     pub fn scroll_by(&mut self, delta_px: f32) -> bool {
@@ -149,6 +122,8 @@ pub struct SidebarTabItem<'a> {
     pub git_branch: Option<&'a str>,
     pub git_dirty: bool,
     pub icon: Icon,
+    /// Logo of what runs in the session (SPEC 12); `None`: `icon`.
+    pub brand: Option<Brand>,
     pub activity: TabActivity,
     pub active: bool,
     pub renaming: Option<&'a str>,
@@ -162,6 +137,8 @@ pub struct SidebarParams<'a> {
     pub bottom_y: f32,
     pub resizing: bool,
     pub dragging_tab: Option<TabId>,
+    /// The search field has the keyboard.
+    pub search_focused: bool,
     pub now: Instant,
 }
 
@@ -209,7 +186,7 @@ fn render_stats_entry(
         footer,
     );
     let text_x = icon_x + icon_px + p.s(SPACE[3]);
-    let label = p.styled("Statistics", BODY, Some((row.right() - text_x).max(8.0)));
+    let label = p.styled("Stats", BODY, Some((row.right() - text_x).max(8.0)));
     p.emit_centered_y(&label, text_x, row.y, row.h, color, footer);
 }
 
@@ -246,7 +223,7 @@ pub fn render_sidebar(
 
     // Level 1 surface; hairline separator on the right (accent while the
     // resize handle is hovered or dragged).
-    p.rect(panel, rgba(t.surface, 1.0), None, 0.0, panel);
+    p.rect(panel, rgba(t.chrome, 1.0), None, 0.0, panel);
     let handle_hovered = ui_state.hovered == Some(WidgetId::SidebarResizeHandle) || params.resizing;
     let (sep_w, sep_color) = if handle_hovered {
         (p.s(INDICATOR).max(2.0), rgba(t.accent, 1.0))
@@ -273,68 +250,57 @@ pub fn render_sidebar(
     let pad_x = p.s(SPACE[3]);
     let content_w = (panel.w - border_w).max(0.0);
 
-    // Sections (SPEC 07: Sessions).
-    let (section_title, sections_collapsed) = state
-        .sections
-        .iter()
-        .find(|s| s.id == SidebarSectionId::Sessions)
-        .map_or(("SESSIONS", false), |s| (s.title, s.collapsed));
-    let header_rect = Rect::new(panel.x, panel.y + p.s(SPACE[2]), content_w, p.s(ROW_H));
+    // Header (SPEC 12): the search field, then the split `+` / `▾`.
+    let header_rect = Rect::new(panel.x, panel.y + p.s(SPACE[3]), content_w, p.s(CONTROL_H));
     let header_inner = header_rect.inset(Padding::xy(pad_x, 0.0));
     let mut hrow = Row::new(header_inner, p.s(SPACE[2]), Align::Center);
-
-    // Right of the header: split `+` / `▾`.
     let btn_h = p.s(CONTROL_H).min(header_inner.h);
     let menu_w = p.s(ICON_MD + SPACE[1]);
     let menu_rect = hrow.next_right(menu_w, btn_h);
     let plus_rect = hrow.next_right(btn_h, btn_h);
-
-    // Left: collapse toggle (chevron + "SESSIONS").
-    let header_id = WidgetId::SidebarSectionHeader(SidebarSectionId::Sessions);
-    let chevron = if sections_collapsed {
-        Icon::ChevronRight
-    } else {
-        Icon::ChevronDown
-    };
-    let icon_sm = p.s(ICON_SM);
-    let chev_slot = hrow.next(icon_sm, icon_sm);
-    let header_fg = if ui_state.hovered == Some(header_id) {
-        p.fg(1.0)
-    } else {
-        rgba(t.text_muted, 1.0)
-    };
-    p.icon(chevron, chev_slot, icon_sm, header_fg, panel);
-    let title_area = hrow.remaining_rect();
-    if title_area.w > 8.0 {
-        let style = TypeStyle {
-            weight: WEIGHT_SEMIBOLD,
-            ..CAPTION
-        };
-        let shaped = p.styled(section_title, style, Some(title_area.w));
-        p.emit_centered_y(
-            &shaped,
-            title_area.x,
-            title_area.y,
-            title_area.h,
-            header_fg,
-            title_area.intersect(panel),
+    let search_rect = hrow.remaining_rect();
+    if search_rect.w > p.s(SPACE[7]) {
+        let edit = params.search_focused.then_some(EditView {
+            text: &state.filter,
+            cursor: state.filter.len(),
+            all_selected: false,
+        });
+        // A search icon inside the field, the text after it.
+        let icon_px = p.s(ICON_SM);
+        let icon_w = icon_px + p.s(SPACE[2]);
+        widgets::field_box(p, search_rect, params.search_focused, false, panel);
+        let icon_slot = Rect::new(
+            search_rect.x + p.s(SPACE[3]),
+            search_rect.y,
+            icon_px,
+            search_rect.h,
         );
-    }
-    let toggle_rect = Rect::new(
-        header_inner.x,
-        header_rect.y,
-        (plus_rect.x - header_inner.x).max(0.0),
-        header_rect.h,
-    );
-    if !toggle_rect.is_empty() {
+        let muted = rgba(t.text_muted, 1.0);
+        p.icon(Icon::Search, icon_slot, icon_px, muted, panel);
+        let text_rect = Rect::new(
+            search_rect.x + icon_w,
+            search_rect.y,
+            (search_rect.w - icon_w).max(0.0),
+            search_rect.h,
+        );
+        widgets::field_text(
+            p,
+            text_rect,
+            &state.filter,
+            edit,
+            "Search",
+            UiFont::Sans,
+            search_rect.intersect(panel),
+        );
         hits.push(HitRegion {
-            id: header_id,
-            rect: toggle_rect,
-            cursor: CursorIcon::Pointer,
+            id: WidgetId::SidebarSearch,
+            rect: search_rect.intersect(panel),
+            cursor: CursorIcon::Text,
             tooltip: None,
             enabled: true,
         });
     }
+    let icon_sm = p.s(ICON_SM);
 
     let btn_radius = p.s(RADIUS_MD);
     for (id, rect, corners) in [
@@ -390,7 +356,7 @@ pub fn render_sidebar(
         });
     }
 
-    let list_top = header_rect.bottom() + p.s(SPACE[1]);
+    let list_top = header_rect.bottom() + p.s(SPACE[3]);
 
     // `Statistics` at the foot (SPEC 09).
     let footer_h = p.s(ROW_H + SPACE[3]);
@@ -402,12 +368,7 @@ pub fn render_sidebar(
     );
     render_stats_entry(p, footer, ui_state, hits);
 
-    if sections_collapsed {
-        state.seen.clear();
-        state.indicator_shown = false;
-    } else {
-        render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
-    }
+    render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
 
     // Resize handle last, so it wins along the right border.
     hits.push(HitRegion {
@@ -458,7 +419,6 @@ fn render_sessions(
     let row_w = (list_rect.w - item_pad_x * 2.0).max(0.0);
 
     let seen = std::mem::take(&mut state.seen);
-    let mut active_y = None;
     for (i, tab) in params.tabs.iter().enumerate() {
         let target = i as f32 * (item_h + item_gap);
         let snap = !seen.contains(&tab.id) || params.dragging_tab == Some(tab.id);
@@ -474,9 +434,6 @@ fn render_sessions(
             item_h,
         );
         state.item_rects.push((tab.id, slot));
-        if tab.active {
-            active_y = Some(target);
-        }
 
         let row_rect = Rect::new(slot.x, list_rect.y + offset - state.scroll_y, row_w, item_h);
         if row_rect.bottom() <= list_rect.y || row_rect.y >= list_rect.bottom() {
@@ -519,36 +476,78 @@ fn render_sessions(
             enabled: true,
         });
 
-        // Two lines: title (LABEL) over cwd and branch (CAPTION).
-        let inner = row_rect.inset(Padding::xy(p.s(SPACE[4]), p.s(SPACE[3])));
-        let top_h = p.s(LABEL.line_height).min(inner.h);
-        let top_rect = Rect::new(inner.x, inner.y, inner.w, top_h);
-        let bot_rect = Rect::new(
+        // Avatar: the logo in its brand color on a disc tinted with it and
+        // a hairline of it; the active session adds a ring of the brand
+        // color around the disc. The activity dot sits on its edge.
+        let inner = row_rect.inset(Padding::xy(p.s(SPACE[3]), 0.0));
+        let avatar = p.s(AVATAR);
+        let avatar_rect = Rect::new(
             inner.x,
-            inner.y + top_h,
-            inner.w,
-            (inner.h - top_h).max(0.0),
+            inner.y + ((inner.h - avatar) * 0.5).floor(),
+            avatar,
+            avatar,
         );
-
-        let mut trow = Row::new(top_rect, p.s(SPACE[2]), Align::Center);
-        let icon_slot = trow.next(icon_px, icon_px);
-        let icon_fg = if tab.active {
-            rgba(t.accent, 1.0)
+        let base = if tab.active {
+            t.surface_elevated
         } else {
-            rgba(t.text_muted, 1.0)
+            t.chrome
         };
-        p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip);
-
+        let hue = tab.brand.map_or(t.text_muted, Brand::color);
+        let (tint, edge) = if tab.active {
+            (0.24, 0.6)
+        } else {
+            (0.14, 0.32)
+        };
+        p.rect(
+            avatar_rect,
+            rgba(mix(base, hue, tint), 1.0),
+            Some(rgba(hue, edge)),
+            avatar * 0.5,
+            clip,
+        );
+        if tab.active {
+            let gap = p.s(2.0).round();
+            let width = p.s(1.5);
+            let halo = avatar_rect.inset(Padding::all(-(gap + width)));
+            p.ring(halo, rgba(hue, 0.85), width, halo.w * 0.5, clip);
+        }
+        let logo_px = p.s(AVATAR_ICON);
+        let mark = match tab.brand {
+            Some(_) => rgba(hue, 1.0),
+            None => p.fg(0.85),
+        };
+        match tab.brand {
+            Some(brand) => p.brand(brand, avatar_rect, logo_px, mark, clip),
+            None => p.icon(tab.icon, avatar_rect, logo_px, mark, clip),
+        }
         if !tab.active
             && let Some(color) = activity_color(&t, tab.activity)
         {
             let dot = p.s(ACTIVITY_DOT).max(4.0);
-            let slot = trow.next(dot, dot);
-            p.rect(slot, rgba(color, 1.0), None, dot * 0.5, clip);
+            let ring = p.s(SPACE[1]);
+            let outer = dot + ring * 2.0;
+            let at = Rect::new(
+                avatar_rect.right() - outer + ring,
+                avatar_rect.bottom() - outer + ring,
+                outer,
+                outer,
+            );
+            p.rect(at, rgba(t.chrome, 1.0), None, outer * 0.5, clip);
+            let dot_rect = Rect::new(at.x + ring, at.y + ring, dot, dot);
+            p.rect(dot_rect, rgba(color, 1.0), None, dot * 0.5, clip);
         }
 
+        // Title over a sublegend (the branch, else the cwd).
+        let text_x = avatar_rect.right() + p.s(SPACE[3]);
+        let mut text_right = inner.right();
         if tab.active || hovered {
-            let close_slot = trow.next_right(close_size, close_size);
+            let close_slot = Rect::new(
+                inner.right() - close_size,
+                inner.y + ((inner.h - close_size) * 0.5).floor(),
+                close_size,
+                close_size,
+            );
+            text_right = close_slot.x - p.s(SPACE[2]);
             let close_clipped = close_slot.intersect(list_rect);
             if !close_clipped.is_empty() {
                 let close_hover = ui_state.hovered == Some(close_widget);
@@ -572,108 +571,79 @@ fn render_sessions(
                 });
             }
         }
+        let text_w = (text_right - text_x).max(0.0);
+        let top_h = p.s(LABEL.line_height);
+        let sub_h = p.s(CAPTION.line_height);
+        let text_y = inner.y + ((inner.h - top_h - sub_h) * 0.5).floor();
+        let top_rect = Rect::new(text_x, text_y, text_w, top_h);
+        let bot_rect = Rect::new(text_x, text_y + top_h, text_w, sub_h);
 
-        let title_area = trow.remaining_rect();
-        if title_area.w > 4.0 {
+        if top_rect.w > 4.0 {
             if let Some(editing) = tab.renaming {
-                let edit_rect =
-                    Rect::new(title_area.x, top_rect.y, title_area.w, top_rect.h.max(12.0));
-                widgets::field_box(p, edit_rect, true, false, clip);
-                let display = format!("{editing}|");
-                let pad_in = p.s(SPACE[2]);
-                let shaped = p.styled(&display, LABEL, Some((edit_rect.w - pad_in * 2.0).max(4.0)));
-                let fg = p.fg(1.0);
-                p.emit_centered_y(
-                    &shaped,
-                    edit_rect.x + pad_in,
-                    edit_rect.y,
-                    edit_rect.h,
-                    fg,
-                    edit_rect.intersect(list_rect),
+                widgets::field_box(p, top_rect, true, false, clip);
+                widgets::field_text(
+                    p,
+                    top_rect,
+                    editing,
+                    Some(EditView {
+                        text: editing,
+                        cursor: editing.len(),
+                        all_selected: false,
+                    }),
+                    "",
+                    UiFont::Sans,
+                    top_rect.intersect(list_rect),
                 );
             } else {
-                let shaped = p.styled(tab.title, LABEL, Some(title_area.w));
-                let fg = if tab.active {
-                    p.fg(1.0)
-                } else {
-                    rgba(t.text_muted, 1.0)
-                };
+                let style = if tab.active { LABEL_STRONG } else { LABEL };
+                let shaped = p.styled(tab.title, style, Some(top_rect.w));
+                let fg = if tab.active { p.fg(1.0) } else { p.fg(0.86) };
                 p.emit_centered_y(
                     &shaped,
-                    title_area.x,
-                    title_area.y,
-                    title_area.h,
+                    top_rect.x,
+                    top_rect.y,
+                    top_rect.h,
                     fg,
-                    title_area.intersect(list_rect),
+                    top_rect.intersect(list_rect),
                 );
             }
         }
 
-        // Second line: abbreviated cwd (left), git branch (right).
-        let mut brow = Row::new(bot_rect, p.s(SPACE[2]), Align::Center);
-        if let Some(branch) = tab.git_branch {
-            let label = if tab.git_dirty {
-                format!("{branch}*")
-            } else {
-                branch.to_owned()
+        if bot_rect.w > 8.0 {
+            let mut brow = Row::new(bot_rect, p.s(SPACE[1]), Align::Center);
+            let (icon, text, color) = match tab.git_branch {
+                Some(branch) => {
+                    let label = if tab.git_dirty {
+                        format!("{branch}*")
+                    } else {
+                        branch.to_owned()
+                    };
+                    let color = if tab.git_dirty {
+                        t.warning
+                    } else {
+                        t.chip_branch
+                    };
+                    (Some(Icon::GitBranch), label, color)
+                }
+                None => (None, tab.cwd.unwrap_or_default().to_owned(), t.text_muted),
             };
-            let max_w = (bot_rect.w * 0.45).max(32.0);
-            let shaped = p.styled(&label, CAPTION, Some(max_w));
-            let text_slot = brow.next_right(shaped.width.ceil(), bot_rect.h);
-            let git_icon = brow.next_right(icon_px, icon_px);
-            let git_fg = if tab.git_dirty {
-                rgba(t.warning, 1.0)
-            } else {
-                rgba(t.text_muted, 1.0)
-            };
-            p.icon(Icon::GitBranch, git_icon, icon_px, git_fg, clip);
-            p.emit_centered_y(
-                &shaped,
-                text_slot.x,
-                text_slot.y,
-                text_slot.h,
-                git_fg,
-                text_slot.intersect(list_rect),
-            );
+            if let Some(icon) = icon {
+                let slot = brow.next(icon_px, icon_px);
+                p.icon(icon, slot, icon_px, rgba(color, 1.0), clip);
+            }
+            let area = brow.remaining_rect();
+            if !text.is_empty() && area.w > 4.0 {
+                let shaped = p.styled(&text, CAPTION, Some(area.w));
+                p.emit_centered_y(
+                    &shaped,
+                    area.x,
+                    area.y,
+                    area.h,
+                    rgba(color, 1.0),
+                    area.intersect(list_rect),
+                );
+            }
         }
-        let cwd_area = brow.remaining_rect();
-        if let Some(cwd) = tab.cwd
-            && cwd_area.w > 8.0
-        {
-            let shaped = p.styled(cwd, CAPTION, Some(cwd_area.w));
-            let muted = rgba(t.text_muted, 1.0);
-            p.emit_centered_y(
-                &shaped,
-                cwd_area.x,
-                cwd_area.y,
-                cwd_area.h,
-                muted,
-                cwd_area.intersect(list_rect),
-            );
-        }
-    }
-
-    // Active session indicator: 2 px of `accent` on the left of the active
-    // row, sliding to the new one.
-    if let Some(target) = active_y {
-        let snap = !state.indicator_shown;
-        let y = ui_state
-            .anims
-            .slide(AnimKey::SidebarIndicator, target, SLOW, snap, now);
-        state.indicator_shown = true;
-        let w = p.s(INDICATOR).max(1.0);
-        let pad = p.s(SPACE[3]);
-        if item_h > pad * 2.0 {
-            let bar = Rect::new(
-                list_rect.x + item_pad_x,
-                list_rect.y + y - state.scroll_y + pad,
-                w,
-                item_h - pad * 2.0,
-            );
-            p.rect(bar, rgba(t.accent, 1.0), None, w * 0.5, list_rect);
-        }
-    } else {
-        state.indicator_shown = false;
     }
 }
 
@@ -712,12 +682,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_section_collapses_and_expands() {
+    fn filter_matches_title_cwd_or_branch() {
         let mut state = SidebarState::default();
-        assert!(!state.is_collapsed(SidebarSectionId::Sessions));
-        state.toggle_section(SidebarSectionId::Sessions);
-        assert!(state.is_collapsed(SidebarSectionId::Sessions));
-        state.toggle_section(SidebarSectionId::Sessions);
-        assert!(!state.is_collapsed(SidebarSectionId::Sessions));
+        assert!(state.matches("Bash", None, None));
+        state.filter = "PNPM".to_owned();
+        assert!(state.matches("pnpm dev", None, None));
+        assert!(!state.matches("Bash", Some("~/dev"), Some("main")));
+        state.filter = "feat".to_owned();
+        assert!(state.matches("Bash", Some("~/dev"), Some("feat/stats")));
     }
 }

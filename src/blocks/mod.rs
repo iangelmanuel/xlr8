@@ -154,6 +154,23 @@ pub struct BlockViewport {
     pub pinned_to_bottom: bool,
     pub selected: Option<BlockId>,
     pub meta: HashMap<BlockId, BlockMeta>,
+    /// `Ctrl+L` (SPEC 12): blocks up to this record id are scrolled out of
+    /// sight, as after a `clear` command; `0` = none.
+    pub clear_after: u64,
+    /// `Clear Blocks` (SPEC 12): blocks up to this record id (and the
+    /// banner) are not shown at all; `0` = none.
+    pub hidden_through: u64,
+    /// Last record id seen by [`BlockViewport::rebuild`].
+    last_id: u64,
+}
+
+/// Whether a command line clears the screen: `clear`, `cls`, `Clear-Host`,
+/// `reset` (SPEC 12).
+pub fn is_clear_command(command: &str) -> bool {
+    let cmd = command.trim();
+    ["clear", "cls", "clear-host", "reset", "tput clear"]
+        .iter()
+        .any(|c| cmd.eq_ignore_ascii_case(c))
 }
 
 impl Default for BlockViewport {
@@ -172,7 +189,26 @@ impl BlockViewport {
             pinned_to_bottom: true,
             selected: None,
             meta: HashMap::new(),
+            clear_after: 0,
+            hidden_through: 0,
+            last_id: 0,
         }
+    }
+
+    /// `Ctrl+L`: the blocks so far leave the view (scroll up to see them).
+    pub fn clear_view(&mut self) {
+        self.clear_after = self.last_id;
+        self.selected = None;
+        self.pinned_to_bottom = true;
+    }
+
+    /// `Clear Blocks`: the blocks up to `last_id` are dropped from the view.
+    pub fn clear_all(&mut self, last_id: u64) {
+        self.hidden_through = last_id.max(self.last_id);
+        self.clear_after = 0;
+        self.selected = None;
+        self.pinned_to_bottom = true;
+        self.scroll_y = 0.0;
     }
 
     /// Snapshots `git_branch` for `id` the first time this block is seen.
@@ -325,10 +361,22 @@ impl BlockViewport {
     ) {
         self.entries.clear();
         let mut y = metrics.block_gap_px;
+        self.last_id = records.back().map_or(0, |r| r.id);
+        // The last clear (a `clear` command or `Ctrl+L`): what came before
+        // it sits one viewport above what came after (SPEC 12).
+        let last_clear = records
+            .iter()
+            .filter(|r| r.command.as_deref().is_some_and(is_clear_command))
+            .map(|r| r.id)
+            .max()
+            .unwrap_or(0)
+            .max(self.clear_after);
+        let mut split: Option<(usize, f32)> = None;
 
         // 1. Optional pre-command banner / MOTD block.
         if let Some((b_start, b_count)) = banner_lines
             && b_count > 0
+            && self.hidden_through == 0
         {
             let b_end = AbsLine(b_start.0.saturating_add(b_count));
             let truncated = b_start < oldest_available;
@@ -356,6 +404,13 @@ impl BlockViewport {
 
         // 2. Command blocks.
         for rec in records {
+            if rec.id <= self.hidden_through || rec.command.as_deref().is_some_and(is_clear_command)
+            {
+                continue;
+            }
+            if split.is_none() && last_clear > 0 && rec.id > last_clear {
+                split = Some((self.entries.len(), y));
+            }
             let id = BlockId(rec.id);
             self.ensure_git_branch_snapshot(id, current_git_branch);
             let collapsed = self.is_collapsed(id);
@@ -403,6 +458,18 @@ impl BlockViewport {
                 output_lines: raw_end.0.saturating_sub(raw_start.0),
             });
             y += height + metrics.block_gap_px;
+        }
+
+        if last_clear > 0 && split.is_none() {
+            split = Some((self.entries.len(), y));
+        }
+        // Blank space below, so the content after the clear starts at the
+        // top of the viewport and the content before it is just above.
+        if let Some((idx, y0)) = split
+            && idx > 0
+        {
+            let after = y - y0;
+            y += (viewport_height - after).max(0.0);
         }
 
         self.total_height = if self.entries.is_empty() { 0.0 } else { y };
@@ -665,6 +732,44 @@ mod tests {
                 CommandState::Running
             },
         }
+    }
+
+    #[test]
+    fn clear_moves_earlier_blocks_one_viewport_up_and_clear_blocks_hides_them() {
+        let metrics = BlockMetrics::scaled(20.0, 1.0);
+        let vh = 600.0;
+        let mut records = VecDeque::new();
+        records.push_back(make_record(1, 0, 1, Some(3)));
+        let mut clear = make_record(2, 3, 4, Some(4));
+        clear.command = Some("clear".to_owned());
+        records.push_back(clear);
+        records.push_back(make_record(3, 4, 5, Some(6)));
+        let mut vp = BlockViewport::new();
+        vp.rebuild(&records, AbsLine(6), AbsLine(0), None, None, metrics, vh);
+        // The `clear` block itself is not shown.
+        let ids: Vec<u64> = vp.entries.iter().map(|e| e.id.0).collect();
+        assert_eq!(ids, [1, 3]);
+        // Pinned to the bottom, the block after the clear is at the top of
+        // the viewport and the one before it just above.
+        let after = vp.entries[1];
+        assert!((after.y_start - vp.scroll_y).abs() < 0.5);
+        assert!(vp.entries[0].y_end() <= vp.scroll_y);
+
+        // `Ctrl+L` works the same without a command.
+        records.pop_back();
+        records.pop_back();
+        let mut vp = BlockViewport::new();
+        vp.rebuild(&records, AbsLine(3), AbsLine(0), None, None, metrics, vh);
+        vp.clear_view();
+        vp.rebuild(&records, AbsLine(3), AbsLine(0), None, None, metrics, vh);
+        assert!(vp.entries[0].y_end() <= vp.scroll_y);
+
+        // `Clear Blocks` drops them.
+        vp.clear_all(1);
+        vp.rebuild(&records, AbsLine(3), AbsLine(0), None, None, metrics, vh);
+        assert!(vp.entries.is_empty());
+        assert!(is_clear_command(" Clear-Host "));
+        assert!(!is_clear_command("clear-cache"));
     }
 
     #[test]

@@ -164,7 +164,7 @@ pub fn render_statusbar(
     let t = *p.tokens();
     let bar = Rect::new(0.0, viewport.h - bar_h, viewport.w, bar_h);
     let line = p.hairline();
-    p.rect(bar, rgba(t.surface, 1.0), None, 0.0, bar);
+    p.rect(bar, rgba(t.chrome, 1.0), None, 0.0, bar);
     p.rect(
         Rect::new(bar.x, bar.y, bar.w, line),
         rgba(t.border, 1.0),

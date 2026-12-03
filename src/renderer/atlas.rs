@@ -65,6 +65,8 @@ pub struct GlyphAtlas {
     clusters: HashMap<ClusterKey, AtlasEntry>,
     /// Built-in drawing characters (SPEC 11), one per cell size.
     builtins: HashMap<BuiltinKey, AtlasEntry>,
+    /// Vector shapes (the session avatar logos, SPEC 12): `(shape, px)`.
+    shapes: HashMap<(u8, u16), AtlasEntry>,
     events: AtlasEvents,
 }
 
@@ -83,6 +85,7 @@ impl GlyphAtlas {
             entries: HashMap::new(),
             clusters: HashMap::new(),
             builtins: HashMap::new(),
+            shapes: HashMap::new(),
             events: AtlasEvents::default(),
         }
     }
@@ -94,6 +97,7 @@ impl GlyphAtlas {
         self.entries.clear();
         self.clusters.clear();
         self.builtins.clear();
+        self.shapes.clear();
     }
 
     /// Texture view for the glyph pass bind group.
@@ -118,6 +122,24 @@ impl GlyphAtlas {
     /// Entry of a built-in drawing character.
     pub fn get_builtin(&self, key: &BuiltinKey) -> Option<AtlasEntry> {
         self.builtins.get(key).copied()
+    }
+
+    /// Entry of a vector shape at a pixel size.
+    pub fn get_shape(&self, key: (u8, u16)) -> Option<AtlasEntry> {
+        self.shapes.get(&key).copied()
+    }
+
+    /// Like [`GlyphAtlas::insert`], for a vector shape.
+    pub fn insert_shape(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: (u8, u16),
+        bitmap: &GlyphBitmap<'_>,
+    ) -> Option<AtlasEntry> {
+        let entry = self.pack(device, queue, bitmap)?;
+        self.shapes.insert(key, entry);
+        Some(entry)
     }
 
     /// Like [`GlyphAtlas::insert`], for a built-in drawing character.

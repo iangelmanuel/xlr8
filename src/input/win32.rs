@@ -92,13 +92,25 @@ fn unicode_char(input: &KeyInput, down: bool) -> u32 {
     if !down {
         return 0;
     }
+    let mods = input.mods;
+    // Ctrl+<letter or symbol> is its C0 control code whatever text the
+    // platform reports with it (Windows may report the plain letter): with
+    // `c` instead of 0x03, ConPTY types a `c` and never raises
+    // `CTRL_C_EVENT`, so Ctrl+C would not stop a dev server or an agent.
+    // Ctrl+Alt is AltGr and keeps its text.
+    if mods.ctrl()
+        && !mods.alt()
+        && let Some(code) =
+            super::keyboard::single_char(input.key).and_then(super::keyboard::ctrl_code)
+    {
+        return u32::from(code);
+    }
     if let Some(text) = input.text {
         let mut units = text.encode_utf16();
         if let (Some(unit), None) = (units.next(), units.next()) {
             return u32::from(unit);
         }
     }
-    let mods = input.mods;
     match input.key {
         Key::Named(NamedKey::Enter) => 0x0d,
         Key::Named(NamedKey::Tab) => 0x09,
@@ -292,6 +304,39 @@ mod tests {
             0,
         );
         assert_eq!(encode_win32(&rec), b"\x1b[13;28;13;1;16;1_");
+    }
+
+    #[test]
+    fn ctrl_letter_is_its_control_code_even_with_text() {
+        let ctrl = Mods {
+            lctrl: true,
+            ..Mods::default()
+        };
+        let c = Key::Character("c".into());
+        // Windows may report the letter as text with Ctrl held.
+        let rec = record(&input(&c, Some("c"), ctrl, KeyState::Press), 0x43, 0x2e, 0);
+        assert_eq!(rec.unicode, 0x03);
+        let rec = record(
+            &input(&c, Some("\u{3}"), ctrl, KeyState::Press),
+            0x43,
+            0x2e,
+            0,
+        );
+        assert_eq!(rec.unicode, 0x03);
+        // AltGr (Ctrl+Alt) keeps the character it types.
+        let altgr = Mods {
+            lctrl: true,
+            ralt: true,
+            ..Mods::default()
+        };
+        let at = Key::Character("@".into());
+        let rec = record(
+            &input(&at, Some("@"), altgr, KeyState::Press),
+            0x32,
+            0x03,
+            0,
+        );
+        assert_eq!(rec.unicode, u32::from('@'));
     }
 
     #[test]

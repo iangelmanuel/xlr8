@@ -85,8 +85,8 @@ Every key is optional. Numbers outside their range are clamped to it.
 | --- | --- | --- | --- | --- |
 | `version` | integer | `1` | ≥ 1 | Format version of the file. |
 | `font.family` | string or `null` | `null` | an installed family | `null`: Cascadia Mono or Consolas (Windows), Menlo (macOS), the system monospace font (Linux). A family that is not installed falls back to that list with a warning. |
-| `font.size` | number | `15` | 6–72 | Font size in logical pixels (scaled with the display). |
-| `font.line_height` | number | `1.2` | 1.0–2.0 | Row height as a multiple of the font size. |
+| `font.size` | number | `16` | 6–72 | Font size in logical pixels (scaled with the display). |
+| `font.line_height` | number | `1.3` | 1.0–2.0 | Row height as a multiple of the font size. |
 | `font.weight` | integer | `400` | 100–900 | Weight of regular text. |
 | `font.bold_weight` | integer | `700` | 100–900 | Weight of bold text. Fonts without that weight get synthetic bold. |
 | `font.builtin_box_drawing` | boolean | `true` | | Draw box drawing (U+2500–257F), blocks (U+2580–259F), sextants, smooth mosaics and eighths (U+1FB00–1FB8B), octants (U+1CD00–1CDE5), Braille (U+2800–28FF) and Powerline (U+E0B0–E0BF) in code, sized to the cell, so TUI art has no gaps. `false` uses the font's glyphs. Bold does not thicken them. |
@@ -237,7 +237,7 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `prev_tab` | `ctrl+shift+tab` | `ctrl+shift+tab` |
 | `select_tab_1` .. `select_tab_9` | `ctrl+1` .. `ctrl+9` | `cmd+1` .. `cmd+9` |
 | `rename_tab` | `f2` | `cmd+shift+r` |
-| `toggle_sidebar` | `ctrl+shift+s` | `cmd+shift+s` |
+| `toggle_sidebar` | `ctrl+b` | `cmd+b` |
 | `open_palette` | `ctrl+shift+p` | `cmd+shift+p` |
 | `prev_block` | `ctrl+up` | `cmd+up` |
 | `next_block` | `ctrl+down` | `cmd+down` |
@@ -249,6 +249,11 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `toggle_files` | `ctrl+shift+e` | `cmd+shift+e` |
 | `open_browser` | `ctrl+shift+b` | `cmd+shift+b` |
 | `open_in_editor` | `ctrl+shift+o` | `cmd+shift+o` |
+| `zoom_in` | `ctrl+=` | `cmd+=` |
+| `zoom_out` | `ctrl+-` | `cmd+-` |
+| `zoom_reset` | `ctrl+0` | `cmd+0` |
+| `clear_screen` | `ctrl+l` (only in the blocks view; elsewhere it goes to the shell) | `ctrl+l` |
+| `clear_blocks` | `ctrl+shift+k` | `cmd+k` |
 
 See [`docs/shortcuts.md`](shortcuts.md) for the complete shortcuts reference.
 
@@ -325,7 +330,19 @@ under continuous changes, and on exit):
 
 From the command palette: `Pause history` / `Resume history` (this session only),
 `Clear history` and `Reset statistics` (both ask for a second `Enter`), and
-`Statistics` (also at the foot of the sidebar) opens the statistics panel.
+`Stats` (also at the foot of the sidebar) opens the Stats screen.
+
+The **AI** tab of Stats reads the logs the AI agents keep on this machine:
+`~/.claude/projects/**/*.jsonl` (Claude Code), `~/.codex/sessions/**/*.jsonl`
+(Codex CLI), `~/.gemini/tmp/*/chats/*.json` (Gemini CLI) and
+`~/.local/share/opencode/storage/message/**/*.json` (OpenCode). Each file is read
+once and then only its new part, on a background thread when Stats opens, and the
+totals (tokens, estimated cost, active time per day, tool, model and hour) are kept in
+`ai_usage.json` next to `stats.json`, so they survive the tools deleting old logs.
+Costs are estimates from list prices per million tokens; models without a price count
+tokens only, local models cost nothing, and OpenCode's own cost is used as is.
+`ai_usage.json` is exported and imported with the statistics; xlr8 never edits it
+otherwise. Nothing leaves your machine.
 
 A file that cannot be read is renamed to `<name>.corrupt-<unix time>.json` and xlr8
 starts with an empty one, showing a warning.

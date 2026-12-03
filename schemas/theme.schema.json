@@ -353,6 +353,50 @@
             }
           ],
           "description": "Text on `accent`."
+        },
+        "chip_background": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fill of the chips (cwd, branch, last status) of the input editor."
+        },
+        "chip_text": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text of the chips."
+        },
+        "chip_branch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text of the git branch chip and of the branch under each session."
+        },
+        "chrome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Window chrome: the top bar (title bar), the sidebar and the status bar."
         }
       },
       "description": "Interface colors."

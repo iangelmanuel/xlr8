@@ -21,6 +21,7 @@ pub const RADIUS_MD: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
 /// Pill radius: half the height.
+#[allow(dead_code)] // Kept in the radius scale.
 pub fn radius_pill(height: f32) -> f32 {
     height * 0.5
 }
@@ -65,10 +66,6 @@ pub struct Shadow {
     pub color: [f32; 4],
 }
 
-/// Short shadow of level 2, in logical pixels: blur, offset and opacity.
-const SHADOW_SHORT: (f32, f32, f32) = (12.0, 4.0, 0.28);
-/// Long shadow of level 3.
-const SHADOW_LONG: (f32, f32, f32) = (32.0, 12.0, 0.40);
 /// Opacity of the scrim behind level 3.
 pub const SCRIM_ALPHA: f32 = 0.5;
 
@@ -99,28 +96,28 @@ pub const WEIGHT_SEMIBOLD: u16 = 600;
 /// Titles of panels and dialogs.
 pub const TITLE: TypeStyle = TypeStyle {
     font: UiFont::Sans,
-    size: 15.0,
+    size: 16.0,
     weight: WEIGHT_SEMIBOLD,
-    line_height: 20.0,
+    line_height: 24.0,
 };
 /// Rows, options, content.
 pub const BODY: TypeStyle = TypeStyle {
     font: UiFont::Sans,
-    size: 13.0,
+    size: 14.0,
     weight: WEIGHT_REGULAR,
     line_height: 20.0,
 };
 /// Tabs, buttons, block headers.
 pub const LABEL: TypeStyle = TypeStyle {
     font: UiFont::Sans,
-    size: 12.0,
+    size: 13.0,
     weight: WEIGHT_MEDIUM,
-    line_height: 16.0,
+    line_height: 20.0,
 };
 /// Metadata, shortcuts, status bar.
 pub const CAPTION: TypeStyle = TypeStyle {
     font: UiFont::Sans,
-    size: 11.0,
+    size: 12.0,
     weight: WEIGHT_REGULAR,
     line_height: 16.0,
 };
@@ -146,26 +143,26 @@ pub const CAPTION_MONO: TypeStyle = TypeStyle {
 /// Page headings of full-window screens (settings).
 pub const HEADING: TypeStyle = TypeStyle {
     font: UiFont::Sans,
-    size: 20.0,
+    size: 22.0,
     weight: WEIGHT_SEMIBOLD,
     line_height: 28.0,
 };
 /// Commands, paths, values.
 pub const MONO: TypeStyle = TypeStyle {
     font: UiFont::Mono,
-    size: 13.0,
+    size: 14.0,
     weight: WEIGHT_REGULAR,
     line_height: 20.0,
 };
 
 /// Lucide icon sizes: chips and captions, buttons and rows, empty states.
-pub const ICON_SM: f32 = 12.0;
-pub const ICON_MD: f32 = 16.0;
+pub const ICON_SM: f32 = 14.0;
+pub const ICON_MD: f32 = 18.0;
 pub const ICON_LG: f32 = 32.0;
 
 /// Chrome heights.
 pub const TITLEBAR_H: f32 = 40.0;
-pub const STATUSBAR_H: f32 = 24.0;
+pub const STATUSBAR_H: f32 = 28.0;
 pub const ROW_H: f32 = 32.0;
 pub const ROW_COMPACT_H: f32 = 28.0;
 pub const CONTROL_H: f32 = 28.0;
@@ -176,7 +173,7 @@ pub const TAB_MIN_W: f32 = 112.0;
 pub const TAB_MAX_W: f32 = 200.0;
 /// Session row of the sidebar: a [`LABEL`] title and a [`CAPTION`] line
 /// with 8 px above and below.
-pub const SIDEBAR_ITEM_H: f32 = 48.0;
+pub const SIDEBAR_ITEM_H: f32 = 52.0;
 /// Header of a command block: 8 px, the metadata row (20), 4 px, the
 /// command line (20) and 4 px.
 pub const BLOCK_HEADER_H: f32 = 56.0;
@@ -190,6 +187,11 @@ pub const ACTION_BUTTON: f32 = 24.0;
 pub const INDICATOR: f32 = 2.0;
 /// Background activity dot.
 pub const ACTIVITY_DOT: f32 = 6.0;
+/// Session avatar in the sidebar: a circle with the tool's logo.
+pub const AVATAR: f32 = 28.0;
+pub const AVATAR_ICON: f32 = 14.0;
+/// The xlr8 logo on the welcome screen.
+pub const LOGO_HERO: f32 = 64.0;
 
 /// The design system resolved for the active theme and scale; rebuilt when
 /// either changes.
@@ -206,6 +208,7 @@ impl Design {
     }
 
     /// `logical` in physical pixels.
+    #[allow(dead_code)] // Part of the model; painters use `Painter::s`.
     pub fn px(&self, logical: f32) -> f32 {
         logical * self.scale
     }
@@ -213,11 +216,6 @@ impl Design {
     /// Colors and shadow of elevation `e`, shadows in physical pixels.
     pub fn elevation(&self, e: Elevation) -> ElevationStyle {
         let t = &self.tokens;
-        let shadow = |(blur, offset_y, alpha): (f32, f32, f32)| Shadow {
-            blur: self.px(blur),
-            offset_y: self.px(offset_y),
-            color: rgba(t.shadow, alpha),
-        };
         match e {
             Elevation::Base => ElevationStyle {
                 surface: [0.0; 4],
@@ -231,16 +229,19 @@ impl Design {
                 shadow: None,
                 scrim: None,
             },
+            // Elevation is declared once: by a hairline border on a lighter
+            // surface. On the near-black default a shadow does not read, and
+            // a border under a wide soft shadow is a ghost card.
             Elevation::Floating => ElevationStyle {
                 surface: rgba(t.surface_elevated, 1.0),
                 border: rgba(t.border, 1.0),
-                shadow: Some(shadow(SHADOW_SHORT)),
+                shadow: None,
                 scrim: None,
             },
             Elevation::Overlay => ElevationStyle {
                 surface: rgba(t.surface_overlay, 1.0),
                 border: rgba(t.border, 1.0),
-                shadow: Some(shadow(SHADOW_LONG)),
+                shadow: None,
                 scrim: Some(rgba(t.scrim, SCRIM_ALPHA)),
             },
         }
@@ -285,6 +286,8 @@ pub const STATS_W: f32 = 640.0;
 pub const STATS_MAX_H: f32 = 720.0;
 pub const STATS_HEADER_H: f32 = 48.0;
 pub const STATS_CHART_H: f32 = 96.0;
+/// One day of the Stats heatmap.
+pub const HEATMAP_CELL: f32 = 10.0;
 pub const STATS_TILE_VALUE_LINE: f32 = 24.0;
 /// The big number of a summary tile and its line height.
 pub const STATS_TILE_VALUE: f32 = 20.0;
@@ -354,24 +357,21 @@ mod tests {
     }
 
     #[test]
-    fn only_floating_and_overlay_cast_shadows_and_only_overlay_has_a_scrim() {
+    fn elevation_is_a_border_and_only_overlay_has_a_scrim() {
         let d = design(2.0);
         let t = d.tokens;
         let base = d.elevation(Elevation::Base);
         assert_eq!(base.surface[3], 0.0);
-        assert!(base.shadow.is_none() && base.scrim.is_none());
+        assert!(base.scrim.is_none());
         let raised = d.elevation(Elevation::Raised);
         assert_eq!(raised.surface, rgba(t.surface, 1.0));
-        assert!(raised.shadow.is_none() && raised.scrim.is_none());
         let floating = d.elevation(Elevation::Floating);
         assert_eq!(floating.surface, rgba(t.surface_elevated, 1.0));
-        assert!(floating.scrim.is_none());
+        assert_eq!(floating.border, rgba(t.border, 1.0));
+        assert!(floating.scrim.is_none() && floating.shadow.is_none());
         let overlay = d.elevation(Elevation::Overlay);
         assert_eq!(overlay.surface, rgba(t.surface_overlay, 1.0));
         assert_eq!(overlay.scrim, Some(rgba(t.scrim, SCRIM_ALPHA)));
-        let (short, long) = (floating.shadow.unwrap(), overlay.shadow.unwrap());
-        assert!(long.blur > short.blur && long.offset_y > short.offset_y);
-        // Physical pixels.
-        assert_eq!(short.blur, SHADOW_SHORT.0 * 2.0);
+        assert!(overlay.shadow.is_none());
     }
 }

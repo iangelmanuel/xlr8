@@ -1,8 +1,9 @@
 //! Export and import of all settings as one `xlr8-settings.json` (SPEC 04):
 //! `{ "format": 2, "app_version": "0.10.0", "config": <config.json as is>,
 //! "themes": [<each theme of themes/>], "history": <history.json>,
-//! "stats": <stats.json> }`. `history` and `stats` are optional (SPEC 09);
-//! format 1 bundles (without them) are still accepted.
+//! "stats": <stats.json>, "ai_usage": <ai_usage.json> }`. `history`,
+//! `stats` (SPEC 09) and `ai_usage` (SPEC 12, exported with the statistics)
+//! are optional; format 1 bundles (without them) are still accepted.
 //!
 //! Import validates everything before writing anything. Replaced files are
 //! kept as `.bak` and every write is atomic. The imported history is merged
@@ -42,6 +43,9 @@ pub struct SettingsBundle {
     /// `stats.json` as is (format 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
+    /// `ai_usage.json` as is (SPEC 12), with the statistics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_usage: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -151,6 +155,11 @@ pub fn export(
     } else {
         None
     };
+    let ai_usage = if options.stats {
+        read_data_file(&paths.ai_usage_file(), "ai_usage.json", &mut skipped)?
+    } else {
+        None
+    };
 
     let bundle = SettingsBundle {
         format: SETTINGS_FORMAT,
@@ -159,6 +168,7 @@ pub fn export(
         themes,
         history,
         stats,
+        ai_usage,
     };
     write_atomic(out, &pretty(&bundle)?)
         .map_err(|err| TransferError::Io(out.to_path_buf(), err))?;
@@ -197,6 +207,7 @@ struct Validated {
     themes: Vec<(String, Vec<u8>)>,
     history_text: Option<String>,
     stats_text: Option<String>,
+    ai_usage_text: Option<String>,
     warnings: Vec<ConfigWarning>,
 }
 
@@ -305,11 +316,22 @@ fn validate(paths: &Paths, src: &Path) -> Result<Validated, TransferError> {
         None => None,
     };
 
+    // AI usage: replaces the local one, like the statistics.
+    let ai_usage_text = match &bundle.ai_usage {
+        Some(value) => Some(
+            crate::history::ai_usage::AiStats::from_json(&value.to_string())
+                .ok_or_else(|| TransferError::Invalid("invalid \"ai_usage\"".to_owned()))?
+                .to_json(),
+        ),
+        None => None,
+    };
+
     Ok(Validated {
         config_text,
         themes,
         history_text,
         stats_text,
+        ai_usage_text,
         warnings: warnings_out,
     })
 }
@@ -351,6 +373,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         themes,
         history_text,
         stats_text,
+        ai_usage_text,
         warnings,
     } = validate(paths, src)?;
     let mut report = ImportReport {
@@ -380,7 +403,7 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
         write_atomic(&target, text).map_err(|err| TransferError::Io(target.clone(), err))?;
         report.written.push(target);
     }
-    if history_text.is_some() || stats_text.is_some() {
+    if history_text.is_some() || stats_text.is_some() || ai_usage_text.is_some() {
         std::fs::create_dir_all(&paths.data_dir)
             .map_err(|err| TransferError::Io(paths.data_dir.clone(), err))?;
     }
@@ -391,6 +414,14 @@ pub fn import(paths: &Paths, src: &Path) -> Result<ImportReport, TransferError> 
     }
     if let Some(text) = &stats_text {
         let file = paths.stats_file();
+        if file.exists() {
+            report.backups.push(copy_to_backup(&file)?);
+        }
+        write_atomic(&file, text.as_bytes()).map_err(|err| TransferError::Io(file.clone(), err))?;
+        report.written.push(file);
+    }
+    if let Some(text) = &ai_usage_text {
+        let file = paths.ai_usage_file();
         if file.exists() {
             report.backups.push(copy_to_backup(&file)?);
         }

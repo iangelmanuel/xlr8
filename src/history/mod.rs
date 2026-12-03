@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::shell::record::{CommandRecord, CommandState};
 
+pub mod ai_usage;
 pub mod stats;
 pub mod store;
 

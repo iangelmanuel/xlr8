@@ -35,6 +35,8 @@ pub enum UserEvent {
     ResetTitle(TabId),
     /// BEL.
     Bell(TabId),
+    /// The `ai-usage` thread read the agents' logs (SPEC 12).
+    AiUsageReady(Box<crate::history::ai_usage::AiStats>),
     /// OSC 52 copy request from the child.
     ClipboardStore(TabId, ClipboardKind, String),
     /// Clipboard text read by the clipboard thread for a paste.
@@ -123,6 +125,7 @@ impl fmt::Debug for UserEvent {
             Self::Title(id, title) => f.debug_tuple("Title").field(id).field(title).finish(),
             Self::ResetTitle(id) => f.debug_tuple("ResetTitle").field(id).finish(),
             Self::Bell(id) => f.debug_tuple("Bell").field(id).finish(),
+            Self::AiUsageReady(_) => f.write_str("AiUsageReady"),
             Self::ClipboardStore(id, kind, text) => f
                 .debug_tuple("ClipboardStore")
                 .field(id)

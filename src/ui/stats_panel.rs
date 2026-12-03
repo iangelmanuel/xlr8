@@ -2,9 +2,14 @@
 //! (`Esc` or a click outside closes it) with vertical scroll, drawn with the
 //! toolkit primitives and theme tokens.
 //!
-//! Content: summary (commands run, success rate, average duration),
-//! horizontal bars of the 10 most used programs and directories, vertical
-//! bars of the focused time of the last 14 days and the 10 slowest commands.
+//! Two tabs (SPEC 12):
+//! - **General**: summary (commands run, success rate, average duration), a
+//!   year of daily activity as a heatmap, horizontal bars of the 10 most
+//!   used programs and directories, vertical bars of the focused time of the
+//!   last 14 days and the 10 slowest commands.
+//! - **AI**: tokens, estimated cost and active time of the AI agents
+//!   (`history::ai_usage`): summary, heatmap, per tool, per model, per hour
+//!   of the day and the last 7 days. Read-only.
 
 #[allow(unused_imports)]
 use crate::ui::design::*;
@@ -15,6 +20,7 @@ use winit::window::CursorIcon;
 
 use crate::blocks::render::format_duration;
 use crate::config::theme::Theme;
+use crate::history::ai_usage::{self, AiStats, format_cost, format_tokens};
 use crate::history::stats::Stats;
 use crate::localtime;
 use crate::renderer::Renderer;
@@ -33,9 +39,18 @@ use super::widgets::{self, Painter};
 const TOP_N: usize = 10;
 const DAYS: i64 = 14;
 
+/// Tab of the Stats screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatsTab {
+    #[default]
+    General,
+    Ai,
+}
+
 /// Interactive state of the open panel.
 #[derive(Debug, Clone, Default)]
 pub struct StatsPanelState {
+    pub tab: StatsTab,
     /// Body scroll in physical pixels.
     pub scroll: f32,
     pub max_scroll: f32,
@@ -112,6 +127,9 @@ fn abbreviate(path: &str, home: Option<&Path>) -> String {
 pub fn render_stats_panel(
     state: &mut StatsPanelState,
     stats: &Stats,
+    ai: Option<&AiStats>,
+    ai_scanning: bool,
+    ui_hovered: Option<WidgetId>,
     home: Option<&Path>,
     now_secs: i64,
     offset: i32,
@@ -161,9 +179,46 @@ pub fn render_stats_panel(
     // Fixed header.
     let header_h = p.s(STATS_HEADER_H);
     let pad = p.s(SPACE[6]);
-    let title = p.styled("Statistics", TITLE, None);
+    let title = p.styled("Stats", TITLE, None);
     let fg = p.fg(1.0);
     p.emit_centered_y(&title, modal.x + pad, modal.y, header_h, fg, modal);
+    // Tabs, right of the title: the active one in the foreground with a
+    // 2 px accent line under it.
+    let mut tx = modal.x + pad + title.width + p.s(SPACE[6]);
+    for (tab, label) in [(StatsTab::General, "General"), (StatsTab::Ai, "AI")] {
+        let id = WidgetId::StatsTab(tab == StatsTab::Ai);
+        let active = state.tab == tab;
+        let style = if active { LABEL_STRONG } else { LABEL };
+        let shaped = p.styled(label, style, None);
+        let pad_x = p.s(SPACE[3]);
+        let rect = Rect::new(tx, modal.y, shaped.width + pad_x * 2.0, header_h);
+        let color = if active {
+            p.fg(1.0)
+        } else if ui_hovered == Some(id) {
+            p.fg(0.86)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.emit_centered_y(&shaped, rect.x + pad_x, rect.y, rect.h, color, modal);
+        if active {
+            let h = p.s(INDICATOR).max(2.0);
+            p.rect(
+                Rect::new(rect.x + pad_x, rect.bottom() - h, shaped.width, h),
+                rgba(t.accent, 1.0),
+                None,
+                0.0,
+                modal,
+            );
+        }
+        hits.push(HitRegion {
+            id,
+            rect,
+            cursor: CursorIcon::Pointer,
+            tooltip: None,
+            enabled: true,
+        });
+        tx = rect.right();
+    }
     let line = p.hairline();
     p.rect(
         Rect::new(
@@ -185,6 +240,37 @@ pub fn render_stats_panel(
         (modal.h - header_h - line).max(0.0),
     );
     state.body_rect = body;
+    if state.tab == StatsTab::Ai {
+        let inner_w = (body.w - pad * 2.0).max(0.0);
+        let x0 = body.x + pad;
+        let y0 = body.y + p.s(SPACE[5]) - state.scroll;
+        let y = match ai.filter(|a| !a.is_empty()) {
+            Some(ai) => ai_body(p, ai, now_secs, offset, x0, y0, inner_w, body),
+            None => {
+                let (title, hint) = if ai_scanning {
+                    (
+                        "Reading the agents' logs…",
+                        "Claude Code, Codex CLI, Gemini CLI and OpenCode.",
+                    )
+                } else {
+                    (
+                        "No AI usage yet",
+                        "Use Claude Code, Codex CLI, Gemini CLI or OpenCode: tokens, cost and time show up here.",
+                    )
+                };
+                widgets::empty_state(p, body, Icon::Chart, title, hint);
+                state.max_scroll = 0.0;
+                state.scroll = 0.0;
+                p.out.finish_layer();
+                return;
+            }
+        };
+        let content_h = y - y0 + p.s(SPACE[5]);
+        state.max_scroll = (content_h - body.h).max(0.0);
+        state.scroll = state.scroll.min(state.max_scroll);
+        p.out.finish_layer();
+        return;
+    }
     if stats.is_empty() {
         widgets::empty_state(
             p,
@@ -242,6 +328,20 @@ pub fn render_stats_panel(
         p.emit(&v, tile.x + tile_pad, vy, fg, body);
     }
     y += tile_h + p.s(SPACE[6]);
+
+    // A year of activity (commands per day).
+    y = heatmap(
+        p,
+        "Activity",
+        |day| stats.days.get(day).map_or(0, |d| d.commands),
+        |n| format!("{n} commands"),
+        now_secs,
+        offset,
+        x0,
+        y,
+        inner_w,
+        body,
+    );
 
     // Most used programs and directories.
     let programs: Vec<(String, u64)> = stats
@@ -346,6 +446,371 @@ pub fn render_stats_panel(
     state.max_scroll = (content_h - body.h).max(0.0);
     state.scroll = state.scroll.min(state.max_scroll);
     p.out.finish_layer();
+}
+
+/// Summary tiles (label over a large value) in one row; returns the `y`
+/// below them.
+fn tiles(p: &mut Painter, items: &[(&str, String)], x0: f32, y: f32, w: f32, clip: Rect) -> f32 {
+    let t = *p.tokens();
+    let n = items.len().max(1) as f32;
+    let gap = p.s(SPACE[4]);
+    let tile_w = ((w - gap * (n - 1.0)) / n).floor().max(0.0);
+    let tile_pad = p.s(SPACE[4]);
+    let value_style = TypeStyle {
+        size: STATS_TILE_VALUE,
+        line_height: STATS_TILE_VALUE_LINE,
+        ..TITLE
+    };
+    let tile_h = p.s(CAPTION.line_height + STATS_TILE_VALUE_LINE + SPACE[4] * 2.0 + SPACE[1]);
+    let radius = p.s(RADIUS_MD);
+    let fg = p.fg(1.0);
+    for (i, (label, value)) in items.iter().enumerate() {
+        let tile = Rect::new(x0 + i as f32 * (tile_w + gap), y, tile_w, tile_h);
+        p.rect(tile, rgba(t.surface, 1.0), None, radius, clip);
+        let l = p.styled(label, CAPTION, Some(tile.w - tile_pad * 2.0));
+        p.emit(
+            &l,
+            tile.x + tile_pad,
+            tile.y + tile_pad,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        let v = p.styled(value, value_style, Some(tile.w - tile_pad * 2.0));
+        p.emit(
+            &v,
+            tile.x + tile_pad,
+            tile.bottom() - tile_pad - v.height,
+            fg,
+            clip,
+        );
+    }
+    y + tile_h + p.s(SPACE[6])
+}
+
+/// A year of daily values as a grid of weeks (columns) by weekdays (rows),
+/// like a contribution graph: empty days on `surface_elevated`, the rest in
+/// four steps of `accent`. Returns the `y` below it.
+#[allow(clippy::too_many_arguments)]
+fn heatmap(
+    p: &mut Painter,
+    title: &str,
+    value: impl Fn(&str) -> u64,
+    format: impl Fn(u64) -> String,
+    now_secs: i64,
+    offset: i32,
+    x0: f32,
+    y: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let today = (now_secs + i64::from(offset)).div_euclid(86_400);
+    // Sunday = 0 (1970-01-01 was a Thursday).
+    let weekday = (today + 4).rem_euclid(7);
+    let gap = p.s(SPACE[1] + 1.0).max(2.0);
+    let label_w = p.s(SPACE[6] + SPACE[2]);
+    let cell = p.s(HEATMAP_CELL);
+    let step = cell + gap;
+    let weeks = (((w - label_w + gap) / step).floor() as i64).clamp(1, 53);
+    let first = today - weekday - (weeks - 1) * 7;
+    let day_key = |d: i64| localtime::date_string(d * 86_400, 0);
+    let values: Vec<u64> = (0..weeks * 7)
+        .map(|i| {
+            let d = first + i;
+            if d > today { 0 } else { value(&day_key(d)) }
+        })
+        .collect();
+    let total: u64 = values.iter().sum();
+    let active_days = values.iter().filter(|v| **v > 0).count();
+    let y = section_title(
+        p,
+        &format!("{title} · {} on {active_days} days", format(total)),
+        x0,
+        y,
+        clip,
+    );
+    let max = values.iter().copied().max().unwrap_or(0).max(1);
+    let muted = rgba(t.text_muted, 1.0);
+    // Month names above the weeks where a month starts.
+    let month_h = p.s(CAPTION.line_height);
+    let grid_y = y + month_h + p.s(SPACE[1]);
+    let mut last_month = String::new();
+    let mut last_label_x = f32::MIN;
+    for week in 0..weeks {
+        let key = day_key(first + week * 7);
+        let month = key.get(5..7).unwrap_or("").to_owned();
+        let x = x0 + label_w + week as f32 * step;
+        if month != last_month {
+            if !last_month.is_empty() && x - last_label_x > p.s(SPACE[7]) {
+                let name = month_name(&month);
+                let shaped = p.styled(name, CAPTION, None);
+                p.emit(&shaped, x, y, muted, clip);
+                last_label_x = x;
+            }
+            last_month = month;
+        }
+    }
+    for (row, name) in [(1, "Mon"), (3, "Wed"), (5, "Fri")] {
+        let shaped = p.styled(name, CAPTION, None);
+        p.emit_centered_y(&shaped, x0, grid_y + row as f32 * step, cell, muted, clip);
+    }
+    let r = p.s(RADIUS_SM * 0.5);
+    for (i, v) in values.iter().enumerate() {
+        let d = first + i as i64;
+        if d > today {
+            continue;
+        }
+        let (week, row) = (i as i64 / 7, i as i64 % 7);
+        let rect = Rect::new(
+            x0 + label_w + week as f32 * step,
+            grid_y + row as f32 * step,
+            cell,
+            cell,
+        );
+        let color = level_color(&t, *v, max);
+        p.rect(rect, color, None, r, clip);
+    }
+    let grid_bottom = grid_y + 7.0 * step;
+    // Legend: Less ■■■■■ More, right-aligned.
+    let less = p.styled("Less", CAPTION, None);
+    let more = p.styled("More", CAPTION, None);
+    let legend_w = less.width + more.width + 5.0 * step + p.s(SPACE[2]) * 2.0;
+    let mut lx = x0 + w - legend_w;
+    let ly = grid_bottom + p.s(SPACE[2]);
+    p.emit_centered_y(&less, lx, ly, cell, muted, clip);
+    lx += less.width + p.s(SPACE[2]);
+    for level in 0..5u64 {
+        let color = level_color(&t, level * 25, 100);
+        p.rect(Rect::new(lx, ly, cell, cell), color, None, r, clip);
+        lx += step;
+    }
+    p.emit_centered_y(&more, lx + p.s(SPACE[2]) - gap, ly, cell, muted, clip);
+    ly + cell + p.s(SPACE[6])
+}
+
+fn level_color(t: &crate::config::theme::ResolvedUiTokens, v: u64, max: u64) -> [f32; 4] {
+    if v == 0 {
+        return rgba(t.border, 1.0);
+    }
+    let f = v as f32 / max as f32;
+    let alpha = if f <= 0.25 {
+        0.3
+    } else if f <= 0.5 {
+        0.55
+    } else if f <= 0.75 {
+        0.8
+    } else {
+        1.0
+    };
+    rgba(t.accent, alpha)
+}
+
+fn month_name(mm: &str) -> &'static str {
+    match mm {
+        "01" => "Jan",
+        "02" => "Feb",
+        "03" => "Mar",
+        "04" => "Apr",
+        "05" => "May",
+        "06" => "Jun",
+        "07" => "Jul",
+        "08" => "Aug",
+        "09" => "Sep",
+        "10" => "Oct",
+        "11" => "Nov",
+        _ => "Dec",
+    }
+}
+
+/// The AI tab's body; returns the `y` below it.
+#[allow(clippy::too_many_arguments)]
+fn ai_body(
+    p: &mut Painter,
+    ai: &AiStats,
+    now_secs: i64,
+    offset: i32,
+    x0: f32,
+    y: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let total = ai.total();
+    let mut y = tiles(
+        p,
+        &[
+            ("Tokens", format_tokens(total.tokens())),
+            ("Estimated cost", format_cost(total.cost_usd())),
+            ("Active time", format_active(total.active_secs)),
+        ],
+        x0,
+        y,
+        w,
+        clip,
+    );
+    y = heatmap(
+        p,
+        "Activity",
+        |day| ai.day_total(day).tokens(),
+        |n| format!("{} tokens", format_tokens(n)),
+        now_secs,
+        offset,
+        x0,
+        y,
+        w,
+        clip,
+    );
+
+    // Per tool: logo, name, tokens, cost, time.
+    y = section_title(p, "By tool", x0, y, clip);
+    let row_h = p.s(ROW_H);
+    let fg = p.fg(1.0);
+    let muted = rgba(t.text_muted, 1.0);
+    let icon_px = p.s(ICON_MD);
+    for (tool, usage) in ai.by_tool().into_iter().filter(|(_, u)| u.tokens() > 0) {
+        let row = Rect::new(x0, y, w, row_h);
+        let brand = super::brands::detect(
+            &tool
+                .to_ascii_lowercase()
+                .replace(" cli", "")
+                .replace(" code", ""),
+        );
+        let slot = Rect::new(row.x, row.y, icon_px, row.h);
+        match brand {
+            Some(b) => p.brand(b, slot, icon_px, fg, clip),
+            None => p.icon(Icon::Terminal, slot, icon_px, fg, clip),
+        }
+        let name = p.styled(&tool, BODY_MEDIUM, None);
+        p.emit_centered_y(
+            &name,
+            row.x + icon_px + p.s(SPACE[3]),
+            row.y,
+            row.h,
+            fg,
+            clip,
+        );
+        let right = format!(
+            "{} tokens · {} · {}",
+            format_tokens(usage.tokens()),
+            format_cost(usage.cost_usd()),
+            format_active(usage.active_secs)
+        );
+        let r = p.styled(&right, CAPTION, None);
+        p.emit_centered_y(&r, row.right() - r.width, row.y, row.h, muted, clip);
+        y += row_h;
+    }
+    y += p.s(SPACE[5]);
+
+    // Per model: name and provider, tokens and cost, a bar of its share.
+    y = section_title(p, "By model", x0, y, clip);
+    let models: Vec<(String, ai_usage::Usage)> = ai
+        .by_model()
+        .into_iter()
+        .filter(|(_, u)| u.tokens() > 0)
+        .take(TOP_N)
+        .collect();
+    let max = models.first().map_or(1, |(_, u)| u.tokens()).max(1);
+    let bar_h = p.s(SPACE[1]);
+    for (model, usage) in &models {
+        let row = Rect::new(x0, y, w, row_h);
+        let name = model.strip_prefix("local:").unwrap_or(model);
+        let right = format!(
+            "{} tokens · {}",
+            format_tokens(usage.tokens()),
+            format_cost(usage.cost_usd())
+        );
+        let r = p.styled(&right, CAPTION, None);
+        let label_w = (row.w - r.width - p.s(SPACE[4])).max(8.0);
+        let l = p.styled(name, MONO, Some(label_w));
+        let text_h = row.h - bar_h - p.s(SPACE[1]);
+        p.emit_centered_y(&l, row.x, row.y, text_h, fg, clip);
+        let prov = p.styled(ai_usage::provider_of(model), CAPTION, None);
+        if l.width + prov.width + p.s(SPACE[3]) < label_w {
+            p.emit_centered_y(
+                &prov,
+                row.x + l.width + p.s(SPACE[3]),
+                row.y,
+                text_h,
+                muted,
+                clip,
+            );
+        }
+        p.emit_centered_y(&r, row.right() - r.width, row.y, text_h, muted, clip);
+        let share = usage.tokens() as f32 / max as f32;
+        let track = Rect::new(row.x, row.y + text_h, row.w, bar_h);
+        p.rect(track, rgba(t.border, 1.0), None, bar_h * 0.5, clip);
+        p.rect(
+            Rect::new(track.x, track.y, (track.w * share).max(bar_h), bar_h),
+            rgba(t.accent, 1.0),
+            None,
+            bar_h * 0.5,
+            clip,
+        );
+        y += row_h + p.s(SPACE[2]);
+    }
+    y += p.s(SPACE[5]);
+
+    // Tokens per hour of the day.
+    let total_h: u64 = ai.hours.iter().sum();
+    y = section_title(p, "By hour of the day", x0, y, clip);
+    let chart_h = p.s(STATS_CHART_H);
+    let max = ai.hours.iter().copied().max().unwrap_or(0).max(1);
+    let col_w = (w / 24.0).floor();
+    let bar_w = (col_w * 0.6).floor().max(2.0);
+    let min_bar = p.s(SPACE[1]);
+    for (h, v) in ai.hours.iter().enumerate() {
+        let col_x = x0 + h as f32 * col_w;
+        if *v > 0 {
+            let bh = (chart_h * (*v as f32 / max as f32)).round().max(min_bar);
+            bar(
+                p,
+                Rect::new(
+                    col_x + ((col_w - bar_w) * 0.5).floor(),
+                    y + chart_h - bh,
+                    bar_w,
+                    bh,
+                ),
+                clip,
+            );
+        }
+        if h % 3 == 0 {
+            let label = p.styled(&format!("{h:02}"), CAPTION, None);
+            p.emit(
+                &label,
+                col_x + ((col_w - label.width) * 0.5).floor(),
+                y + chart_h + p.s(SPACE[2]),
+                muted,
+                clip,
+            );
+        }
+    }
+    let _ = total_h;
+    y += chart_h + p.s(SPACE[2] + CAPTION.line_height + SPACE[6]);
+
+    // The last 7 days.
+    y = section_title(p, "Last 7 days", x0, y, clip);
+    let today = (now_secs + i64::from(offset)).div_euclid(86_400);
+    for back in 0..7 {
+        let day = localtime::date_string((today - back) * 86_400, 0);
+        let u = ai.day_total(&day);
+        let row = Rect::new(x0, y, w, p.s(BODY.line_height + SPACE[2]));
+        let d = p.styled(&day, MONO, None);
+        p.emit_centered_y(&d, row.x, row.y, row.h, fg, clip);
+        let text = if u.tokens() == 0 {
+            "—".to_owned()
+        } else {
+            format!(
+                "{} tokens · {} · {}",
+                format_tokens(u.tokens()),
+                format_cost(u.cost_usd()),
+                format_active(u.active_secs)
+            )
+        };
+        let r = p.styled(&text, CAPTION, None);
+        p.emit_centered_y(&r, row.right() - r.width, row.y, row.h, muted, clip);
+        y += row.h;
+    }
+    y + p.s(SPACE[3])
 }
 
 fn bar(p: &mut Painter, rect: Rect, clip: Rect) {

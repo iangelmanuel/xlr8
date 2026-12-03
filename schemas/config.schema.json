@@ -12,8 +12,8 @@
     "font": {
       "default": {
         "family": null,
-        "size": 15.0,
-        "line_height": 1.2,
+        "size": 16.0,
+        "line_height": 1.3,
         "weight": 400,
         "bold_weight": 700,
         "builtin_box_drawing": true
@@ -204,7 +204,7 @@
           "description": "Size in logical pixels.",
           "minimum": 6.0,
           "maximum": 72.0,
-          "default": 15.0
+          "default": 16.0
         },
         "line_height": {
           "type": "number",
@@ -212,7 +212,7 @@
           "description": "Line height as a multiple of the font size.",
           "minimum": 1.0,
           "maximum": 2.0,
-          "default": 1.2
+          "default": 1.3
         },
         "weight": {
           "type": "integer",

@@ -173,8 +173,8 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             family: None,
-            size: 15.0,
-            line_height: 1.2,
+            size: 16.0,
+            line_height: 1.3,
             weight: 400,
             bold_weight: 700,
             builtin_box_drawing: true,
@@ -1522,8 +1522,9 @@ mod tests {
     #[test]
     fn defaults_match_v0_4_0() {
         let d = Config::default();
-        assert_eq!(d.font.size, 15.0);
-        assert_eq!(d.font.line_height, 1.2);
+        // SPEC 12: larger default text (was 15 at 1.2).
+        assert_eq!(d.font.size, 16.0);
+        assert_eq!(d.font.line_height, 1.3);
         assert_eq!(d.padding, 4.0);
         assert_eq!(d.scrollback_lines, 10_000);
         assert_eq!(d.cursor.shape, CursorShapeConfig::Block);
@@ -1559,7 +1560,7 @@ mod tests {
     fn wrong_type_uses_field_default_and_keeps_the_rest() {
         let (cfg, warnings) =
             parse(r#"{ "font": { "size": "big", "line_height": 1.5 }, "padding": 8 }"#);
-        assert_eq!(cfg.font.size, 15.0);
+        assert_eq!(cfg.font.size, 16.0);
         assert_eq!(cfg.font.line_height, 1.5);
         assert_eq!(cfg.padding, 8.0);
         assert_eq!(warnings.len(), 1);

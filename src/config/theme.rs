@@ -315,6 +315,18 @@ pub struct UiTokens {
     /// Text on `accent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_accent: Option<Rgb>,
+    /// Fill of the chips (cwd, branch, last status) of the input editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_background: Option<Rgb>,
+    /// Text of the chips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_text: Option<Rgb>,
+    /// Text of the git branch chip and of the branch under each session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_branch: Option<Rgb>,
+    /// Window chrome: the top bar (title bar), the sidebar and the status bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<Rgb>,
 }
 
 /// Interface colors with the optional tokens resolved (see [`resolve_ui`]).
@@ -336,6 +348,10 @@ pub struct ResolvedUiTokens {
     pub focus: Rgb,
     pub accent_soft: Rgb,
     pub on_accent: Rgb,
+    pub chip_background: Rgb,
+    pub chip_text: Rgb,
+    pub chip_branch: Rgb,
+    pub chrome: Rgb,
 }
 
 /// Linear mix of `a` and `b` in sRGB: `t = 0` is `a`, `t = 1` is `b`.
@@ -360,6 +376,10 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 /// | `focus` | `accent` |
 /// | `accent_soft` | `mix(surface, accent, 0.18)` |
 /// | `on_accent` | `#ffffff` or `#000000`, whichever contrasts more with `accent` |
+/// | `chip_background` | `surface_elevated` |
+/// | `chip_text` | `mix(text_muted, foreground, 0.5)` |
+/// | `chip_branch` | `chip_text` |
+/// | `chrome` | `surface` |
 pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
     let u = &theme.ui;
     const BLACK: Rgb = Rgb(0, 0, 0);
@@ -371,6 +391,9 @@ pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
             BLACK
         }
     };
+    let chip_text = u
+        .chip_text
+        .unwrap_or_else(|| mix(u.text_muted, theme.foreground, 0.5));
     ResolvedUiTokens {
         surface: u.surface,
         surface_elevated: u.surface_elevated,
@@ -395,20 +418,28 @@ pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
             .accent_soft
             .unwrap_or_else(|| mix(u.surface, u.accent, 0.18)),
         on_accent: u.on_accent.unwrap_or_else(on_accent),
+        chip_background: u.chip_background.unwrap_or(u.surface_elevated),
+        chip_text,
+        chip_branch: u.chip_branch.unwrap_or(chip_text),
+        chrome: u.chrome.unwrap_or(u.surface),
     }
 }
 
 /// Optional `ui` tokens (SPEC 12): derived by [`resolve_ui`] when missing.
-pub const UI_OPTIONAL_KEYS: [&str; 6] = [
+pub const UI_OPTIONAL_KEYS: [&str; 10] = [
     "surface_overlay",
     "scrim",
     "shadow",
     "focus",
     "accent_soft",
     "on_accent",
+    "chip_background",
+    "chip_text",
+    "chip_branch",
+    "chrome",
 ];
 
-const UI_KEYS: [&str; 16] = [
+const UI_KEYS: [&str; 20] = [
     "surface",
     "surface_elevated",
     "border",
@@ -425,6 +456,10 @@ const UI_KEYS: [&str; 16] = [
     "focus",
     "accent_soft",
     "on_accent",
+    "chip_background",
+    "chip_text",
+    "chip_branch",
+    "chrome",
 ];
 
 impl Theme {
@@ -488,6 +523,10 @@ impl Theme {
                 focus: None,
                 accent_soft: None,
                 on_accent: None,
+                chip_background: None,
+                chip_text: None,
+                chip_branch: None,
+                chrome: None,
             },
         }
     }
@@ -581,6 +620,10 @@ fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
                 focus: opt_color(&mut r, obj, "focus", "ui"),
                 accent_soft: opt_color(&mut r, obj, "accent_soft", "ui"),
                 on_accent: opt_color(&mut r, obj, "on_accent", "ui"),
+                chip_background: opt_color(&mut r, obj, "chip_background", "ui"),
+                chip_text: opt_color(&mut r, obj, "chip_text", "ui"),
+                chip_branch: opt_color(&mut r, obj, "chip_branch", "ui"),
+                chrome: opt_color(&mut r, obj, "chrome", "ui"),
             }
         }
         None => base.ui,
@@ -1035,6 +1078,10 @@ pub(crate) mod tests {
             "focus" => u.focus.is_some(),
             "accent_soft" => u.accent_soft.is_some(),
             "on_accent" => u.on_accent.is_some(),
+            "chip_background" => u.chip_background.is_some(),
+            "chip_text" => u.chip_text.is_some(),
+            "chip_branch" => u.chip_branch.is_some(),
+            "chrome" => u.chrome.is_some(),
             _ => false,
         }
     }
@@ -1152,26 +1199,29 @@ pub(crate) mod tests {
         assert_eq!(
             ansi,
             [
-                "#484f58", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf",
-                "#b1bac4", "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff",
+                "#2b323f", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf",
+                "#c5ccd8", "#6c7689", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff",
                 "#56d4dd", "#ffffff",
             ]
         );
-        assert_eq!(hex(t.foreground), "#c9d1d9");
-        assert_eq!(hex(t.background), "#0d1117");
-        assert_eq!(hex(t.cursor), "#c9d1d9");
-        assert_eq!(hex(t.selection_background), "#264f78");
+        // SPEC 12: the default dark theme is near-black with blue-tinted
+        // dark greys, and pure black chrome.
+        assert_eq!(hex(t.foreground), "#e6e9ef");
+        assert_eq!(hex(t.background), "#000000");
+        assert_eq!(hex(t.cursor), "#e6e9ef");
+        assert_eq!(hex(t.selection_background), "#26324a");
         assert_eq!(t.selection_foreground, None);
         assert_eq!(hex(t.search_match), "#9e6a03");
         assert_eq!(hex(t.search_match_text), "#ffffff");
         assert_eq!(hex(t.search_current), "#f0883e");
-        assert_eq!(hex(t.search_current_text), "#0d1117");
+        assert_eq!(hex(t.search_current_text), "#000000");
         // Derived v0.4.0 colors: overlay row, its error text, scrollbar.
         // SPEC 12 raised the surface scale: the elevated surface (overlay
         // row) is one step lighter than in v0.4.0.
-        assert_eq!(hex(t.ui.surface_elevated), "#1c2128");
+        assert_eq!(hex(t.ui.surface_elevated), "#121722");
         assert_eq!(hex(t.ui.error), "#f85149");
-        assert_eq!(hex(t.ui.text_muted), "#8b949e");
+        assert_eq!(hex(t.ui.text_muted), "#8a94a6");
+        assert_eq!(t.ui.chrome.map(hex).as_deref(), Some("#000000"));
     }
 
     #[test]

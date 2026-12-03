@@ -18,7 +18,10 @@ in `config.json`.
 | `select_tab_1` .. `select_tab_8` | `Ctrl+1` .. `Ctrl+8` | `Cmd+1` .. `Cmd+8` | Jump directly to tab 1–8 |
 | `select_tab_9` | `Ctrl+9` | `Cmd+9` | Jump to the last tab (when 9 or more tabs are open) |
 | `rename_tab` | `F2` | `Cmd+Shift+R` | Rename the active tab inline (`Enter` saves, `Esc` cancels, empty restores automatic title) |
-| `toggle_sidebar` | `Ctrl+Shift+S` | `Cmd+Shift+S` | Show or hide the left sidebar (in `"both"` and `"sidebar"` layout modes) |
+| `toggle_sidebar` | `Ctrl+B` | `Cmd+B` | Show or hide the left sidebar (in `"both"` and `"sidebar"` layout modes). In a full-screen app (tmux, vim) the key goes to the app |
+| `zoom_in` | `Ctrl+=` | `Cmd+=` | Larger terminal font for this session (not saved) |
+| `zoom_out` | `Ctrl+-` | `Cmd+-` | Smaller terminal font for this session |
+| `zoom_reset` | `Ctrl+0` | `Cmd+0` | Back to `font.size` |
 | `open_palette` | `Ctrl+Shift+P` | `Cmd+Shift+P` | Open the fuzzy command palette (actions, tabs, profiles, themes) |
 
 ### Terminal & search
@@ -83,7 +86,7 @@ in `config.json`.
   - **Ghost text:** typing the start of a command from the history shows the rest in muted text. `→` or `End` accept it all; `Ctrl+→` (`Option+→` on macOS) accepts the next word. Without ghost text these keys move the cursor as usual.
   - **`Tab` completion:** one candidate is inserted; with several, their common prefix is inserted and a popup opens. Candidates: history commands and `PATH` executables for the command, files and folders for arguments, git subcommands and branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets and `cargo` subcommands and aliases. In the popup, `Tab`/`↓` and `Shift+Tab`/`↑` move, `Enter` accepts without running, `Esc` closes, a click accepts, typing refilters.
   - **`Ctrl+R`:** fuzzy history search, prefilled with the editor text. `↑`/`↓` (or `Ctrl+R` again) move, `Enter` puts the command in the editor without running it, `Esc` restores your draft.
-- **Statistics panel:** `Esc` or a click outside closes it; mouse wheel, `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll.
+- **Stats screen:** click `General` or `AI` to switch tabs; `Esc` or a click outside closes it; mouse wheel, `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll.
 - **Settings screen:** `Esc` or `×` closes it (after closing an open dropdown, edit or
   confirmation first); `Ctrl+Tab` / `Ctrl+Shift+Tab` change category; `Ctrl+F`
   (`Cmd+F`) focuses the search; the mouse wheel, `↑`/`↓`, `PgUp`/`PgDn` and

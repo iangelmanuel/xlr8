@@ -95,6 +95,24 @@ Prioridad de xlr8: ninguna animación corre en reposo, el frame time p99 sigue <
 - **Estado de la app (`state.json`):** archivo nuevo en el directorio de datos, escrito con `JsonWriter` (`src/persist.rs`) fuera del hilo de UI y con escritura atómica. No entra en el paquete de exportación.
 - **Medidas de rendimiento:** el informe de `--bench` añade el tiempo hasta el primer frame; nuevo `xlr8 --bench typing` que mide la latencia de tecla a present en el editor y en modo clásico. Resultados antes/después en `docs/PERFORMANCE.md`.
 
+**Ampliación de diseño (revisión antes del cierre, parte de esta spec):**
+
+1. **Atajos básicos de terminal:** `Ctrl+C` envía 0x03 también en Windows (ConPTY), así que interrumpe servidores (`pnpm dev`) y agentes (Claude Code, Gemini CLI, OpenCode). Zoom de la fuente por sesión con `Ctrl+=`, `Ctrl+-` y `Ctrl+0` (`Cmd` en macOS), sin guardarlo en `config.json`.
+2. **Tema por defecto muy oscuro:** en xlr8 Dark domina el negro: la barra superior (con los botones de ventana), el lateral y la barra de estado son `#000000` (token opcional `ui.chrome`), el fondo de la terminal también es `#000000`, y los grises oscuros y azulados quedan para bordes, chips, la sesión activa y diálogos (superficies `#0b0e13`/`#121722`, bordes `#1c2330`, texto `#e6e9ef`/`#8a94a6`); el azul (`#2f6feb`) queda solo para el acento y el foco.
+3. **Texto más grande y nítido:** fuente por defecto 16 px con interlineado 1,3; escala de UI un punto mayor (`BODY` 14, `LABEL` 13, `CAPTION` 12, `TITLE` 16, `HEADING` 22) e iconos de 14 y 18 px. Se sigue con el motor propio (`wgpu`), sin otra librería de GUI.
+4. **Títulos que dicen qué corre:** pestañas y barra lateral muestran el comando en marcha (`Claude Code`, `pnpm dev`), el título del programa si no es una ruta, o el shell (`Bash`, `PowerShell`); nunca `C:/Program Files/Git/bin/bash.exe`.
+5. **Avatares en la barra lateral:** cada sesión lleva un círculo con el logo de la herramienta o el shell (Claude, Gemini, Codex/OpenAI, OpenCode, Copilot, Ollama, pnpm, npm, Node, Yarn, Bun, Deno, Python, Docker, Git, Bash, PowerShell, Rust, Go, Vite, cmd) y debajo la rama de git o, sin repo, el directorio. El logo va en el color de su marca sobre un disco teñido de ese color; la sesión activa añade un aro del mismo color. Logos de Simple Icons (CC0) rasterizados con `zeno` en el atlas.
+6. **Stats:** «Statistics» pasa a «Stats», con pestañas **General** (lo de SPEC 09 más un mapa de actividad anual estilo contribuciones) y **AI**: tokens, coste estimado, tiempo activo, por herramienta, por modelo y proveedor (Anthropic, OpenAI, Google, local), por hora del día y últimos 7 días, más su mapa anual. Los datos salen de los registros locales de Claude Code, Codex CLI, Gemini CLI y OpenCode, se leen de forma incremental en un hilo propio y se guardan en `ai_usage.json`, que se exporta con las estadísticas y no se edita.
+7. **Sin anillo de foco en el editor de entrada.**
+8. **Cabecera de la barra lateral:** sin acordeón ni título «SESSIONS»; solo un campo de búsqueda (filtra por título, directorio o rama; `Enter` abre la primera, `Esc` limpia), `+` y `▾`.
+9. **`Ctrl+B` (`Cmd+B`) muestra y oculta la barra lateral**; en una app de pantalla completa (tmux, vim) la tecla va a la app.
+10. **`clear` en la vista de bloques:** `clear`, `cls`, `Clear-Host`, `reset` y `Ctrl+L` dejan la vista en blanco con lo anterior justo encima (se ve al subir); la acción `Clear Blocks` (`Ctrl+Shift+K`, `Cmd+K`) los quita de verdad.
+11. **Fuentes que no se rompen:** la negrita y la cursiva de una fuente variable (Cascadia) se sintetizan en la misma familia en lugar de caer en una proporcional; los glifos de estado de los agentes (`⏺ ● ⎿ ✻ ✳ ✶ ✢ ✽`) se dibujan en código, centrados en la celda.
+12. **Chips configurables y legibles:** tokens `chip_background`, `chip_text` y `chip_branch` (gris por defecto); las marcas Unicode `✓`/`✗` pasan a iconos.
+13. **Bloques sin aspecto de tarjeta:** ocupan el ancho, sin fondo ni radio, separados por espacio y una línea fina; el seleccionado es un tinte neutro. Sin barras de color laterales y elevación declarada una sola vez (borde fino, sin sombras).
+15. **Editor de entrada acoplado:** el editor ocupa todo el ancho abajo, sobre el mismo negro de la terminal, separado de los bloques por una línea fina (sin tarjeta flotante ni radio); los chips llevan borde fino y radio pequeño.
+14. **Logo de xlr8:** el logo (azulejo redondeado con `>_` en degradado cian a violeta) es el icono de la ventana y de la barra de tareas, el icono del ejecutable de Windows (con su versión, vía `build.rs`) y encabeza la pantalla de bienvenida; la barra superior no lo lleva. Recursos en `assets/logo/`, generados por `scripts/logo.py`; la interfaz lo dibuja como capas de color en el atlas de un canal.
+
 **Fuera de alcance (para futuras specs):**
 
 - Caracteres de dibujo y calidad de render del texto (SPEC 11, cerrada).
@@ -431,6 +449,22 @@ pub struct BenchReport {
 - [ ] Teclear en el editor repinta solo el editor (sin reconstruir la grid ni otras superficies). *No cumplido: la UI es de modo inmediato y cada frame vuelve a dibujar todas las superficies (como antes de SPEC 12); la grid no se reconstruye. La latencia de tecla a present no empeora (criterio anterior). Queda en el ROADMAP.*
 - [x] `first_frame_ms` no crece más de 10 ms y el binario release no más de 1 MB frente a v0.12.0.
 
+**Ampliación de diseño:**
+
+- [x] `Ctrl+C` interrumpe `pnpm dev` y los agentes en Windows (test `ctrl_letter_is_its_control_code_even_with_text`).
+- [x] `Ctrl+=`, `Ctrl+-` y `Ctrl+0` cambian la fuente de la sesión y redimensionan el PTY; `Ctrl+B` alterna la barra lateral.
+- [x] xlr8 Dark es negro y gris con acento azul y pasa el test de contraste AA (incluidos los pares de chips).
+- [x] Fuente por defecto 16/1,3 y escala de UI ampliada.
+- [x] Títulos sin rutas: comando en marcha, título del programa o shell (tests de `resolve_title` y `brands`).
+- [x] Avatares con logo y subtítulo de rama o directorio; todos los logos se rasterizan (test `every_logo_rasterizes`).
+- [x] Stats con pestañas General y AI, mapa anual en ambas; lectura incremental de Claude Code y Codex probada; `ai_usage.json` en la exportación.
+- [x] El editor no dibuja anillo de foco.
+- [x] Cabecera de la barra lateral con búsqueda, `+` y `▾`.
+- [x] `clear`/`Ctrl+L` y `Clear Blocks` (test `clear_moves_earlier_blocks_one_viewport_up_and_clear_blocks_hides_them`).
+- [x] Negrita y cursiva en la misma familia (test `styles_stay_in_the_family`); glifos de agentes dibujados (test `every_glyph_has_ink_centered_in_the_cell`).
+- [x] Tokens de chip en el tema, el editor de temas y el esquema.
+- [x] Bloques sin tarjeta, sin barras laterales de color, elevación solo con borde.
+
 **Cierre:**
 
 - [ ] `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows y Ubuntu (CI) y el build pasa en macOS. *Pasan en local (Windows); falta CI en Ubuntu y macOS tras el push.*
@@ -543,9 +577,14 @@ Las medidas de componentes (anchos de diálogos, tarjetas, bordes de redimension
 - **«Show welcome»** es una entrada de la paleta (`PaletteKind::ShowWelcome`), no una `Action` con atajo asignable.
 - **Textos de UI en inglés**, como el resto de xlr8: «Direct input · Ctrl+C interrupts» y «N lines hidden». La franja de modo directo conserva el botón de parar de SPEC 08.
 - **Editor de temas:** los tokens opcionales nuevos muestran `auto` (su valor derivado) y «Set auto».
-- **Bloque interrumpido:** acento `error` e insignia `✗ 130`, como cualquier salida distinta de 0.
-- **Sombras:** nivel 2 con desenfoque 12, desplazamiento 4 y 28 %; nivel 3 con 32, 12 y 40 % (la spec no fijaba valores).
-- **Escala de superficies de los temas xlr8:** `surface` deja de ser igual a `background` para que los bloques (nivel 1) se separen de la grid; dos tests que fijaban la paleta de v0.4.0 esperan la nueva superficie elevada.
+- **Bloque interrumpido:** insignia `error` con icono de cruz y el código (`130`), como cualquier salida distinta de 0.
+- **Sombras (revisión de diseño):** se quitan. La elevación se declara una sola vez, con borde fino sobre una superficie más clara; sobre el fondo casi negro la sombra no se ve y borde más sombra parecía una tarjeta. El token `shadow` se mantiene en los temas por compatibilidad.
+- **Escala de superficies de los temas xlr8:** `surface` deja de ser igual a `background`. Tras la revisión de diseño los bloques ya no usan `surface` (no son tarjetas); los tests que fijaban la paleta de v0.4.0 esperan la paleta neutra nueva de xlr8 Dark.
+- **Valores por defecto cambiados (revisión de diseño):** `font.size` 15 → 16, `font.line_height` 1,2 → 1,3, `toggle_sidebar` `Ctrl+Shift+S` → `Ctrl+B`, xlr8 Dark negro con grises azulados; los tests de valores por defecto se actualizan.
+- **Acciones nuevas:** `zoom_in`, `zoom_out`, `zoom_reset`, `clear_screen` (`Ctrl+L`, solo en la vista de bloques; fuera de ella la tecla va al shell) y `clear_blocks`.
+- **OpenCode:** se lee el almacenamiento JSON (`storage/message`). Las versiones que guardan en SQLite (`opencode.db`) no se leen: haría falta SQLite, queda en el ROADMAP.
+- **Costes:** estimados con precios de lista (USD por millón de tokens; Claude según la página de precios de Anthropic). Los modelos sin precio cuentan tokens y coste 0; OpenCode usa el coste que guarda; los modelos locales cuestan 0.
+- **Búsqueda de la barra lateral:** con un filtro activo no se reordenan sesiones arrastrando.
 - **Barrido completo de literales** (opción elegida al cierre): medidas de ajustes llevadas a la retícula de 4, con pequeños cambios visuales.
 
 ## Qué **no** entra en esta spec

@@ -115,6 +115,12 @@ impl Paths {
         self.data_dir.join("stats.json")
     }
 
+    /// `data_dir/ai_usage.json` (SPEC 12): AI usage read from the agents'
+    /// logs.
+    pub fn ai_usage_file(&self) -> PathBuf {
+        self.data_dir.join("ai_usage.json")
+    }
+
     /// `data_dir/state.json` (SPEC 12): local state, never exported.
     pub fn state_file(&self) -> PathBuf {
         self.data_dir.join("state.json")

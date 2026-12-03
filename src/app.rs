@@ -37,7 +37,7 @@ use crate::editor::render::{
     EditorRenderContext, compute_editor_height_px, hit_test_line_col, render_editor,
 };
 use crate::editor::{CompletionItem, CompletionProvider, EditorSnapshot};
-use crate::editor::{format_for_pty, session_history, should_submit};
+use crate::editor::{format_for_pty, guard_after_resize, session_history, should_submit};
 use crate::event::{TabId, UserEvent};
 use crate::git::GitWorker;
 use crate::history::stats::{ActiveTimer, Stats};
@@ -82,7 +82,7 @@ use crate::ui::settings::worker::SettingsWorker;
 use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, render_settings};
 use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
-use crate::ui::stats_panel::{StatsPanelState, render_stats_panel};
+use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
@@ -190,6 +190,11 @@ pub struct App {
     window_focused: bool,
     /// Entrance and exit of the top overlay (SPEC 12).
     overlay_motion: OverlayMotion,
+    /// Session zoom of the terminal font, in points (`Ctrl+=` / `Ctrl+-`).
+    font_zoom: f32,
+    /// AI usage read from the agents' logs (SPEC 12), once read.
+    ai_stats: Option<crate::history::ai_usage::AiStats>,
+    ai_scanning: bool,
     /// The shared scrollbars of the frame (SPEC 12).
     scrollbars: Scrollbars,
     /// Tab and display offset of the last frame's grid cursor (a smooth
@@ -440,6 +445,9 @@ impl App {
             hovered_block: None,
             window_focused: true,
             overlay_motion: OverlayMotion::default(),
+            font_zoom: 0.0,
+            ai_stats: None,
+            ai_scanning: false,
             scrollbars: Scrollbars::default(),
             cursor_display: None,
             app_state,
@@ -1672,7 +1680,10 @@ impl App {
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
             if diff.font {
-                resized |= renderer.set_font(&FontParams::from(&config.font), config.padding);
+                let mut params = FontParams::from(&config.font);
+                let (min, max) = crate::config::FONT_SIZE_RANGE;
+                params.size = (params.size + self.font_zoom).clamp(min, max);
+                resized |= renderer.set_font(&params, config.padding);
                 self.text_cache.clear();
             }
             if diff.ui_scale {
@@ -1927,12 +1938,27 @@ impl App {
             }
             return;
         }
-        let Some(session) = self.active_session() else {
+        let Some(tab) = self.tabs.active() else {
             return;
         };
-        let Some(bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) else {
+        let session = &tab.session;
+        let Some(mut bytes) = key_to_bytes(event, &self.modifiers, &session.keyboard_mode()) else {
             return;
         };
+        // At an integrated prompt (classic view), the first key after a
+        // resize gets the same guard as an editor command.
+        if event.state == ElementState::Pressed && !is_modifier_key(&event.logical_key) {
+            let at_prompt = {
+                let log = session
+                    .command_log()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                log.is_integrated() && log.current().is_none()
+            };
+            if at_prompt {
+                guard_after_resize(&mut bytes, tab.profile.kind(), session.take_resized());
+            }
+        }
         session.write(&bytes);
         // A real key press (not a release, not a bare modifier sent in
         // win32/kitty mode) returns to the bottom and clears the selection,
@@ -2317,7 +2343,8 @@ impl App {
         }
         let bracketed = tab.session.mode().contains(TermMode::BRACKETED_PASTE);
         let shell = tab.profile.kind();
-        let bytes = format_for_pty(&text, bracketed, shell);
+        let mut bytes = format_for_pty(&text, bracketed, shell);
+        guard_after_resize(&mut bytes, shell, tab.session.take_resized());
         tab.session.write(&bytes);
         tab.editor.clear();
         tab.blocks.scroll_to_bottom(vh);
@@ -2349,6 +2376,57 @@ impl App {
         if moved {
             self.schedule_redraw();
         }
+    }
+
+    /// Reads the AI agents' logs on the `ai-usage` thread (SPEC 12); the
+    /// result comes back as [`UserEvent::AiUsageReady`].
+    fn start_ai_scan(&mut self) {
+        if self.ai_scanning {
+            return;
+        }
+        self.ai_scanning = true;
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ai-usage".to_owned())
+            .spawn(move || {
+                let stats = crate::history::ai_usage::scan_and_save();
+                let _ = proxy.send_event(UserEvent::AiUsageReady(Box::new(stats)));
+            });
+        if let Err(err) = spawned {
+            log::warn!("ai usage: cannot start the reader: {err}");
+            self.ai_scanning = false;
+        }
+    }
+
+    /// Terminal font of `font.size` plus the session zoom.
+    fn font_params(&self) -> FontParams {
+        let mut params = FontParams::from(&self.settings.config.font);
+        let (min, max) = crate::config::FONT_SIZE_RANGE;
+        params.size = (params.size + self.font_zoom).clamp(min, max);
+        params
+    }
+
+    /// Zooms the terminal font by `delta` points for this session (not
+    /// saved; `Ctrl+0` resets it).
+    fn zoom(&mut self, delta: f32) {
+        let base = self.settings.config.font.size;
+        let (min, max) = crate::config::FONT_SIZE_RANGE;
+        let zoom = (self.font_zoom + delta).clamp(min - base, max - base);
+        if (zoom - self.font_zoom).abs() < f32::EPSILON {
+            return;
+        }
+        self.font_zoom = zoom;
+        let params = self.font_params();
+        let padding = self.settings.config.padding;
+        let resized = self
+            .renderer
+            .as_mut()
+            .is_some_and(|r| r.set_font(&params, padding));
+        self.text_cache.clear();
+        if resized && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+            self.resize_session(size);
+        }
+        self.schedule_redraw();
     }
 
     /// Opens the welcome screen with the real shortcuts (SPEC 12).
@@ -2971,6 +3049,15 @@ impl App {
         if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.commit_rename_tab();
         }
+        // A press outside the sidebar's search field leaves it (the filter
+        // stays).
+        if pressed
+            && matches!(self.prompt, Prompt::SidebarSearch)
+            && self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id) != Some(WidgetId::SidebarSearch)
+        {
+            self.prompt = Prompt::None;
+            self.schedule_redraw();
+        }
         if pressed && matches!(self.prompt, Prompt::ProfileMenu(_)) {
             let hit_id = self
                 .ui_state
@@ -3022,6 +3109,13 @@ impl App {
         if pressed && let Prompt::Stats(state) = &self.prompt {
             if !state.modal_rect.contains(pos[0], pos[1]) {
                 self.prompt = Prompt::None;
+                self.schedule_redraw();
+            } else if let Some(WidgetId::StatsTab(ai)) =
+                self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id)
+                && let Prompt::Stats(state) = &mut self.prompt
+            {
+                state.tab = if ai { StatsTab::Ai } else { StatsTab::General };
+                state.scroll = 0.0;
                 self.schedule_redraw();
             }
             return;
@@ -3171,11 +3265,14 @@ impl App {
                             if self.tabs.activate_id(id) {
                                 self.on_active_tab_changed();
                             }
-                            self.sidebar_tab_drag = Some(SidebarTabDrag {
-                                id,
-                                start_y: pos[1],
-                                active: false,
-                            });
+                            // Reordering a filtered list would be ambiguous.
+                            if self.sidebar.filter.is_empty() {
+                                self.sidebar_tab_drag = Some(SidebarTabDrag {
+                                    id,
+                                    start_y: pos[1],
+                                    active: false,
+                                });
+                            }
                         }
                         Some(WidgetId::InputEditor) => {
                             if let Some(tab) = self.tabs.active_mut() {
@@ -3256,8 +3353,9 @@ impl App {
                             WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
                                 self.close_tab(id, event_loop)
                             }
-                            WidgetId::SidebarSectionHeader(section) => {
-                                self.sidebar.toggle_section(section);
+                            WidgetId::SidebarSearch => {
+                                self.prompt = Prompt::SidebarSearch;
+                                self.schedule_redraw();
                             }
                             WidgetId::NewTab => {
                                 let profile = self.default_profile();
@@ -3347,8 +3445,13 @@ impl App {
                                                 .session
                                                 .mode()
                                                 .contains(TermMode::BRACKETED_PASTE);
-                                            let bytes =
-                                                format_for_pty(&cmd, bracketed, tab.profile.kind());
+                                            let shell = tab.profile.kind();
+                                            let mut bytes = format_for_pty(&cmd, bracketed, shell);
+                                            guard_after_resize(
+                                                &mut bytes,
+                                                shell,
+                                                tab.session.take_resized(),
+                                            );
                                             tab.session.write(&bytes);
                                             tab.blocks.scroll_to_bottom(vh);
                                         }
@@ -3764,6 +3867,10 @@ impl App {
             self.rename_key(event);
             return;
         }
+        if matches!(self.prompt, Prompt::SidebarSearch) {
+            self.sidebar_search_key(event);
+            return;
+        }
         if matches!(self.prompt, Prompt::Palette(_)) {
             self.palette_key(event, event_loop);
             return;
@@ -4016,6 +4123,68 @@ impl App {
                 {
                     p.query.push_str(s);
                     p.refilter();
+                    self.schedule_redraw();
+                }
+            }
+        }
+    }
+
+    /// Keys in the sidebar's search field: text filters the sessions,
+    /// `Enter` opens the first match, `Esc` clears the field and leaves it.
+    fn sidebar_search_key(&mut self, event: &KeyEvent) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let base = event.key_without_modifiers();
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                let home = self.home_dir.clone();
+                let first = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|t| {
+                        let title = t.display_title(home.as_deref());
+                        let cwd = t
+                            .cwd
+                            .as_deref()
+                            .map(|p| statusbar::abbreviate_cwd(p, home.as_deref(), 28));
+                        self.sidebar.matches(
+                            &title,
+                            cwd.as_deref(),
+                            t.git_status.as_ref().map(|g| g.branch.as_str()),
+                        )
+                    })
+                    .map(|t| t.id);
+                self.sidebar.filter.clear();
+                self.prompt = Prompt::None;
+                if let Some(id) = first
+                    && self.tabs.activate_id(id)
+                {
+                    self.on_active_tab_changed();
+                }
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.sidebar.filter.clear();
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.sidebar.filter.pop();
+                self.schedule_redraw();
+            }
+            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
+            }
+            _ => {
+                let input = event
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+                if let Some(s) = input
+                    && (!mods.ctrl() || mods.alt())
+                {
+                    self.sidebar.filter.push_str(s);
                     self.schedule_redraw();
                 }
             }
@@ -4368,7 +4537,54 @@ impl App {
                 true
             }
             Action::ToggleSidebar => {
+                // A full-screen app (tmux, vim) keeps its own keys.
+                if self
+                    .active_session()
+                    .is_some_and(|s| s.mode().contains(TermMode::ALT_SCREEN))
+                {
+                    return false;
+                }
                 self.toggle_sidebar();
+                true
+            }
+            Action::ZoomIn => {
+                self.zoom(1.0);
+                true
+            }
+            Action::ZoomOut => {
+                self.zoom(-1.0);
+                true
+            }
+            Action::ZoomReset => {
+                self.zoom(-self.font_zoom);
+                true
+            }
+            Action::ClearScreen => {
+                // Only the blocks view: elsewhere Ctrl+L belongs to the shell.
+                let Some(tab) = self.tabs.active_mut() else {
+                    return false;
+                };
+                if tab.input_mode != InputMode::Editor {
+                    return false;
+                }
+                tab.blocks.clear_view();
+                self.schedule_redraw();
+                true
+            }
+            Action::ClearBlocks => {
+                let Some(tab) = self.tabs.active_mut() else {
+                    return false;
+                };
+                let last = tab
+                    .session
+                    .command_log()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .records()
+                    .back()
+                    .map_or(0, |r| r.id);
+                tab.blocks.clear_all(last);
+                self.schedule_redraw();
                 true
             }
             Action::NewTabWithProfile => {
@@ -4409,6 +4625,7 @@ impl App {
             }
             Action::OpenStats => {
                 self.completion = None;
+                self.start_ai_scan();
                 self.prompt = Prompt::Stats(StatsPanelState::default());
                 self.schedule_redraw();
                 true
@@ -4592,6 +4809,9 @@ enum Prompt {
     Stats(StatsPanelState),
     /// Welcome screen (SPEC 12).
     Welcome(WelcomeState),
+    /// The sidebar's search field has the keyboard (SPEC 12); the text
+    /// lives in [`SidebarState::filter`].
+    SidebarSearch,
 }
 
 /// What a key in the search bar asks for.
@@ -4676,6 +4896,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let attrs = Window::default_attributes()
             .with_title(APP_NAME)
+            .with_window_icon(crate::ui::logo::window_icon())
             .with_inner_size(DEFAULT_SIZE)
             .with_decorations(!self.custom_chrome());
         #[cfg(windows)]
@@ -4715,7 +4936,7 @@ impl ApplicationHandler<UserEvent> for App {
         let mut renderer = match Renderer::new(
             Arc::clone(&window),
             &self.settings.theme,
-            &FontParams::from(&self.settings.config.font),
+            &self.font_params(),
             self.settings.config.padding,
         ) {
             Ok(renderer) => renderer,
@@ -4848,6 +5069,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            UserEvent::AiUsageReady(stats) => {
+                self.ai_stats = Some(*stats);
+                self.ai_scanning = false;
+                if matches!(self.prompt, Prompt::Stats(_)) {
+                    self.schedule_redraw();
+                }
+            }
             UserEvent::CommandLogChanged(tab_id) => {
                 let is_active = self.tabs.active_id() == Some(tab_id);
                 let Some(tab) = self.tabs.get_mut(tab_id) else {
@@ -4856,7 +5084,7 @@ impl ApplicationHandler<UserEvent> for App {
                 tab.session.ack_command_log();
                 log_command_log(&tab.session);
                 let cwd = tab.session.cwd();
-                let (running, finished, newly_finished) = {
+                let (running, running_cmd, finished, newly_finished) = {
                     let log = tab
                         .session
                         .command_log()
@@ -4876,14 +5104,21 @@ impl ApplicationHandler<UserEvent> for App {
                         .records()
                         .back()
                         .is_some_and(|r| r.state == CommandState::Running);
+                    let running_cmd = log
+                        .records()
+                        .back()
+                        .filter(|r| r.state == CommandState::Running)
+                        .and_then(|r| r.command.clone());
                     let finished = log
                         .records()
                         .iter()
                         .rev()
                         .find(|r| r.finished_at.is_some())
                         .map(|r| (r.id, r.exit_code == Some(0)));
-                    (running, finished, newly_finished)
+                    (running, running_cmd, finished, newly_finished)
                 };
+                let title_changed = tab.running_command != running_cmd;
+                tab.running_command = running_cmd;
                 let cwd_changed = cwd.is_some() && cwd != tab.cwd;
                 if cwd_changed {
                     tab.cwd = cwd.clone();
@@ -4902,7 +5137,10 @@ impl ApplicationHandler<UserEvent> for App {
                 if cmd_finished {
                     tab.last_finished_cmd_id = finished_id;
                 }
-                let mut chrome_changed = is_active || cwd_changed;
+                let mut chrome_changed = is_active || cwd_changed || title_changed;
+                if title_changed && is_active {
+                    self.sync_window_title();
+                }
                 if !is_active {
                     if let Some((_, ok)) = finished.filter(|_| cmd_finished) {
                         chrome_changed |= self
@@ -4996,6 +5234,10 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     Prompt::RenameTab { text: buf, .. } => {
                         buf.push_str(first_line);
+                        self.schedule_redraw();
+                    }
+                    Prompt::SidebarSearch => {
+                        self.sidebar.filter.push_str(first_line);
                         self.schedule_redraw();
                     }
                     Prompt::Palette(p) => {
@@ -5605,7 +5847,8 @@ impl ApplicationHandler<UserEvent> for App {
                             (viewport.w - insets.left).max(0.0),
                             editor_h_px,
                         );
-                        let ed_font_px = (self.settings.config.font.size * win_scale)
+                        let ed_font_px = ((self.settings.config.font.size + self.font_zoom)
+                            * win_scale)
                             .round()
                             .max(10.0);
                         self.editor_area = editor_rect;
@@ -5866,6 +6109,7 @@ impl ApplicationHandler<UserEvent> for App {
                         id: t.id,
                         title: title.as_str(),
                         icon: statusbar::profile_icon(Some(&t.profile)),
+                        brand: t.brand(),
                         activity: t.activity,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
@@ -5933,10 +6177,12 @@ impl ApplicationHandler<UserEvent> for App {
                         git_branch: t.git_status.as_ref().map(|g| g.branch.as_str()),
                         git_dirty: t.git_status.as_ref().is_some_and(|g| g.dirty),
                         icon: statusbar::profile_icon(Some(&t.profile)),
+                        brand: t.brand(),
                         activity: t.activity,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
                     })
+                    .filter(|item| self.sidebar.matches(item.title, item.cwd, item.git_branch))
                     .collect();
                 let sidebar_params = SidebarParams {
                     tabs: &sidebar_items,
@@ -5949,6 +6195,7 @@ impl ApplicationHandler<UserEvent> for App {
                         .as_ref()
                         .filter(|d| d.active)
                         .map(|d| d.id),
+                    search_focused: matches!(self.prompt, Prompt::SidebarSearch),
                     now,
                 };
                 sidebar::render_sidebar(
@@ -6099,6 +6346,9 @@ impl ApplicationHandler<UserEvent> for App {
                     render_stats_panel(
                         state,
                         &self.stats,
+                        self.ai_stats.as_ref(),
+                        self.ai_scanning,
+                        hovered_widget,
                         self.home_dir.as_deref(),
                         i64::try_from(unix_secs(wall)).unwrap_or(i64::MAX),
                         crate::localtime::local_offset_secs(wall),
