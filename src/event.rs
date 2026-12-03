@@ -143,6 +143,12 @@ pub enum UserEvent {
         request: u64,
         result: Result<crate::files::document::Document, crate::files::document::OpenError>,
     },
+    /// `fs-worker` searched a viewer document: `(line, start byte, end
+    /// byte)` of each match, at most 10 000 (SPEC 13).
+    SearchDone {
+        request: u64,
+        matches: Vec<(u32, u32, u32)>,
+    },
     /// `highlight-worker` highlighted these lines of `doc`; `plain` says
     /// the document is not highlighted at all (no syntax, or too slow).
     Highlighted {
@@ -294,6 +300,11 @@ impl fmt::Debug for UserEvent {
                 .field("generation", generation)
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
+                .finish(),
+            Self::SearchDone { request, matches } => f
+                .debug_struct("SearchDone")
+                .field("request", request)
+                .field("matches", &matches.len())
                 .finish(),
             Self::Highlighted { doc, lines, plain } => f
                 .debug_struct("Highlighted")

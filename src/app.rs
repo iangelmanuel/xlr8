@@ -5660,6 +5660,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
             UserEvent::Highlighted { doc, lines, plain } => self.on_highlighted(doc, lines, plain),
+            UserEvent::SearchDone { request, matches } => self.on_search_done(request, matches),
             UserEvent::IndexProgress {
                 generation,
                 paths,

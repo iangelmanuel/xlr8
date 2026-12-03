@@ -44,6 +44,15 @@ pub enum FsRequest {
         path: PathBuf,
         force_plain: bool,
     },
+    /// Finds `needle` in a document's text; answered as `SearchDone`.
+    /// The text travels with the request (the worker keeps no documents).
+    Search {
+        request: u64,
+        text: Arc<str>,
+        line_starts: Arc<[u32]>,
+        needle: String,
+        case_sensitive: bool,
+    },
 }
 
 /// Filters of a walk, from `config.json` → `files`.
@@ -109,7 +118,8 @@ impl FsWorker {
                                 while let Ok(next) = rx.try_recv() {
                                     match next {
                                         list @ (FsRequest::ListDir { .. }
-                                        | FsRequest::ReadFile { .. }) => handle(list, emit),
+                                        | FsRequest::ReadFile { .. }
+                                        | FsRequest::Search { .. }) => handle(list, emit),
                                         other => queue.push_back(other),
                                     }
                                 }
@@ -243,6 +253,22 @@ fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
         } => {
             let result = super::document::load(request, &path, force_plain);
             emit(UserEvent::FileLoaded { request, result });
+        }
+        FsRequest::Search {
+            request,
+            text,
+            line_starts,
+            needle,
+            case_sensitive,
+        } => {
+            let matches = super::document::find_all(
+                &text,
+                &line_starts,
+                &needle,
+                case_sensitive,
+                super::document::MAX_MATCHES,
+            );
+            emit(UserEvent::SearchDone { request, matches });
         }
     }
 }

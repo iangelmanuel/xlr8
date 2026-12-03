@@ -194,6 +194,22 @@ pub(super) fn render_code(
                 p.rect(Rect::new(x0, y, w, line_h), sel_color, None, 0.0, text);
             }
         }
+        if let Some(search) = &view.search {
+            let (base, found) = search.on_line(i as u32);
+            for (k, &(_, a, b)) in found.iter().enumerate() {
+                let from = document::column_of_byte(line, a as usize);
+                let to = document::column_of_byte(line, b as usize);
+                let current = search.current == Some(base + k);
+                let color = if current {
+                    rgba(t.accent, 0.55)
+                } else {
+                    rgba(t.accent_soft, 1.0)
+                };
+                let x0 = text.x + from as f32 * char_w - view.scroll_x;
+                let w = (to.saturating_sub(from)).max(1) as f32 * char_w;
+                p.rect(Rect::new(x0, y, w, line_h), color, None, 0.0, text);
+            }
+        }
         let number = (i + 1).to_string();
         let shaped = p.text(&number, UiFont::Mono, size, WEIGHT_REGULAR, None);
         let nx = body.x + gutter_w - pad - shaped.width;

@@ -22,7 +22,7 @@ use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::toast::ToastKind;
 use crate::ui::viewer::code::modeled_range;
-use crate::ui::viewer::{FileView, TabView, TextRange, ViewerAction};
+use crate::ui::viewer::{FileView, TabView, TextRange, ViewerAction, ViewerSearch};
 
 /// Lines per wheel notch.
 const WHEEL_LINES: f32 = 3.0;
@@ -109,7 +109,9 @@ impl App {
         let before = view.doc.as_ref().map(|d| d.id);
         view.apply_loaded(result);
         let after = view.doc.as_ref().map(|d| (d.id, d.plain));
-        if after.map(|(id, _)| id) != before {
+        let changed = after.map(|(id, _)| id) != before;
+        let research = changed && view.search.as_ref().is_some_and(|s| !s.query.is_empty());
+        if changed {
             // A new text: the worker highlights it from scratch.
             let close = view.highlight.reset();
             let open = match (&view.doc, after) {
@@ -137,6 +139,15 @@ impl App {
             if let Some(open) = open {
                 worker.request(open);
             }
+        }
+        // The matches of a changed text are found again (only the active
+        // view searches).
+        if research
+            && self
+                .active_file_view()
+                .is_some_and(|v| v.request == request)
+        {
+            self.run_viewer_search();
         }
         self.schedule_redraw();
     }
@@ -372,6 +383,9 @@ impl App {
             return;
         };
         view.goto = None;
+        if let Some(search) = &mut view.search {
+            search.focused = false;
+        }
         let Some(at) = view.pos_at(pos[0], pos[1], top) else {
             return;
         };
@@ -506,6 +520,13 @@ impl App {
                     view.error = None;
                 }
             }
+            ViewerAction::Search => self.open_viewer_search(),
+            ViewerAction::SearchCase => {
+                if let Some(search) = self.active_file_view_mut().and_then(|v| v.search.as_mut()) {
+                    search.case_sensitive = !search.case_sensitive;
+                }
+                self.run_viewer_search();
+            }
             ViewerAction::GoToLine => {
                 if let Some(view) = self.active_file_view_mut()
                     && view.goto.is_none()
@@ -563,6 +584,13 @@ impl App {
             self.schedule_redraw();
             return true;
         }
+        if self.viewer_search_key(event, mods, primary) {
+            self.schedule_redraw();
+            return true;
+        }
+        let Some(view) = self.active_file_view_mut() else {
+            return false;
+        };
         let page = (view.layout.visible_lines() - 1.0).max(1.0);
         let char_w = view.layout.char_w.max(1.0);
         let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
@@ -614,5 +642,164 @@ impl App {
             .flatten()
             .map(crate::files::tree::GitBadge::of)
             .max()
+    }
+}
+
+impl App {
+    /// `Ctrl+F` (`Cmd+F`) or the header's button: opens the search field
+    /// (or gives it the keyboard back).
+    pub(super) fn open_viewer_search(&mut self) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        view.goto = None;
+        let search = view.search.get_or_insert_with(ViewerSearch::default);
+        search.focused = true;
+        self.schedule_redraw();
+    }
+
+    /// Searches the active view's document for its query again.
+    pub(super) fn run_viewer_search(&mut self) {
+        self.viewer_request += 1;
+        let request = self.viewer_request;
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        let Some(search) = view.search.as_mut() else {
+            return;
+        };
+        search.request = request;
+        search.done = false;
+        let Some(doc) = view.doc.as_ref() else {
+            return;
+        };
+        if search.query.is_empty() {
+            search.matches.clear();
+            search.current = None;
+            search.done = true;
+            self.schedule_redraw();
+            return;
+        }
+        let job = FsRequest::Search {
+            request,
+            text: doc.text.clone(),
+            line_starts: doc.line_starts.clone(),
+            needle: search.query.clone(),
+            case_sensitive: search.case_sensitive,
+        };
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(job);
+        self.schedule_redraw();
+    }
+
+    /// `UserEvent::SearchDone`: the matches of the active view's query;
+    /// the current one is the first at or below the top line.
+    pub(super) fn on_search_done(&mut self, request: u64, matches: Vec<(u32, u32, u32)>) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        let top = view.scroll_line.floor().max(0.0) as u32;
+        let Some(search) = view.search.as_mut().filter(|s| s.request == request) else {
+            return;
+        };
+        search.set_matches(matches, top);
+        let current = search.current.and_then(|c| search.matches.get(c).copied());
+        if let Some(m) = current {
+            self.reveal_match(m);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Scrolls so match `(line, start, end)` shows.
+    fn reveal_match(&mut self, (line, start, end): (u32, u32, u32)) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        let visible = view.layout.visible_lines().max(1.0);
+        let line_f = line as f32;
+        let target = if line_f < view.scroll_line || line_f > view.scroll_line + visible - 1.0 {
+            Some(line_f - (visible / 3.0).floor())
+        } else {
+            None
+        };
+        if let Some(doc) = view.doc.as_ref() {
+            let text = doc.line(line as usize);
+            let char_w = view.layout.char_w.max(1.0);
+            let a = crate::files::document::column_of_byte(text, start as usize) as f32 * char_w;
+            let b = crate::files::document::column_of_byte(text, end as usize) as f32 * char_w;
+            let w = view.layout.text.w;
+            if a < view.scroll_x || b > view.scroll_x + w {
+                view.scroll_x = (a - w / 3.0).clamp(0.0, view.max_scroll_x());
+            }
+        }
+        if let Some(target) = target {
+            self.viewer_scroll_to(target, true);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Keys of the search: `Ctrl+F` opens it; with it open, `Enter`/`F3`
+    /// go to the next match and `Shift` to the previous, `Esc` closes it;
+    /// while its field has the keyboard, typing edits the query. `true`
+    /// when the key was taken.
+    fn viewer_search_key(&mut self, event: &KeyEvent, mods: Mods, primary: bool) -> bool {
+        if let Key::Character(c) = &event.logical_key
+            && primary
+            && !mods.shift()
+            && c.eq_ignore_ascii_case("f")
+        {
+            self.open_viewer_search();
+            return true;
+        }
+        let Some(search) = self.active_file_view_mut().and_then(|v| v.search.as_mut()) else {
+            return false;
+        };
+        let focused = search.focused;
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if let Some(view) = self.active_file_view_mut() {
+                    view.search = None;
+                }
+                true
+            }
+            Key::Named(NamedKey::F3) => {
+                self.step_viewer_search(!mods.shift());
+                true
+            }
+            Key::Named(NamedKey::Enter) if focused => {
+                self.step_viewer_search(!mods.shift());
+                true
+            }
+            Key::Named(NamedKey::Backspace) if focused => {
+                search.query.pop();
+                self.run_viewer_search();
+                true
+            }
+            _ if focused && !primary && !mods.ctrl() && !mods.alt() => {
+                let Some(typed) = event.text.as_deref() else {
+                    return false;
+                };
+                let typed: String = typed.chars().filter(|c| !c.is_control()).collect();
+                if typed.is_empty() {
+                    return false;
+                }
+                search.query.push_str(&typed);
+                self.run_viewer_search();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn step_viewer_search(&mut self, forward: bool) {
+        let next = self
+            .active_file_view_mut()
+            .and_then(|v| v.search.as_mut())
+            .and_then(|s| s.step(forward));
+        if let Some(m) = next {
+            self.reveal_match(m);
+        }
     }
 }

@@ -68,6 +68,79 @@ pub enum ViewerAction {
     OpenPlain,
     /// The go-to-line field.
     GoToLine,
+    /// Opens the search field (or gives it the keyboard back).
+    Search,
+    /// The `Aa` toggle of the search field.
+    SearchCase,
+}
+
+/// The viewer's search: a literal query over the whole document, run in
+/// `fs-worker` (at most [`document::MAX_MATCHES`] matches).
+#[derive(Debug, Default)]
+pub struct ViewerSearch {
+    pub query: String,
+    pub case_sensitive: bool,
+    /// `(line, start byte, end byte)`, in document order.
+    pub matches: Vec<(u32, u32, u32)>,
+    pub current: Option<usize>,
+    /// The search in flight (its answer is the one kept).
+    pub request: u64,
+    /// The matches belong to the current query.
+    pub done: bool,
+    /// The field has the keyboard (typing edits the query).
+    pub focused: bool,
+}
+
+impl ViewerSearch {
+    /// «i / N», «No results», or nothing while there is no query.
+    pub fn counter(&self) -> String {
+        if self.query.is_empty() {
+            return String::new();
+        }
+        if !self.done {
+            return "…".to_owned();
+        }
+        if self.matches.is_empty() {
+            return "No results".to_owned();
+        }
+        let more = if self.matches.len() >= document::MAX_MATCHES {
+            "+"
+        } else {
+            ""
+        };
+        let i = self.current.map_or(0, |c| c + 1);
+        format!("{i} / {}{more}", self.matches.len())
+    }
+
+    /// New results: the current match is the first at or below `line`.
+    pub fn set_matches(&mut self, matches: Vec<(u32, u32, u32)>, line: u32) {
+        let first = matches.partition_point(|m| m.0 < line);
+        self.current = (!matches.is_empty()).then(|| first % matches.len());
+        self.matches = matches;
+        self.done = true;
+    }
+
+    /// The next (or previous) match, wrapping around.
+    pub fn step(&mut self, forward: bool) -> Option<(u32, u32, u32)> {
+        let n = self.matches.len();
+        if n == 0 {
+            return None;
+        }
+        let next = match self.current {
+            None => 0,
+            Some(c) if forward => (c + 1) % n,
+            Some(c) => (c + n - 1) % n,
+        };
+        self.current = Some(next);
+        self.matches.get(next).copied()
+    }
+
+    /// The matches on `line`, with their index in `matches`.
+    pub fn on_line(&self, line: u32) -> (usize, &[(u32, u32, u32)]) {
+        let a = self.matches.partition_point(|m| m.0 < line);
+        let b = self.matches.partition_point(|m| m.0 <= line);
+        (a, &self.matches[a..b])
+    }
 }
 
 /// A place in a document: line and byte offset in that line.
@@ -208,6 +281,8 @@ pub struct FileView {
     pub selection: Option<TextRange>,
     /// The go-to-line field while open.
     pub goto: Option<String>,
+    /// The search field while open.
+    pub search: Option<ViewerSearch>,
     /// Opened with «Open without highlighting».
     pub force_plain: bool,
     pub layout: ViewerLayout,
@@ -226,6 +301,7 @@ impl FileView {
             scroll_x: 0.0,
             selection: None,
             goto: None,
+            search: None,
             force_plain: false,
             layout: ViewerLayout::default(),
             highlight: HighlightCache::default(),
@@ -436,8 +512,13 @@ fn render_header(
     let button = p.s(CONTROL_H);
     let by = header.y + ((header.h - button) * 0.5).floor();
 
-    // Right to left: close, copy path, open in editor.
+    // Right to left: close, copy path, open in editor, search.
     let mut right = header.right() - pad;
+    let find = if cfg!(target_os = "macos") {
+        "Find (Cmd+F)"
+    } else {
+        "Find (Ctrl+F)"
+    };
     let buttons = [
         (ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned()),
         (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
@@ -446,6 +527,7 @@ fn render_header(
             Icon::ExternalLink,
             format!("Open in {}", params.editor_name),
         ),
+        (ViewerAction::Search, Icon::Search, find.to_owned()),
     ];
     for (action, icon, tip) in buttons {
         right -= button;
@@ -462,6 +544,70 @@ fn render_header(
         if let Some(hit) = hits.last_mut() {
             hit.tooltip = Some(tip);
         }
+        right -= gap;
+    }
+    if let Some(search) = &view.search {
+        // `Aa`, the counter, then the field.
+        let aa = p.styled("Aa", LABEL_STRONG, None);
+        right -= button;
+        let rect = Rect::new(right, by, button, button);
+        let id = WidgetId::ViewerAction(ViewerAction::SearchCase);
+        let overlay = widgets::Interaction::of(ui, id).overlay();
+        let radius = p.s(design::RADIUS_MD);
+        if search.case_sensitive {
+            p.rect(rect, rgba(t.accent_soft, 1.0), None, radius, header);
+        } else if overlay > 0.0 {
+            let tint = p.fg(overlay);
+            p.rect(rect, tint, None, radius, header);
+        }
+        let color = if search.case_sensitive {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.emit_centered_y(
+            &aa,
+            rect.x + ((rect.w - aa.width) * 0.5).floor(),
+            rect.y,
+            rect.h,
+            color,
+            header,
+        );
+        hits.push(HitRegion {
+            id,
+            rect,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some("Match case".to_owned()),
+            enabled: true,
+        });
+        right -= gap;
+        let counter = search.counter();
+        if !counter.is_empty() {
+            let shaped = p.styled(&counter, LABEL, None);
+            right -= shaped.width;
+            let muted = rgba(t.text_muted, 1.0);
+            p.emit_centered_y(&shaped, right, header.y, header.h, muted, header);
+            right -= gap;
+        }
+        let w = p.s(220.0);
+        right -= w;
+        let rect = Rect::new(right, by, w, button);
+        let edit = search.focused.then_some(EditView {
+            text: &search.query,
+            cursor: search.query.len(),
+            all_selected: false,
+        });
+        widgets::text_field(
+            p,
+            hits,
+            rect,
+            &search.query,
+            edit,
+            "Find",
+            search.done && !search.query.is_empty() && search.matches.is_empty(),
+            WidgetId::ViewerAction(ViewerAction::Search),
+            header,
+        );
         right -= gap;
     }
     if let Some(text) = &view.goto {
@@ -756,6 +902,30 @@ mod tests {
         c.doc = Some(3);
         assert_eq!(c.reset(), Some(3));
         assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn search_steps_and_counts() {
+        let mut s = ViewerSearch {
+            query: "x".into(),
+            ..ViewerSearch::default()
+        };
+        assert_eq!(s.counter(), "…");
+        s.set_matches(vec![(1, 0, 1), (5, 0, 1), (5, 3, 4), (9, 0, 1)], 4);
+        assert_eq!(s.current, Some(1));
+        assert_eq!(s.counter(), "2 / 4");
+        assert_eq!(s.step(true), Some((5, 3, 4)));
+        assert_eq!(s.step(true), Some((9, 0, 1)));
+        assert_eq!(s.step(true), Some((1, 0, 1)));
+        assert_eq!(s.step(false), Some((9, 0, 1)));
+        assert_eq!(s.on_line(5), (1, &[(5, 0, 1), (5, 3, 4)][..]));
+        assert!(s.on_line(6).1.is_empty());
+        // Below the last match: wraps to the first.
+        s.set_matches(vec![(1, 0, 1)], 50);
+        assert_eq!(s.current, Some(0));
+        s.set_matches(Vec::new(), 0);
+        assert_eq!(s.counter(), "No results");
+        assert_eq!(s.step(true), None);
     }
 
     #[test]

@@ -189,6 +189,70 @@ pub fn line_starts(text: &str) -> Vec<u32> {
     starts
 }
 
+/// Matches the viewer's search returns at most.
+pub const MAX_MATCHES: usize = 10_000;
+
+/// Every match of `needle` in `text` as `(line, start byte, end byte)` of
+/// that line, in order, without overlaps, at most `cap`. Literal text;
+/// without `case_sensitive` characters compare by their lowercase form.
+/// Matches do not cross lines.
+pub fn find_all(
+    text: &str,
+    line_starts: &[u32],
+    needle: &str,
+    case_sensitive: bool,
+    cap: usize,
+) -> Vec<(u32, u32, u32)> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.contains('\n') {
+        return out;
+    }
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let same =
+        |a: char, b: char| a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()));
+    for (i, &start) in line_starts.iter().enumerate() {
+        let start = start as usize;
+        let end = line_starts
+            .get(i + 1)
+            .map_or(text.len(), |&n| (n as usize).saturating_sub(1));
+        let line = text.get(start..end.max(start)).unwrap_or("");
+        if case_sensitive {
+            let mut from = 0;
+            while let Some(at) = line[from..].find(needle) {
+                let a = from + at;
+                out.push((i as u32, a as u32, (a + needle.len()) as u32));
+                if out.len() >= cap {
+                    return out;
+                }
+                from = a + needle.len();
+            }
+            continue;
+        }
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let mut k = 0;
+        while k + needle_chars.len() <= chars.len() {
+            let hit = needle_chars
+                .iter()
+                .enumerate()
+                .all(|(j, &n)| same(chars[k + j].1, n));
+            if hit {
+                let a = chars[k].0;
+                let b = chars
+                    .get(k + needle_chars.len())
+                    .map_or(line.len(), |&(byte, _)| byte);
+                out.push((i as u32, a as u32, b as u32));
+                if out.len() >= cap {
+                    return out;
+                }
+                k += needle_chars.len();
+            } else {
+                k += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Display columns of `line` with tabs expanded, capped at
 /// [`MAX_PAINTED_CHARS`] + 1.
 pub fn display_columns(line: &str) -> usize {
@@ -361,6 +425,36 @@ mod tests {
         for p in [bin, late_path, lines, big] {
             let _ = fs::remove_file(p);
         }
+    }
+
+    #[test]
+    fn search_finds_every_match() {
+        let text = "Año año AÑO\nnada\nfoo foofoo";
+        let starts = line_starts(text);
+        assert_eq!(
+            find_all(text, &starts, "año", false, MAX_MATCHES),
+            vec![(0, 0, 4), (0, 5, 9), (0, 10, 14)]
+        );
+        assert_eq!(
+            find_all(text, &starts, "año", true, MAX_MATCHES),
+            vec![(0, 5, 9)]
+        );
+        assert_eq!(
+            find_all(text, &starts, "foo", true, MAX_MATCHES),
+            vec![(2, 0, 3), (2, 4, 7), (2, 7, 10)]
+        );
+        assert!(find_all(text, &starts, "zzz", false, MAX_MATCHES).is_empty());
+        assert!(find_all(text, &starts, "", false, MAX_MATCHES).is_empty());
+        let many = "ab".repeat(20_000);
+        let starts = line_starts(&many);
+        assert_eq!(
+            find_all(&many, &starts, "a", false, MAX_MATCHES).len(),
+            MAX_MATCHES
+        );
+        assert_eq!(
+            find_all(&many, &starts, "B", false, MAX_MATCHES).len(),
+            MAX_MATCHES
+        );
     }
 
     #[test]
