@@ -1,0 +1,324 @@
+//! The app side of the sidebar's Files section (SPEC 13): opening and
+//! closing it, following the active tab's folder, talking to `fs-worker`
+//! and the tree's keyboard and mouse.
+
+use std::path::PathBuf;
+
+use winit::event::KeyEvent;
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+use super::{App, Prompt};
+use crate::config::LayoutMode;
+use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT};
+use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
+use crate::input::Mods;
+use crate::ui::files::panel::{SHELL_INTEGRATION_DOCS, TreeCommand};
+use crate::ui::sidebar::SidebarSection;
+
+/// Sections of the switcher with and without the sessions list.
+const WITH_SESSIONS: [SidebarSection; 2] = [SidebarSection::Sessions, SidebarSection::Files];
+const WITHOUT_SESSIONS: [SidebarSection; 1] = [SidebarSection::Files];
+
+impl App {
+    /// Whether the sidebar takes space: open in `"both"`/`"sidebar"`, or
+    /// opened on Files in `"tabs"`.
+    pub(super) fn sidebar_visible(&self) -> bool {
+        match self.layout_mode {
+            LayoutMode::Tabs => self.files_overlay,
+            LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open,
+        }
+    }
+
+    /// Whether the Files section is on screen.
+    pub(super) fn files_visible(&self) -> bool {
+        self.sidebar_visible() && self.sidebar.section == SidebarSection::Files
+    }
+
+    /// Sections the switcher offers: no Sessions in `"tabs"`, where the top
+    /// tabs list them.
+    pub(super) fn sidebar_sections(&self) -> &'static [SidebarSection] {
+        if self.layout_mode == LayoutMode::Tabs {
+            &WITHOUT_SESSIONS
+        } else {
+            &WITH_SESSIONS
+        }
+    }
+
+    /// `toggle_files` and the top bar's Files button: opens the sidebar on
+    /// Files with the keyboard on the tree; on Files already, closes it.
+    pub(super) fn toggle_files(&mut self) {
+        if self.files_visible() {
+            self.close_sidebar_panel();
+            return;
+        }
+        match self.layout_mode {
+            LayoutMode::Tabs => self.files_overlay = true,
+            LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = true,
+        }
+        self.sidebar.section = SidebarSection::Files;
+        self.prompt = Prompt::FilesTree;
+        self.sync_files_root(false);
+        if self.sidebar.files.cursor.is_none() {
+            self.sidebar.files.move_cursor(1);
+        }
+        self.sync_layout_anims();
+        self.schedule_redraw();
+    }
+
+    /// Hides the sidebar (in `"tabs"` it goes away again) and gives the
+    /// keyboard back to the terminal.
+    pub(super) fn close_sidebar_panel(&mut self) {
+        match self.layout_mode {
+            LayoutMode::Tabs => self.files_overlay = false,
+            LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = false,
+        }
+        if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
+            self.prompt = Prompt::None;
+        }
+        self.sync_layout_anims();
+        self.schedule_redraw();
+    }
+
+    /// A click on the section switcher.
+    pub(super) fn select_sidebar_section(&mut self, section: SidebarSection) {
+        if self.sidebar.section == section {
+            return;
+        }
+        self.sidebar.section = section;
+        if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
+            self.prompt = Prompt::None;
+        }
+        if section == SidebarSection::Files {
+            self.sync_files_root(false);
+        }
+        self.schedule_redraw();
+    }
+
+    fn walk_opts(&self) -> WalkOpts {
+        WalkOpts::from(self.settings.config.files)
+    }
+
+    /// Points the tree at the active tab's folder (or the repo root the
+    /// user went to from it). Only while Files is visible: a hidden tree is
+    /// synced when it shows again. `force` rebuilds it even when the root
+    /// did not change (new `files` settings).
+    pub(super) fn sync_files_root(&mut self, force: bool) {
+        if !self.files_visible() {
+            return;
+        }
+        let (cwd, repo) = self
+            .active_tab()
+            .map(|t| (t.cwd.clone(), t.project_root.clone()))
+            .unwrap_or_default();
+        let root = match (&cwd, &self.files_root_override) {
+            (Some(cwd), Some((for_cwd, root))) if for_cwd == cwd => Some(root.clone()),
+            _ => {
+                self.files_root_override = None;
+                cwd
+            }
+        };
+        let panel = &mut self.sidebar.files;
+        let current = panel.tree.as_ref().map(|t| t.root.clone());
+        if !force && current == root {
+            if let Some(tree) = &mut panel.tree
+                && tree.repo_root != repo
+            {
+                tree.repo_root = repo;
+                self.schedule_redraw();
+            }
+            return;
+        }
+        match root {
+            None => panel.set_tree(None),
+            Some(root) => {
+                self.files_generation += 1;
+                panel.set_tree(Some(FileTree::new(root, repo, self.files_generation)));
+                self.request_dir(ROOT);
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// «Go to repo root»: the tree shows the repository root until the tab's
+    /// folder changes.
+    pub(super) fn files_go_to_repo_root(&mut self) {
+        let Some(repo) = self.sidebar.files.repo_root_offer().map(PathBuf::from) else {
+            return;
+        };
+        let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
+            return;
+        };
+        self.files_root_override = Some((cwd, repo));
+        self.sync_files_root(false);
+    }
+
+    /// Asks `fs-worker` for the listing of folder `node`.
+    fn request_dir(&mut self, node: NodeId) {
+        let opts = self.walk_opts();
+        let Some(tree) = self.sidebar.files.tree.as_mut() else {
+            return;
+        };
+        let Some(path) = tree.begin_load(node) else {
+            return;
+        };
+        let generation = tree.generation;
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(FsRequest::ListDir {
+                generation,
+                node,
+                path,
+                opts,
+            });
+    }
+
+    /// `UserEvent::DirListed`.
+    pub(super) fn on_dir_listed(
+        &mut self,
+        generation: u64,
+        node: NodeId,
+        entries: Result<Vec<DirEntryInfo>, String>,
+        truncated: u32,
+    ) {
+        let panel = &mut self.sidebar.files;
+        let Some(tree) = panel.tree.as_mut().filter(|t| t.generation == generation) else {
+            return;
+        };
+        if let Err(err) = &entries {
+            log::warn!("files: cannot list {}: {err}", tree.path(node).display());
+        }
+        tree.apply_listing(node, entries, truncated);
+        panel.refresh_rows();
+        if self.files_visible() {
+            self.schedule_redraw();
+        }
+    }
+
+    /// The repo root of a folder was resolved: the tree may offer «Go to
+    /// repo root» now.
+    pub(super) fn files_repo_root_resolved(
+        &mut self,
+        cwd: &std::path::Path,
+        root: Option<&PathBuf>,
+    ) {
+        if let Some(tree) = &mut self.sidebar.files.tree
+            && tree.root == cwd
+            && tree.repo_root.as_ref() != root
+        {
+            tree.repo_root = root.cloned();
+            self.schedule_redraw();
+        }
+    }
+
+    /// A click on a tree row: it gets the keyboard; folders open or close.
+    pub(super) fn files_click(&mut self, node: NodeId) {
+        self.prompt = Prompt::FilesTree;
+        let command = self.sidebar.files.activate(node);
+        self.run_tree_command(command);
+        self.schedule_redraw();
+    }
+
+    fn run_tree_command(&mut self, command: TreeCommand) {
+        match command {
+            TreeCommand::None => {}
+            TreeCommand::Load(node) => self.request_dir(node),
+            // SPEC 13: the viewer (step 12) and the context menu (step 10).
+            TreeCommand::Open(node) => {
+                if let Some(tree) = &self.sidebar.files.tree {
+                    log::info!("files: open {}", tree.path(node).display());
+                }
+            }
+            TreeCommand::Menu(node) => {
+                if let Some(tree) = &self.sidebar.files.tree {
+                    log::info!("files: context menu {}", tree.path(node).display());
+                }
+            }
+        }
+    }
+
+    /// Keys while the tree has the keyboard: `↑`/`↓`, `→` expands, `←`
+    /// collapses or climbs, `Enter` opens, `Shift+F10`/Menu opens the
+    /// context menu, `Esc` gives the keyboard back to the terminal. Other
+    /// shortcuts still work.
+    pub(super) fn files_tree_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        let mods = Mods::from_winit(&self.modifiers);
+        let panel = &mut self.sidebar.files;
+        let page = if panel.row_h > 0.0 {
+            ((panel.list_rect.h / panel.row_h).floor() as isize - 1).max(1)
+        } else {
+            10
+        };
+        let command = match &event.logical_key {
+            Key::Named(NamedKey::ArrowUp) => {
+                panel.move_cursor(-1);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                panel.move_cursor(1);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::PageUp) => {
+                panel.move_cursor(-page);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::PageDown) => {
+                panel.move_cursor(page);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::Home) => {
+                panel.move_cursor(isize::MIN / 2);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::End) => {
+                panel.move_cursor(isize::MAX / 2);
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::ArrowRight) => panel.key_right(),
+            Key::Named(NamedKey::ArrowLeft) => {
+                panel.key_left();
+                TreeCommand::None
+            }
+            Key::Named(NamedKey::Enter) => panel
+                .cursor
+                .map_or(TreeCommand::None, |node| panel.activate(node)),
+            Key::Named(NamedKey::F10) if mods.shift() => {
+                panel.cursor.map_or(TreeCommand::None, TreeCommand::Menu)
+            }
+            Key::Named(NamedKey::ContextMenu) => {
+                panel.cursor.map_or(TreeCommand::None, TreeCommand::Menu)
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+                return;
+            }
+            _ => {
+                let base = event.key_without_modifiers();
+                if let Some(action) = self.settings.keymap.lookup(&base, mods) {
+                    self.perform(action, event_loop);
+                }
+                return;
+            }
+        };
+        self.sidebar.files.ensure_cursor_visible();
+        self.run_tree_command(command);
+        self.schedule_redraw();
+    }
+
+    /// The Files empty state's link, opened off the UI thread.
+    pub(super) fn open_shell_integration_docs(&self) {
+        let spawned = std::thread::Builder::new()
+            .name("open-url".into())
+            .spawn(|| {
+                if let Err(err) = open::that_detached(SHELL_INTEGRATION_DOCS) {
+                    log::warn!("files: cannot open {SHELL_INTEGRATION_DOCS}: {err}");
+                }
+            });
+        if let Err(err) = spawned {
+            log::warn!("files: open-url thread failed to start: {err}");
+        }
+    }
+}

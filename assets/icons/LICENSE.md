@@ -1,6 +1,6 @@
 # Lucide Icon Font Subset
 
-`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~9.6 KiB, family name `"lucide"`).
+`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~14.4 KiB, family name `"lucide"`; glyphs from `lucide-static` 1.86.0).
 
 ## Included glyphs
 
@@ -38,6 +38,17 @@
 | Upload | `upload` | `U+E19E` |
 | Trash | `trash-2` | `U+E18E` |
 | Pencil | `pencil` | `U+E1F9` |
+| Text file | `file-text` | `U+E0CC` |
+| JSON file | `file-json` | `U+E36B` |
+| Image file | `file-image` | `U+E31C` |
+| Archive file | `file-archive` | `U+E30D` |
+| Lock file | `file-lock` | `U+E31E` |
+| Config file | `file-cog` | `U+E316` |
+| Diff | `git-compare` | `U+E359` |
+| File tree | `list-tree` | `U+E408` |
+| External link | `external-link` | `U+E0B9` |
+| Folder search | `folder-search` | `U+E339` |
+| Eye | `eye` | `U+E0BA` |
 
 ## Regenerating the subset
 
@@ -61,6 +72,9 @@ subsetter.populate(unicodes=[
     0xE06F, 0xE06D, 0xE0C0, 0xE0C3, 0xE09E, 0xE06C,
     0xE2A3,
     0xE148, 0xE11C, 0xE070, 0xE0B2, 0xE19E, 0xE18E, 0xE1F9,
+    # SPEC 13: file explorer, viewer and diff.
+    0xE0CC, 0xE36B, 0xE31C, 0xE30D, 0xE31E, 0xE316,
+    0xE359, 0xE408, 0xE0B9, 0xE339, 0xE0BA,
 ])
 subsetter.subset(font)
 font.save("assets/icons/lucide-subset.ttf")
@@ -87,8 +101,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ---
 
 Icons derived from the Feather project (`arrow-down`, `arrow-up`, `check`,
-`chevron-down`, `chevron-right`, `copy`, `file`, `folder`, `globe`, `info`,
-`plus`, `search`, `settings`, `terminal`, `x`, and related circle/alert variants)
+`chevron-down`, `chevron-right`, `copy`, `external-link`, `eye`, `file`,
+`file-text`, `folder`, `globe`, `info`, `plus`, `search`, `settings`, `terminal`,
+`x`, and related circle/alert variants)
 are additionally licensed under the MIT License:
 
 Copyright (c) 2013-present Cole Bemis

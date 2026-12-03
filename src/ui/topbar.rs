@@ -160,6 +160,10 @@ pub struct TopbarParams<'a> {
     pub now: Instant,
     /// `Some` with custom decorations: draw the window buttons.
     pub window_buttons: Option<WindowButtons>,
+    /// Tooltip of the Files button, with its shortcut (SPEC 13).
+    pub files_tooltip: &'a str,
+    /// The sidebar shows the Files section: the button is drawn active.
+    pub files_active: bool,
 }
 
 /// State of the window buttons of a custom title bar.
@@ -276,8 +280,8 @@ pub fn render_topbar(
         });
     }
 
-    // Right-aligned action buttons (right-to-left order); Files and Browser
-    // are disabled placeholders until SPEC 12/13.
+    // Right-aligned action buttons (right-to-left order); Browser is a
+    // disabled placeholder until SPEC 14.
     let actions = [
         (TopbarAction::Settings, Icon::Settings, "Settings", true),
         (
@@ -289,8 +293,8 @@ pub fn render_topbar(
         (
             TopbarAction::Files,
             Icon::Folder,
-            "Files — coming soon",
-            false,
+            params.files_tooltip,
+            true,
         ),
     ];
     let disabled_fg = rgba(theme.ui.text_muted, 0.50);
@@ -300,7 +304,21 @@ pub fn render_topbar(
     for (action, icon, tooltip, enabled) in actions {
         let slot = row.next_right(btn_size, btn_size);
         let id = WidgetId::TopbarAction(action);
-        if ui_state.hovered == Some(id) {
+        let active = action == TopbarAction::Files && params.files_active;
+        if active {
+            out.push_rect(RectInstance {
+                pos: [slot.x, slot.y],
+                size: [slot.w, slot.h],
+                color: rgba(theme.foreground, 0.10),
+                border_color: [0.0; 4],
+                clip: bar.clip_array(),
+                radius: [radius; 4],
+                border_width: 0.0,
+                shadow_blur: 0.0,
+                shadow_offset: [0.0; 2],
+                shadow_color: [0.0; 4],
+            });
+        } else if ui_state.hovered == Some(id) {
             out.push_rect(RectInstance {
                 pos: [slot.x, slot.y],
                 size: [slot.w, slot.h],

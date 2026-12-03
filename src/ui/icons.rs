@@ -46,6 +46,18 @@ pub enum Icon {
     Upload,
     Trash,
     Pencil,
+    /// File explorer, viewer and diff (SPEC 13).
+    FileText,
+    FileJson,
+    FileImage,
+    FileArchive,
+    FileLock,
+    FileCog,
+    GitCompare,
+    ListTree,
+    ExternalLink,
+    FolderSearch,
+    Eye,
 }
 
 impl Icon {
@@ -85,6 +97,17 @@ impl Icon {
             Self::Upload => '\u{E19E}',
             Self::Trash => '\u{E18E}',
             Self::Pencil => '\u{E1F9}',
+            Self::FileText => '\u{E0CC}',
+            Self::FileJson => '\u{E36B}',
+            Self::FileImage => '\u{E31C}',
+            Self::FileArchive => '\u{E30D}',
+            Self::FileLock => '\u{E31E}',
+            Self::FileCog => '\u{E316}',
+            Self::GitCompare => '\u{E359}',
+            Self::ListTree => '\u{E408}',
+            Self::ExternalLink => '\u{E0B9}',
+            Self::FolderSearch => '\u{E339}',
+            Self::Eye => '\u{E0BA}',
         }
     }
 
@@ -140,6 +163,17 @@ impl Icon {
             "upload" => Some(Self::Upload),
             "trash" | "trash-2" => Some(Self::Trash),
             "pencil" | "edit" => Some(Self::Pencil),
+            "file-text" => Some(Self::FileText),
+            "file-json" => Some(Self::FileJson),
+            "file-image" => Some(Self::FileImage),
+            "file-archive" => Some(Self::FileArchive),
+            "file-lock" => Some(Self::FileLock),
+            "file-cog" => Some(Self::FileCog),
+            "git-compare" => Some(Self::GitCompare),
+            "list-tree" => Some(Self::ListTree),
+            "external-link" => Some(Self::ExternalLink),
+            "folder-search" => Some(Self::FolderSearch),
+            "eye" => Some(Self::Eye),
             _ => None,
         }
     }

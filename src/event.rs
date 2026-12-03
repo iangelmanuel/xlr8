@@ -116,7 +116,6 @@ pub enum UserEvent {
     SettingsJobDone { message: String, error: bool },
     /// `fs-worker` listed folder `node` of the file tree of `generation`
     /// (SPEC 13). `truncated` entries were left out past the cap.
-    #[allow(dead_code)] // Handled from SPEC 13 step 5.
     DirListed {
         generation: u64,
         node: NodeId,

@@ -801,7 +801,8 @@ pub fn tooltip(
 
 /// Empty state centered in `rect`: an [`ICON_LG`] icon, a [`TITLE`] and a
 /// [`BODY`] hint in `text_muted`. No images.
-pub fn empty_state(p: &mut Painter, rect: Rect, icon: Icon, title: &str, hint: &str) {
+/// Returns the bottom of the hint, for a link below it.
+pub fn empty_state(p: &mut Painter, rect: Rect, icon: Icon, title: &str, hint: &str) -> f32 {
     let t = *p.tokens();
     let max_w = (rect.w - p.s(SPACE[6]) * 2.0).max(0.0);
     let title_t = p.styled(title, TITLE, Some(max_w));
@@ -836,6 +837,7 @@ pub fn empty_state(p: &mut Painter, rect: Rect, icon: Icon, title: &str, hint: &
         muted,
         rect,
     );
+    y + hint_t.height
 }
 
 // ---------------------------------------------------------------------------

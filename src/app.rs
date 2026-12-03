@@ -80,8 +80,10 @@ use crate::ui::settings::themes::ThemeFileOp;
 use crate::ui::settings::worker::SettingsJob;
 use crate::ui::settings::worker::SettingsWorker;
 use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, render_settings};
-use crate::ui::sidebar::{self, SidebarParams, SidebarState, SidebarTabItem};
+use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
+
+mod files_ui;
 use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
@@ -146,6 +148,14 @@ pub struct App {
     tab_bar: TabBarLayout,
     /// Left sidebar sections, scroll and hit layout.
     sidebar: SidebarState,
+    /// `fs-worker` (SPEC 13), started the first time a folder is listed.
+    files_worker: Option<crate::files::worker::FsWorker>,
+    /// Generation of the file tree; bumps with every new root.
+    files_generation: u64,
+    /// `layout.mode: "tabs"`: the sidebar shows on Files until closed.
+    files_overlay: bool,
+    /// «Go to repo root»: (tab folder it was chosen in, root shown).
+    files_root_override: Option<(PathBuf, PathBuf)>,
     /// Whether the user is actively dragging the sidebar right border.
     sidebar_resizing: bool,
     /// Deferred PTY resize once the sidebar animation or drag finishes.
@@ -421,6 +431,10 @@ impl App {
             sidebar_width_logical,
             tab_bar: TabBarLayout::default(),
             sidebar: SidebarState::default(),
+            files_worker: None,
+            files_generation: 0,
+            files_overlay: false,
+            files_root_override: None,
             sidebar_resizing: false,
             sidebar_resize_pending: false,
             tab_drag: None,
@@ -492,7 +506,7 @@ impl App {
 
     /// Target logical width of the sidebar under the current layout state.
     fn target_sidebar_width_logical(&self, surface_w: u32, eff_scale: f32) -> f32 {
-        if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+        if !self.sidebar_visible() {
             0.0
         } else {
             sidebar::clamp_width_logical(self.sidebar_width_logical, surface_w as f32, eff_scale)
@@ -501,9 +515,6 @@ impl App {
 
     /// Current animated physical pixel width of the sidebar at `now`.
     fn sidebar_width_px(&self, surface_w: u32, eff_scale: f32, now: Instant) -> f32 {
-        if self.layout_mode == LayoutMode::Tabs {
-            return 0.0;
-        }
         let target = self.target_sidebar_width_logical(surface_w, eff_scale);
         let logical = self
             .ui_state
@@ -542,6 +553,10 @@ impl App {
             return;
         }
         self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open && matches!(self.prompt, Prompt::FilesTree) {
+            self.prompt = Prompt::None;
+        }
+        self.sync_files_root(false);
         self.sync_layout_anims();
         self.schedule_redraw();
     }
@@ -1217,6 +1232,7 @@ impl App {
         }
         self.sync_window_title();
         self.request_git_refresh();
+        self.sync_files_root(false);
         self.schedule_redraw();
     }
 
@@ -1689,7 +1705,11 @@ impl App {
         }
         let old_history = self.settings.config.history.clone();
         let old_decorations = self.settings.config.window.decorations;
+        let old_files = self.settings.config.files;
         self.settings = settings;
+        if self.settings.config.files != old_files {
+            self.sync_files_root(true);
+        }
         if self.settings.config.window.decorations != old_decorations {
             self.apply_decorations();
         }
@@ -1700,6 +1720,7 @@ impl App {
         self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
+        let sidebar_visible = self.sidebar_visible();
         let config = &self.settings.config;
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
@@ -1713,7 +1734,7 @@ impl App {
             if diff.ui_scale {
                 let [w, h] = renderer.surface_size();
                 let eff = config.ui_scale * renderer.scale();
-                let target = if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+                let target = if !sidebar_visible {
                     0.0
                 } else {
                     sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
@@ -1766,6 +1787,11 @@ impl App {
         if diff.layout {
             self.layout_mode = self.settings.config.layout.mode;
             self.sidebar_open = self.settings.config.layout.sidebar_open;
+            if self.layout_mode != LayoutMode::Tabs {
+                self.files_overlay = false;
+            } else if self.sidebar.section == SidebarSection::Sessions {
+                self.sidebar.section = SidebarSection::Files;
+            }
             self.sidebar_width_logical = self.settings.config.layout.sidebar_width;
             self.sync_layout_anims();
         }
@@ -3082,6 +3108,17 @@ impl App {
             self.prompt = Prompt::None;
             self.schedule_redraw();
         }
+        // Likewise the Files tree keeps the keyboard only for presses on it.
+        if pressed
+            && matches!(self.prompt, Prompt::FilesTree)
+            && !matches!(
+                self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
+                Some(WidgetId::FileRow(_) | WidgetId::FilesRepoRoot)
+            )
+        {
+            self.prompt = Prompt::None;
+            self.schedule_redraw();
+        }
         if pressed && matches!(self.prompt, Prompt::ProfileMenu(_)) {
             let hit_id = self
                 .ui_state
@@ -3368,6 +3405,13 @@ impl App {
                                 self.window_button(button, event_loop);
                             }
                             WidgetId::SidebarToggle => self.toggle_sidebar(),
+                            WidgetId::TopbarAction(TopbarAction::Files) => self.toggle_files(),
+                            WidgetId::SidebarSectionTab(section) => {
+                                self.select_sidebar_section(section);
+                            }
+                            WidgetId::FileRow(node) => self.files_click(node),
+                            WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
+                            WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
@@ -3687,6 +3731,17 @@ impl App {
             }
             return;
         }
+        if self.sidebar.files.list_rect.contains(px, py) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            if self.sidebar.files.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
         if self.sidebar.list_rect.contains(px, py) {
             let scale = self.effective_ui_scale();
             let shift_px = match delta {
@@ -3893,6 +3948,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::SidebarSearch) {
             self.sidebar_search_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::FilesTree) {
+            self.files_tree_key(event, event_loop);
             return;
         }
         if matches!(self.prompt, Prompt::Palette(_)) {
@@ -4159,6 +4218,11 @@ impl App {
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
         match &event.logical_key {
+            Key::Named(NamedKey::Enter) if self.sidebar.section != SidebarSection::Sessions => {
+                // SPEC 13 step 9: the filter finds files.
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
             Key::Named(NamedKey::Enter) => {
                 let home = self.home_dir.clone();
                 let first = self
@@ -4188,12 +4252,12 @@ impl App {
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Escape) => {
-                self.sidebar.filter.clear();
+                self.sidebar.active_filter_mut().clear();
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Backspace) => {
-                self.sidebar.filter.pop();
+                self.sidebar.active_filter_mut().pop();
                 self.schedule_redraw();
             }
             _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
@@ -4208,7 +4272,7 @@ impl App {
                 if let Some(s) = input
                     && (!mods.ctrl() || mods.alt())
                 {
-                    self.sidebar.filter.push_str(s);
+                    self.sidebar.active_filter_mut().push_str(s);
                     self.schedule_redraw();
                 }
             }
@@ -4542,9 +4606,13 @@ impl App {
                 self.open_settings(SettingsPage::Appearance);
                 true
             }
-            // SPEC 13, step 3: only logged until the Files section, the
-            // editor launcher and the diff view exist.
-            Action::ToggleFiles | Action::OpenInEditor | Action::OpenChanges => {
+            // SPEC 13: only logged until the editor launcher and the
+            // Changes section exist.
+            Action::ToggleFiles => {
+                self.toggle_files();
+                true
+            }
+            Action::OpenInEditor | Action::OpenChanges => {
                 log::info!("files: action {}", action.name());
                 true
             }
@@ -4832,8 +4900,10 @@ enum Prompt {
     /// Welcome screen (SPEC 12).
     Welcome(WelcomeState),
     /// The sidebar's search field has the keyboard (SPEC 12); the text
-    /// lives in [`SidebarState::filter`].
+    /// is the active section's filter.
     SidebarSearch,
+    /// The Files tree has the keyboard (SPEC 13).
+    FilesTree,
 }
 
 /// What a key in the search bar asks for.
@@ -5180,6 +5250,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_git_for(cwd, cmd_finished);
                 }
                 self.record_finished(newly_finished);
+                if is_active && cwd_changed {
+                    self.sync_files_root(false);
+                }
                 if chrome_changed {
                     self.schedule_redraw();
                 }
@@ -5259,7 +5332,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.schedule_redraw();
                     }
                     Prompt::SidebarSearch => {
-                        self.sidebar.filter.push_str(first_line);
+                        self.sidebar.active_filter_mut().push_str(first_line);
                         self.schedule_redraw();
                     }
                     Prompt::Palette(p) => {
@@ -5348,6 +5421,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ProjectRootResolved { cwd, root } => {
+                self.files_repo_root_resolved(&cwd, root.as_ref());
                 for tab in self.tabs.tabs_mut() {
                     if tab.cwd.as_deref() == Some(cwd.as_path()) {
                         tab.project_root.clone_from(&root);
@@ -5403,8 +5477,12 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 self.push_toast(kind, message);
             }
-            // SPEC 13 step 5 applies listings to the sidebar's file tree.
-            UserEvent::DirListed { .. } => {}
+            UserEvent::DirListed {
+                generation,
+                node,
+                entries,
+                truncated,
+            } => self.on_dir_listed(generation, node, entries, truncated),
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {
@@ -5460,10 +5538,11 @@ impl ApplicationHandler<UserEvent> for App {
                 let eff = self.settings.config.ui_scale * r.scale();
                 self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
             });
+            let sidebar_visible = self.sidebar_visible();
             if let Some(renderer) = &mut self.renderer {
                 let [w, h] = renderer.surface_size();
                 let eff = self.settings.config.ui_scale * renderer.scale();
-                let target = if self.layout_mode == LayoutMode::Tabs || !self.sidebar_open {
+                let target = if !sidebar_visible {
                     0.0
                 } else {
                     sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
@@ -5691,6 +5770,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if insets_changed && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
                     self.resize_session(size);
                 }
+                let sidebar_sections = self.sidebar_sections();
+                let files_active = self.files_visible();
+                let files_tooltip = match self
+                    .settings
+                    .keymap
+                    .combo_label(Action::ToggleFiles, Platform::current())
+                {
+                    Some(combo) => format!("Files ({combo})"),
+                    None => "Files".to_owned(),
+                };
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
@@ -6155,6 +6244,8 @@ impl ApplicationHandler<UserEvent> for App {
                     dragging_tab: self.tab_drag.as_ref().filter(|d| d.active).map(|d| d.id),
                     now,
                     window_buttons,
+                    files_tooltip: &files_tooltip,
+                    files_active,
                 };
                 #[cfg(windows)]
                 if let Some(snap) = &self.snap {
@@ -6220,6 +6311,8 @@ impl ApplicationHandler<UserEvent> for App {
                         .filter(|d| d.active)
                         .map(|d| d.id),
                     search_focused: matches!(self.prompt, Prompt::SidebarSearch),
+                    sections: sidebar_sections,
+                    files_focused: matches!(self.prompt, Prompt::FilesTree),
                     now,
                 };
                 sidebar::render_sidebar(

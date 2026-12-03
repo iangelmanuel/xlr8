@@ -22,7 +22,7 @@ pub const HOVER_ANIM_DURATION: Duration = super::anim::FAST;
 /// Duration of tooltip/toast fade transitions.
 pub const FADE_ANIM_DURATION: Duration = Duration::from_millis(150);
 
-/// Placeholder action buttons in the top bar (activated in SPEC 10/11).
+/// Action buttons on the right of the top bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // Used by top bar in Step 6.
 pub enum TopbarAction {
@@ -96,6 +96,14 @@ pub enum WidgetId {
     KeybindingRow(crate::bindings::Action),
     /// Secondary part of a settings control (`−`, `+`, `↺`, list items…).
     SettingsPart(u16, ControlPart),
+    /// Section switcher of the sidebar header (SPEC 13).
+    SidebarSectionTab(super::sidebar::SidebarSection),
+    /// A row of the Files tree (SPEC 13).
+    FileRow(crate::files::tree::NodeId),
+    /// «Go to repo root» in the Files header.
+    FilesRepoRoot,
+    /// Shell integration docs link of the Files empty state.
+    FilesDocsLink,
 }
 
 /// Hit-testable rectangle registered during UI layout.

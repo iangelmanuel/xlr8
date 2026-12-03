@@ -63,6 +63,7 @@ pub enum DirState {
 /// Git state of a tree row. The order is the severity: a folder shows the
 /// greatest badge of its descendants (U > D > M > A > R > ?).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[allow(dead_code)] // Set from `git status` in SPEC 13 step 6.
 pub enum GitBadge {
     Untracked,
     Renamed,
@@ -171,6 +172,7 @@ impl FileTree {
     }
 
     /// Path of `id` relative to the root, with `/` separators.
+    #[allow(dead_code)] // Copy relative path: SPEC 13 step 10.
     pub fn relative_path(&self, id: NodeId) -> String {
         let mut names = Vec::new();
         let mut cur = Some(id);
@@ -186,6 +188,7 @@ impl FileTree {
     }
 
     /// The node at `path` (absolute, under the root), if it was listed.
+    #[allow(dead_code)] // Watcher: SPEC 13 step 8.
     pub fn find(&self, path: &Path) -> Option<NodeId> {
         let rel = path.strip_prefix(&self.root).ok()?;
         let mut id = ROOT;
@@ -216,6 +219,7 @@ impl FileTree {
 
     /// Marks a listed folder for relisting (watcher) and returns its path;
     /// its children stay visible until the new listing arrives.
+    #[allow(dead_code)] // Watcher: SPEC 13 step 8.
     pub fn begin_reload(&mut self, id: NodeId) -> Option<PathBuf> {
         let NodeKind::Dir { state, .. } = &mut self.nodes.get_mut(id as usize)?.kind else {
             return None;

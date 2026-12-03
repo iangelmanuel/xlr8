@@ -1,5 +1,5 @@
 //! Resizable and collapsible left sidebar with extensible sections
-//! (`Sessions` in SPEC 07; `Files` added in SPEC 12).
+//! (`Sessions` in SPEC 07; `Files` and `Changes` in SPEC 13).
 
 use std::time::Instant;
 
@@ -17,6 +17,7 @@ use super::design::{
     ACTIVITY_DOT, BODY, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD,
     RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha,
 };
+use super::files::panel::{self, FilesPanel};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
@@ -48,11 +49,43 @@ pub fn clamp_width_logical(width_logical: f32, viewport_w_px: f32, scale: f32) -
     width_logical.clamp(lower, upper)
 }
 
+/// Section shown in the sidebar (SPEC 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SidebarSection {
+    #[default]
+    Sessions,
+    Files,
+    #[allow(dead_code)] // The Changes section arrives in SPEC 13 step 7.
+    Changes,
+}
+
+impl SidebarSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            SidebarSection::Sessions => "Sessions",
+            SidebarSection::Files => "Files",
+            SidebarSection::Changes => "Changes",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            SidebarSection::Sessions => Icon::SquareTerminal,
+            SidebarSection::Files => Icon::ListTree,
+            SidebarSection::Changes => Icon::GitCompare,
+        }
+    }
+}
+
 /// Persistent UI state of the sidebar (filter, vertical scroll, hit rects).
 #[derive(Debug, Default)]
 pub struct SidebarState {
-    /// Text of the search field: sessions whose title, cwd or branch
-    /// contain it (case ignored) are listed.
+    /// Active section.
+    pub section: SidebarSection,
+    /// The Files section (SPEC 13).
+    pub files: FilesPanel,
+    /// Text of the search field in Sessions: sessions whose title, cwd or
+    /// branch contain it (case ignored) are listed.
     pub filter: String,
     pub scroll_y: f32,
     pub max_scroll: f32,
@@ -65,6 +98,21 @@ pub struct SidebarState {
 }
 
 impl SidebarState {
+    /// The search text of the active section (each section keeps its own).
+    pub fn active_filter_mut(&mut self) -> &mut String {
+        match self.section {
+            SidebarSection::Files | SidebarSection::Changes => &mut self.files.filter,
+            SidebarSection::Sessions => &mut self.filter,
+        }
+    }
+
+    pub fn active_filter(&self) -> &str {
+        match self.section {
+            SidebarSection::Files | SidebarSection::Changes => &self.files.filter,
+            SidebarSection::Sessions => &self.filter,
+        }
+    }
+
     /// Whether a session matches the search field.
     pub fn matches(&self, title: &str, cwd: Option<&str>, branch: Option<&str>) -> bool {
         let needle = self.filter.trim().to_lowercase();
@@ -139,6 +187,11 @@ pub struct SidebarParams<'a> {
     pub dragging_tab: Option<TabId>,
     /// The search field has the keyboard.
     pub search_focused: bool,
+    /// Sections offered by the switcher (without Sessions in
+    /// `layout.mode: "tabs"`).
+    pub sections: &'a [SidebarSection],
+    /// The Files tree has the keyboard.
+    pub files_focused: bool,
     pub now: Instant,
 }
 
@@ -250,19 +303,38 @@ pub fn render_sidebar(
     let pad_x = p.s(SPACE[3]);
     let content_w = (panel.w - border_w).max(0.0);
 
-    // Header (SPEC 12): the search field, then the split `+` / `▾`.
-    let header_rect = Rect::new(panel.x, panel.y + p.s(SPACE[3]), content_w, p.s(CONTROL_H));
+    // Section switcher (SPEC 13), when there is more than one section.
+    let mut header_top = panel.y + p.s(SPACE[3]);
+    if params.sections.len() > 1 {
+        let bar = Rect::new(
+            panel.x + pad_x,
+            header_top,
+            (content_w - pad_x * 2.0).max(0.0),
+            p.s(CONTROL_H),
+        );
+        render_section_switcher(p, params, state.section, ui_state, bar, panel, hits);
+        header_top = bar.bottom() + p.s(SPACE[2]);
+    }
+    let sessions = state.section == SidebarSection::Sessions;
+
+    // Header (SPEC 12): the search field, then (Sessions) the split `+` / `▾`.
+    let header_rect = Rect::new(panel.x, header_top, content_w, p.s(CONTROL_H));
     let header_inner = header_rect.inset(Padding::xy(pad_x, 0.0));
     let mut hrow = Row::new(header_inner, p.s(SPACE[2]), Align::Center);
     let btn_h = p.s(CONTROL_H).min(header_inner.h);
     let menu_w = p.s(ICON_MD + SPACE[1]);
-    let menu_rect = hrow.next_right(menu_w, btn_h);
-    let plus_rect = hrow.next_right(btn_h, btn_h);
+    let (menu_rect, plus_rect) = if sessions {
+        let menu = hrow.next_right(menu_w, btn_h);
+        (menu, hrow.next_right(btn_h, btn_h))
+    } else {
+        (Rect::default(), Rect::default())
+    };
     let search_rect = hrow.remaining_rect();
+    let filter = state.active_filter().to_owned();
     if search_rect.w > p.s(SPACE[7]) {
         let edit = params.search_focused.then_some(EditView {
-            text: &state.filter,
-            cursor: state.filter.len(),
+            text: &filter,
+            cursor: filter.len(),
             all_selected: false,
         });
         // A search icon inside the field, the text after it.
@@ -283,12 +355,17 @@ pub fn render_sidebar(
             (search_rect.w - icon_w).max(0.0),
             search_rect.h,
         );
+        let placeholder = match state.section {
+            SidebarSection::Sessions => "Search",
+            SidebarSection::Files => "Filter files",
+            SidebarSection::Changes => "Filter changes",
+        };
         widgets::field_text(
             p,
             text_rect,
-            &state.filter,
+            &filter,
             edit,
-            "Search",
+            placeholder,
             UiFont::Sans,
             search_rect.intersect(panel),
         );
@@ -303,6 +380,7 @@ pub fn render_sidebar(
     let icon_sm = p.s(ICON_SM);
 
     let btn_radius = p.s(RADIUS_MD);
+    let buttons = if sessions { 2 } else { 0 };
     for (id, rect, corners) in [
         (
             WidgetId::NewTab,
@@ -314,7 +392,10 @@ pub fn render_sidebar(
             menu_rect,
             [0.0, btn_radius, btn_radius, 0.0],
         ),
-    ] {
+    ]
+    .into_iter()
+    .take(buttons)
+    {
         let hover = ui_state.hover_t(id, now);
         if hover > 0.001 {
             let tint = p.fg(StateAlpha::PRESSED * hover);
@@ -368,7 +449,28 @@ pub fn render_sidebar(
     );
     render_stats_entry(p, footer, ui_state, hits);
 
-    render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
+    match state.section {
+        SidebarSection::Sessions => {
+            render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
+        }
+        SidebarSection::Files | SidebarSection::Changes => {
+            let area = Rect::new(
+                panel.x,
+                list_top,
+                content_w,
+                (footer.y - list_top - p.s(SPACE[2])).max(0.0),
+            );
+            panel::render_files(
+                p,
+                &mut state.files,
+                ui_state,
+                area,
+                params.files_focused,
+                now,
+                hits,
+            );
+        }
+    }
 
     // Resize handle last, so it wins along the right border.
     hits.push(HitRegion {
@@ -378,6 +480,89 @@ pub fn render_sidebar(
         tooltip: None,
         enabled: true,
     });
+}
+
+/// The segmented section switcher: icon and name per section (the name
+/// only when it fits), the active one raised.
+fn render_section_switcher(
+    p: &mut Painter,
+    params: &SidebarParams<'_>,
+    active: SidebarSection,
+    ui_state: &UiState,
+    bar: Rect,
+    panel: Rect,
+    hits: &mut Vec<HitRegion>,
+) {
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_MD);
+    p.rect(bar, p.fg(0.04), None, radius, panel);
+    let n = params.sections.len().max(1) as f32;
+    let inset = p.s(SPACE[1]);
+    let seg_w = ((bar.w - inset * 2.0) / n).floor();
+    let icon_px = p.s(ICON_SM);
+    for (i, &section) in params.sections.iter().enumerate() {
+        let seg = Rect::new(
+            bar.x + inset + i as f32 * seg_w,
+            bar.y + inset,
+            seg_w,
+            (bar.h - inset * 2.0).max(0.0),
+        );
+        let id = WidgetId::SidebarSectionTab(section);
+        let is_active = section == active;
+        if is_active {
+            p.rect(
+                seg,
+                rgba(t.surface_elevated, 1.0),
+                Some(rgba(t.border, 1.0)),
+                p.s(RADIUS_SM),
+                panel,
+            );
+        } else {
+            let hover = ui_state.hover_t(id, params.now);
+            if hover > 0.001 {
+                let tint = p.fg(StateAlpha::HOVER * hover);
+                p.rect(seg, tint, None, p.s(RADIUS_SM), panel);
+            }
+        }
+        let fg = if is_active || ui_state.hovered == Some(id) {
+            p.fg(1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        let label = p.styled(section.title(), CAPTION, None);
+        let gap = p.s(SPACE[2]);
+        let with_label = icon_px + gap + label.width + p.s(SPACE[3]) <= seg.w;
+        let content_w = if with_label {
+            icon_px + gap + label.width
+        } else {
+            icon_px
+        };
+        let x = seg.x + ((seg.w - content_w) * 0.5).floor();
+        p.icon(
+            section.icon(),
+            Rect::new(x, seg.y, icon_px, seg.h),
+            icon_px,
+            fg,
+            panel,
+        );
+        if with_label {
+            p.emit_centered_y(
+                &label,
+                x + icon_px + gap,
+                seg.y,
+                seg.h,
+                fg,
+                seg.intersect(panel),
+            );
+        }
+        hits.push(HitRegion {
+            id,
+            rect: seg.intersect(panel),
+            cursor: CursorIcon::Pointer,
+            tooltip: (!with_label).then(|| section.title().to_owned()),
+            enabled: true,
+        });
+    }
 }
 
 /// The session rows: the active one on `surface_elevated` with a sliding
