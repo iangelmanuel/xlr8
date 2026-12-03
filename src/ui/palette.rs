@@ -32,6 +32,35 @@ pub enum PaletteKind {
     SettingsPage(SettingsPage),
     /// Shows the welcome screen again (SPEC 12).
     ShowWelcome,
+    /// File explorer commands without a shortcut of their own (SPEC 13).
+    Files(FilesCommand),
+}
+
+/// Palette-only commands of the file explorer, viewer and diff (SPEC 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesCommand {
+    /// Opens the active tab's folder in the external editor.
+    OpenFolderInEditor,
+    /// Shows the active tab's folder in the OS file manager.
+    RevealCurrentFolder,
+    /// Switches the diff view between inline and side by side.
+    ToggleDiffLayout,
+}
+
+impl FilesCommand {
+    pub const ALL: [FilesCommand; 3] = [
+        FilesCommand::OpenFolderInEditor,
+        FilesCommand::RevealCurrentFolder,
+        FilesCommand::ToggleDiffLayout,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            FilesCommand::OpenFolderInEditor => "Open Folder in Editor",
+            FilesCommand::RevealCurrentFolder => "Reveal Current Folder",
+            FilesCommand::ToggleDiffLayout => "Diff: Toggle Inline/Side by Side",
+        }
+    }
 }
 
 /// One searchable entry in the command palette.

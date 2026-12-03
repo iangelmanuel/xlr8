@@ -289,6 +289,7 @@ anything you leave out keeps its default. `null` disables a shortcut.
 | `zoom_reset` | `ctrl+0` | `cmd+0` |
 | `clear_screen` | `ctrl+l` (only in the blocks view; elsewhere it goes to the shell) | `ctrl+l` |
 | `clear_blocks` | `ctrl+shift+k` | `cmd+k` |
+| `open_changes` | `ctrl+shift+g` | `cmd+shift+g` |
 
 See [`docs/shortcuts.md`](shortcuts.md) for the complete shortcuts reference.
 

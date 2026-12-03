@@ -61,11 +61,12 @@ pub enum Action {
     ResetStats,
     /// Settings screen (SPEC 10).
     OpenSettings,
-    /// Reserved for SPEC 12.
+    /// Shows/hides the sidebar on its Files section (SPEC 13).
     ToggleFiles,
-    /// Reserved for SPEC 13.
+    /// Reserved for SPEC 14 (browser).
     OpenBrowser,
-    /// Reserved for SPEC 12.
+    /// Opens the viewed file, or the active tab's folder, in the external
+    /// editor (SPEC 13).
     OpenInEditor,
     /// Larger terminal font for this session (SPEC 12).
     ZoomIn,
@@ -78,11 +79,14 @@ pub enum Action {
     ClearScreen,
     /// Removes the blocks from the view for good (SPEC 12).
     ClearBlocks,
+    /// Opens the sidebar on its Changes section and the first file's diff
+    /// (SPEC 13).
+    OpenChanges,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 41;
+    pub const COUNT: usize = 42;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -127,6 +131,7 @@ impl Action {
         Action::ZoomReset,
         Action::ClearScreen,
         Action::ClearBlocks,
+        Action::OpenChanges,
     ];
 
     /// Name in `config.json`.
@@ -173,6 +178,7 @@ impl Action {
             Action::ZoomReset => "zoom_reset",
             Action::ClearScreen => "clear_screen",
             Action::ClearBlocks => "clear_blocks",
+            Action::OpenChanges => "open_changes",
         }
     }
 
@@ -213,7 +219,7 @@ impl Action {
             Action::ClearHistory => "Clear history",
             Action::ResetStats => "Reset statistics",
             Action::OpenSettings => "Settings",
-            Action::ToggleFiles => "Toggle Files Panel",
+            Action::ToggleFiles => "Toggle Files",
             Action::OpenBrowser => "Open in Browser",
             Action::OpenInEditor => "Open in Editor",
             Action::ZoomIn => "Zoom In",
@@ -221,6 +227,7 @@ impl Action {
             Action::ZoomReset => "Reset Zoom",
             Action::ClearScreen => "Clear Screen",
             Action::ClearBlocks => "Clear Blocks",
+            Action::OpenChanges => "Show Changes",
         }
     }
 
@@ -538,7 +545,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         None,
         // SPEC 10: settings screen
         Some((ch(','), primary_single)),
-        // Reserved for SPEC 12 & 13
+        // SPEC 13: files (toggle_files), SPEC 14: browser (reserved),
+        // SPEC 13: open_in_editor.
         Some((ch('e'), secondary)),
         Some((ch('b'), secondary)),
         Some((ch('o'), secondary)),
@@ -549,6 +557,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         // SPEC 12: clear (Ctrl+L on every platform, like the shells).
         Some((ch('l'), ctrl)),
         Some((ch('k'), primary)),
+        // SPEC 13: open_changes.
+        Some((ch('g'), secondary)),
     ]
 }
 
@@ -1097,6 +1107,7 @@ mod tests {
             assert_eq!(map.lookup(&ch("e"), ctrl_shift), Some(Action::ToggleFiles));
             assert_eq!(map.lookup(&ch("b"), ctrl_shift), Some(Action::OpenBrowser));
             assert_eq!(map.lookup(&ch("o"), ctrl_shift), Some(Action::OpenInEditor));
+            assert_eq!(map.lookup(&ch("g"), ctrl_shift), Some(Action::OpenChanges));
         }
 
         let mac = Keymap::defaults(Platform::Macos);
@@ -1122,6 +1133,7 @@ mod tests {
         assert_eq!(mac.lookup(&ch("e"), cmd_shift), Some(Action::ToggleFiles));
         assert_eq!(mac.lookup(&ch("b"), cmd_shift), Some(Action::OpenBrowser));
         assert_eq!(mac.lookup(&ch("o"), cmd_shift), Some(Action::OpenInEditor));
+        assert_eq!(mac.lookup(&ch("g"), cmd_shift), Some(Action::OpenChanges));
     }
 
     #[test]

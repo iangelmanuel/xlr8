@@ -55,13 +55,38 @@ in `config.json`.
 | --- | --- | --- | --- |
 | `open_settings` | `Ctrl+,` | `Cmd+,` | Open the settings screen (also in the palette and the top bar) |
 
+### Files, viewer & diff
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | Show or hide the sidebar on its Files section and focus the tree (also with `layout.mode: "tabs"`) |
+| `open_changes` | `Ctrl+Shift+G` | `Cmd+Shift+G` | Open the sidebar on its Changes section and the diff of the first changed file; with no changes, only the section |
+| `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | With a file view open, open that file in the external editor at the top visible line (or the selection's); otherwise open the active tab's folder |
+
+Inside the file and diff view these keys are fixed (not in `keybindings`, like the
+palette's navigation keys):
+
+| Key (Windows / Linux) | macOS | What it does |
+| --- | --- | --- |
+| `Ctrl+F` | `Cmd+F` | Find in the file or diff |
+| `F3` / `Shift+F3`, `Enter` / `Shift+Enter` in the find field | same | Next / previous match |
+| `Ctrl+G` | `Cmd+L` | Go to line (`Cmd+G` is "find next" on macOS) |
+| `F7` / `Shift+F7`, `]` / `[` | same | Next / previous hunk (diff) |
+| `Alt+V` | `Option+V` | Switch the diff between inline and side by side |
+| `Ctrl+C`, `Ctrl+A` | `Cmd+C`, `Cmd+A` | Copy the selection, select all |
+| `Esc` | `Esc` | Close the find field, then the view (back to the terminal) |
+
+In the file tree: `↑`/`↓` move, `→` expands, `←` collapses or goes to the parent,
+`Enter` opens, `Shift+F10` or the Menu key opens the context menu.
+
+The command palette also has `Open Folder in Editor`, `Reveal Current Folder` and
+`Diff: Toggle Inline/Side by Side`.
+
 ### Reserved actions (upcoming specs)
 
 | Action (`config.json`) | Windows / Linux | macOS | Target |
 | --- | --- | --- | --- |
-| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | File explorer panel (SPEC 13) |
 | `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open detected `localhost` port in browser (SPEC 14) |
-| `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | Open current folder/file in external editor (SPEC 13) |
 
 ## Modal & mouse interactions
 

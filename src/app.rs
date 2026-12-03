@@ -21,7 +21,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
-use crate::bindings::{Action, Platform};
+use crate::bindings::{self, Action, Platform};
 use crate::blocks::render::{BlocksRenderContext, block_output_x, format_duration, render_blocks};
 use crate::blocks::{
     BlockId, BlockMetrics, InputMode, abs_line_to_grid_line, compute_input_mode,
@@ -71,7 +71,7 @@ use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::motion::{OverlayKind, OverlayMotion};
-use crate::ui::palette::{self, PaletteEntry, PaletteKind, PaletteState};
+use crate::ui::palette::{self, FilesCommand, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
 use crate::ui::scrollbars::{ScrollTarget, Scrollbars, row_for_offset, row_metrics};
@@ -709,6 +709,7 @@ impl App {
                 Action::ToggleFiles => Icon::Folder,
                 Action::OpenBrowser => Icon::Globe,
                 Action::OpenInEditor => Icon::FileCode,
+                Action::OpenChanges => Icon::GitBranch,
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
                 _ => Icon::Terminal,
             };
@@ -741,6 +742,26 @@ impl App {
             shortcut: None,
             icon: Icon::Settings,
         });
+        for command in FilesCommand::ALL {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Files(command),
+                category: "Action",
+                title: command.title().to_owned(),
+                shortcut: match command {
+                    // Fixed key of the diff view (not in `keybindings`).
+                    FilesCommand::ToggleDiffLayout => Some(bindings::format_combo_label(
+                        (bindings::KeyId::Char('v'), bindings::ModMask::ALT),
+                        platform,
+                    )),
+                    _ => None,
+                },
+                icon: match command {
+                    FilesCommand::OpenFolderInEditor => Icon::FileCode,
+                    FilesCommand::RevealCurrentFolder => Icon::FolderOpen,
+                    FilesCommand::ToggleDiffLayout => Icon::GitBranch,
+                },
+            });
+        }
         entries.push(PaletteEntry {
             kind: PaletteKind::ShowWelcome,
             category: "Action",
@@ -824,6 +845,9 @@ impl App {
             }
             PaletteKind::SettingsPage(page) => self.open_settings(page),
             PaletteKind::ShowWelcome => self.open_welcome(),
+            // SPEC 13, step 3: wired to the explorer, the editor launcher and
+            // the diff view in later steps.
+            PaletteKind::Files(command) => log::info!("files: palette command {command:?}"),
         }
     }
 
@@ -4518,16 +4542,14 @@ impl App {
                 self.open_settings(SettingsPage::Appearance);
                 true
             }
-            Action::ToggleFiles => {
-                self.push_toast(ToastKind::Info, "Files panel — coming soon".to_owned());
+            // SPEC 13, step 3: only logged until the Files section, the
+            // editor launcher and the diff view exist.
+            Action::ToggleFiles | Action::OpenInEditor | Action::OpenChanges => {
+                log::info!("files: action {}", action.name());
                 true
             }
             Action::OpenBrowser => {
                 self.push_toast(ToastKind::Info, "Browser preview — coming soon".to_owned());
-                true
-            }
-            Action::OpenInEditor => {
-                self.push_toast(ToastKind::Info, "Open in editor — coming soon".to_owned());
                 true
             }
             Action::RenameTab => {
