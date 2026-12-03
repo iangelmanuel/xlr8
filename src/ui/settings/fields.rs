@@ -15,6 +15,8 @@ pub enum SettingsPage {
     Terminal,
     Profiles,
     Layout,
+    /// File explorer, diff and external editor (SPEC 13).
+    Files,
     Keybindings,
     History,
     ConfigJson,
@@ -23,12 +25,13 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Pages in the order of the category column.
-    pub const ALL: [SettingsPage; 9] = [
+    pub const ALL: [SettingsPage; 10] = [
         SettingsPage::Appearance,
         SettingsPage::Themes,
         SettingsPage::Terminal,
         SettingsPage::Profiles,
         SettingsPage::Layout,
+        SettingsPage::Files,
         SettingsPage::Keybindings,
         SettingsPage::History,
         SettingsPage::ConfigJson,
@@ -42,6 +45,7 @@ impl SettingsPage {
             SettingsPage::Terminal => "Terminal",
             SettingsPage::Profiles => "Profiles",
             SettingsPage::Layout => "Layout",
+            SettingsPage::Files => "Files",
             SettingsPage::Keybindings => "Keybindings",
             SettingsPage::History => "History",
             SettingsPage::ConfigJson => "config.json",
@@ -71,6 +75,7 @@ pub enum FieldKind {
     FontFamily,
     Theme,
     Profile,   // default_profile
+    Editor,    // external_editor.preferred: auto, detected editors, custom
     ReadOnly,  // version
     Composite, // profiles, keybindings: handled by their own page
 }
@@ -306,6 +311,42 @@ pub static FIELDS: &[FieldDesc] = &[
         help: "Whether the sidebar starts open (used in \"both\" and \"sidebar\" modes).",
         kind: Bool,
     },
+    // Files (SPEC 13)
+    FieldDesc {
+        path: "external_editor.preferred",
+        page: Files,
+        label: "External editor",
+        help: "\"auto\" (the first detected editor), an editor id (\"vscode\", \"cursor\", \"zed\", \"sublime\", \"jetbrains:idea\", \"nvim\", \"vim\", \"helix\"…) or \"custom\" (uses `custom`).",
+        kind: Editor,
+    },
+    FieldDesc {
+        path: "external_editor.custom",
+        page: Files,
+        label: "Custom editor",
+        help: "The editor used when `preferred` is \"custom\".",
+        kind: Composite,
+    },
+    FieldDesc {
+        path: "files.show_hidden",
+        page: Files,
+        label: "Show hidden files",
+        help: "Show files and folders whose name starts with a dot.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "files.respect_gitignore",
+        page: Files,
+        label: "Respect .gitignore",
+        help: "Hide what `.gitignore`, `.ignore` and the git excludes list.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "diff.default_view",
+        page: Files,
+        label: "Diff view",
+        help: "\"auto\" (side by side when the view is at least 160 columns wide, inline otherwise), \"inline\" or \"side_by_side\".",
+        kind: Choice(&["auto", "inline", "side_by_side"]),
+    },
     // Keybindings
     FieldDesc {
         path: "keybindings",
@@ -394,14 +435,6 @@ mod tests {
             "",
             &mut out,
         );
-        // TEMPORARY (SPEC 13): the Files settings page arrives in step 11 of
-        // the plan; until then its sections have no FieldDesc. Step 11
-        // removes this exemption.
-        out.retain(|path, _| {
-            !["external_editor.", "files.", "diff."]
-                .iter()
-                .any(|section| path.starts_with(section))
-        });
         out
     }
 

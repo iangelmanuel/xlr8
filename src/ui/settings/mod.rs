@@ -92,6 +92,8 @@ pub enum SettingsButton {
     JsonCancel,
     JsonReload,
     JsonKeepMine,
+    /// `Rescan` on the Files page (SPEC 13).
+    RescanEditors,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -163,6 +165,8 @@ pub enum SettingsAction {
     Copy(String),
     /// Paste the clipboard into the config.json page.
     Paste,
+    /// Detect the external editors again (SPEC 13).
+    RescanEditors,
 }
 
 /// Result of an input event on the settings screen.
@@ -197,6 +201,10 @@ pub struct PageContext {
     pub default_command: String,
     /// `themes/` (where duplicated themes are written).
     pub themes_dir: Option<PathBuf>,
+    /// Installed external editors (SPEC 13), once detected.
+    pub editors: Vec<crate::files::editors::DetectedEditor>,
+    /// Editor detection is running.
+    pub editors_scanning: bool,
 }
 
 /// A slider being dragged: its value is shown live and written on release.

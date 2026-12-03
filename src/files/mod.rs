@@ -5,6 +5,7 @@
 //! (`diff-worker`), the folder watcher and editor detection
 //! (`editor-detect`). The UI thread only paints what these workers send back.
 
+pub mod editors;
 pub mod reveal;
 pub mod tree;
 pub mod watch;

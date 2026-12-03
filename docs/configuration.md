@@ -19,6 +19,10 @@ its default removes the key) and applies at once through hot reload. If
 - **Profiles:** detected and custom profiles; create, duplicate, hide, make
   default, delete, and a form for every profile key (see [Profiles](#profiles)).
   Editing a detected profile saves a profile with its name.
+- **Files:** the external editor (`Auto`, each detected editor, or `Custom`, edited
+  in the config.json page), hidden files, `.gitignore` and the diff view. Below, the
+  editors found on this machine with their path, and `Rescan` to look again (after
+  installing one). See [external editor](#external-editor).
 - **Keybindings:** see [shortcuts](shortcuts.md#customizing-shortcuts).
 - **Themes:** gallery and editor, see [themes](themes.md).
 - **config.json:** the file itself, with highlighting, line numbers and validation
@@ -149,6 +153,17 @@ the built-in input editor). With `"preferred": "custom"`, `custom` describes it:
 | `args_file` | array of strings | `["{path}"]` | Arguments to open a file. |
 | `args_line` | array of strings | `["{path}"]` | Arguments to open a file at a line. |
 | `terminal` | boolean | `false` | The editor runs in a terminal: xlr8 opens it in a new tab. |
+
+Editors are detected once per session, in this order: VS Code, Cursor, Zed,
+Sublime Text, JetBrains IDEs (`idea`, `rustrover`, `webstorm`, `pycharm`, `goland`,
+`clion`, each its own entry `jetbrains:<name>`, also from the Toolbox `scripts`
+folder), Neovim, Vim and Helix. xlr8 looks in `PATH` first (with `PATHEXT` on
+Windows), then in each editor's usual install folder (for example
+`%LOCALAPPDATA%\Programs\Microsoft VS Code\bin\code.cmd` or
+`/Applications/Visual Studio Code.app`). `"auto"` uses the first one found.
+Neovim, Vim and Helix open in a new xlr8 tab, in the file's folder. With no editor
+found, the file or folder opens with the system's default app. Editors start
+without a console window on Windows.
 
 `{path}` and `{line}` are replaced in each argument. Arguments are passed as a list,
 never through a shell, so paths with spaces or quotes need no escaping. `custom`

@@ -37,6 +37,9 @@ pub fn render_page(
     if state.page == SettingsPage::History {
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
     }
+    if state.page == SettingsPage::Files {
+        y += detected_editors(p, ui, hits, ctx, area.x, y, area.w, clip);
+    }
     if state.page == SettingsPage::ConfigJson {
         y += json_page::render(p, ui, hits, state, area.x, y, area.w, clip);
     }
@@ -149,7 +152,7 @@ pub fn render_field(
             let track = controls::draw_slider(p, ui, hits, rect, fraction, &text, id, clip);
             state.tracks.push((id, track));
         }
-        FieldKind::Choice(_) | FieldKind::Theme | FieldKind::Profile => {
+        FieldKind::Choice(_) | FieldKind::Theme | FieldKind::Profile | FieldKind::Editor => {
             let open = state.dropdown.as_ref().is_some_and(|(d, _)| d.owner == id);
             controls::draw_dropdown(
                 p,
@@ -232,6 +235,70 @@ pub fn render_field(
         FieldKind::Composite => {}
     }
     height
+}
+
+/// The Files page's list of detected editors (name and path) and
+/// `Rescan`. Returns the height used.
+#[allow(clippy::too_many_arguments)]
+fn detected_editors(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    ctx: &PageContext,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let mut y = y0;
+    let title = p.styled("Detected editors", LABEL_STRONG, Some(w));
+    p.emit(&title, x, y, p.fg(1.0), clip);
+    y += title.height + p.s(SPACE[3]);
+    let line = |p: &mut Painter, text: &str, style, color, y: &mut f32| {
+        let shaped = p.styled(text, style, Some(w));
+        p.emit(&shaped, x, *y, color, clip);
+        *y += shaped.height;
+    };
+    if ctx.editors_scanning {
+        line(
+            p,
+            "Detecting editors…",
+            BODY,
+            rgba(t.text_muted, 1.0),
+            &mut y,
+        );
+    } else if ctx.editors.is_empty() {
+        line(
+            p,
+            "No editor found: files open with the system default app. Choose \"Custom\" and set `external_editor.custom` in the config.json page.",
+            BODY,
+            rgba(t.text_muted, 1.0),
+            &mut y,
+        );
+    } else {
+        for editor in &ctx.editors {
+            let fg = p.fg(1.0);
+            line(p, &editor.name, BODY, fg, &mut y);
+            let path = editor.program.display().to_string();
+            line(p, &path, CAPTION, rgba(t.text_muted, 1.0), &mut y);
+            y += p.s(SPACE[2]);
+        }
+    }
+    y += p.s(SPACE[3]);
+    let r = controls::draw_button(
+        p,
+        ui,
+        hits,
+        x,
+        y,
+        "Rescan",
+        Some(Icon::RotateCcw),
+        ButtonStyle::Normal,
+        WidgetId::SettingsButton(SettingsButton::RescanEditors),
+        clip,
+    );
+    r.bottom() - y0
 }
 
 /// History page buttons (SPEC 09 actions). Returns the height used.

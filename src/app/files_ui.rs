@@ -13,6 +13,7 @@ use super::{App, Prompt};
 use crate::clipboard::ClipboardKind;
 use crate::config::LayoutMode;
 use crate::event::UserEvent;
+use crate::files::editors::{self, DetectedEditor, OpenTarget};
 use crate::files::tree::NodeKind;
 use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT, badge_map};
 use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
@@ -26,6 +27,25 @@ use crate::ui::layout::Rect;
 use crate::ui::sidebar::SidebarSection;
 use crate::ui::state::WidgetId;
 use crate::ui::toast::ToastKind;
+
+/// What to open in the external editor (owned, so it can wait for the
+/// detection).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EditorRequest {
+    Folder(PathBuf),
+    /// A file, at a line when known.
+    File(PathBuf, Option<u32>),
+}
+
+impl EditorRequest {
+    fn target(&self) -> OpenTarget<'_> {
+        match self {
+            EditorRequest::Folder(p) => OpenTarget::Folder(p),
+            EditorRequest::File(p, None) => OpenTarget::File(p),
+            EditorRequest::File(p, Some(line)) => OpenTarget::FileAt(p, *line),
+        }
+    }
+}
 
 /// What an item of a row's context menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +131,7 @@ impl App {
         }
         self.sidebar.section = SidebarSection::Files;
         self.prompt = Prompt::FilesTree;
+        self.detect_editors(false);
         self.sync_files_root(false);
         self.request_changes();
         if self.sidebar.files.cursor.is_none() {
@@ -167,6 +188,7 @@ impl App {
             self.prompt = Prompt::None;
         }
         self.sidebar.section = SidebarSection::Changes;
+        self.detect_editors(false);
         self.sync_files_root(false);
         self.request_changes();
         self.sync_watch();
@@ -776,10 +798,12 @@ impl App {
             )
             .group(),
         );
+        self.detect_editors(false);
+        let name = self.editor_name();
         let editor = if is_dir {
-            "Open folder in Editor"
+            format!("Open folder in {name}")
         } else {
-            "Open in Editor"
+            format!("Open in {name}")
         };
         items.push(
             MenuItem::new(
@@ -883,15 +907,228 @@ impl App {
                     });
                 });
             }
-            // SPEC 13 step 11: the external editor.
             FileMenuAction::OpenInEditor => {
-                log::info!(
-                    "files: open {} in the editor (dir: {})",
-                    menu.path.display(),
-                    menu.is_dir
-                );
+                let target = if menu.is_dir {
+                    EditorRequest::Folder(menu.path)
+                } else {
+                    EditorRequest::File(menu.path, None)
+                };
+                self.open_in_editor(target);
             }
         }
+    }
+
+    /// Starts `editor-detect`: the first time it is needed, or again with
+    /// `rescan`.
+    pub(super) fn detect_editors(&mut self, rescan: bool) {
+        if self.editors_scanning || (self.editors.is_some() && !rescan) || self.bench.is_some() {
+            return;
+        }
+        self.editors_scanning = true;
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("editor-detect".into())
+            .spawn(move || {
+                let editors = editors::detect();
+                log::info!(
+                    "files: editors found: {:?}",
+                    editors.iter().map(|e| e.id.as_str()).collect::<Vec<_>>()
+                );
+                let _ = proxy.send_event(UserEvent::EditorsDetected(editors));
+            });
+        if let Err(err) = spawned {
+            log::warn!("files: editor-detect thread failed to start: {err}");
+            self.editors_scanning = false;
+            self.editors = Some(Vec::new());
+        }
+        self.schedule_redraw();
+    }
+
+    /// `UserEvent::EditorsDetected`: cache them and run a waiting request.
+    pub(super) fn on_editors_detected(&mut self, editors: Vec<DetectedEditor>) {
+        self.editors = Some(editors);
+        self.editors_scanning = false;
+        if let Some(request) = self.pending_editor_open.take() {
+            self.open_in_editor(request);
+        }
+        self.schedule_redraw();
+    }
+
+    /// The name of the editor «Open in …» uses («Editor» while unknown).
+    fn editor_name(&self) -> String {
+        let preferred = &self.settings.config.external_editor.preferred;
+        if preferred == "custom" {
+            return self
+                .settings
+                .config
+                .external_editor
+                .custom
+                .as_ref()
+                .and_then(|c| c.program.file_stem())
+                .map_or_else(|| "Editor".to_owned(), |s| s.to_string_lossy().into_owned());
+        }
+        let editors = self.editors.as_deref().unwrap_or_default();
+        editors
+            .iter()
+            .find(|e| e.id == *preferred)
+            .or_else(|| editors.first())
+            .map_or_else(|| "Editor".to_owned(), |e| e.name.clone())
+    }
+
+    /// `open_in_editor` and the palette's «Open Folder in Editor»: the
+    /// active tab's folder.
+    pub(super) fn open_cwd_in_editor(&mut self) {
+        match self.active_tab().and_then(|t| t.cwd.clone()) {
+            Some(cwd) => self.open_in_editor(EditorRequest::Folder(cwd)),
+            None => self.push_toast(
+                ToastKind::Warning,
+                "No folder: the shell did not report its directory".to_owned(),
+            ),
+        }
+    }
+
+    /// The palette's «Reveal Current Folder».
+    pub(super) fn reveal_cwd(&mut self) {
+        let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
+            self.push_toast(
+                ToastKind::Warning,
+                "No folder: the shell did not report its directory".to_owned(),
+            );
+            return;
+        };
+        let proxy = self.proxy.clone();
+        crate::files::reveal::reveal(cwd, move |message| {
+            let _ = proxy.send_event(UserEvent::Toast {
+                kind: ToastKind::Warning,
+                message,
+            });
+        });
+    }
+
+    /// Opens `request` in the external editor of `external_editor`:
+    /// `"custom"`, an id (not installed: a warning and `"auto"`), or
+    /// `"auto"` (the first detected). With no editor at all, the OS default
+    /// app opens it.
+    pub(super) fn open_in_editor(&mut self, request: EditorRequest) {
+        if self.editors.is_none() {
+            self.pending_editor_open = Some(request);
+            self.detect_editors(false);
+            return;
+        }
+        let target = request.target();
+        let mut warning = None;
+        let config = &self.settings.config.external_editor;
+        let launch = if config.preferred == "custom"
+            && let Some(custom) = &config.custom
+        {
+            let (program, args) = editors::command_for_custom(custom, target);
+            let name = program
+                .file_stem()
+                .map_or_else(|| "editor".to_owned(), |s| s.to_string_lossy().into_owned());
+            Some((name, program, args, custom.terminal))
+        } else {
+            let editors = self.editors.as_deref().unwrap_or_default();
+            let preferred = (config.preferred != "auto" && config.preferred != "custom")
+                .then(|| editors.iter().find(|e| e.id == config.preferred));
+            let editor = match preferred {
+                Some(Some(editor)) => Some(editor),
+                Some(None) => {
+                    warning = Some(format!(
+                        "Editor \"{}\" not found — using the first one detected",
+                        config.preferred
+                    ));
+                    editors.first()
+                }
+                None => editors.first(),
+            };
+            editor.map(|e| {
+                let (program, args) = editors::command_for(e, target);
+                (e.name.clone(), program, args, e.terminal)
+            })
+        };
+        if let Some(message) = warning {
+            self.push_toast(ToastKind::Warning, message);
+        }
+        let Some((name, program, args, terminal)) = launch else {
+            self.open_with_system_default(target.path().to_path_buf());
+            return;
+        };
+        let work_dir = target.work_dir();
+        log::info!(
+            "files: {name}: {} {:?} in {}",
+            program.display(),
+            args,
+            work_dir.display()
+        );
+        if terminal {
+            // Terminal editors get their own xlr8 tab, from the default
+            // profile, in the file's folder.
+            let mut profile = self.default_profile();
+            profile.name = name;
+            profile.command = program;
+            profile.args = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            profile.cwd = Some(work_dir);
+            profile.integration = crate::config::IntegrationMode::Off;
+            self.spawn_tab(profile);
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("open-editor".into())
+            .spawn(move || {
+                let mut cmd = std::process::Command::new(&program);
+                cmd.args(&args)
+                    .current_dir(&work_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                match cmd.spawn() {
+                    // Reaped here so it never lingers as a zombie.
+                    Ok(mut child) => drop(child.wait()),
+                    Err(err) => {
+                        log::warn!("files: cannot start {}: {err}", program.display());
+                        let _ = proxy.send_event(UserEvent::Toast {
+                            kind: ToastKind::Error,
+                            message: format!("Cannot open {name}: {err}"),
+                        });
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            log::warn!("files: open-editor thread failed to start: {err}");
+        }
+    }
+
+    /// No editor detected: the OS default app, and a hint.
+    fn open_with_system_default(&mut self, path: PathBuf) {
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("open-default".into())
+            .spawn(move || {
+                if let Err(err) = open::that_detached(&path) {
+                    let _ = proxy.send_event(UserEvent::Toast {
+                        kind: ToastKind::Error,
+                        message: format!("Cannot open {}: {err}", path.display()),
+                    });
+                }
+            });
+        if let Err(err) = spawned {
+            log::warn!("files: open-default thread failed to start: {err}");
+        }
+        self.push_toast(
+            ToastKind::Info,
+            "No editor found — opened with the system default. Choose one in Settings › Files"
+                .to_owned(),
+        );
     }
 
     /// The Files empty state's link, opened off the UI thread.

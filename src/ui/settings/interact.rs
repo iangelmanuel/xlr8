@@ -43,11 +43,15 @@ pub fn is_modified(values: &Value, path: &str) -> bool {
     }
 }
 
-/// Display label of a `Choice` option: `block` → `Block`.
+/// Display label of a `Choice` option: `block` → `Block`,
+/// `side_by_side` → `Side by side`.
 pub fn choice_label(raw: &str) -> String {
     let mut chars = raw.chars();
     match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
+        Some(first) => first
+            .to_uppercase()
+            .chain(chars.map(|c| if c == '_' { ' ' } else { c }))
+            .collect(),
         None => String::new(),
     }
 }
@@ -67,6 +71,17 @@ pub fn dropdown_options(kind: FieldKind, ctx: &PageContext) -> Vec<(String, Valu
             .iter()
             .map(|n| (n.clone(), Value::String(n.clone())))
             .collect(),
+        FieldKind::Editor => std::iter::once(("Auto".to_owned(), Value::from("auto")))
+            .chain(
+                ctx.editors
+                    .iter()
+                    .map(|e| (e.name.clone(), Value::String(e.id.clone()))),
+            )
+            .chain(std::iter::once((
+                "Custom".to_owned(),
+                Value::from("custom"),
+            )))
+            .collect(),
         FieldKind::Profile => std::iter::once((PLATFORM_DEFAULT.to_owned(), Value::Null))
             .chain(
                 ctx.profile_names
@@ -83,6 +98,7 @@ pub fn dropdown_label(kind: FieldKind, value: &Value) -> String {
     match (kind, value) {
         (FieldKind::Profile, Value::Null) => PLATFORM_DEFAULT.to_owned(),
         (FieldKind::Choice(_), Value::String(s)) => choice_label(s),
+        (FieldKind::Editor, Value::String(id)) => crate::files::editors::display_name(id),
         (_, Value::String(s)) => s.clone(),
         (_, other) => format_number(other),
     }
@@ -402,6 +418,7 @@ impl SettingsState {
                 out.actions.push(SettingsAction::Close);
                 out.actions.push(SettingsAction::Perform(Action::OpenStats));
             }
+            SettingsButton::RescanEditors => out.actions.push(SettingsAction::RescanEditors),
             SettingsButton::ClearHistory => {
                 self.two_step(ConfirmTarget::ClearHistory, Action::ClearHistory, out)
             }
@@ -467,7 +484,7 @@ impl SettingsState {
                 let text = current.as_str().unwrap_or_default().to_owned();
                 self.start_edit(WidgetId::SettingsField(i), text, out);
             }
-            FieldKind::Choice(_) | FieldKind::Theme | FieldKind::Profile => {
+            FieldKind::Choice(_) | FieldKind::Theme | FieldKind::Profile | FieldKind::Editor => {
                 let options = dropdown_options(field.kind, ctx);
                 let selected = options.iter().position(|(label, value)| {
                     *value == current

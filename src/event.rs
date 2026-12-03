@@ -138,6 +138,8 @@ pub enum UserEvent {
         done: bool,
         truncated: bool,
     },
+    /// `editor-detect` found these external editors (SPEC 13).
+    EditorsDetected(Vec<crate::files::editors::DetectedEditor>),
     /// A background job has something to tell the user (SPEC 13: reveal,
     /// external editor).
     Toast {
@@ -292,6 +294,10 @@ impl fmt::Debug for UserEvent {
                 .field("paths", &paths.len())
                 .field("done", done)
                 .field("truncated", truncated)
+                .finish(),
+            Self::EditorsDetected(editors) => f
+                .debug_tuple("EditorsDetected")
+                .field(&editors.len())
                 .finish(),
             Self::Toast { kind, message } => f
                 .debug_struct("Toast")

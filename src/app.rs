@@ -163,6 +163,12 @@ pub struct App {
     files_watched: Vec<PathBuf>,
     /// Last frame asked for by index progress (at most one per 100 ms).
     index_redraw_at: Option<Instant>,
+    /// External editors (SPEC 13), detected once per session (or on
+    /// «Rescan»); `None` until the first detection ends.
+    editors: Option<Vec<crate::files::editors::DetectedEditor>>,
+    editors_scanning: bool,
+    /// An «open in editor» waiting for the detection.
+    pending_editor_open: Option<files_ui::EditorRequest>,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -456,6 +462,9 @@ impl App {
             files_watch_failed: false,
             files_watched: Vec::new(),
             index_redraw_at: None,
+            editors: None,
+            editors_scanning: false,
+            pending_editor_open: None,
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -885,8 +894,9 @@ impl App {
             }
             PaletteKind::SettingsPage(page) => self.open_settings(page),
             PaletteKind::ShowWelcome => self.open_welcome(),
-            // SPEC 13, step 3: wired to the explorer, the editor launcher and
-            // the diff view in later steps.
+            PaletteKind::Files(FilesCommand::OpenFolderInEditor) => self.open_cwd_in_editor(),
+            PaletteKind::Files(FilesCommand::RevealCurrentFolder) => self.reveal_cwd(),
+            // SPEC 13 step 16: the diff view.
             PaletteKind::Files(command) => log::info!("files: palette command {command:?}"),
         }
     }
@@ -895,6 +905,8 @@ impl App {
     /// close: the screen owns the keyboard and the mouse.
     fn open_settings(&mut self, page: SettingsPage) {
         let now = Instant::now();
+        // The Files page lists the detected editors.
+        self.detect_editors(false);
         if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
             self.show_bar(None);
         }
@@ -1081,6 +1093,8 @@ impl App {
             profiles_ready,
             default_command: self.default_profile().command.display().to_string(),
             themes_dir: self.themes_dir.clone(),
+            editors: self.editors.clone().unwrap_or_default(),
+            editors_scanning: self.editors_scanning,
         }
     }
 
@@ -1205,6 +1219,7 @@ impl App {
                 SettingsAction::OpenConfigFolder => {
                     self.send_settings_job(SettingsJob::OpenConfigFolder)
                 }
+                SettingsAction::RescanEditors => self.detect_editors(true),
                 SettingsAction::NeedFonts => {
                     // The font database is already in memory; listing it
                     // happens once per run, when the picker first opens.
@@ -4695,7 +4710,6 @@ impl App {
                 self.open_settings(SettingsPage::Appearance);
                 true
             }
-            // SPEC 13: only logged until the editor launcher exists.
             Action::ToggleFiles => {
                 self.toggle_files();
                 true
@@ -4705,7 +4719,7 @@ impl App {
                 true
             }
             Action::OpenInEditor => {
-                log::info!("files: action {}", action.name());
+                self.open_cwd_in_editor();
                 true
             }
             Action::OpenBrowser => {
@@ -5585,6 +5599,7 @@ impl ApplicationHandler<UserEvent> for App {
             } => self.on_changes_updated(generation, root, changes),
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
+            UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::IndexProgress {
                 generation,
                 paths,
