@@ -91,6 +91,16 @@ pub struct DiffView {
     split_of_row: Vec<u32>,
     /// Widest line of either side, in display columns.
     max_columns: usize,
+    /// Each hunk: its first changed inline row and what it changes.
+    pub hunks: Vec<(usize, HunkKind)>,
+}
+
+/// What a hunk changes (the color of its scrollbar mark).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HunkKind {
+    Added,
+    Deleted,
+    Mixed,
 }
 
 impl DiffView {
@@ -126,6 +136,7 @@ impl DiffView {
             row_of_line: HashMap::new(),
             split_of_row: Vec::new(),
             max_columns: 0,
+            hunks: Vec::new(),
         }
     }
 
@@ -181,12 +192,38 @@ impl DiffView {
                     .is_some_and(|l| self.expanded_folds.contains(&l))
         };
         let mut rows = Vec::with_capacity(model.rows_inline.len());
+        // Model row → its first row here (folds may have opened).
+        let mut moved = Vec::with_capacity(model.rows_inline.len());
         for row in &model.rows_inline {
+            moved.push(rows.len());
             if open(row) {
                 rows.extend(unfold(row));
             } else {
                 rows.push(row.clone());
             }
+        }
+        // Each hunk: its first changed row and what it changes.
+        let mut hunks = Vec::with_capacity(model.hunks.len());
+        for (k, hunk) in model.hunks.iter().enumerate() {
+            let start = moved.get(hunk.first_row as usize).copied().unwrap_or(0);
+            let end = model
+                .hunks
+                .get(k + 1)
+                .and_then(|h| moved.get(h.first_row as usize).copied())
+                .unwrap_or(rows.len());
+            let slice = rows.get(start..end).unwrap_or(&[]);
+            let first = slice
+                .iter()
+                .position(|r| matches!(r.kind, DiffRowKind::Added | DiffRowKind::Deleted))
+                .map_or(start, |p| start + p);
+            let added = slice.iter().any(|r| r.kind == DiffRowKind::Added);
+            let deleted = slice.iter().any(|r| r.kind == DiffRowKind::Deleted);
+            let kind = match (added, deleted) {
+                (true, false) => HunkKind::Added,
+                (false, true) => HunkKind::Deleted,
+                _ => HunkKind::Mixed,
+            };
+            hunks.push((first, kind));
         }
         let mut split = Vec::with_capacity(model.rows_split.len());
         for (l, r) in &model.rows_split {
@@ -235,6 +272,7 @@ impl DiffView {
         }
         self.rows = rows;
         self.split = split;
+        self.hunks = hunks;
         self.row_of_line = row_of_line;
         self.split_of_row = split_of_row;
         self.search_text = Some((Arc::from(text), Arc::from(starts)));
@@ -274,6 +312,42 @@ impl DiffView {
         }
         let w = (self.max_columns as f32 + 2.0) * self.layout.char_w;
         (w - self.layout.text.w).max(0.0)
+    }
+
+    /// Display row of each hunk's first change, in the shown layout.
+    pub fn hunk_rows(&self) -> Vec<usize> {
+        self.hunks
+            .iter()
+            .map(|&(row, _)| self.display_row(row, self.shown))
+            .collect()
+    }
+
+    /// The hunk at the top of the view: the last one starting at most
+    /// [`CONTEXT`](crate::files::diff::CONTEXT) rows below the top row.
+    pub fn current_hunk(&self) -> Option<usize> {
+        let top = self.scroll_row.floor().max(0.0) as usize + crate::files::diff::CONTEXT;
+        let rows = self.hunk_rows();
+        let before = rows.iter().take_while(|&&r| r <= top).count();
+        (!rows.is_empty()).then(|| before.saturating_sub(1))
+    }
+
+    /// «Hunk i / N» (nothing without hunks).
+    pub fn hunk_label(&self) -> Option<String> {
+        let current = self.current_hunk()?;
+        Some(format!("Hunk {} / {}", current + 1, self.hunks.len()))
+    }
+
+    /// Where the next (or previous) hunk puts the first row: its first
+    /// change with the context above it. `None` past the last (first).
+    pub fn hunk_target(&self, forward: bool) -> Option<f32> {
+        let rows = self.hunk_rows();
+        let top = self.scroll_row.floor().max(0.0) as usize + crate::files::diff::CONTEXT;
+        let row = if forward {
+            rows.iter().copied().find(|&r| r > top)?
+        } else {
+            rows.iter().rev().copied().find(|&r| r < top)?
+        };
+        Some(row.saturating_sub(crate::files::diff::CONTEXT) as f32)
     }
 
     /// The inline row shown at split row `s` (its first cell's).
@@ -659,6 +733,33 @@ fn paint_cell(
     }
 }
 
+/// Marks of the hunks on the scrollbar's track, at the right of `body`.
+pub fn render_hunk_marks(p: &mut Painter, view: &DiffView, body: Rect) {
+    let total = view.row_count(view.shown);
+    if total == 0 || view.hunks.is_empty() {
+        return;
+    }
+    let t = *p.tokens();
+    let w = p.s(super::super::design::SCROLLBAR_W);
+    let h = p.s(2.0).max(2.0);
+    let x = body.right() - w - p.s(SPACE[1]);
+    for (row, (_, kind)) in view.hunk_rows().into_iter().zip(&view.hunks) {
+        let y = body.y + (row as f32 / total as f32 * body.h).floor();
+        let color = match kind {
+            HunkKind::Added => t.git_added,
+            HunkKind::Deleted => t.git_deleted,
+            HunkKind::Mixed => t.warning,
+        };
+        p.rect(
+            Rect::new(x, y.min(body.bottom() - h), w, h),
+            rgba(color, 0.9),
+            None,
+            0.0,
+            body,
+        );
+    }
+}
+
 /// «⋯ N unchanged lines», clickable.
 fn fold_row(
     p: &mut Painter,
@@ -782,6 +883,35 @@ mod tests {
         let (old_lines, new_lines) = v.lines_in(0..v.rows.len());
         assert_eq!(old_lines, vec![5]);
         assert!(new_lines.contains(&5));
+    }
+
+    #[test]
+    fn hunks_navigate_and_count() {
+        let mut v = view();
+        v.layout.body = Rect::new(0.0, 0.0, 100.0, 100.0);
+        v.layout.line_h = 10.0;
+        assert_eq!(v.hunks.len(), 2);
+        assert_eq!(v.hunks[0].1, HunkKind::Mixed);
+        assert_eq!(v.hunks[1].1, HunkKind::Deleted);
+        let rows = v.hunk_rows();
+        assert_eq!(rows, vec![4, 13]);
+        assert_eq!(v.hunk_label().as_deref(), Some("Hunk 1 / 2"));
+        // First to the first hunk, then to the second.
+        assert_eq!(v.hunk_target(true), Some(1.0));
+        v.scroll_row = 1.0;
+        assert_eq!(v.hunk_label().as_deref(), Some("Hunk 1 / 2"));
+        let next = v.hunk_target(true).unwrap();
+        assert_eq!(next, 10.0);
+        v.scroll_row = next;
+        assert_eq!(v.hunk_label().as_deref(), Some("Hunk 2 / 2"));
+        assert_eq!(v.hunk_target(true), None);
+        assert_eq!(v.hunk_target(false), Some(1.0));
+        // Opening a fold moves the rows; the hunks follow.
+        v.expand(0);
+        v.expand(9);
+        let rows = v.hunk_rows();
+        assert!(rows[1] > 13, "{rows:?}");
+        assert_eq!(v.rows[rows[1]].kind, DiffRowKind::Deleted);
     }
 
     #[test]

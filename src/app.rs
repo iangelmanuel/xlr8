@@ -6062,6 +6062,13 @@ impl ApplicationHandler<UserEvent> for App {
                                     &self.settings.theme,
                                     ui_scale,
                                 );
+                                if let Some(diff) = view.diff() {
+                                    crate::ui::viewer::diff::render_hunk_marks(
+                                        &mut p,
+                                        diff,
+                                        layout.body,
+                                    );
+                                }
                                 self.scrollbars.draw(
                                     &mut p,
                                     ScrollTarget::Viewer,

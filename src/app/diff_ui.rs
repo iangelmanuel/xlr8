@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use winit::event::KeyEvent;
-use winit::keyboard::Key;
+use winit::keyboard::{Key, NamedKey};
 
 use super::App;
 use crate::config::DiffDefaultView;
@@ -32,7 +32,19 @@ impl App {
 
     /// «Hunk i / N» of the active diff (SPEC 13 step 17).
     pub(super) fn diff_hunk_label(&self) -> Option<String> {
-        None
+        self.active_tab()?.view.diff()?.hunk_label()
+    }
+
+    /// `F7`/`]` (next) and `Shift+F7`/`[` (previous): the hunk's first
+    /// change with its context above.
+    pub(super) fn jump_hunk(&mut self, forward: bool) {
+        let target = self
+            .active_tab()
+            .and_then(|t| t.view.diff())
+            .and_then(|v| v.hunk_target(forward));
+        if let Some(target) = target {
+            self.viewer_scroll_to(target, true);
+        }
     }
 
     /// `Alt+V`, the header's button and the palette: the other layout,
@@ -336,6 +348,21 @@ impl App {
             self.toggle_diff_layout();
             return true;
         }
-        false
+        let plain = !mods.ctrl() && !mods.alt() && !mods.super_key();
+        match &event.logical_key {
+            Key::Named(NamedKey::F7) if plain => {
+                self.jump_hunk(!mods.shift());
+                true
+            }
+            Key::Character(c) if plain && c.as_str() == "]" => {
+                self.jump_hunk(true);
+                true
+            }
+            Key::Character(c) if plain && c.as_str() == "[" => {
+                self.jump_hunk(false);
+                true
+            }
+            _ => false,
+        }
     }
 }
