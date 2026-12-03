@@ -5403,6 +5403,8 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 self.push_toast(kind, message);
             }
+            // SPEC 13 step 5 applies listings to the sidebar's file tree.
+            UserEvent::DirListed { .. } => {}
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {

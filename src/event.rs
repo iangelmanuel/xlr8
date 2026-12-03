@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::{ConfigWarning, Settings};
+use crate::files::tree::{DirEntryInfo, NodeId};
 use crate::git::GitStatus;
 use crate::history::History;
 use crate::history::stats::Stats;
@@ -113,6 +114,15 @@ pub enum UserEvent {
     /// A `settings-worker` job finished with something to tell the user
     /// (shown as a toast).
     SettingsJobDone { message: String, error: bool },
+    /// `fs-worker` listed folder `node` of the file tree of `generation`
+    /// (SPEC 13). `truncated` entries were left out past the cap.
+    #[allow(dead_code)] // Handled from SPEC 13 step 5.
+    DirListed {
+        generation: u64,
+        node: NodeId,
+        entries: Result<Vec<DirEntryInfo>, String>,
+        truncated: u32,
+    },
 }
 
 impl fmt::Debug for UserEvent {
@@ -225,6 +235,18 @@ impl fmt::Debug for UserEvent {
                 .debug_struct("SettingsJobDone")
                 .field("message", message)
                 .field("error", error)
+                .finish(),
+            Self::DirListed {
+                generation,
+                node,
+                entries,
+                truncated,
+            } => f
+                .debug_struct("DirListed")
+                .field("generation", generation)
+                .field("node", node)
+                .field("entries", &entries.as_ref().map(Vec::len))
+                .field("truncated", truncated)
                 .finish(),
         }
     }
