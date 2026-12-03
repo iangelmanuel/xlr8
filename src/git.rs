@@ -469,6 +469,21 @@ fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     }
 }
 
+/// stdout of `git args` in `cwd`: `Ok(Some)` when it succeeded,
+/// `Ok(None)` when git ran and failed (e.g. a path not in `HEAD`), `Err`
+/// when it could not run or timed out (SPEC 13: the diff's `git show`).
+pub(crate) fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, ()> {
+    match run_git_outcome(cwd, args, timeout) {
+        GitRun::Ok(bytes) => Ok(Some(bytes)),
+        GitRun::Exited => Ok(None),
+        GitRun::Failed => Err(()),
+    }
+}
+
 /// How a `git` command ended.
 enum GitRun {
     /// Exit code 0, with its stdout.
