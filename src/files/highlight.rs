@@ -1,0 +1,530 @@
+//! Syntax highlighting of the viewer (SPEC 13): `syntect` grammars from
+//! `two-face`, parsed in the `highlight-worker` thread, range by range.
+//!
+//! - The `SyntaxSet` loads once, lazily, in the worker (never at startup).
+//! - The syntax comes from the extension, then the file name (`Makefile`,
+//!   `Dockerfile`…), then the first line (shebang); none is plain text.
+//! - Every [`CHECKPOINT_EVERY`] lines the parser state (`ParseState` and
+//!   the scope stack, which plays the part of syntect's `HighlightState`
+//!   without a theme) is kept, so a range parses from the nearest
+//!   checkpoint before it.
+//! - A chunk of [`CHECKPOINT_EVERY`] lines that takes more than
+//!   [`CHUNK_BUDGET`] turns highlighting off for that file.
+//! - Scopes map to [`SyntaxColor`], resolved with the active theme on the
+//!   UI thread: changing the theme does not highlight again.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use winit::event_loop::EventLoopProxy;
+
+use super::document::DocId;
+use crate::event::UserEvent;
+
+/// Lines between two parser checkpoints.
+pub const CHECKPOINT_EVERY: usize = 256;
+/// Highlighted lines kept per document on the UI side.
+pub const LINE_CACHE: usize = 20_000;
+/// A checkpoint chunk slower than this turns highlighting off.
+pub const CHUNK_BUDGET: Duration = Duration::from_millis(50);
+
+/// The budget of a chunk in this build.
+fn chunk_budget() -> Duration {
+    if cfg!(debug_assertions) {
+        CHUNK_BUDGET * 20
+    } else {
+        CHUNK_BUDGET
+    }
+}
+
+/// What a highlighted stretch of a line looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxColor {
+    Comment,
+    String,
+    Number,
+    Keyword,
+    Function,
+    Type,
+    Parameter,
+    Punctuation,
+    Heading,
+    Plain,
+}
+
+/// A highlighted stretch of one line (bytes of that line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyledSpan {
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub color: SyntaxColor,
+    pub bold: bool,
+}
+
+/// What `highlight-worker` is asked to do.
+#[derive(Debug, Clone)]
+pub enum HighlightRequest {
+    Open {
+        doc: DocId,
+        path: PathBuf,
+        text: Arc<str>,
+        line_starts: Arc<[u32]>,
+    },
+    /// Lines `first..=last` (answered as `Highlighted`).
+    Range {
+        doc: DocId,
+        first: u32,
+        last: u32,
+    },
+    Close {
+        doc: DocId,
+    },
+}
+
+/// The grammars, loaded on first use.
+pub fn syntax_set() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(two_face::syntax::extra_newlines)
+}
+
+/// The syntax of `path` (extension, file name, then `first_line`); `None`
+/// for plain text.
+pub fn detect<'a>(
+    set: &'a SyntaxSet,
+    path: &Path,
+    first_line: &str,
+) -> Option<&'a SyntaxReference> {
+    let by_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(|e| set.find_syntax_by_extension(e));
+    let by_name = || {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| set.find_syntax_by_extension(n))
+    };
+    let by_line = || set.find_syntax_by_first_line(first_line);
+    by_ext
+        .or_else(by_name)
+        .or_else(by_line)
+        .filter(|s| s.name != set.find_syntax_plain_text().name)
+}
+
+/// Scope prefix → color, from the spec's table. At one scope level the
+/// longest matching prefix wins (`keyword.operator` over `keyword`).
+fn table() -> &'static [(Scope, SyntaxColor)] {
+    static TABLE: OnceLock<Vec<(Scope, SyntaxColor)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        use SyntaxColor::*;
+        [
+            ("comment", Comment),
+            ("string", String),
+            ("constant.character", String),
+            ("constant.numeric", Number),
+            ("constant.language", Number),
+            ("keyword", Keyword),
+            ("storage", Keyword),
+            ("entity.name.function", Function),
+            ("support.function", Function),
+            ("entity.name.type", Type),
+            ("support.type", Type),
+            ("entity.name.class", Type),
+            ("variable.parameter", Parameter),
+            ("entity.other.attribute-name", Parameter),
+            ("punctuation", Punctuation),
+            ("keyword.operator", Punctuation),
+            ("markup.heading", Heading),
+        ]
+        .into_iter()
+        .filter_map(|(s, c)| Scope::new(s).ok().map(|scope| (scope, c)))
+        .collect()
+    })
+}
+
+/// The color of the innermost scope of `stack` that the table knows.
+pub fn color_of(stack: &[Scope]) -> SyntaxColor {
+    for scope in stack.iter().rev() {
+        let best = table()
+            .iter()
+            .filter(|(prefix, _)| prefix.is_prefix_of(*scope))
+            .max_by_key(|(prefix, _)| prefix.len());
+        if let Some((_, color)) = best {
+            return *color;
+        }
+    }
+    SyntaxColor::Plain
+}
+
+/// Parser state at the start of a line.
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    parse: ParseState,
+    stack: ScopeStack,
+}
+
+impl Checkpoint {
+    pub fn new(syntax: &SyntaxReference) -> Self {
+        Self {
+            parse: ParseState::new(syntax),
+            stack: ScopeStack::new(),
+        }
+    }
+
+    /// Parses `line` (without its `\n`) and returns its spans (the plain
+    /// stretches are left out; adjacent ones of one color merge).
+    pub fn line(&mut self, line: &str, set: &SyntaxSet) -> Vec<StyledSpan> {
+        let mut with_nl = String::with_capacity(line.len() + 1);
+        with_nl.push_str(line);
+        with_nl.push('\n');
+        let ops = match self.parse.parse_line(&with_nl, set) {
+            Ok(ops) => ops,
+            Err(err) => {
+                log::warn!("highlight: parse error: {err}");
+                return Vec::new();
+            }
+        };
+        let mut spans: Vec<StyledSpan> = Vec::new();
+        let mut push = |start: usize, end: usize, stack: &ScopeStack| {
+            let end = end.min(line.len());
+            if start >= end {
+                return;
+            }
+            let color = color_of(stack.as_slice());
+            if color == SyntaxColor::Plain {
+                return;
+            }
+            let (s, e) = (start as u32, end as u32);
+            if let Some(last) = spans.last_mut()
+                && last.byte_end == s
+                && last.color == color
+            {
+                last.byte_end = e;
+                return;
+            }
+            spans.push(StyledSpan {
+                byte_start: s,
+                byte_end: e,
+                color,
+                bold: color == SyntaxColor::Heading,
+            });
+        };
+        let mut at = 0usize;
+        for (pos, op) in ops {
+            push(at, pos, &self.stack);
+            at = pos;
+            if let Err(err) = self.stack.apply(&op) {
+                log::warn!("highlight: scope error: {err:?}");
+            }
+        }
+        push(at, line.len(), &self.stack);
+        spans
+    }
+}
+
+/// A document in the worker: its text and checkpoints.
+struct DocState {
+    text: Arc<str>,
+    line_starts: Arc<[u32]>,
+    syntax: Option<SyntaxReference>,
+    /// `checkpoints[k]`: state at line `k * CHECKPOINT_EVERY`.
+    checkpoints: Vec<Checkpoint>,
+    disabled: bool,
+    /// [`CHUNK_BUDGET`] (unoptimized builds parse ~20× slower: 20×).
+    budget: Duration,
+}
+
+impl DocState {
+    fn line(&self, i: usize) -> &str {
+        let Some(&start) = self.line_starts.get(i) else {
+            return "";
+        };
+        let end = self
+            .line_starts
+            .get(i + 1)
+            .map_or(self.text.len(), |&n| (n as usize).saturating_sub(1));
+        self.text
+            .get(start as usize..end.max(start as usize))
+            .unwrap_or("")
+    }
+
+    /// Spans of lines `first..=last`; `None` when highlighting is off
+    /// (no syntax, or too slow).
+    fn range(
+        &mut self,
+        first: usize,
+        last: usize,
+        set: &SyntaxSet,
+    ) -> Option<Vec<(u32, Vec<StyledSpan>)>> {
+        let syntax = self.syntax.as_ref()?;
+        if self.disabled {
+            return None;
+        }
+        let count = self.line_starts.len();
+        let last = last.min(count.saturating_sub(1));
+        if first > last {
+            return Some(Vec::new());
+        }
+        if self.checkpoints.is_empty() {
+            self.checkpoints.push(Checkpoint::new(syntax));
+        }
+        // Checkpoints up to the one before `first`.
+        let wanted = first / CHECKPOINT_EVERY;
+        while self.checkpoints.len() <= wanted {
+            let k = self.checkpoints.len() - 1;
+            let mut state = self.checkpoints[k].clone();
+            let started = Instant::now();
+            for i in k * CHECKPOINT_EVERY..(k + 1) * CHECKPOINT_EVERY {
+                state.line(self.line(i), set);
+            }
+            if started.elapsed() > self.budget {
+                return self.disable(started.elapsed());
+            }
+            self.checkpoints.push(state);
+        }
+        let start = wanted * CHECKPOINT_EVERY;
+        let mut state = self.checkpoints[wanted].clone();
+        let mut out = Vec::with_capacity(last + 1 - first);
+        let mut chunk = Instant::now();
+        for i in start..=last {
+            let spans = state.line(self.line(i), set);
+            if i >= first {
+                out.push((i as u32, spans));
+            }
+            if (i + 1) % CHECKPOINT_EVERY == 0 {
+                if chunk.elapsed() > self.budget {
+                    return self.disable(chunk.elapsed());
+                }
+                chunk = Instant::now();
+                let k = (i + 1) / CHECKPOINT_EVERY;
+                if k == self.checkpoints.len() {
+                    self.checkpoints.push(state.clone());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn disable<T>(&mut self, took: Duration) -> Option<T> {
+        log::warn!(
+            "highlight: {CHECKPOINT_EVERY} lines took {} ms; highlighting off for this file",
+            took.as_millis()
+        );
+        self.disabled = true;
+        self.checkpoints.clear();
+        None
+    }
+}
+
+/// Handle of the `highlight-worker` thread.
+pub struct HighlightWorker {
+    tx: mpsc::Sender<HighlightRequest>,
+}
+
+impl HighlightWorker {
+    pub fn spawn(proxy: EventLoopProxy<UserEvent>) -> Self {
+        let (tx, rx) = mpsc::channel::<HighlightRequest>();
+        let spawned = std::thread::Builder::new()
+            .name("highlight-worker".into())
+            .spawn(move || worker_loop(&rx, &|ev| proxy.send_event(ev).is_ok()));
+        if let Err(err) = spawned {
+            log::warn!("highlight-worker thread failed to start: {err}");
+        }
+        Self { tx }
+    }
+
+    pub fn request(&self, request: HighlightRequest) {
+        let _ = self.tx.send(request);
+    }
+}
+
+fn worker_loop(rx: &mpsc::Receiver<HighlightRequest>, send: &dyn Fn(UserEvent) -> bool) {
+    let mut docs: HashMap<DocId, DocState> = HashMap::new();
+    let mut queue: VecDeque<HighlightRequest> = VecDeque::new();
+    loop {
+        if queue.is_empty() {
+            match rx.recv() {
+                Ok(r) => queue.push_back(r),
+                Err(_) => break,
+            }
+        }
+        while let Ok(r) = rx.try_recv() {
+            queue.push_back(r);
+        }
+        let Some(request) = queue.pop_front() else {
+            continue;
+        };
+        match request {
+            HighlightRequest::Open {
+                doc,
+                path,
+                text,
+                line_starts,
+            } => {
+                let set = syntax_set();
+                let first = text.lines().next().unwrap_or("");
+                let syntax = detect(set, &path, first).cloned();
+                log::debug!(
+                    "highlight: {} as {}",
+                    path.display(),
+                    syntax.as_ref().map_or("plain text", |s| s.name.as_str())
+                );
+                let plain = syntax.is_none();
+                docs.insert(
+                    doc,
+                    DocState {
+                        text,
+                        line_starts,
+                        syntax,
+                        checkpoints: Vec::new(),
+                        disabled: false,
+                        budget: chunk_budget(),
+                    },
+                );
+                if plain
+                    && !send(UserEvent::Highlighted {
+                        doc,
+                        lines: Vec::new(),
+                        plain: true,
+                    })
+                {
+                    break;
+                }
+            }
+            HighlightRequest::Close { doc } => {
+                docs.remove(&doc);
+            }
+            HighlightRequest::Range { doc, first, last } => {
+                // A newer range of the same document replaces this one.
+                if queue
+                    .iter()
+                    .any(|r| matches!(r, HighlightRequest::Range { doc: d, .. } if *d == doc))
+                {
+                    continue;
+                }
+                let Some(state) = docs.get_mut(&doc) else {
+                    continue;
+                };
+                let event = match state.range(first as usize, last as usize, syntax_set()) {
+                    Some(lines) => UserEvent::Highlighted {
+                        doc,
+                        lines,
+                        plain: false,
+                    },
+                    None => UserEvent::Highlighted {
+                        doc,
+                        lines: Vec::new(),
+                        plain: true,
+                    },
+                };
+                if !send(event) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_state(path: &str, text: &str) -> DocState {
+        let set = syntax_set();
+        let starts = super::super::document::line_starts(text);
+        let first = text.lines().next().unwrap_or("");
+        DocState {
+            text: Arc::from(text),
+            line_starts: Arc::from(starts),
+            syntax: detect(set, Path::new(path), first).cloned(),
+            checkpoints: Vec::new(),
+            disabled: false,
+            budget: Duration::MAX,
+        }
+    }
+
+    #[test]
+    fn detection_by_extension_name_and_shebang() {
+        let set = syntax_set();
+        let name = |p: &str, first: &str| detect(set, Path::new(p), first).map(|s| s.name.clone());
+        assert_eq!(name("main.rs", "").as_deref(), Some("Rust"));
+        assert_eq!(name("Makefile", "").as_deref(), Some("Makefile"));
+        assert!(name("Dockerfile", "").is_some());
+        assert_eq!(
+            name("run", "#!/usr/bin/env python3").as_deref(),
+            Some("Python")
+        );
+        assert_eq!(name("notes.unknownext", "hello"), None);
+        assert_eq!(name("a.txt", "hello"), None);
+    }
+
+    #[test]
+    fn checkpoints_give_the_same_spans_as_a_straight_run() {
+        let mut text = String::new();
+        for i in 0..1_000 {
+            text.push_str(&format!(
+                "/* block {i}\n   still comment */ fn f{i}(x: u32) -> &'static str {{ \"s{i}\" }} // c\n"
+            ));
+        }
+        // Straight from the top.
+        let mut straight = doc_state("big.rs", &text);
+        let all = straight.range(0, 1_999, syntax_set()).expect("highlighted");
+        // A fresh document asked for a late range first, then again.
+        let mut late = doc_state("big.rs", &text);
+        let part = late.range(1_500, 1_520, syntax_set()).expect("highlighted");
+        assert_eq!(part, all[1_500..=1_520].to_vec());
+        assert!(late.checkpoints.len() >= 1_500 / CHECKPOINT_EVERY);
+        let again = late.range(700, 701, syntax_set()).expect("highlighted");
+        assert_eq!(again, all[700..=701].to_vec());
+        // The line inside a block comment is all comment.
+        let (_, spans) = &all[1_001];
+        assert_eq!(spans[0].color, SyntaxColor::Comment);
+        assert_eq!(spans[0].byte_start, 0);
+    }
+
+    #[test]
+    fn scopes_map_to_the_table() {
+        let mut d = doc_state("a.rs", "fn main() { let n = 42; } // hi\n");
+        let spans = &d.range(0, 0, syntax_set()).expect("highlighted")[0].1;
+        let at = |text: &str| {
+            let line = "fn main() { let n = 42; } // hi";
+            let b = line.find(text).unwrap() as u32;
+            spans
+                .iter()
+                .find(|s| s.byte_start <= b && b < s.byte_end)
+                .map(|s| s.color)
+        };
+        assert_eq!(at("fn"), Some(SyntaxColor::Keyword));
+        assert_eq!(at("main"), Some(SyntaxColor::Function));
+        assert_eq!(at("42"), Some(SyntaxColor::Number));
+        assert_eq!(at("hi"), Some(SyntaxColor::Comment));
+        let root = |s| Scope::new(s).unwrap();
+        assert_eq!(
+            color_of(&[root("keyword.operator.rust")]),
+            SyntaxColor::Punctuation
+        );
+        assert_eq!(color_of(&[root("source.rust")]), SyntaxColor::Plain);
+    }
+
+    #[test]
+    fn a_slow_chunk_turns_highlighting_off() {
+        let text = "fn f() {}\n".repeat(CHECKPOINT_EVERY * 2);
+        let mut d = doc_state("a.rs", &text);
+        d.budget = Duration::ZERO;
+        assert!(
+            d.range(CHECKPOINT_EVERY + 1, CHECKPOINT_EVERY + 2, syntax_set())
+                .is_none()
+        );
+        assert!(d.disabled);
+        assert!(d.checkpoints.is_empty());
+        assert!(d.range(0, 1, syntax_set()).is_none());
+    }
+
+    #[test]
+    fn plain_text_has_no_highlighting() {
+        let mut d = doc_state("a.unknownext", "just text\n");
+        assert!(d.range(0, 0, syntax_set()).is_none());
+    }
+}

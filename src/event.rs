@@ -143,6 +143,13 @@ pub enum UserEvent {
         request: u64,
         result: Result<crate::files::document::Document, crate::files::document::OpenError>,
     },
+    /// `highlight-worker` highlighted these lines of `doc`; `plain` says
+    /// the document is not highlighted at all (no syntax, or too slow).
+    Highlighted {
+        doc: u64,
+        lines: Vec<(u32, Vec<crate::files::highlight::StyledSpan>)>,
+        plain: bool,
+    },
     /// `editor-detect` found these external editors (SPEC 13).
     EditorsDetected(Vec<crate::files::editors::DetectedEditor>),
     /// A background job has something to tell the user (SPEC 13: reveal,
@@ -287,6 +294,12 @@ impl fmt::Debug for UserEvent {
                 .field("generation", generation)
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
+                .finish(),
+            Self::Highlighted { doc, lines, plain } => f
+                .debug_struct("Highlighted")
+                .field("doc", doc)
+                .field("lines", &lines.len())
+                .field("plain", plain)
                 .finish(),
             Self::FileLoaded { request, result } => f
                 .debug_struct("FileLoaded")

@@ -7,6 +7,7 @@
 
 pub mod document;
 pub mod editors;
+pub mod highlight;
 pub mod reveal;
 pub mod tree;
 pub mod watch;

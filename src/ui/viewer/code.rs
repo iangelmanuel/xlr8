@@ -3,9 +3,14 @@
 //! visible lines are shaped and painted; columns come from the font's
 //! advance, so a line is cut to the visible columns before shaping.
 
-use crate::files::document;
+use crate::config::theme::{ResolvedSyntax, Rgb};
+use crate::files::document::{self, MAX_PAINTED_CHARS, TAB_WIDTH};
+use crate::files::highlight::{StyledSpan, SyntaxColor};
 
 use super::super::design::{SPACE, WEIGHT_REGULAR};
+
+/// Weight of `markup.heading`.
+const WEIGHT_BOLD: u16 = 700;
 use super::super::layout::{Rect, rgba};
 use super::super::state::HitRegion;
 use super::super::text::UiFont;
@@ -14,17 +19,98 @@ use super::{FileView, ViewerParams, push_text_hit};
 
 /// Lines beyond the visible ones that the viewer models (highlight
 /// requests ask for them ahead of the scroll).
-#[allow(dead_code)] // Highlight requests (SPEC 13 step 13).
 pub const MARGIN_LINES: usize = 20;
 
 /// The lines to model when `top` is the first visible one and `visible`
 /// fit: the visible ones and [`MARGIN_LINES`] on each side.
-#[allow(dead_code)] // Highlight requests (SPEC 13 step 13).
 pub fn modeled_range(top: f32, visible: f32, count: usize) -> std::ops::Range<usize> {
     let first = top.floor().max(0.0) as usize;
     let start = first.saturating_sub(MARGIN_LINES);
     let end = (first + visible.ceil() as usize + 1 + MARGIN_LINES).min(count);
     start.min(end)..end
+}
+
+/// A stretch of painted text in one color, starting at display column
+/// `col`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub col: usize,
+    pub text: String,
+    pub color: SyntaxColor,
+    pub bold: bool,
+}
+
+/// The painted text of `line` in display columns `[first, first + count)`
+/// (tabs expanded, `…` past [`MAX_PAINTED_CHARS`]), split where the color
+/// of `spans` changes.
+pub fn painted_runs(line: &str, spans: &[StyledSpan], first: usize, count: usize) -> Vec<Run> {
+    let end = first.saturating_add(count);
+    let mut runs: Vec<Run> = Vec::new();
+    let mut push = |col: usize, c: char, color: SyntaxColor, bold: bool| {
+        if let Some(last) = runs.last_mut()
+            && last.color == color
+            && last.bold == bold
+            && last.col + last.text.chars().count() == col
+        {
+            last.text.push(c);
+            return;
+        }
+        runs.push(Run {
+            col,
+            text: c.to_string(),
+            color,
+            bold,
+        });
+    };
+    let mut col = 0usize;
+    let mut si = 0usize;
+    for (i, c) in line.char_indices() {
+        if col >= end {
+            break;
+        }
+        if col >= MAX_PAINTED_CHARS {
+            if col >= first {
+                push(col, '…', SyntaxColor::Plain, false);
+            }
+            break;
+        }
+        while si < spans.len() && (spans[si].byte_end as usize) <= i {
+            si += 1;
+        }
+        let (color, bold) = match spans.get(si) {
+            Some(s) if (s.byte_start as usize) <= i => (s.color, s.bold),
+            _ => (SyntaxColor::Plain, false),
+        };
+        if c == '\t' {
+            let next = (col / TAB_WIDTH + 1) * TAB_WIDTH;
+            for k in col.max(first)..next.min(end) {
+                push(k, ' ', color, bold);
+            }
+            col = next;
+        } else {
+            if col >= first {
+                push(col, c, color, bold);
+            }
+            col += 1;
+        }
+    }
+    runs
+}
+
+/// The theme color of `color` (`Plain`: the foreground).
+pub fn resolve_color(syntax: &ResolvedSyntax, color: SyntaxColor, foreground: Rgb) -> Rgb {
+    match color {
+        SyntaxColor::Comment => syntax.comment,
+        SyntaxColor::String => syntax.string,
+        SyntaxColor::Number => syntax.number,
+        SyntaxColor::Keyword => syntax.keyword,
+        SyntaxColor::Function => syntax.function,
+        SyntaxColor::Type => syntax.r#type,
+        SyntaxColor::Parameter => syntax.parameter,
+        SyntaxColor::Punctuation => syntax.punctuation,
+        SyntaxColor::Heading => syntax.heading,
+        SyntaxColor::Plain => foreground,
+    }
 }
 
 /// Digits of the gutter for `count` lines (at least 3).
@@ -114,10 +200,20 @@ pub(super) fn render_code(
         let gutter = Rect::new(body.x, body.y, gutter_w, body.h);
         let color = if current == Some(i) { fg } else { muted };
         p.emit_centered_y(&shaped, nx, y, line_h, color, gutter);
-        let painted = document::painted_slice(line, col0, cols);
-        if !painted.trim_end().is_empty() {
-            let shaped = p.text(&painted, UiFont::Mono, size, WEIGHT_REGULAR, None);
-            p.emit_centered_y(&shaped, text.x - shift, y, line_h, fg, text);
+        let spans = view.highlight.get(i as u32).unwrap_or(&[]);
+        for run in painted_runs(line, spans, col0, cols) {
+            if run.text.trim_end().is_empty() {
+                continue;
+            }
+            let weight = if run.bold {
+                WEIGHT_BOLD
+            } else {
+                WEIGHT_REGULAR
+            };
+            let shaped = p.text(&run.text, UiFont::Mono, size, weight, None);
+            let color = rgba(resolve_color(&t.syntax, run.color, p.theme.foreground), 1.0);
+            let x = text.x - shift + (run.col - col0) as f32 * char_w;
+            p.emit_centered_y(&shaped, x, y, line_h, color, text);
         }
     }
 }
@@ -132,6 +228,44 @@ mod tests {
         assert_eq!(modeled_range(100.5, 30.0, 1000), 80..151);
         assert_eq!(modeled_range(990.0, 30.0, 1000), 970..1000);
         assert_eq!(modeled_range(0.0, 30.0, 0), 0..0);
+    }
+
+    #[test]
+    fn runs_follow_the_spans_and_tabs() {
+        let span = |a, b, color| StyledSpan {
+            byte_start: a,
+            byte_end: b,
+            color,
+            bold: false,
+        };
+        let spans = [
+            span(0, 2, SyntaxColor::Keyword),
+            span(4, 7, SyntaxColor::String),
+        ];
+        let runs = painted_runs("fn\tx\"s\" y", &spans, 0, 40);
+        let summary: Vec<(usize, &str, SyntaxColor)> = runs
+            .iter()
+            .map(|r| (r.col, r.text.as_str(), r.color))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (0, "fn", SyntaxColor::Keyword),
+                (2, "  x", SyntaxColor::Plain),
+                (5, "\"s\"", SyntaxColor::String),
+                (8, " y", SyntaxColor::Plain),
+            ]
+        );
+        // A window that starts inside the tab.
+        let runs = painted_runs("fn\tx", &spans, 3, 10);
+        assert_eq!(runs[0].col, 3);
+        assert_eq!(runs[0].text, " x");
+        // Without spans it is the plain painted slice.
+        let plain: String = painted_runs("a\tb", &[], 0, 10)
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(plain, document::painted_slice("a\tb", 0, 10));
     }
 
     #[test]

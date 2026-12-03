@@ -31,15 +31,12 @@ pub const TAB_WIDTH: usize = 4;
 
 /// A decoded text file.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // `id`, `path`, `syntax`, `plain`: the highlighter (step 13).
 pub struct Document {
     pub id: DocId,
     pub path: PathBuf,
     pub text: Arc<str>,
     /// Byte offset where each line starts; 10 000 lines ≈ 40 KB.
     pub line_starts: Arc<[u32]>,
-    /// Name of the syntect syntax (SPEC 13 step 13); `None`: plain text.
-    pub syntax: Option<String>,
     /// Without highlighting (a large file forced open, or a failure).
     pub plain: bool,
     /// Widest line in display columns (tabs expanded), at most
@@ -121,7 +118,6 @@ pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenE
         path: path.to_path_buf(),
         text: Arc::from(text),
         line_starts: Arc::from(starts),
-        syntax: None,
         plain: force_plain,
         max_columns: u32::try_from(max_columns).unwrap_or(u32::MAX),
     })
@@ -248,9 +244,11 @@ pub fn byte_of_column(line: &str, col: usize) -> usize {
     line.len()
 }
 
-/// The painted text of `line`: tabs expanded, display columns
+/// The painted text of `line` without colors (tests check the colored
+/// runs of the viewer against it): tabs expanded, display columns
 /// `[first, first + count)`, and `…` when the line goes past
 /// [`MAX_PAINTED_CHARS`] inside that window.
+#[cfg(test)]
 pub fn painted_slice(line: &str, first: usize, count: usize) -> String {
     let end = first.saturating_add(count);
     let mut out = String::new();

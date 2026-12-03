@@ -8,12 +8,14 @@
 
 pub mod code;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use winit::window::CursorIcon;
 
 use crate::config::theme::Theme;
-use crate::files::document::{self, Document, OpenError};
+use crate::files::document::{self, DocId, Document, OpenError};
+use crate::files::highlight::{LINE_CACHE, StyledSpan};
 use crate::files::tree::GitBadge;
 use crate::renderer::Renderer;
 
@@ -127,6 +129,67 @@ impl ViewerLayout {
     }
 }
 
+/// Highlighted lines of the open document, least recently painted out
+/// first past [`LINE_CACHE`] lines.
+#[derive(Debug, Default)]
+pub struct HighlightCache {
+    lines: HashMap<u32, (Vec<StyledSpan>, u64)>,
+    clock: u64,
+    /// The document `highlight-worker` holds for this view.
+    pub doc: Option<DocId>,
+    /// A range is in flight (one at a time).
+    pub pending: bool,
+    /// No highlighting for this document (no syntax, too slow, or plain).
+    pub plain: bool,
+}
+
+impl HighlightCache {
+    /// Forgets everything; returns the document to close in the worker.
+    pub fn reset(&mut self) -> Option<DocId> {
+        let doc = self.doc.take();
+        *self = Self::default();
+        doc
+    }
+
+    pub fn insert(&mut self, lines: Vec<(u32, Vec<StyledSpan>)>) {
+        for (line, spans) in lines {
+            self.clock += 1;
+            self.lines.insert(line, (spans, self.clock));
+        }
+        if self.lines.len() > LINE_CACHE {
+            // Down to 7/8 of the cap, oldest first.
+            let keep = LINE_CACHE * 7 / 8;
+            let mut stamps: Vec<u64> = self.lines.values().map(|(_, t)| *t).collect();
+            let cut = stamps.len() - keep;
+            let (_, &mut threshold, _) = stamps.select_nth_unstable(cut);
+            self.lines.retain(|_, (_, t)| *t >= threshold);
+        }
+    }
+
+    /// The spans of `line` (marked as just used).
+    pub fn get(&mut self, line: u32) -> Option<&[StyledSpan]> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.lines.get_mut(&line).map(|(spans, t)| {
+            *t = clock;
+            spans.as_slice()
+        })
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// First and last line of `range` not highlighted yet.
+    pub fn missing(&self, range: std::ops::Range<usize>) -> Option<(u32, u32)> {
+        let absent = |i: &usize| !self.lines.contains_key(&(*i as u32));
+        let first = range.clone().find(absent)?;
+        let last = range.rev().find(absent).unwrap_or(first);
+        Some((first as u32, last as u32))
+    }
+}
+
 /// A file open in the viewer.
 #[derive(Debug)]
 pub struct FileView {
@@ -148,6 +211,7 @@ pub struct FileView {
     /// Opened with «Open without highlighting».
     pub force_plain: bool,
     pub layout: ViewerLayout,
+    pub highlight: HighlightCache,
 }
 
 impl FileView {
@@ -164,6 +228,7 @@ impl FileView {
             goto: None,
             force_plain: false,
             layout: ViewerLayout::default(),
+            highlight: HighlightCache::default(),
         }
     }
 
@@ -605,7 +670,6 @@ mod tests {
             path: PathBuf::from("/x/a.rs"),
             text: Arc::from(text),
             line_starts: Arc::from(starts),
-            syntax: None,
             plain: false,
             max_columns: 10,
         }
@@ -673,6 +737,25 @@ mod tests {
         v.apply_loaded(Err(OpenError::Io("gone".into())));
         assert!(v.doc.is_none());
         assert_eq!(v.error, Some(OpenError::Io("gone".into())));
+    }
+
+    #[test]
+    fn highlight_cache_evicts_the_least_recently_used() {
+        let mut c = HighlightCache::default();
+        assert_eq!(c.missing(0..10), Some((0, 9)));
+        c.insert((0..5).map(|i| (i, Vec::new())).collect());
+        assert_eq!(c.missing(0..10), Some((5, 9)));
+        assert_eq!(c.missing(2..4), None);
+        // Line 0 is painted again: it outlives the others.
+        c.insert((5..LINE_CACHE as u32).map(|i| (i, Vec::new())).collect());
+        assert!(c.get(0).is_some());
+        c.insert(vec![(LINE_CACHE as u32, Vec::new())]);
+        assert!(c.len() <= LINE_CACHE * 7 / 8 + 1);
+        assert!(c.get(0).is_some());
+        assert!(c.get(1).is_none());
+        c.doc = Some(3);
+        assert_eq!(c.reset(), Some(3));
+        assert_eq!(c.len(), 0);
     }
 
     #[test]

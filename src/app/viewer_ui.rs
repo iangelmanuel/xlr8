@@ -13,6 +13,7 @@ use super::{App, Prompt};
 use crate::clipboard::ClipboardKind;
 use crate::event::UserEvent;
 use crate::files::document::{Document, OpenError};
+use crate::files::highlight::{HighlightRequest, HighlightWorker, StyledSpan};
 use crate::files::worker::{FsRequest, FsWorker};
 use crate::input::Mods;
 use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
@@ -20,6 +21,7 @@ use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::toast::ToastKind;
+use crate::ui::viewer::code::modeled_range;
 use crate::ui::viewer::{FileView, TabView, TextRange, ViewerAction};
 
 /// Lines per wheel notch.
@@ -48,7 +50,11 @@ impl App {
             return;
         };
         let id = tab.id.0;
-        tab.view = TabView::File(Box::new(FileView::new(path, relative, request)));
+        let old = std::mem::replace(
+            &mut tab.view,
+            TabView::File(Box::new(FileView::new(path, relative, request))),
+        );
+        self.forget_highlights(old);
         self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
         self.viewer_dragging = false;
         if matches!(self.prompt, Prompt::FilesTree) {
@@ -97,10 +103,99 @@ impl App {
             .iter_mut()
             .filter_map(|t| t.view.file_mut())
             .find(|v| v.request == request);
-        if let Some(view) = view {
-            view.apply_loaded(result);
-            self.schedule_redraw();
+        let Some(view) = view else {
+            return;
+        };
+        let before = view.doc.as_ref().map(|d| d.id);
+        view.apply_loaded(result);
+        let after = view.doc.as_ref().map(|d| (d.id, d.plain));
+        if after.map(|(id, _)| id) != before {
+            // A new text: the worker highlights it from scratch.
+            let close = view.highlight.reset();
+            let open = match (&view.doc, after) {
+                (Some(doc), Some((_, false))) => {
+                    view.highlight.doc = Some(doc.id);
+                    Some(HighlightRequest::Open {
+                        doc: doc.id,
+                        path: doc.path.clone(),
+                        text: doc.text.clone(),
+                        line_starts: doc.line_starts.clone(),
+                    })
+                }
+                _ => {
+                    view.highlight.plain = true;
+                    None
+                }
+            };
+            let proxy = &self.proxy;
+            let worker = self
+                .highlight_worker
+                .get_or_insert_with(|| HighlightWorker::spawn(proxy.clone()));
+            if let Some(doc) = close {
+                worker.request(HighlightRequest::Close { doc });
+            }
+            if let Some(open) = open {
+                worker.request(open);
+            }
         }
+        self.schedule_redraw();
+    }
+
+    /// A view left its tab: the worker drops its document.
+    pub(super) fn forget_highlights(&mut self, mut view: TabView) {
+        if let Some(doc) = view.file_mut().and_then(|v| v.highlight.reset())
+            && let Some(worker) = &self.highlight_worker
+        {
+            worker.request(HighlightRequest::Close { doc });
+        }
+    }
+
+    /// Asks for the lines about to be painted that are not highlighted
+    /// yet (the visible ones and a margin), one range at a time.
+    pub(super) fn request_highlights(&mut self, now: Instant) {
+        let top = self.viewer_top(now);
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        let (Some(doc), cache) = (view.doc.as_ref(), &mut view.highlight) else {
+            return;
+        };
+        if cache.plain || cache.pending || cache.doc != Some(doc.id) {
+            return;
+        }
+        let range = modeled_range(top, view.layout.visible_lines(), doc.line_count());
+        let Some((first, last)) = cache.missing(range) else {
+            return;
+        };
+        cache.pending = true;
+        let doc = doc.id;
+        if let Some(worker) = &self.highlight_worker {
+            worker.request(HighlightRequest::Range { doc, first, last });
+        }
+    }
+
+    /// `UserEvent::Highlighted`.
+    pub(super) fn on_highlighted(
+        &mut self,
+        doc: u64,
+        lines: Vec<(u32, Vec<StyledSpan>)>,
+        plain: bool,
+    ) {
+        let view = self
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .filter_map(|t| t.view.file_mut())
+            .find(|v| v.highlight.doc == Some(doc));
+        let Some(view) = view else {
+            return;
+        };
+        view.highlight.pending = false;
+        if plain {
+            view.highlight.plain = true;
+        }
+        view.highlight.insert(lines);
+        self.schedule_redraw();
     }
 
     /// Back to the grid of the active tab (it gets the keyboard).
@@ -112,7 +207,8 @@ impl App {
             return;
         }
         let id = tab.id.0;
-        tab.view = TabView::Terminal;
+        let old = std::mem::take(&mut tab.view);
+        self.forget_highlights(old);
         self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
         self.viewer_dragging = false;
         // The grid was not rebuilt while hidden.

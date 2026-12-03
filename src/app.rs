@@ -174,6 +174,8 @@ pub struct App {
     viewer_request: u64,
     /// A selection drag in the viewer is in progress.
     viewer_dragging: bool,
+    /// `highlight-worker`, started with the first file opened.
+    highlight_worker: Option<crate::files::highlight::HighlightWorker>,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -472,6 +474,7 @@ impl App {
             pending_editor_open: None,
             viewer_request: 0,
             viewer_dragging: false,
+            highlight_worker: None,
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -1295,6 +1298,8 @@ impl App {
             return;
         }
         if !tab.view.is_terminal() {
+            let view = std::mem::take(&mut tab.view);
+            self.forget_highlights(view);
             self.sync_watch();
         }
         if active_changed {
@@ -5654,6 +5659,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
+            UserEvent::Highlighted { doc, lines, plain } => self.on_highlighted(doc, lines, plain),
             UserEvent::IndexProgress {
                 generation,
                 paths,
@@ -5960,6 +5966,9 @@ impl ApplicationHandler<UserEvent> for App {
                 // The file viewer (SPEC 13), gathered before the renderer is
                 // borrowed.
                 let viewer_on = self.viewer_active();
+                if viewer_on {
+                    self.request_highlights(now);
+                }
                 let viewer_top = self.viewer_top(now);
                 let viewer_badge = self.viewer_badge();
                 let viewer_editor = if viewer_on {
