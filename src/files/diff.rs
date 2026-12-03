@@ -12,9 +12,6 @@
 //! - Lines are compared without their `\n`: a missing newline at the end
 //!   of the file is not a change.
 
-// The diff view (SPEC 13 step 16) uses the rest of this module.
-#![allow(dead_code)]
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -107,6 +104,7 @@ pub struct Hunk {
 
 /// The diff of one file.
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // `path`, `old_path`, `mode`: what the model is of (logs, tests).
 pub struct DiffModel {
     pub path: String,
     pub old_path: Option<String>,
@@ -124,12 +122,12 @@ pub struct DiffModel {
 impl DiffModel {
     /// Line `n` (1-based) of the old side.
     pub fn old_line(&self, n: u32) -> &str {
-        line_of(&self.old_text, &self.old_starts, n)
+        line_text(&self.old_text, &self.old_starts, n)
     }
 
     /// Line `n` (1-based) of the new side.
     pub fn new_line(&self, n: u32) -> &str {
-        line_of(&self.new_text, &self.new_starts, n)
+        line_text(&self.new_text, &self.new_starts, n)
     }
 
     /// Whether the two sides are the same.
@@ -138,7 +136,8 @@ impl DiffModel {
     }
 }
 
-fn line_of<'a>(text: &'a str, starts: &[u32], n: u32) -> &'a str {
+/// Line `n` (1-based) of `text` split at `starts` (see [`split_starts`]).
+pub fn line_text<'a>(text: &'a str, starts: &[u32], n: u32) -> &'a str {
     let Some(i) = (n as usize).checked_sub(1) else {
         return "";
     };
@@ -441,6 +440,70 @@ pub fn load(
         });
     }
     Ok(compute(path, old_path, mode, &old, &new))
+}
+
+/// A diff to compute in `diff-worker`.
+#[derive(Debug, Clone)]
+pub struct DiffJob {
+    pub request: u64,
+    /// The view (tab) asking: a newer job of the same view replaces a
+    /// pending one.
+    pub view: u64,
+    pub repo_root: std::path::PathBuf,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub mode: DiffMode,
+}
+
+/// Handle of the `diff-worker` thread.
+pub struct DiffWorker {
+    tx: std::sync::mpsc::Sender<DiffJob>,
+}
+
+impl DiffWorker {
+    pub fn spawn(proxy: winit::event_loop::EventLoopProxy<crate::event::UserEvent>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<DiffJob>();
+        let spawned = std::thread::Builder::new()
+            .name("diff-worker".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // One pending job per view: the newest wins.
+                    let mut jobs = vec![first];
+                    while let Ok(next) = rx.try_recv() {
+                        match jobs.iter_mut().find(|j| j.view == next.view) {
+                            Some(slot) => *slot = next,
+                            None => jobs.push(next),
+                        }
+                    }
+                    for job in jobs {
+                        let started = std::time::Instant::now();
+                        let result =
+                            load(&job.repo_root, &job.path, job.old_path.as_deref(), job.mode);
+                        log::debug!(
+                            "diff: {} ({:?}) in {} ms",
+                            job.path,
+                            job.mode,
+                            started.elapsed().as_millis()
+                        );
+                        let event = crate::event::UserEvent::DiffReady {
+                            request: job.request,
+                            result,
+                        };
+                        if proxy.send_event(event).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            log::warn!("diff-worker thread failed to start: {err}");
+        }
+        Self { tx }
+    }
+
+    pub fn request(&self, job: DiffJob) {
+        let _ = self.tx.send(job);
+    }
 }
 
 #[cfg(test)]

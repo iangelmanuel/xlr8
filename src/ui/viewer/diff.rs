@@ -1,0 +1,794 @@
+//! The diff view (SPEC 13): inline (one column, old and new line numbers,
+//! `+`/`−` in the gutter) or side by side (two columns scrolling together,
+//! blank cells where a side has no line). Added and deleted lines get
+//! `diff_added_bg`/`diff_deleted_bg`, changed words `diff_*_word`, and the
+//! syntax colors on top. Unchanged stretches show as «⋯ N unchanged lines»
+//! rows that unfold with a click.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use winit::window::CursorIcon;
+
+use crate::files::diff::{DiffMode, DiffModel, DiffRow, DiffRowKind, line_text, unfold};
+use crate::files::document::{self, OpenError};
+
+use super::super::design::{SPACE, WEIGHT_REGULAR};
+use super::super::layout::{Rect, rgba};
+use super::super::state::{HitRegion, UiState, WidgetId};
+use super::super::text::UiFont;
+use super::super::widgets::{Interaction, Painter};
+use super::code::{painted_runs, resolve_color};
+use super::{HighlightCache, ViewerLayout, ViewerParams, ViewerSearch};
+
+/// How the diff is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiffLayout {
+    Inline,
+    SideBySide,
+}
+
+impl DiffLayout {
+    pub fn other(self) -> Self {
+        match self {
+            DiffLayout::Inline => DiffLayout::SideBySide,
+            DiffLayout::SideBySide => DiffLayout::Inline,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DiffLayout::Inline => "Inline",
+            DiffLayout::SideBySide => "Side by side",
+        }
+    }
+}
+
+/// Columns of the font from which «auto» lays the diff side by side.
+pub const SIDE_BY_SIDE_COLUMNS: f32 = 160.0;
+
+/// A side-by-side row.
+pub type SplitRow = (Option<DiffRow>, Option<DiffRow>);
+
+/// The diff of a changed file, open in a tab.
+#[derive(Debug)]
+pub struct DiffView {
+    /// Absolute path of the file.
+    pub path: PathBuf,
+    pub repo_root: PathBuf,
+    /// Relative to the repo root (`/` separators).
+    pub rel: String,
+    pub old_path: Option<String>,
+    pub mode: DiffMode,
+    pub model: Option<DiffModel>,
+    pub error: Option<OpenError>,
+    /// The diff in flight (its answer is the one kept).
+    pub request: u64,
+    /// First visible row (fractional with smooth scrolling: the target).
+    pub scroll_row: f32,
+    pub scroll_x: f32,
+    /// Folds opened by the user, by the first old line they hide.
+    pub expanded_folds: Vec<u32>,
+    pub search: Option<ViewerSearch>,
+    /// Rows with the opened folds unfolded.
+    pub rows: Vec<DiffRow>,
+    pub split: Vec<SplitRow>,
+    /// The layout drawn last frame.
+    pub shown: DiffLayout,
+    pub layout: ViewerLayout,
+    pub hl_old: HighlightCache,
+    pub hl_new: HighlightCache,
+    /// New-side line (1-based) to show once the diff arrives (from the
+    /// file view's «Show diff»).
+    pub pending_line: Option<u32>,
+    /// What the search runs on: the inline rows' text, one row per line.
+    pub search_text: Option<(Arc<str>, Arc<[u32]>)>,
+    /// `(new side?, line)` → inline row, for search marks in the split
+    /// layout.
+    row_of_line: HashMap<(bool, u32), u32>,
+    /// Inline row → split row.
+    split_of_row: Vec<u32>,
+    /// Widest line of either side, in display columns.
+    max_columns: usize,
+}
+
+impl DiffView {
+    pub fn new(
+        path: PathBuf,
+        repo_root: PathBuf,
+        rel: String,
+        old_path: Option<String>,
+        mode: DiffMode,
+        request: u64,
+    ) -> Self {
+        Self {
+            path,
+            repo_root,
+            rel,
+            old_path,
+            mode,
+            model: None,
+            error: None,
+            request,
+            scroll_row: 0.0,
+            scroll_x: 0.0,
+            expanded_folds: Vec::new(),
+            search: None,
+            rows: Vec::new(),
+            split: Vec::new(),
+            shown: DiffLayout::Inline,
+            layout: ViewerLayout::default(),
+            hl_old: HighlightCache::default(),
+            hl_new: HighlightCache::default(),
+            pending_line: None,
+            search_text: None,
+            row_of_line: HashMap::new(),
+            split_of_row: Vec::new(),
+            max_columns: 0,
+        }
+    }
+
+    /// The header's title: the path, or «old → new» for a rename.
+    pub fn title(&self) -> String {
+        match &self.old_path {
+            Some(old) => format!("{old} → {}", self.rel),
+            None => self.rel.clone(),
+        }
+    }
+
+    /// A diff arrived: a new mode or text keeps the scroll (clamped) and
+    /// the opened folds.
+    pub fn apply(&mut self, result: Result<DiffModel, OpenError>) {
+        match result {
+            Ok(model) => {
+                let widest = |text: &str, starts: &[u32]| {
+                    (1..=starts.len() as u32)
+                        .map(|n| document::display_columns(line_text(text, starts, n)))
+                        .max()
+                        .unwrap_or(0)
+                };
+                self.max_columns = widest(&model.old_text, &model.old_starts)
+                    .max(widest(&model.new_text, &model.new_starts));
+                self.model = Some(model);
+                self.error = None;
+                self.rebuild();
+                if let Some(line) = self.pending_line.take() {
+                    let row = self.row_of_new_line(line, self.shown);
+                    self.scroll_row = row as f32;
+                }
+                self.scroll_row = self.scroll_row.clamp(0.0, self.max_scroll());
+            }
+            Err(err) => {
+                self.model = None;
+                self.rows.clear();
+                self.split.clear();
+                self.error = Some(err);
+            }
+        }
+    }
+
+    /// Rows of the model with the opened folds unfolded, and the search
+    /// text.
+    pub fn rebuild(&mut self) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        let open = |row: &DiffRow| {
+            matches!(row.kind, DiffRowKind::Folded { .. })
+                && row
+                    .old_line
+                    .is_some_and(|l| self.expanded_folds.contains(&l))
+        };
+        let mut rows = Vec::with_capacity(model.rows_inline.len());
+        for row in &model.rows_inline {
+            if open(row) {
+                rows.extend(unfold(row));
+            } else {
+                rows.push(row.clone());
+            }
+        }
+        let mut split = Vec::with_capacity(model.rows_split.len());
+        for (l, r) in &model.rows_split {
+            match l {
+                Some(row) if open(row) => {
+                    split.extend(unfold(row).into_iter().map(|c| (Some(c.clone()), Some(c))));
+                }
+                _ => split.push((l.clone(), r.clone())),
+            }
+        }
+        // Search text and the row maps.
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(rows.len());
+        let mut row_of_line = HashMap::new();
+        for (i, row) in rows.iter().enumerate() {
+            starts.push(text.len() as u32);
+            let line = match (row.kind, row.old_line, row.new_line) {
+                (DiffRowKind::Folded { .. }, _, _) => "",
+                (DiffRowKind::Deleted, Some(o), _) => model.old_line(o),
+                (_, _, Some(n)) => model.new_line(n),
+                _ => "",
+            };
+            text.push_str(line);
+            text.push('\n');
+            if matches!(row.kind, DiffRowKind::Folded { .. }) {
+                continue;
+            }
+            if let Some(o) = row.old_line {
+                row_of_line.insert((false, o), i as u32);
+            }
+            if let Some(n) = row.new_line {
+                row_of_line.insert((true, n), i as u32);
+            }
+        }
+        let mut split_of_row = vec![0u32; rows.len()];
+        for (s, (l, r)) in split.iter().enumerate() {
+            for (cell, new_side) in [(l, false), (r, true)] {
+                let Some(row) = cell else {
+                    continue;
+                };
+                let line = if new_side { row.new_line } else { row.old_line };
+                if let Some(&i) = line.and_then(|l| row_of_line.get(&(new_side, l))) {
+                    split_of_row[i as usize] = s as u32;
+                }
+            }
+        }
+        self.rows = rows;
+        self.split = split;
+        self.row_of_line = row_of_line;
+        self.split_of_row = split_of_row;
+        self.search_text = Some((Arc::from(text), Arc::from(starts)));
+    }
+
+    /// Opens the fold at display row `row` of the shown layout.
+    pub fn expand(&mut self, row: usize) {
+        let fold = match self.shown {
+            DiffLayout::Inline => self.rows.get(row),
+            DiffLayout::SideBySide => self.split.get(row).and_then(|(l, _)| l.as_ref()),
+        };
+        if let Some(DiffRow {
+            kind: DiffRowKind::Folded { .. },
+            old_line: Some(line),
+            ..
+        }) = fold
+        {
+            self.expanded_folds.push(*line);
+            self.rebuild();
+        }
+    }
+
+    pub fn row_count(&self, layout: DiffLayout) -> usize {
+        match layout {
+            DiffLayout::Inline => self.rows.len(),
+            DiffLayout::SideBySide => self.split.len(),
+        }
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        (self.row_count(self.shown) as f32 - self.layout.visible_lines()).max(0.0)
+    }
+
+    pub fn max_scroll_x(&self) -> f32 {
+        if self.model.is_none() {
+            return 0.0;
+        }
+        let w = (self.max_columns as f32 + 2.0) * self.layout.char_w;
+        (w - self.layout.text.w).max(0.0)
+    }
+
+    /// The inline row shown at split row `s` (its first cell's).
+    pub fn inline_of_display(&self, s: usize) -> usize {
+        self.split_of_row
+            .iter()
+            .position(|&r| r as usize >= s)
+            .unwrap_or(0)
+    }
+
+    /// The display row (of `layout`) of inline row `i`.
+    pub fn display_row(&self, i: usize, layout: DiffLayout) -> usize {
+        match layout {
+            DiffLayout::Inline => i,
+            DiffLayout::SideBySide => self.split_of_row.get(i).copied().unwrap_or(0) as usize,
+        }
+    }
+
+    /// First display row showing new line `line` (or the nearest after
+    /// it).
+    pub fn row_of_new_line(&self, line: u32, layout: DiffLayout) -> usize {
+        let i = self
+            .rows
+            .iter()
+            .position(|r| match (r.kind, r.new_line) {
+                (DiffRowKind::Folded { lines }, Some(n)) => n + lines > line,
+                (_, Some(n)) => n >= line,
+                _ => false,
+            })
+            .unwrap_or(0);
+        self.display_row(i, layout)
+    }
+
+    /// New-side line (1-based) at the top of the view: the file view opens
+    /// there.
+    pub fn top_new_line(&self) -> u32 {
+        let first = self.scroll_row.floor().max(0.0) as usize;
+        let new_line = |r: &DiffRow| r.new_line;
+        let found = match self.shown {
+            DiffLayout::Inline => self.rows.iter().skip(first).find_map(new_line),
+            DiffLayout::SideBySide => self
+                .split
+                .iter()
+                .skip(first)
+                .find_map(|(_, r)| r.as_ref().and_then(new_line)),
+        };
+        found.unwrap_or(1)
+    }
+
+    /// The old and new lines (1-based) the display rows `range` show, for
+    /// highlighting.
+    pub fn lines_in(&self, range: std::ops::Range<usize>) -> (Vec<u32>, Vec<u32>) {
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        // Each cell paints one side: deleted lines the old, the rest the
+        // new (and in the split layout the left context cell the old).
+        let mut cell = |row: &DiffRow, left: bool| match row.kind {
+            DiffRowKind::Folded { .. } => {}
+            DiffRowKind::Deleted => old.extend(row.old_line),
+            DiffRowKind::Context if left => old.extend(row.old_line),
+            _ => new.extend(row.new_line),
+        };
+        match self.shown {
+            DiffLayout::Inline => {
+                for row in self.rows.get(range).unwrap_or(&[]) {
+                    cell(row, false);
+                }
+            }
+            DiffLayout::SideBySide => {
+                for (l, r) in self.split.get(range).unwrap_or(&[]) {
+                    if let Some(l) = l {
+                        cell(l, true);
+                    }
+                    if let Some(r) = r {
+                        cell(r, false);
+                    }
+                }
+            }
+        }
+        (old, new)
+    }
+}
+
+/// Paints the rows of `view` in `body`.
+pub(super) fn render_diff_body(
+    p: &mut Painter,
+    view: &mut DiffView,
+    params: &ViewerParams,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    body: Rect,
+) {
+    let Some(model) = view.model.take() else {
+        return;
+    };
+    let search = view.search.take();
+    let line_h = view.layout.line_h;
+    let char_w = view.layout.char_w;
+    let pad = p.s(SPACE[3]);
+    let digits =
+        super::code::gutter_digits(model.old_starts.len().max(model.new_starts.len())) as f32;
+    let top = params.top.max(0.0);
+    let first = top.floor() as usize;
+    let dy = ((top - first as f32) * line_h).round();
+    let count = (body.h / line_h).ceil() as usize + 1;
+    let col0 = (view.scroll_x / char_w).floor() as usize;
+    let shift = view.scroll_x - col0 as f32 * char_w;
+    let size = params.font_px / p.scale;
+
+    match view.shown {
+        DiffLayout::Inline => {
+            // old number, new number, sign, text.
+            let num_w = (digits * char_w + pad).ceil();
+            let sign_w = (char_w * 2.0).ceil();
+            let gutter = num_w * 2.0 + sign_w;
+            let text = Rect::new(body.x + gutter, body.y, (body.w - gutter).max(0.0), body.h);
+            view.layout.text = text;
+            let cols = (text.w / char_w).ceil() as usize + 2;
+            for k in 0..count {
+                let i = first + k;
+                let Some(row) = view.rows.get(i).cloned() else {
+                    break;
+                };
+                let y = body.y + k as f32 * line_h - dy;
+                let band = Rect::new(body.x, y, body.w, line_h);
+                if let DiffRowKind::Folded { lines } = row.kind {
+                    fold_row(p, ui, hits, band, lines, i, body);
+                    continue;
+                }
+                let new_side = row.kind != DiffRowKind::Deleted;
+                let cell = Cell {
+                    row: &row,
+                    new_side,
+                    text_x: text.x,
+                    numbers: [
+                        (body.x, num_w, row.old_line),
+                        (body.x + num_w, num_w, row.new_line),
+                    ],
+                    sign_x: body.x + num_w * 2.0,
+                    clip: body,
+                    text_clip: text,
+                };
+                let matches = search.as_ref().map(|s| (s, i as u32));
+                let geo = Geo::of(view, size, col0, cols, shift);
+                let hl = if new_side {
+                    &mut view.hl_new
+                } else {
+                    &mut view.hl_old
+                };
+                paint_cell(p, hl, &geo, &model, &cell, matches, y);
+            }
+        }
+        DiffLayout::SideBySide => {
+            let half = (body.w / 2.0).floor();
+            let num_w = (digits * char_w + pad).ceil();
+            let sign_w = (char_w * 2.0).ceil();
+            let gutter = num_w + sign_w;
+            let left = Rect::new(body.x, body.y, half, body.h);
+            let right = Rect::new(body.x + half, body.y, body.w - half, body.h);
+            let text_l = Rect::new(left.x + gutter, body.y, (left.w - gutter).max(0.0), body.h);
+            let text_r = Rect::new(
+                right.x + gutter,
+                body.y,
+                (right.w - gutter).max(0.0),
+                body.h,
+            );
+            view.layout.text = text_l;
+            let cols = (text_l.w / char_w).ceil() as usize + 2;
+            let t = *p.tokens();
+            let line = p.hairline();
+            p.rect(
+                Rect::new(right.x - line, body.y, line, body.h),
+                rgba(t.border, 1.0),
+                None,
+                0.0,
+                body,
+            );
+            for k in 0..count {
+                let i = first + k;
+                let Some((l, r)) = view.split.get(i).cloned() else {
+                    break;
+                };
+                let y = body.y + k as f32 * line_h - dy;
+                if let Some(row) = &l
+                    && let DiffRowKind::Folded { lines } = row.kind
+                {
+                    fold_row(
+                        p,
+                        ui,
+                        hits,
+                        Rect::new(body.x, y, body.w, line_h),
+                        lines,
+                        i,
+                        body,
+                    );
+                    continue;
+                }
+                for (cell_row, side, text_rect, new_side) in
+                    [(&l, left, text_l, false), (&r, right, text_r, true)]
+                {
+                    let Some(row) = cell_row else {
+                        // No line on this side: a quiet filler.
+                        p.rect(
+                            Rect::new(side.x, y, side.w, line_h),
+                            p.fg(0.03),
+                            None,
+                            0.0,
+                            side,
+                        );
+                        continue;
+                    };
+                    let line_no = if new_side { row.new_line } else { row.old_line };
+                    let cell = Cell {
+                        row,
+                        new_side,
+                        text_x: text_rect.x,
+                        numbers: [(side.x, num_w, line_no), (side.x, 0.0, None)],
+                        sign_x: side.x + num_w,
+                        clip: side,
+                        text_clip: text_rect,
+                    };
+                    let matches = search.as_ref().and_then(|s| {
+                        let inline = line_no.and_then(|n| view.row_of_line.get(&(new_side, n)))?;
+                        Some((s, *inline))
+                    });
+                    let geo = Geo::of(view, size, col0, cols, shift);
+                    let hl = if new_side {
+                        &mut view.hl_new
+                    } else {
+                        &mut view.hl_old
+                    };
+                    paint_cell(p, hl, &geo, &model, &cell, matches, y);
+                }
+            }
+        }
+    }
+    super::push_text_hit(hits, body);
+    view.model = Some(model);
+    view.search = search;
+}
+
+/// Where one line of the diff is painted.
+struct Cell<'a> {
+    row: &'a DiffRow,
+    /// The line comes from the new side.
+    new_side: bool,
+    text_x: f32,
+    /// `(x, width, number)` of the number columns.
+    numbers: [(f32, f32, Option<u32>); 2],
+    sign_x: f32,
+    clip: Rect,
+    text_clip: Rect,
+}
+
+/// Metrics shared by the cells of a frame.
+struct Geo {
+    line_h: f32,
+    char_w: f32,
+    scroll_x: f32,
+    size: f32,
+    col0: usize,
+    cols: usize,
+    shift: f32,
+}
+
+impl Geo {
+    fn of(view: &DiffView, size: f32, col0: usize, cols: usize, shift: f32) -> Self {
+        Self {
+            line_h: view.layout.line_h,
+            char_w: view.layout.char_w,
+            scroll_x: view.scroll_x,
+            size,
+            col0,
+            cols,
+            shift,
+        }
+    }
+}
+
+fn paint_cell(
+    p: &mut Painter,
+    hl: &mut HighlightCache,
+    geo: &Geo,
+    model: &DiffModel,
+    cell: &Cell,
+    search: Option<(&ViewerSearch, u32)>,
+    y: f32,
+) {
+    let t = *p.tokens();
+    let (line_h, char_w, size) = (geo.line_h, geo.char_w, geo.size);
+    let (col0, cols, shift) = (geo.col0, geo.cols, geo.shift);
+    let row = cell.row;
+    let (bg, word_bg, sign) = match row.kind {
+        DiffRowKind::Added => (Some(t.diff_added_bg), t.diff_added_word, "+"),
+        DiffRowKind::Deleted => (Some(t.diff_deleted_bg), t.diff_deleted_word, "−"),
+        _ => (None, t.diff_added_word, ""),
+    };
+    let band = Rect::new(cell.clip.x, y, cell.clip.w, line_h);
+    if let Some(bg) = bg {
+        p.rect(band, rgba(bg, 1.0), None, 0.0, cell.clip);
+    }
+    let muted = rgba(t.text_muted, 1.0);
+    for (x, w, number) in cell.numbers {
+        if let Some(n) = number
+            && w > 0.0
+        {
+            let shaped = p.text(&n.to_string(), UiFont::Mono, size, WEIGHT_REGULAR, None);
+            let nx = x + w - p.s(SPACE[2]) - shaped.width;
+            p.emit_centered_y(&shaped, nx, y, line_h, muted, cell.clip);
+        }
+    }
+    if !sign.is_empty() {
+        let shaped = p.text(sign, UiFont::Mono, size, WEIGHT_REGULAR, None);
+        let color = match row.kind {
+            DiffRowKind::Added => rgba(t.git_added, 1.0),
+            _ => rgba(t.git_deleted, 1.0),
+        };
+        p.emit_centered_y(
+            &shaped,
+            cell.sign_x + char_w * 0.5,
+            y,
+            line_h,
+            color,
+            cell.clip,
+        );
+    }
+    let number = if cell.new_side {
+        row.new_line
+    } else {
+        row.old_line
+    };
+    let Some(n) = number else {
+        return;
+    };
+    let line = if cell.new_side {
+        model.new_line(n)
+    } else {
+        model.old_line(n)
+    };
+    let origin = cell.text_x - geo.scroll_x;
+    for &(a, b) in &row.words {
+        let from = document::column_of_byte(line, a as usize);
+        let to = document::column_of_byte(line, b as usize);
+        let x0 = origin + from as f32 * char_w;
+        let w = to.saturating_sub(from).max(1) as f32 * char_w;
+        p.rect(
+            Rect::new(x0, y, w, line_h),
+            rgba(word_bg, 1.0),
+            None,
+            0.0,
+            cell.text_clip,
+        );
+    }
+    if let Some((search, inline)) = search {
+        let (base, found) = search.on_line(inline);
+        for (k, &(_, a, b)) in found.iter().enumerate() {
+            let from = document::column_of_byte(line, a as usize);
+            let to = document::column_of_byte(line, b as usize);
+            let color = if search.current == Some(base + k) {
+                rgba(t.accent, 0.55)
+            } else {
+                rgba(t.accent_soft, 1.0)
+            };
+            let x0 = origin + from as f32 * char_w;
+            let w = to.saturating_sub(from).max(1) as f32 * char_w;
+            p.rect(
+                Rect::new(x0, y, w, line_h),
+                color,
+                None,
+                0.0,
+                cell.text_clip,
+            );
+        }
+    }
+    let spans = hl.get(n - 1).unwrap_or(&[]);
+    for run in painted_runs(line, spans, col0, cols) {
+        if run.text.trim_end().is_empty() {
+            continue;
+        }
+        let shaped = p.text(&run.text, UiFont::Mono, size, WEIGHT_REGULAR, None);
+        let color = rgba(resolve_color(&t.syntax, run.color, p.theme.foreground), 1.0);
+        let x = cell.text_x - shift + (run.col - col0) as f32 * char_w;
+        p.emit_centered_y(&shaped, x, y, line_h, color, cell.text_clip);
+    }
+}
+
+/// «⋯ N unchanged lines», clickable.
+fn fold_row(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    band: Rect,
+    lines: u32,
+    row: usize,
+    clip: Rect,
+) {
+    let t = *p.tokens();
+    let id = WidgetId::DiffFold(row as u32);
+    p.rect(band, rgba(t.surface, 1.0), None, 0.0, clip);
+    let overlay = Interaction::of(ui, id).overlay();
+    if overlay > 0.0 {
+        let tint = p.fg(overlay);
+        p.rect(band, tint, None, 0.0, clip);
+    }
+    let label = if lines == 1 {
+        "⋯ 1 unchanged line".to_owned()
+    } else {
+        format!(
+            "⋯ {} unchanged lines",
+            crate::ui::files::panel::group_thousands(lines as usize)
+        )
+    };
+    let shaped = p.styled(&label, super::super::design::CAPTION, None);
+    let muted = rgba(t.text_muted, 1.0);
+    p.emit_centered_y(&shaped, band.x + p.s(SPACE[5]), band.y, band.h, muted, clip);
+    hits.push(HitRegion {
+        id,
+        rect: band.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip: None,
+        enabled: true,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::diff::compute;
+
+    fn numbered(n: usize) -> String {
+        (1..=n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    fn view() -> DiffView {
+        let old = numbered(40);
+        let new = old
+            .replace("line 5\n", "line five\n")
+            .replace("line 30\n", "");
+        let mut v = DiffView::new(
+            PathBuf::from("/r/f.txt"),
+            PathBuf::from("/r"),
+            "f.txt".into(),
+            None,
+            DiffMode::All,
+            1,
+        );
+        v.apply(Ok(compute("f.txt", None, DiffMode::All, &old, &new)));
+        v
+    }
+
+    #[test]
+    fn folds_unfold_and_rows_map_between_layouts() {
+        let mut v = view();
+        let folded = v.rows.len();
+        // fold, 3 ctx, -, +, 3 ctx, fold, 3 ctx, -, 3 ctx, fold
+        assert_eq!(folded, 18);
+        assert_eq!(v.rows[0].kind, DiffRowKind::Folded { lines: 1 });
+        v.expand(0);
+        assert_eq!(v.rows.len(), folded);
+        assert_eq!(v.rows[0].kind, DiffRowKind::Context);
+        assert_eq!(v.expanded_folds, vec![1]);
+        // The middle fold.
+        let mid = v
+            .rows
+            .iter()
+            .position(|r| matches!(r.kind, DiffRowKind::Folded { .. }))
+            .unwrap();
+        v.expand(mid);
+        assert!(v.rows.len() > folded + 10);
+        // Side by side: the pair `line 5` / `line five` is one row.
+        v.shown = DiffLayout::SideBySide;
+        let deleted = v
+            .rows
+            .iter()
+            .position(|r| r.kind == DiffRowKind::Deleted)
+            .unwrap();
+        let added = deleted + 1;
+        assert_eq!(
+            v.display_row(deleted, DiffLayout::SideBySide),
+            v.display_row(added, DiffLayout::SideBySide)
+        );
+        // A new diff keeps the opened folds.
+        let old = numbered(40);
+        v.apply(Ok(compute("f.txt", None, DiffMode::All, &old, &old)));
+        assert_eq!(v.expanded_folds.len(), 2);
+    }
+
+    #[test]
+    fn lines_and_search_text_follow_the_rows() {
+        let mut v = view();
+        let (text, starts) = v.search_text.clone().unwrap();
+        assert_eq!(starts.len(), v.rows.len());
+        assert!(text.contains("line five\n"));
+        // From the file view: line 30 of the new side.
+        v.pending_line = Some(7);
+        let old = numbered(40);
+        v.apply(Ok(compute(
+            "f.txt",
+            None,
+            DiffMode::All,
+            &old,
+            &old.replace("line 5\n", "line five\n"),
+        )));
+        let row = v.scroll_row as usize;
+        assert_eq!(v.rows[row].new_line, Some(7));
+        assert_eq!(v.top_new_line(), 7);
+        let (old_lines, new_lines) = v.lines_in(0..v.rows.len());
+        assert_eq!(old_lines, vec![5]);
+        assert!(new_lines.contains(&5));
+    }
+
+    #[test]
+    fn titles() {
+        let mut v = view();
+        assert_eq!(v.title(), "f.txt");
+        v.old_path = Some("old.txt".into());
+        assert_eq!(v.title(), "old.txt → f.txt");
+    }
+}

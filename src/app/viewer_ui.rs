@@ -154,10 +154,20 @@ impl App {
 
     /// A view left its tab: the worker drops its document.
     pub(super) fn forget_highlights(&mut self, mut view: TabView) {
-        if let Some(doc) = view.file_mut().and_then(|v| v.highlight.reset())
-            && let Some(worker) = &self.highlight_worker
-        {
-            worker.request(HighlightRequest::Close { doc });
+        let docs: Vec<u64> = match &mut view {
+            TabView::File(v) => v.highlight.reset().into_iter().collect(),
+            TabView::Diff(v) => v
+                .hl_old
+                .reset()
+                .into_iter()
+                .chain(v.hl_new.reset())
+                .collect(),
+            TabView::Terminal => Vec::new(),
+        };
+        if let Some(worker) = &self.highlight_worker {
+            for doc in docs {
+                worker.request(HighlightRequest::Close { doc });
+            }
         }
     }
 
@@ -165,6 +175,10 @@ impl App {
     /// yet (the visible ones and a margin), one range at a time.
     pub(super) fn request_highlights(&mut self, now: Instant) {
         let top = self.viewer_top(now);
+        if self.active_tab().is_some_and(|t| t.view.diff().is_some()) {
+            self.request_diff_highlights(top);
+            return;
+        }
         let Some(view) = self.active_file_view_mut() else {
             return;
         };
@@ -192,20 +206,24 @@ impl App {
         lines: Vec<(u32, Vec<StyledSpan>)>,
         plain: bool,
     ) {
-        let view = self
+        let cache = self
             .tabs
             .tabs_mut()
             .iter_mut()
-            .filter_map(|t| t.view.file_mut())
-            .find(|v| v.highlight.doc == Some(doc));
-        let Some(view) = view else {
+            .flat_map(|t| match &mut t.view {
+                TabView::File(v) => vec![&mut v.highlight],
+                TabView::Diff(v) => vec![&mut v.hl_old, &mut v.hl_new],
+                TabView::Terminal => Vec::new(),
+            })
+            .find(|c| c.doc == Some(doc));
+        let Some(cache) = cache else {
             return;
         };
-        view.highlight.pending = false;
+        cache.pending = false;
         if plain {
-            view.highlight.plain = true;
+            cache.plain = true;
         }
-        view.highlight.insert(lines);
+        cache.insert(lines);
         self.schedule_redraw();
     }
 
@@ -235,7 +253,7 @@ impl App {
     pub(super) fn viewer_watch_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = Vec::new();
         for tab in self.tabs.tabs() {
-            if let Some(dir) = tab.view.file().and_then(|v| v.path.parent())
+            if let Some(dir) = tab.view.path().and_then(|p| p.parent())
                 && !dirs.iter().any(|d| d == dir)
             {
                 dirs.push(dir.to_path_buf());
@@ -260,6 +278,23 @@ impl App {
                     .then(|| (i, view.path.clone(), view.force_plain))
             })
             .collect();
+        // Diffs of files in those folders are computed again.
+        let diffs: Vec<usize> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.view
+                    .diff()
+                    .and_then(|v| v.path.parent())
+                    .is_some_and(|parent| dirs.iter().any(|d| d == parent))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for i in diffs {
+            self.request_diff_at(i);
+        }
         for (i, path, plain) in wanted {
             let request = self.request_file(path, plain);
             if let Some(view) = self
@@ -276,6 +311,10 @@ impl App {
     /// The editor request of the open view: its file at the selection's
     /// line or the top visible one.
     pub(super) fn viewer_editor_request(&self) -> Option<EditorRequest> {
+        if let Some(diff) = self.active_tab().and_then(|t| t.view.diff()) {
+            let line = diff.model.as_ref().map(|_| diff.top_new_line());
+            return Some(EditorRequest::File(diff.path.clone(), line));
+        }
         let view = self.active_file_view()?;
         let line = view.doc.as_ref().map(|_| view.editor_line());
         Some(EditorRequest::File(view.path.clone(), line))
@@ -286,12 +325,12 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return 0.0;
         };
-        let Some(view) = tab.view.file() else {
+        if tab.view.is_terminal() {
             return 0.0;
-        };
+        }
         self.ui_state
             .anims
-            .value(AnimKey::ViewerScroll(tab.id.0), view.scroll_line, now)
+            .value(AnimKey::ViewerScroll(tab.id.0), tab.view.scroll(), now)
     }
 
     /// Moves the first visible line to `target` (clamped), sliding with
@@ -304,11 +343,10 @@ impl App {
             return;
         };
         let key = AnimKey::ViewerScroll(tab.id.0);
-        let Some(view) = tab.view.file_mut() else {
+        if tab.view.is_terminal() {
             return;
-        };
-        let target = target.clamp(0.0, view.max_scroll_line());
-        view.scroll_line = target;
+        }
+        let target = tab.view.set_scroll(target);
         if smooth && (target - from).abs() >= 0.01 {
             self.ui_state.anims.start(
                 key,
@@ -326,31 +364,32 @@ impl App {
     }
 
     fn viewer_scroll_by(&mut self, lines: f32, smooth: bool) {
-        let Some(view) = self.active_file_view() else {
+        let Some(tab) = self.active_tab().filter(|t| !t.view.is_terminal()) else {
             return;
         };
-        let target = view.scroll_line + lines;
+        let target = tab.view.scroll() + lines;
         self.viewer_scroll_to(target, smooth);
     }
 
     /// The scrollbar moved the view to `offset` pixels.
     pub(super) fn viewer_set_offset(&mut self, offset: f32) {
         let line_h = self
-            .active_file_view()
-            .map_or(1.0, |v| v.layout.line_h.max(1.0));
+            .active_tab()
+            .map_or(1.0, |t| t.view.layout().line_h.max(1.0));
         self.viewer_scroll_to(offset / line_h, false);
     }
 
     /// The wheel over the viewer; `false` when the pointer is elsewhere.
     pub(super) fn viewer_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
-        let Some(view) = self.active_file_view() else {
+        let Some(tab) = self.active_tab().filter(|t| !t.view.is_terminal()) else {
             return false;
         };
-        if !view.layout.area.contains(x, y) {
+        let layout = tab.view.layout();
+        if !layout.area.contains(x, y) {
             return false;
         }
         let shift = Mods::from_winit(&self.modifiers).shift();
-        let (line_h, char_w) = (view.layout.line_h.max(1.0), view.layout.char_w.max(1.0));
+        let (line_h, char_w) = (layout.line_h.max(1.0), layout.char_w.max(1.0));
         let (dx, dy, smooth) = match delta {
             MouseScrollDelta::LineDelta(dx, dy) => {
                 (-dx * WHEEL_LINES * char_w, -dy * WHEEL_LINES * line_h, true)
@@ -364,9 +403,9 @@ impl App {
             (dx, dy)
         };
         if dx != 0.0
-            && let Some(view) = self.active_file_view_mut()
+            && let Some(tab) = self.active_tab_mut()
         {
-            view.scroll_x = (view.scroll_x + dx).clamp(0.0, view.max_scroll_x());
+            tab.view.scroll_x_by(dx);
             self.schedule_redraw();
         }
         if dy != 0.0 {
@@ -489,10 +528,13 @@ impl App {
 
     /// A button of the header or of an empty state.
     pub(super) fn viewer_action(&mut self, action: ViewerAction) {
-        let Some(view) = self.active_file_view() else {
+        let Some(path) = self
+            .active_tab()
+            .and_then(|t| t.view.path())
+            .map(std::path::Path::to_path_buf)
+        else {
             return;
         };
-        let path = view.path.clone();
         match action {
             ViewerAction::Close => self.close_viewer(),
             ViewerAction::CopyPath => self
@@ -522,7 +564,7 @@ impl App {
             }
             ViewerAction::Search => self.open_viewer_search(),
             ViewerAction::SearchCase => {
-                if let Some(search) = self.active_file_view_mut().and_then(|v| v.search.as_mut()) {
+                if let Some(search) = self.active_search_mut() {
                     search.case_sensitive = !search.case_sensitive;
                 }
                 self.run_viewer_search();
@@ -534,15 +576,17 @@ impl App {
                     view.goto = Some(String::new());
                 }
             }
+            ViewerAction::ToggleDiff => self.toggle_file_diff(),
+            ViewerAction::ToggleLayout => self.toggle_diff_layout(),
         }
         self.schedule_redraw();
     }
 
-    /// Keys while the viewer shows (before the keymap). `true` when it
-    /// took the key.
+    /// Keys while a view shows (before the keymap). `true` when it took
+    /// the key.
     pub(super) fn viewer_key(&mut self, event: &KeyEvent) -> bool {
         if event.state != ElementState::Pressed {
-            // Releases of the viewer's own keys go nowhere either.
+            // Releases of the view's own keys go nowhere either.
             return self.viewer_active();
         }
         let mods = Mods::from_winit(&self.modifiers);
@@ -551,36 +595,7 @@ impl App {
         } else {
             mods.ctrl()
         };
-        let Some(view) = self.active_file_view_mut() else {
-            return false;
-        };
-        // The go-to-line field takes every key while open.
-        if let Some(text) = &mut view.goto {
-            match &event.logical_key {
-                Key::Named(NamedKey::Escape) => view.goto = None,
-                Key::Named(NamedKey::Backspace) => {
-                    text.pop();
-                }
-                Key::Named(NamedKey::Enter) => {
-                    let line = text.parse::<usize>().ok();
-                    view.goto = None;
-                    if let Some(line) = line {
-                        view.go_to_line(line);
-                        let target = view.scroll_line;
-                        if let Some(tab) = self.tabs.active_id() {
-                            self.ui_state.anims.remove(AnimKey::ViewerScroll(tab.0));
-                        }
-                        self.viewer_scroll_to(target, true);
-                    }
-                }
-                _ => {
-                    if let Some(digits) = event.text.as_deref()
-                        && !primary
-                    {
-                        text.extend(digits.chars().filter(char::is_ascii_digit).take(9));
-                    }
-                }
-            }
+        if self.goto_key(event, primary) {
             self.schedule_redraw();
             return true;
         }
@@ -588,23 +603,32 @@ impl App {
             self.schedule_redraw();
             return true;
         }
-        let Some(view) = self.active_file_view_mut() else {
+        if self.diff_key(event, mods) {
+            self.schedule_redraw();
+            return true;
+        }
+        let Some(tab) = self.active_tab().filter(|t| !t.view.is_terminal()) else {
             return false;
         };
-        let page = (view.layout.visible_lines() - 1.0).max(1.0);
-        let char_w = view.layout.char_w.max(1.0);
+        let layout = tab.view.layout();
+        let page = (layout.visible_lines() - 1.0).max(1.0);
+        let char_w = layout.char_w.max(1.0);
         let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_viewer(),
             Key::Character(c) if primary && c.eq_ignore_ascii_case(goto_key) => {
-                view.goto = Some(String::new());
+                if let Some(view) = self.active_file_view_mut() {
+                    view.goto = Some(String::new());
+                }
                 self.schedule_redraw();
             }
             Key::Character(c) if primary && !mods.shift() && c.eq_ignore_ascii_case("c") => {
                 self.viewer_copy();
             }
             Key::Character(c) if primary && !mods.shift() && c.eq_ignore_ascii_case("a") => {
-                view.select_all();
+                if let Some(view) = self.active_file_view_mut() {
+                    view.select_all();
+                }
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::ArrowUp) => self.viewer_scroll_by(-1.0, true),
@@ -619,11 +643,48 @@ impl App {
                 } else {
                     1.0
                 };
-                view.scroll_x =
-                    (view.scroll_x + dir * 4.0 * char_w).clamp(0.0, view.max_scroll_x());
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.view.scroll_x_by(dir * 4.0 * char_w);
+                }
                 self.schedule_redraw();
             }
             _ => return false,
+        }
+        true
+    }
+
+    /// The go-to-line field of the file view takes every key while open.
+    fn goto_key(&mut self, event: &KeyEvent, primary: bool) -> bool {
+        let Some(view) = self.active_file_view_mut() else {
+            return false;
+        };
+        let Some(text) = &mut view.goto else {
+            return false;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => view.goto = None,
+            Key::Named(NamedKey::Backspace) => {
+                text.pop();
+            }
+            Key::Named(NamedKey::Enter) => {
+                let line = text.parse::<usize>().ok();
+                view.goto = None;
+                if let Some(line) = line {
+                    view.go_to_line(line);
+                    let target = view.scroll_line;
+                    if let Some(tab) = self.tabs.active_id() {
+                        self.ui_state.anims.remove(AnimKey::ViewerScroll(tab.0));
+                    }
+                    self.viewer_scroll_to(target, true);
+                }
+            }
+            _ => {
+                if let Some(digits) = event.text.as_deref()
+                    && !primary
+                {
+                    text.extend(digits.chars().filter(char::is_ascii_digit).take(9));
+                }
+            }
         }
         true
     }
@@ -632,9 +693,9 @@ impl App {
 impl App {
     /// The git badge of the open file (its most severe side).
     pub(super) fn viewer_badge(&self) -> Option<crate::files::tree::GitBadge> {
-        let view = self.active_file_view()?;
+        let path = self.active_tab()?.view.path()?;
         let changes = self.changes.as_ref()?;
-        let parts = crate::files::tree::relative_parts(&view.path, &changes.repo_root)?;
+        let parts = crate::files::tree::relative_parts(path, &changes.repo_root)?;
         let rel = parts.join("/");
         let change = changes.files.iter().find(|f| f.path == rel)?;
         [change.staged, change.unstaged]
@@ -646,31 +707,38 @@ impl App {
 }
 
 impl App {
+    fn active_search_mut(&mut self) -> Option<&mut ViewerSearch> {
+        self.active_tab_mut()?.view.search_slot()?.as_mut()
+    }
+
     /// `Ctrl+F` (`Cmd+F`) or the header's button: opens the search field
     /// (or gives it the keyboard back).
     pub(super) fn open_viewer_search(&mut self) {
-        let Some(view) = self.active_file_view_mut() else {
+        if let Some(view) = self.active_file_view_mut() {
+            view.goto = None;
+        }
+        let Some(slot) = self.active_tab_mut().and_then(|t| t.view.search_slot()) else {
             return;
         };
-        view.goto = None;
-        let search = view.search.get_or_insert_with(ViewerSearch::default);
-        search.focused = true;
+        slot.get_or_insert_with(ViewerSearch::default).focused = true;
         self.schedule_redraw();
     }
 
-    /// Searches the active view's document for its query again.
+    /// Searches the active view (the file, or the diff's rows) for its
+    /// query again.
     pub(super) fn run_viewer_search(&mut self) {
         self.viewer_request += 1;
         let request = self.viewer_request;
-        let Some(view) = self.active_file_view_mut() else {
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        let Some(search) = view.search.as_mut() else {
+        let source = tab.view.search_source();
+        let Some(search) = tab.view.search_slot().and_then(|s| s.as_mut()) else {
             return;
         };
         search.request = request;
         search.done = false;
-        let Some(doc) = view.doc.as_ref() else {
+        let Some((text, line_starts)) = source else {
             return;
         };
         if search.query.is_empty() {
@@ -682,8 +750,8 @@ impl App {
         }
         let job = FsRequest::Search {
             request,
-            text: doc.text.clone(),
-            line_starts: doc.line_starts.clone(),
+            text,
+            line_starts,
             needle: search.query.clone(),
             case_sensitive: search.case_sensitive,
         };
@@ -697,11 +765,26 @@ impl App {
     /// `UserEvent::SearchDone`: the matches of the active view's query;
     /// the current one is the first at or below the top line.
     pub(super) fn on_search_done(&mut self, request: u64, matches: Vec<(u32, u32, u32)>) {
-        let Some(view) = self.active_file_view_mut() else {
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        let top = view.scroll_line.floor().max(0.0) as u32;
-        let Some(search) = view.search.as_mut().filter(|s| s.request == request) else {
+        // In the diff the search lines are inline rows.
+        let top = match &tab.view {
+            TabView::Diff(v) => match v.shown {
+                crate::ui::viewer::DiffLayout::Inline => v.scroll_row,
+                crate::ui::viewer::DiffLayout::SideBySide => {
+                    v.inline_of_display(v.scroll_row.floor().max(0.0) as usize) as f32
+                }
+            },
+            view => view.scroll(),
+        };
+        let top = top.floor().max(0.0) as u32;
+        let Some(search) = tab
+            .view
+            .search_slot()
+            .and_then(|s| s.as_mut())
+            .filter(|s| s.request == request)
+        else {
             return;
         };
         search.set_matches(matches, top);
@@ -712,26 +795,46 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Scrolls so match `(line, start, end)` shows.
+    /// Scrolls so match `(line, start, end)` shows (a line of the file, or
+    /// an inline row of the diff).
     fn reveal_match(&mut self, (line, start, end): (u32, u32, u32)) {
-        let Some(view) = self.active_file_view_mut() else {
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        let visible = view.layout.visible_lines().max(1.0);
-        let line_f = line as f32;
-        let target = if line_f < view.scroll_line || line_f > view.scroll_line + visible - 1.0 {
-            Some(line_f - (visible / 3.0).floor())
-        } else {
-            None
+        let layout = tab.view.layout();
+        let (row, text) = match &tab.view {
+            TabView::File(v) => (
+                line as f32,
+                v.doc.as_ref().map(|d| d.line(line as usize).to_owned()),
+            ),
+            TabView::Diff(v) => (
+                v.display_row(line as usize, v.shown) as f32,
+                v.search_text.as_ref().map(|(t, s)| {
+                    let a = s.get(line as usize).copied().unwrap_or(0) as usize;
+                    let b = s
+                        .get(line as usize + 1)
+                        .map_or(t.len(), |&n| (n as usize).saturating_sub(1));
+                    t.get(a..b).unwrap_or("").to_owned()
+                }),
+            ),
+            TabView::Terminal => return,
         };
-        if let Some(doc) = view.doc.as_ref() {
-            let text = doc.line(line as usize);
-            let char_w = view.layout.char_w.max(1.0);
-            let a = crate::files::document::column_of_byte(text, start as usize) as f32 * char_w;
-            let b = crate::files::document::column_of_byte(text, end as usize) as f32 * char_w;
-            let w = view.layout.text.w;
-            if a < view.scroll_x || b > view.scroll_x + w {
-                view.scroll_x = (a - w / 3.0).clamp(0.0, view.max_scroll_x());
+        let visible = layout.visible_lines().max(1.0);
+        let scroll = tab.view.scroll();
+        let target =
+            (row < scroll || row > scroll + visible - 1.0).then(|| row - (visible / 3.0).floor());
+        if let Some(text) = text {
+            let char_w = layout.char_w.max(1.0);
+            let a = crate::files::document::column_of_byte(&text, start as usize) as f32 * char_w;
+            let b = crate::files::document::column_of_byte(&text, end as usize) as f32 * char_w;
+            let w = layout.text.w;
+            let current = match &tab.view {
+                TabView::File(v) => v.scroll_x,
+                TabView::Diff(v) => v.scroll_x,
+                TabView::Terminal => 0.0,
+            };
+            if a < current || b > current + w {
+                tab.view.scroll_x_by((a - w / 3.0).max(0.0) - current);
             }
         }
         if let Some(target) = target {
@@ -753,14 +856,14 @@ impl App {
             self.open_viewer_search();
             return true;
         }
-        let Some(search) = self.active_file_view_mut().and_then(|v| v.search.as_mut()) else {
+        let Some(search) = self.active_search_mut() else {
             return false;
         };
         let focused = search.focused;
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if let Some(view) = self.active_file_view_mut() {
-                    view.search = None;
+                if let Some(slot) = self.active_tab_mut().and_then(|t| t.view.search_slot()) {
+                    *slot = None;
                 }
                 true
             }
@@ -794,10 +897,7 @@ impl App {
     }
 
     fn step_viewer_search(&mut self, forward: bool) {
-        let next = self
-            .active_file_view_mut()
-            .and_then(|v| v.search.as_mut())
-            .and_then(|s| s.step(forward));
+        let next = self.active_search_mut().and_then(|s| s.step(forward));
         if let Some(m) = next {
             self.reveal_match(m);
         }

@@ -214,13 +214,6 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// A click on a Changes row: its diff (SPEC 13 step 16).
-    pub(super) fn open_change(&mut self, index: usize, staged: bool) {
-        if let Some(file) = self.changes.as_ref().and_then(|c| c.files.get(index)) {
-            log::info!("files: open diff of {} (staged: {staged})", file.path);
-        }
-    }
-
     pub(super) fn walk_opts(&self) -> WalkOpts {
         WalkOpts::from(self.settings.config.files)
     }
@@ -515,6 +508,8 @@ impl App {
                 self.reload_dir(node);
             }
         }
+        // Open diffs follow the new state.
+        self.refresh_diffs();
         if self.explorer_visible() {
             self.schedule_redraw();
         }

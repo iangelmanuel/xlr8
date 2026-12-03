@@ -143,6 +143,11 @@ pub enum UserEvent {
         request: u64,
         result: Result<crate::files::document::Document, crate::files::document::OpenError>,
     },
+    /// `diff-worker` computed a diff for the diff view (SPEC 13).
+    DiffReady {
+        request: u64,
+        result: Result<crate::files::diff::DiffModel, crate::files::document::OpenError>,
+    },
     /// `fs-worker` searched a viewer document: `(line, start byte, end
     /// byte)` of each match, at most 10 000 (SPEC 13).
     SearchDone {
@@ -300,6 +305,17 @@ impl fmt::Debug for UserEvent {
                 .field("generation", generation)
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
+                .finish(),
+            Self::DiffReady { request, result } => f
+                .debug_struct("DiffReady")
+                .field("request", request)
+                .field(
+                    "result",
+                    &result
+                        .as_ref()
+                        .map(|m| m.hunks.len())
+                        .map_err(|e| e.clone()),
+                )
                 .finish(),
             Self::SearchDone { request, matches } => f
                 .debug_struct("SearchDone")

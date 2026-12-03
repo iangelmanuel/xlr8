@@ -114,6 +114,10 @@ pub enum WidgetId {
     ViewerAction(super::viewer::ViewerAction),
     /// The text of the file viewer (selection, context menu).
     ViewerText,
+    /// A mode of the diff view's selector (SPEC 13).
+    DiffModeSelect(crate::files::diff::DiffMode),
+    /// A folded row of the diff view (its display row).
+    DiffFold(u32),
 }
 
 /// Hit-testable rectangle registered during UI layout.

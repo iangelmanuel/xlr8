@@ -7,6 +7,7 @@
 //! size: closing the view shows the grid with whatever arrived meanwhile.
 
 pub mod code;
+pub mod diff;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::{ShapedText, TextCache};
 use super::widgets::{self, ButtonKind, EditView, Painter};
+use crate::files::diff::DiffMode;
+pub use diff::{DiffLayout, DiffView};
 
 /// What a tab shows in its terminal area.
 #[derive(Debug, Default)]
@@ -35,6 +38,7 @@ pub enum TabView {
     #[default]
     Terminal,
     File(Box<FileView>),
+    Diff(Box<DiffView>),
 }
 
 impl TabView {
@@ -45,13 +49,102 @@ impl TabView {
     pub fn file(&self) -> Option<&FileView> {
         match self {
             TabView::File(view) => Some(view),
-            TabView::Terminal => None,
+            _ => None,
         }
     }
 
     pub fn file_mut(&mut self) -> Option<&mut FileView> {
         match self {
             TabView::File(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn diff(&self) -> Option<&DiffView> {
+        match self {
+            TabView::Diff(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn diff_mut(&mut self) -> Option<&mut DiffView> {
+        match self {
+            TabView::Diff(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The file shown (by either view).
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            TabView::File(v) => Some(&v.path),
+            TabView::Diff(v) => Some(&v.path),
+            TabView::Terminal => None,
+        }
+    }
+
+    /// First visible line or row (the scroll's target).
+    pub fn scroll(&self) -> f32 {
+        match self {
+            TabView::File(v) => v.scroll_line,
+            TabView::Diff(v) => v.scroll_row,
+            TabView::Terminal => 0.0,
+        }
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        match self {
+            TabView::File(v) => v.max_scroll_line(),
+            TabView::Diff(v) => v.max_scroll(),
+            TabView::Terminal => 0.0,
+        }
+    }
+
+    /// Sets the first visible line or row (clamped); returns it.
+    pub fn set_scroll(&mut self, target: f32) -> f32 {
+        let target = target.clamp(0.0, self.max_scroll());
+        match self {
+            TabView::File(v) => v.scroll_line = target,
+            TabView::Diff(v) => v.scroll_row = target,
+            TabView::Terminal => {}
+        }
+        target
+    }
+
+    pub fn layout(&self) -> ViewerLayout {
+        match self {
+            TabView::File(v) => v.layout,
+            TabView::Diff(v) => v.layout,
+            TabView::Terminal => ViewerLayout::default(),
+        }
+    }
+
+    /// Moves the horizontal scroll by `dx` pixels (clamped).
+    pub fn scroll_x_by(&mut self, dx: f32) {
+        match self {
+            TabView::File(v) => v.scroll_x = (v.scroll_x + dx).clamp(0.0, v.max_scroll_x()),
+            TabView::Diff(v) => v.scroll_x = (v.scroll_x + dx).clamp(0.0, v.max_scroll_x()),
+            TabView::Terminal => {}
+        }
+    }
+
+    /// The search slot of the view (`None` for the terminal).
+    pub fn search_slot(&mut self) -> Option<&mut Option<ViewerSearch>> {
+        match self {
+            TabView::File(v) => Some(&mut v.search),
+            TabView::Diff(v) => Some(&mut v.search),
+            TabView::Terminal => None,
+        }
+    }
+
+    /// What the search runs on: the document, or the diff's rows.
+    pub fn search_source(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>)> {
+        match self {
+            TabView::File(v) => v
+                .doc
+                .as_ref()
+                .map(|d| (d.text.clone(), d.line_starts.clone())),
+            TabView::Diff(v) => v.search_text.clone(),
             TabView::Terminal => None,
         }
     }
@@ -72,6 +165,10 @@ pub enum ViewerAction {
     Search,
     /// The `Aa` toggle of the search field.
     SearchCase,
+    /// Switches between the file and its diff.
+    ToggleDiff,
+    /// Switches the diff between inline and side by side.
+    ToggleLayout,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -436,12 +533,30 @@ pub struct ViewerParams<'a> {
     pub badge: Option<GitBadge>,
     /// Name of the external editor for the buttons' tooltips.
     pub editor_name: &'a str,
+    /// The diff layout chosen (setting or `Alt+V`); `None`: by width.
+    pub diff_layout: Option<DiffLayout>,
+    /// «Hunk i / N» of the diff header (SPEC 13 step 17).
+    pub hunk_label: Option<String>,
 }
 
-/// Draws `view` in `params.area`: header, then the code or an empty state.
+/// What the shared header shows.
+struct HeaderInfo<'a> {
+    path: &'a std::path::Path,
+    title: String,
+    search: Option<&'a ViewerSearch>,
+    goto: Option<&'a str>,
+    /// The file/diff switch: `Some(true)` in the diff («Show file»),
+    /// `Some(false)` in the viewer of a changed file («Show diff»).
+    toggle: Option<bool>,
+    /// The diff's mode and layout.
+    diff: Option<(DiffMode, DiffLayout)>,
+}
+
+/// Draws `view` in `params.area`: header, then the code, the diff or an
+/// empty state.
 #[allow(clippy::too_many_arguments)]
 pub fn render_viewer(
-    view: &mut FileView,
+    view: &mut TabView,
     params: &ViewerParams,
     ui: &UiState,
     theme: &Theme,
@@ -461,8 +576,6 @@ pub fn render_viewer(
         area.w,
         (area.bottom() - header.bottom()).max(0.0),
     );
-    render_header(&mut p, view, params, ui, hits, header);
-
     let char_w = {
         let probe = p.text(
             &"0".repeat(64),
@@ -473,25 +586,85 @@ pub fn render_viewer(
         );
         (probe.width / 64.0).max(1.0)
     };
-    view.layout = ViewerLayout {
+    let layout = ViewerLayout {
         area,
         body,
         text: body,
         line_h: params.line_h.max(1.0),
         char_w,
     };
-    if let Some(err) = view.error.clone() {
-        render_error(&mut p, ui, hits, body, &err);
-        return;
-    }
-    if view.doc.is_some() {
-        code::render_code(&mut p, view, params, hits, body);
+    match view {
+        TabView::Terminal => {}
+        TabView::File(view) => {
+            let info = HeaderInfo {
+                path: &view.path,
+                title: view.relative.clone(),
+                search: view.search.as_ref(),
+                goto: view.goto.as_deref(),
+                toggle: params.badge.map(|_| false),
+                diff: None,
+            };
+            render_header(&mut p, &info, params, ui, hits, header);
+            view.layout = layout;
+            if let Some(err) = view.error.clone() {
+                render_error(&mut p, ui, hits, body, &err, false);
+                return;
+            }
+            if view.doc.is_some() {
+                code::render_code(&mut p, view, params, hits, body);
+            }
+        }
+        TabView::Diff(view) => {
+            let shown =
+                params
+                    .diff_layout
+                    .unwrap_or(if body.w / char_w >= diff::SIDE_BY_SIDE_COLUMNS {
+                        DiffLayout::SideBySide
+                    } else {
+                        DiffLayout::Inline
+                    });
+            if shown != view.shown {
+                // Keep the same rows in view across layouts.
+                let i = view.scroll_row.floor().max(0.0) as usize;
+                let inline = match view.shown {
+                    DiffLayout::Inline => i,
+                    DiffLayout::SideBySide => view.inline_of_display(i),
+                };
+                view.shown = shown;
+                view.scroll_row = view.display_row(inline, shown) as f32;
+            }
+            let info = HeaderInfo {
+                path: &view.path,
+                title: view.title(),
+                search: view.search.as_ref(),
+                goto: None,
+                toggle: Some(true),
+                diff: Some((view.mode, shown)),
+            };
+            render_header(&mut p, &info, params, ui, hits, header);
+            view.layout = layout;
+            if let Some(err) = view.error.clone() {
+                render_error(&mut p, ui, hits, body, &err, true);
+                return;
+            }
+            if view.model.as_ref().is_some_and(|m| m.unchanged()) && view.rows.len() <= 1 {
+                widgets::empty_state(
+                    &mut p,
+                    body,
+                    Icon::Check,
+                    "No changes",
+                    &format!("Nothing changed in {} mode", view.mode.label()),
+                );
+                return;
+            }
+            diff::render_diff_body(&mut p, view, params, ui, hits, body);
+        }
     }
 }
 
 fn render_header(
     p: &mut Painter,
-    view: &FileView,
+    info: &HeaderInfo,
     params: &ViewerParams,
     ui: &UiState,
     hits: &mut Vec<HitRegion>,
@@ -512,14 +685,14 @@ fn render_header(
     let button = p.s(CONTROL_H);
     let by = header.y + ((header.h - button) * 0.5).floor();
 
-    // Right to left: close, copy path, open in editor, search.
+    // Right to left: close, copy path, open in editor, search, file/diff.
     let mut right = header.right() - pad;
     let find = if cfg!(target_os = "macos") {
         "Find (Cmd+F)"
     } else {
         "Find (Ctrl+F)"
     };
-    let buttons = [
+    let mut buttons = vec![
         (ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned()),
         (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
         (
@@ -529,6 +702,19 @@ fn render_header(
         ),
         (ViewerAction::Search, Icon::Search, find.to_owned()),
     ];
+    match info.toggle {
+        Some(true) => buttons.push((
+            ViewerAction::ToggleDiff,
+            Icon::FileCode,
+            "Show file".to_owned(),
+        )),
+        Some(false) => buttons.push((
+            ViewerAction::ToggleDiff,
+            Icon::GitCompare,
+            "Show diff".to_owned(),
+        )),
+        None => {}
+    }
     for (action, icon, tip) in buttons {
         right -= button;
         let rect = Rect::new(right, by, button, button);
@@ -546,7 +732,63 @@ fn render_header(
         }
         right -= gap;
     }
-    if let Some(search) = &view.search {
+    if let Some((mode, layout)) = info.diff {
+        // The layout switch, then the mode selector.
+        let label = layout.other().label();
+        let w = button_width(p, label, false);
+        right -= w;
+        let alt = if cfg!(target_os = "macos") {
+            "Option+V"
+        } else {
+            "Alt+V"
+        };
+        widgets::button(
+            p,
+            ui,
+            hits,
+            right,
+            by,
+            label,
+            None,
+            ButtonKind::Ghost,
+            WidgetId::ViewerAction(ViewerAction::ToggleLayout),
+            header,
+        );
+        if let Some(hit) = hits.last_mut() {
+            hit.tooltip = Some(format!("Show {} ({alt})", label.to_lowercase()));
+        }
+        right -= gap;
+        for m in DiffMode::ALL.iter().rev() {
+            let w = button_width(p, m.label(), false);
+            right -= w;
+            let kind = if *m == mode {
+                ButtonKind::Secondary
+            } else {
+                ButtonKind::Ghost
+            };
+            widgets::button(
+                p,
+                ui,
+                hits,
+                right,
+                by,
+                m.label(),
+                None,
+                kind,
+                WidgetId::DiffModeSelect(*m),
+                header,
+            );
+        }
+        right -= gap;
+        if let Some(hunk) = &params.hunk_label {
+            let shaped = p.styled(hunk, LABEL, None);
+            right -= shaped.width;
+            let muted = rgba(t.text_muted, 1.0);
+            p.emit_centered_y(&shaped, right, header.y, header.h, muted, header);
+            right -= gap * 2.0;
+        }
+    }
+    if let Some(search) = info.search {
         // `Aa`, the counter, then the field.
         let aa = p.styled("Aa", LABEL_STRONG, None);
         right -= button;
@@ -610,7 +852,7 @@ fn render_header(
         );
         right -= gap;
     }
-    if let Some(text) = &view.goto {
+    if let Some(text) = info.goto {
         let w = p.s(140.0);
         right -= w;
         let rect = Rect::new(right, by, w, button);
@@ -635,7 +877,7 @@ fn render_header(
 
     let mut x = header.x + pad;
     let icon = file_icon(
-        view.path
+        info.path
             .file_name()
             .map(|n| n.to_string_lossy())
             .as_deref()
@@ -656,7 +898,7 @@ fn render_header(
     x += icon_px + gap;
     let badge_w = params.badge.map_or(0.0, |_| p.s(SPACE[5]));
     let max_w = (right - gap - badge_w - x).max(0.0);
-    let path = truncate_middle(p, &view.relative, max_w);
+    let path = truncate_middle(p, &info.title, max_w);
     let fg = p.fg(1.0);
     p.emit_centered_y(&path, x, header.y, header.h, fg, header);
     x += path.width + gap;
@@ -722,9 +964,28 @@ fn render_error(
     hits: &mut Vec<HitRegion>,
     body: Rect,
     err: &OpenError,
+    diff: bool,
 ) {
     let (icon, title, hint, buttons): (Icon, String, String, Vec<(&str, ViewerAction, bool)>) =
         match err {
+            OpenError::Binary { .. } if diff => (
+                Icon::FileArchive,
+                "Binary file changed".to_owned(),
+                "Binary files have no line diff".to_owned(),
+                vec![("Open in editor", ViewerAction::OpenInEditor, true)],
+            ),
+            OpenError::TooLarge { size, .. } if diff => (
+                Icon::FileText,
+                format!("Large diff · {}", size_label(*size)),
+                "Diffs of files over 5 MB or 100 000 lines are not shown".to_owned(),
+                vec![("Open in editor", ViewerAction::OpenInEditor, true)],
+            ),
+            OpenError::Io(message) if diff => (
+                Icon::AlertCircle,
+                "Cannot read the diff".to_owned(),
+                message.clone(),
+                vec![("Close", ViewerAction::Close, true)],
+            ),
             OpenError::Binary { size } => (
                 Icon::FileArchive,
                 format!("Binary file · {}", size_label(*size)),

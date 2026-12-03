@@ -84,6 +84,7 @@ use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, r
 use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
+mod diff_ui;
 mod files_ui;
 mod viewer_ui;
 use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
@@ -176,6 +177,11 @@ pub struct App {
     viewer_dragging: bool,
     /// `highlight-worker`, started with the first file opened.
     highlight_worker: Option<crate::files::highlight::HighlightWorker>,
+    /// `diff-worker`, started with the first diff opened.
+    diff_worker: Option<crate::files::diff::DiffWorker>,
+    /// The diff layout picked with `Alt+V` or the button, for this run of
+    /// the app (not saved).
+    diff_layout_choice: Option<crate::ui::viewer::DiffLayout>,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -475,6 +481,8 @@ impl App {
             viewer_request: 0,
             viewer_dragging: false,
             highlight_worker: None,
+            diff_worker: None,
+            diff_layout_choice: None,
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -906,8 +914,7 @@ impl App {
             PaletteKind::ShowWelcome => self.open_welcome(),
             PaletteKind::Files(FilesCommand::OpenFolderInEditor) => self.open_cwd_in_editor(),
             PaletteKind::Files(FilesCommand::RevealCurrentFolder) => self.reveal_cwd(),
-            // SPEC 13 step 16: the diff view.
-            PaletteKind::Files(command) => log::info!("files: palette command {command:?}"),
+            PaletteKind::Files(FilesCommand::ToggleDiffLayout) => self.toggle_diff_layout(),
         }
     }
 
@@ -3536,6 +3543,8 @@ impl App {
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
+                            WidgetId::DiffModeSelect(mode) => self.set_diff_mode(mode),
+                            WidgetId::DiffFold(row) => self.expand_diff_fold(row),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
@@ -5661,6 +5670,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
             UserEvent::Highlighted { doc, lines, plain } => self.on_highlighted(doc, lines, plain),
             UserEvent::SearchDone { request, matches } => self.on_search_done(request, matches),
+            UserEvent::DiffReady { request, result } => self.on_diff_ready(request, result),
             UserEvent::IndexProgress {
                 generation,
                 paths,
@@ -5977,6 +5987,8 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     String::new()
                 };
+                let viewer_diff_layout = self.diff_layout_preference();
+                let viewer_hunk = self.diff_hunk_label();
                 let viewer_font_px = ((self.settings.config.font.size + self.font_zoom)
                     * win_scale)
                     .round()
@@ -6013,7 +6025,8 @@ impl ApplicationHandler<UserEvent> for App {
                         {
                             self.ui_state.anims.remove(key);
                         }
-                        if let Some(view) = tab.view.file_mut() {
+                        {
+                            let view = &mut tab.view;
                             let params = crate::ui::viewer::ViewerParams {
                                 area,
                                 font_px: viewer_font_px,
@@ -6021,6 +6034,8 @@ impl ApplicationHandler<UserEvent> for App {
                                 top: viewer_top,
                                 badge: viewer_badge,
                                 editor_name: &viewer_editor,
+                                diff_layout: viewer_diff_layout,
+                                hunk_label: viewer_hunk.clone(),
                             };
                             crate::ui::viewer::render_viewer(
                                 view,
@@ -6033,10 +6048,10 @@ impl ApplicationHandler<UserEvent> for App {
                                 &mut self.ui_draw,
                                 &mut hits,
                             );
-                            if view.doc.is_some() {
-                                let layout = view.layout;
+                            {
+                                let layout = view.layout();
                                 let metrics = ScrollMetrics {
-                                    content: view.max_scroll_line() * layout.line_h + layout.body.h,
+                                    content: view.max_scroll() * layout.line_h + layout.body.h,
                                     view: layout.body.h,
                                     offset: viewer_top * layout.line_h,
                                 };
