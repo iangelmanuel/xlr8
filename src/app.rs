@@ -155,6 +155,12 @@ pub struct App {
     files_generation: u64,
     /// `layout.mode: "tabs"`: the sidebar shows on Files until closed.
     files_overlay: bool,
+    /// `fs-watch` (SPEC 13), started the first time a folder is watched.
+    files_watcher: Option<crate::files::watch::DirWatcher>,
+    /// `notify` could not start: the tree refreshes on the git triggers.
+    files_watch_failed: bool,
+    /// The folders `fs-watch` was last told to watch.
+    files_watched: Vec<PathBuf>,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -444,6 +450,9 @@ impl App {
             files_generation: 0,
             files_overlay: false,
             files_root_override: None,
+            files_watcher: None,
+            files_watch_failed: false,
+            files_watched: Vec::new(),
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -569,6 +578,7 @@ impl App {
             self.prompt = Prompt::None;
         }
         self.sync_files_root(false);
+        self.sync_watch();
         self.sync_layout_anims();
         self.schedule_redraw();
     }
@@ -1804,6 +1814,7 @@ impl App {
             } else if self.sidebar.section == SidebarSection::Sessions {
                 self.sidebar.section = SidebarSection::Files;
             }
+            self.sync_watch();
             self.sidebar_width_logical = self.settings.config.layout.sidebar_width;
             self.sync_layout_anims();
         }
@@ -5524,6 +5535,7 @@ impl ApplicationHandler<UserEvent> for App {
                 root,
                 changes,
             } => self.on_changes_updated(generation, root, changes),
+            UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {

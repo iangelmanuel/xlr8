@@ -80,6 +80,7 @@ impl App {
         if self.sidebar.files.cursor.is_none() {
             self.sidebar.files.move_cursor(1);
         }
+        self.sync_watch();
         self.sync_layout_anims();
         self.schedule_redraw();
     }
@@ -94,6 +95,7 @@ impl App {
         if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
             self.prompt = Prompt::None;
         }
+        self.sync_watch();
         self.sync_layout_anims();
         self.schedule_redraw();
     }
@@ -111,6 +113,7 @@ impl App {
             self.sync_files_root(false);
             self.request_changes();
         }
+        self.sync_watch();
         self.schedule_redraw();
     }
 
@@ -130,6 +133,7 @@ impl App {
         self.sidebar.section = SidebarSection::Changes;
         self.sync_files_root(false);
         self.request_changes();
+        self.sync_watch();
         let first = self.changes.as_ref().and_then(|changes| {
             crate::ui::files::changes::change_rows(&changes.files, "")
                 .into_iter()
@@ -200,7 +204,83 @@ impl App {
                 self.request_changes();
             }
         }
+        self.sync_watch();
         self.schedule_redraw();
+    }
+
+    /// Tells `fs-watch` which folders to watch: the root and the expanded
+    /// folders while Files or Changes shows, nothing otherwise (no idle
+    /// cost).
+    pub(super) fn sync_watch(&mut self) {
+        if self.bench.is_some() || self.files_watch_failed {
+            return;
+        }
+        let set = if self.explorer_visible() {
+            self.sidebar.files.watch_set()
+        } else {
+            Vec::new()
+        };
+        self.sidebar.files.watched = set.iter().map(|(n, _)| *n).collect();
+        let dirs: Vec<PathBuf> = set.into_iter().map(|(_, p)| p).collect();
+        if dirs == self.files_watched {
+            return;
+        }
+        if self.files_watcher.is_none() {
+            if dirs.is_empty() {
+                return;
+            }
+            self.files_watcher = crate::files::watch::DirWatcher::spawn(self.proxy.clone());
+            if self.files_watcher.is_none() {
+                self.files_watch_failed = true;
+                self.sidebar.files.watched.clear();
+                return;
+            }
+        }
+        if let Some(watcher) = &self.files_watcher {
+            watcher.set(dirs.clone());
+        }
+        self.files_watched = dirs;
+    }
+
+    /// `UserEvent::FsChanged`: relists the changed folders that are still
+    /// shown, and asks git again.
+    pub(super) fn on_fs_changed(&mut self, dirs: &[PathBuf]) {
+        if !self.explorer_visible() {
+            return;
+        }
+        let nodes: Vec<NodeId> = match &self.sidebar.files.tree {
+            Some(tree) => dirs
+                .iter()
+                .filter_map(|d| tree.find(d))
+                .filter(|&n| n == ROOT || self.sidebar.files.expanded.contains(&n))
+                .collect(),
+            None => Vec::new(),
+        };
+        for node in nodes {
+            self.reload_dir(node);
+        }
+        self.request_changes();
+    }
+
+    /// Lists an already listed folder again (watcher, or no watcher).
+    fn reload_dir(&mut self, node: NodeId) {
+        let opts = self.walk_opts();
+        let Some(tree) = self.sidebar.files.tree.as_mut() else {
+            return;
+        };
+        let Some(path) = tree.begin_reload(node) else {
+            return;
+        };
+        let generation = tree.generation;
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(FsRequest::ListDir {
+                generation,
+                node,
+                path,
+                opts,
+            });
     }
 
     /// Asks the git worker for the changes of the repo the tree is in (only
@@ -243,6 +323,16 @@ impl App {
         panel.set_badges(badges);
         self.changes = changes;
         self.changes_answered = true;
+        // Without a watcher, the git triggers (end of a command, focus, cd)
+        // also refresh the shown folders.
+        if self.files_watch_failed {
+            let shown: Vec<NodeId> = std::iter::once(ROOT)
+                .chain(self.sidebar.files.expand_order.iter().copied())
+                .collect();
+            for node in shown {
+                self.reload_dir(node);
+            }
+        }
         if self.explorer_visible() {
             self.schedule_redraw();
         }
@@ -325,6 +415,7 @@ impl App {
         self.prompt = Prompt::FilesTree;
         let command = self.sidebar.files.activate(node);
         self.run_tree_command(command);
+        self.sync_watch();
         self.schedule_redraw();
     }
 
@@ -332,6 +423,7 @@ impl App {
         match command {
             TreeCommand::None => {}
             TreeCommand::Load(node) => self.request_dir(node),
+            TreeCommand::Reload(node) => self.reload_dir(node),
             // SPEC 13: the viewer (step 12) and the context menu (step 10).
             TreeCommand::Open(node) => {
                 if let Some(tree) = &self.sidebar.files.tree {
@@ -412,6 +504,7 @@ impl App {
         };
         self.sidebar.files.ensure_cursor_visible();
         self.run_tree_command(command);
+        self.sync_watch();
         self.schedule_redraw();
     }
 

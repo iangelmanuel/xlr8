@@ -186,7 +186,6 @@ impl FileTree {
     }
 
     /// The node at `path` (absolute, under the root), if it was listed.
-    #[allow(dead_code)] // Watcher: SPEC 13 step 8.
     pub fn find(&self, path: &Path) -> Option<NodeId> {
         let rel = path.strip_prefix(&self.root).ok()?;
         let mut id = ROOT;
@@ -200,6 +199,23 @@ impl FileTree {
                 .find(|&&c| self.node(c).is_some_and(|n| n.name == name))?;
         }
         Some(id)
+    }
+
+    /// Whether `id` is still in the tree: each folder above it lists it (a
+    /// relisting drops removed entries from their folder only).
+    pub fn is_attached(&self, id: NodeId) -> bool {
+        let mut cur = id;
+        while let Some(parent) = self.node(cur).and_then(|n| n.parent) {
+            let listed = matches!(
+                self.node(parent).map(|n| &n.kind),
+                Some(NodeKind::Dir { children, .. }) if children.contains(&cur)
+            );
+            if !listed {
+                return false;
+            }
+            cur = parent;
+        }
+        cur == ROOT
     }
 
     /// Marks folder `id` as loading and returns its path for a `ListDir`
@@ -217,7 +233,6 @@ impl FileTree {
 
     /// Marks a listed folder for relisting (watcher) and returns its path;
     /// its children stay visible until the new listing arrives.
-    #[allow(dead_code)] // Watcher: SPEC 13 step 8.
     pub fn begin_reload(&mut self, id: NodeId) -> Option<PathBuf> {
         let NodeKind::Dir { state, .. } = &mut self.nodes.get_mut(id as usize)?.kind else {
             return None;
@@ -568,6 +583,23 @@ mod tests {
             names(&tree, &tree.flatten(&expanded)),
             ["0:src", "1:x.rs", "0:a.rs", "0:c.rs"]
         );
+    }
+
+    #[test]
+    fn removed_folders_are_detached() {
+        let mut tree = FileTree::new(PathBuf::from("/r"), None, 1);
+        tree.begin_load(ROOT);
+        tree.apply_listing(ROOT, Ok(vec![dir("a"), dir("b")]), 0);
+        let a = tree.find(Path::new("/r/a")).expect("a");
+        tree.begin_load(a);
+        tree.apply_listing(a, Ok(vec![dir("inner")]), 0);
+        let inner = tree.find(Path::new("/r/a/inner")).expect("inner");
+        assert!(tree.is_attached(inner));
+        tree.begin_reload(ROOT);
+        tree.apply_listing(ROOT, Ok(vec![dir("b")]), 0);
+        assert!(!tree.is_attached(a));
+        assert!(!tree.is_attached(inner));
+        assert!(tree.is_attached(ROOT));
     }
 
     #[test]

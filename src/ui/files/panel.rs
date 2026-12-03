@@ -45,6 +45,12 @@ pub struct FilesPanel {
     pub list_rect: Rect,
     /// Row height of the last frame, in physical pixels.
     pub row_h: f32,
+    /// Expanded folders, the most recently expanded last (the watcher keeps
+    /// the newest ones).
+    pub expand_order: Vec<NodeId>,
+    /// Folders the watcher covers now: an expanded folder outside it is
+    /// relisted when expanded again.
+    pub watched: HashSet<NodeId>,
     /// Git badges by relative path (files and their folders), from the
     /// last `ChangesUpdated`; empty outside a repository.
     pub badges: HashMap<String, GitBadge>,
@@ -57,6 +63,8 @@ pub enum TreeCommand {
     None,
     /// List this folder (`fs-worker`).
     Load(NodeId),
+    /// List this already listed folder again (it was not watched).
+    Reload(NodeId),
     /// Open this file.
     Open(NodeId),
     /// Open the context menu of this row.
@@ -69,6 +77,8 @@ impl FilesPanel {
         self.tree = tree;
         self.badges.clear();
         self.expanded.clear();
+        self.expand_order.clear();
+        self.watched.clear();
         self.rows.clear();
         self.cursor = None;
         self.scroll_y = 0.0;
@@ -125,6 +135,8 @@ impl FilesPanel {
             return TreeCommand::None;
         }
         self.expanded.insert(node);
+        self.expand_order.retain(|&n| n != node);
+        self.expand_order.push(node);
         self.refresh_rows();
         let needs_load = matches!(
             self.tree
@@ -138,12 +150,15 @@ impl FilesPanel {
         );
         if needs_load {
             TreeCommand::Load(node)
+        } else if !self.watched.contains(&node) {
+            TreeCommand::Reload(node)
         } else {
             TreeCommand::None
         }
     }
 
     pub fn collapse(&mut self, node: NodeId) {
+        self.expand_order.retain(|&n| n != node);
         if self.expanded.remove(&node) {
             self.refresh_rows();
         }
@@ -249,6 +264,27 @@ impl FilesPanel {
         }
         self.scroll_y = next;
         true
+    }
+
+    /// The folders to watch, oldest first: the root, then the expanded
+    /// folders in expansion order, keeping the newest [`MAX_WATCHED_DIRS`]
+    /// in all.
+    pub fn watch_set(&self) -> Vec<(NodeId, std::path::PathBuf)> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let room = crate::files::MAX_WATCHED_DIRS.saturating_sub(1);
+        let skip = self.expand_order.len().saturating_sub(room);
+        std::iter::once(ROOT)
+            .chain(
+                self.expand_order
+                    .iter()
+                    .skip(skip)
+                    .copied()
+                    .filter(|&n| tree.is_attached(n)),
+            )
+            .map(|n| (n, tree.path(n)))
+            .collect()
     }
 
     /// Scrolls so the cursor row is inside the list.

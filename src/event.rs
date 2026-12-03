@@ -129,6 +129,8 @@ pub enum UserEvent {
         root: PathBuf,
         changes: Option<RepoChanges>,
     },
+    /// `fs-watch` saw entries change in these watched folders (SPEC 13).
+    FsChanged { dirs: Vec<PathBuf> },
 }
 
 impl fmt::Debug for UserEvent {
@@ -264,6 +266,7 @@ impl fmt::Debug for UserEvent {
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
                 .finish(),
+            Self::FsChanged { dirs } => f.debug_struct("FsChanged").field("dirs", dirs).finish(),
         }
     }
 }
