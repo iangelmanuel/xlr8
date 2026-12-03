@@ -18,6 +18,7 @@ mod clipboard;
 mod config;
 mod editor;
 mod event;
+mod files;
 mod git;
 mod history;
 mod input;

@@ -5,6 +5,7 @@ pub mod brands;
 pub mod chrome;
 pub mod completion_popup;
 pub mod design;
+pub mod files;
 pub mod history_search;
 pub mod icons;
 pub mod layout;
@@ -22,6 +23,7 @@ pub mod statusbar;
 pub mod text;
 pub mod toast;
 pub mod topbar;
+pub mod viewer;
 pub mod welcome;
 pub mod widgets;
 

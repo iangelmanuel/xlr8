@@ -375,3 +375,21 @@ Idle: the release build with the window open and nothing happening used
   budget in both modes.
 - **First frame and size.** No measurable change in the first frame (median
   −0.9 ms); the binary grows 85 KB (budget 1 MB).
+
+## Binary size for SPEC 13 (v0.14.0, Windows)
+
+SPEC 13 adds `ignore`, `syntect` (`parsing` + `regex-fancy`, pure Rust),
+`two-face` (`syntect-fancy`) and `similar`. Its budget is at most +6 MB over
+v0.13.1. Release builds (`lto = true`, `strip = true`):
+
+| Build | Bytes | Δ |
+| ----- | ----- | - |
+| v0.13.1 | 10,840,064 | — |
+| Step 1: dependencies added, nothing uses them yet | 10,840,064 | +0 |
+| Step 1 probe: `two_face::syntax::extra_newlines()`, one `ParseState` line, `similar::TextDiff::from_words` and an `ignore` walk reachable from `main` (temporary code, not committed) | 12,360,192 | +1,520,128 (+1.45 MiB) |
+
+The probe links the whole `two-face` syntax dump (about 200 grammars) and
+the `fancy-regex` engine, which is most of what the viewer will add. It is
+well inside the 6 MB budget, so the risk fallback (`syntect`'s smaller
+`default-syntaxes`) is not needed. The final size is measured again at the
+end of the spec.

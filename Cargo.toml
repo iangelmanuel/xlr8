@@ -17,6 +17,7 @@ cosmic-text = "0.14"
 dirs = "7.0.0"
 env_logger = "0.11.12"
 etagere = "0.2"
+ignore = "0.4.30"
 log = "0.4.35"
 memchr = "2.8.3"
 notify = "8.2.1"
@@ -30,7 +31,10 @@ rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "a
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+similar = "3.2.1"
 swash = "0.2"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 wgpu = "25"
 winit = "0.30"
 # Already in the tree via swash: rasterizes the session avatar logos
