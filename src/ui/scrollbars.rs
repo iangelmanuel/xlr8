@@ -26,6 +26,8 @@ pub enum ScrollTarget {
     HistorySearch,
     Settings,
     Stats,
+    /// The file viewer of the active tab (SPEC 13).
+    Viewer,
 }
 
 /// One scrollbar drawn this frame.

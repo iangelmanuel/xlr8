@@ -1,2 +1,683 @@
 //! The per-tab view that replaces the terminal grid (SPEC 13): the read-only
 //! code viewer and the diff view, with their shared header.
+//!
+//! A [`Tab`](crate::tabs::Tab) keeps its own [`TabView`]. While it is not
+//! [`TabView::Terminal`] the view covers the terminal area (the input
+//! editor hides), the session keeps running behind it and the PTY keeps its
+//! size: closing the view shows the grid with whatever arrived meanwhile.
+
+pub mod code;
+
+use std::path::PathBuf;
+
+use winit::window::CursorIcon;
+
+use crate::config::theme::Theme;
+use crate::files::document::{self, Document, OpenError};
+use crate::files::tree::GitBadge;
+use crate::renderer::Renderer;
+
+use super::design::{self, CONTROL_H, ICON_MD, LABEL, LABEL_STRONG, MONO, SPACE, TITLEBAR_H};
+use super::files::file_icons::file_icon;
+use super::files::panel::badge_color;
+use super::icons::Icon;
+use super::layout::{Rect, rgba};
+use super::primitives::UiDrawList;
+use super::state::{HitRegion, UiState, WidgetId};
+use super::text::{ShapedText, TextCache};
+use super::widgets::{self, ButtonKind, EditView, Painter};
+
+/// What a tab shows in its terminal area.
+#[derive(Debug, Default)]
+pub enum TabView {
+    #[default]
+    Terminal,
+    File(Box<FileView>),
+}
+
+impl TabView {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, TabView::Terminal)
+    }
+
+    pub fn file(&self) -> Option<&FileView> {
+        match self {
+            TabView::File(view) => Some(view),
+            TabView::Terminal => None,
+        }
+    }
+
+    pub fn file_mut(&mut self) -> Option<&mut FileView> {
+        match self {
+            TabView::File(view) => Some(view),
+            TabView::Terminal => None,
+        }
+    }
+}
+
+/// The buttons of the viewer header and empty states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewerAction {
+    OpenInEditor,
+    CopyPath,
+    Close,
+    Reveal,
+    /// «Open without highlighting» of a large file.
+    OpenPlain,
+    /// The go-to-line field.
+    GoToLine,
+}
+
+/// A place in a document: line and byte offset in that line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct TextPos {
+    pub line: u32,
+    pub byte: u32,
+}
+
+/// A selection: from where it started to where it is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextRange {
+    pub anchor: TextPos,
+    pub head: TextPos,
+}
+
+impl TextRange {
+    pub fn caret(at: TextPos) -> Self {
+        Self {
+            anchor: at,
+            head: at,
+        }
+    }
+
+    /// `(start, end)` in document order.
+    pub fn ordered(self) -> (TextPos, TextPos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Where the last frame drew the view (for the pointer and the scroll).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewerLayout {
+    pub area: Rect,
+    /// Below the header: lines and gutter.
+    pub body: Rect,
+    /// The text column (right of the gutter).
+    pub text: Rect,
+    pub line_h: f32,
+    pub char_w: f32,
+}
+
+impl ViewerLayout {
+    /// Whole lines that fit in the body.
+    pub fn visible_lines(&self) -> f32 {
+        if self.line_h <= 0.0 {
+            0.0
+        } else {
+            (self.body.h / self.line_h).floor()
+        }
+    }
+}
+
+/// A file open in the viewer.
+#[derive(Debug)]
+pub struct FileView {
+    pub path: PathBuf,
+    /// Shown in the header: relative to the tree's root, else absolute.
+    pub relative: String,
+    /// `None` while it loads (or when it failed: see `error`).
+    pub doc: Option<Document>,
+    pub error: Option<OpenError>,
+    /// The read in flight (its answer is the one kept).
+    pub request: u64,
+    /// First visible line (fractional with smooth scrolling: the target).
+    pub scroll_line: f32,
+    /// Horizontal scroll in physical pixels.
+    pub scroll_x: f32,
+    pub selection: Option<TextRange>,
+    /// The go-to-line field while open.
+    pub goto: Option<String>,
+    /// Opened with «Open without highlighting».
+    pub force_plain: bool,
+    pub layout: ViewerLayout,
+}
+
+impl FileView {
+    pub fn new(path: PathBuf, relative: String, request: u64) -> Self {
+        Self {
+            path,
+            relative,
+            doc: None,
+            error: None,
+            request,
+            scroll_line: 0.0,
+            scroll_x: 0.0,
+            selection: None,
+            goto: None,
+            force_plain: false,
+            layout: ViewerLayout::default(),
+        }
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.doc.as_ref().map_or(0, Document::line_count)
+    }
+
+    /// Highest first line: the last line at the bottom of the body.
+    pub fn max_scroll_line(&self) -> f32 {
+        (self.line_count() as f32 - self.layout.visible_lines()).max(0.0)
+    }
+
+    pub fn max_scroll_x(&self) -> f32 {
+        let Some(doc) = &self.doc else {
+            return 0.0;
+        };
+        let w = (doc.max_columns as f32 + 2.0) * self.layout.char_w;
+        (w - self.layout.text.w).max(0.0)
+    }
+
+    /// The answer of a read: a reload (same path) keeps the scroll and,
+    /// when the text did not change, the document.
+    pub fn apply_loaded(&mut self, result: Result<Document, OpenError>) {
+        match result {
+            Ok(doc) => {
+                let same = self.doc.as_ref().is_some_and(|old| old.text == doc.text);
+                if !same {
+                    self.doc = Some(doc);
+                    let last =
+                        u32::try_from(self.line_count().saturating_sub(1)).unwrap_or(u32::MAX);
+                    if let Some(sel) = &mut self.selection {
+                        sel.anchor.line = sel.anchor.line.min(last);
+                        sel.head.line = sel.head.line.min(last);
+                        sel.anchor.byte = 0;
+                        sel.head.byte = 0;
+                    }
+                }
+                self.error = None;
+                self.scroll_line = self.scroll_line.clamp(0.0, self.max_scroll_line());
+            }
+            Err(err) => {
+                self.doc = None;
+                self.selection = None;
+                self.error = Some(err);
+            }
+        }
+    }
+
+    /// The document position under `(x, y)` (clamped to the text).
+    pub fn pos_at(&self, x: f32, y: f32, top: f32) -> Option<TextPos> {
+        let doc = self.doc.as_ref()?;
+        let l = self.layout;
+        if l.line_h <= 0.0 || l.char_w <= 0.0 {
+            return None;
+        }
+        let row = ((y - l.body.y) / l.line_h + top).floor().max(0.0) as usize;
+        let line = row.min(doc.line_count().saturating_sub(1));
+        let col = ((x - l.text.x + self.scroll_x) / l.char_w).round().max(0.0) as usize;
+        let byte = document::byte_of_column(doc.line(line), col);
+        Some(TextPos {
+            line: u32::try_from(line).unwrap_or(u32::MAX),
+            byte: u32::try_from(byte).unwrap_or(u32::MAX),
+        })
+    }
+
+    fn offset_of(doc: &Document, pos: TextPos) -> usize {
+        let range = doc.line_range(pos.line as usize);
+        (range.start + pos.byte as usize).min(range.end)
+    }
+
+    /// The selected text (the full lines, even past what is painted).
+    pub fn selected_text(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        let sel = self.selection.filter(|s| !s.is_empty())?;
+        let (start, end) = sel.ordered();
+        let (a, b) = (Self::offset_of(doc, start), Self::offset_of(doc, end));
+        doc.text.get(a..b).map(str::to_owned)
+    }
+
+    pub fn select_all(&mut self) {
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        let last = doc.line_count().saturating_sub(1);
+        self.selection = Some(TextRange {
+            anchor: TextPos::default(),
+            head: TextPos {
+                line: u32::try_from(last).unwrap_or(u32::MAX),
+                byte: u32::try_from(doc.line(last).len()).unwrap_or(u32::MAX),
+            },
+        });
+    }
+
+    /// Jumps to 1-based `line`: it becomes the current line, a third of
+    /// the way down.
+    pub fn go_to_line(&mut self, line: usize) {
+        let count = self.line_count();
+        if count == 0 {
+            return;
+        }
+        let index = line.clamp(1, count) - 1;
+        let at = TextPos {
+            line: u32::try_from(index).unwrap_or(u32::MAX),
+            byte: 0,
+        };
+        self.selection = Some(TextRange::caret(at));
+        let third = (self.layout.visible_lines() / 3.0).floor();
+        self.scroll_line = (index as f32 - third).clamp(0.0, self.max_scroll_line());
+    }
+
+    /// 1-based line «Open in editor» uses: the selection's, else the top
+    /// visible one.
+    pub fn editor_line(&self) -> u32 {
+        match self.selection {
+            Some(sel) => sel.head.line + 1,
+            None => self.scroll_line.floor().max(0.0) as u32 + 1,
+        }
+    }
+}
+
+/// What [`render_viewer`] needs besides the view.
+pub struct ViewerParams<'a> {
+    pub area: Rect,
+    /// Terminal font size in physical pixels, and its line height.
+    pub font_px: f32,
+    pub line_h: f32,
+    /// First visible line drawn this frame (animated with smooth scroll).
+    pub top: f32,
+    pub badge: Option<GitBadge>,
+    /// Name of the external editor for the buttons' tooltips.
+    pub editor_name: &'a str,
+}
+
+/// Draws `view` in `params.area`: header, then the code or an empty state.
+#[allow(clippy::too_many_arguments)]
+pub fn render_viewer(
+    view: &mut FileView,
+    params: &ViewerParams,
+    ui: &UiState,
+    theme: &Theme,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    let area = params.area;
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    p.rect(area, rgba(theme.background, 1.0), None, 0.0, area);
+    let header = Rect::new(area.x, area.y, area.w, p.s(TITLEBAR_H).min(area.h));
+    let body = Rect::new(
+        area.x,
+        header.bottom(),
+        area.w,
+        (area.bottom() - header.bottom()).max(0.0),
+    );
+    render_header(&mut p, view, params, ui, hits, header);
+
+    let char_w = {
+        let probe = p.text(
+            &"0".repeat(64),
+            super::text::UiFont::Mono,
+            params.font_px / scale,
+            design::WEIGHT_REGULAR,
+            None,
+        );
+        (probe.width / 64.0).max(1.0)
+    };
+    view.layout = ViewerLayout {
+        area,
+        body,
+        text: body,
+        line_h: params.line_h.max(1.0),
+        char_w,
+    };
+    if let Some(err) = view.error.clone() {
+        render_error(&mut p, ui, hits, body, &err);
+        return;
+    }
+    if view.doc.is_some() {
+        code::render_code(&mut p, view, params, hits, body);
+    }
+}
+
+fn render_header(
+    p: &mut Painter,
+    view: &FileView,
+    params: &ViewerParams,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    header: Rect,
+) {
+    let t = *p.tokens();
+    p.rect(header, rgba(t.surface, 1.0), None, 0.0, header);
+    let line = p.hairline();
+    p.rect(
+        Rect::new(header.x, header.bottom() - line, header.w, line),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        header,
+    );
+    let pad = p.s(SPACE[4]);
+    let gap = p.s(SPACE[2]);
+    let button = p.s(CONTROL_H);
+    let by = header.y + ((header.h - button) * 0.5).floor();
+
+    // Right to left: close, copy path, open in editor.
+    let mut right = header.right() - pad;
+    let buttons = [
+        (ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned()),
+        (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
+        (
+            ViewerAction::OpenInEditor,
+            Icon::ExternalLink,
+            format!("Open in {}", params.editor_name),
+        ),
+    ];
+    for (action, icon, tip) in buttons {
+        right -= button;
+        let rect = Rect::new(right, by, button, button);
+        widgets::icon_button(
+            p,
+            ui,
+            hits,
+            rect,
+            icon,
+            WidgetId::ViewerAction(action),
+            header,
+        );
+        if let Some(hit) = hits.last_mut() {
+            hit.tooltip = Some(tip);
+        }
+        right -= gap;
+    }
+    if let Some(text) = &view.goto {
+        let w = p.s(140.0);
+        right -= w;
+        let rect = Rect::new(right, by, w, button);
+        let edit = EditView {
+            text,
+            cursor: text.len(),
+            all_selected: false,
+        };
+        widgets::text_field(
+            p,
+            hits,
+            rect,
+            text,
+            Some(edit),
+            "Go to line",
+            false,
+            WidgetId::ViewerAction(ViewerAction::GoToLine),
+            header,
+        );
+        right -= gap;
+    }
+
+    let mut x = header.x + pad;
+    let icon = file_icon(
+        view.path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .as_deref()
+            .unwrap_or(""),
+    );
+    let ansi = p.theme.ansi.to_array();
+    let icon_color = icon
+        .ansi
+        .map_or(t.text_muted, |i| ansi[usize::from(i) & 15]);
+    let icon_px = p.s(ICON_MD);
+    p.icon(
+        icon.icon,
+        Rect::new(x, header.y, icon_px, header.h),
+        icon_px,
+        rgba(icon_color, 1.0),
+        header,
+    );
+    x += icon_px + gap;
+    let badge_w = params.badge.map_or(0.0, |_| p.s(SPACE[5]));
+    let max_w = (right - gap - badge_w - x).max(0.0);
+    let path = truncate_middle(p, &view.relative, max_w);
+    let fg = p.fg(1.0);
+    p.emit_centered_y(&path, x, header.y, header.h, fg, header);
+    x += path.width + gap;
+    if let Some(badge) = params.badge {
+        let letter = p.styled(badge.letter(), LABEL_STRONG, None);
+        let color = rgba(badge_color(&t, badge), 1.0);
+        p.emit_centered_y(&letter, x, header.y, header.h, color, header);
+    }
+}
+
+/// `text` in [`MONO`], cut in the middle with `…` to fit `max_w`.
+fn truncate_middle(p: &mut Painter, text: &str, max_w: f32) -> ShapedText {
+    let full = p.styled(text, MONO, None);
+    if full.width <= max_w {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    let cut = |keep: usize| -> String {
+        let head = keep / 2;
+        let tail = keep - head;
+        let mut s: String = chars[..head].iter().collect();
+        s.push('…');
+        s.extend(&chars[chars.len() - tail..]);
+        s
+    };
+    // The most characters that still fit.
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if p.styled(&cut(mid), MONO, None).width <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    p.styled(&cut(lo), MONO, None)
+}
+
+/// Width of a [`widgets::button`] with `label` and `icon`.
+fn button_width(p: &mut Painter, label: &str, icon: bool) -> f32 {
+    let w = p.styled(label, LABEL, None).width;
+    let icon_w = if icon {
+        p.s(ICON_MD) + p.s(SPACE[2])
+    } else {
+        0.0
+    };
+    (w + p.s(SPACE[4]) * 2.0 + icon_w).ceil()
+}
+
+/// Human size: `N KB` under a megabyte, else `N.N MB`.
+pub fn size_label(size: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    if size < MB {
+        format!("{} KB", size.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", size as f64 / MB as f64)
+    }
+}
+
+fn render_error(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    body: Rect,
+    err: &OpenError,
+) {
+    let (icon, title, hint, buttons): (Icon, String, String, Vec<(&str, ViewerAction, bool)>) =
+        match err {
+            OpenError::Binary { size } => (
+                Icon::FileArchive,
+                format!("Binary file · {}", size_label(*size)),
+                "Binary files are not shown".to_owned(),
+                vec![
+                    ("Open in editor", ViewerAction::OpenInEditor, true),
+                    ("Reveal", ViewerAction::Reveal, false),
+                ],
+            ),
+            OpenError::TooLarge { size, lines } if *size <= document::HARD_CAP => (
+                Icon::FileText,
+                format!("Large file · {}", size_label(*size)),
+                match lines {
+                    Some(n) => format!(
+                        "{} lines: highlighting is off for files over 100 000 lines",
+                        crate::ui::files::panel::group_thousands(*n as usize)
+                    ),
+                    None => "Highlighting is off for files over 5 MB".to_owned(),
+                },
+                vec![
+                    ("Open without highlighting", ViewerAction::OpenPlain, true),
+                    ("Open in editor", ViewerAction::OpenInEditor, false),
+                ],
+            ),
+            OpenError::TooLarge { size, .. } => (
+                Icon::FileText,
+                format!("Large file · {}", size_label(*size)),
+                "Files over 64 MB open only in an editor".to_owned(),
+                vec![("Open in editor", ViewerAction::OpenInEditor, true)],
+            ),
+            OpenError::Io(message) => (
+                Icon::AlertCircle,
+                "Cannot read the file".to_owned(),
+                message.clone(),
+                vec![("Close", ViewerAction::Close, true)],
+            ),
+        };
+    let bottom = widgets::empty_state(p, body, icon, &title, &hint);
+    let gap = p.s(SPACE[3]);
+    let widths: Vec<f32> = buttons
+        .iter()
+        .map(|(label, _, _)| button_width(p, label, false))
+        .collect();
+    let total = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
+    let mut x = body.x + ((body.w - total) * 0.5).floor();
+    let y = bottom + p.s(SPACE[5]);
+    for ((label, action, primary), w) in buttons.into_iter().zip(widths) {
+        let kind = if primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        widgets::button(
+            p,
+            ui,
+            hits,
+            x,
+            y,
+            label,
+            None,
+            kind,
+            WidgetId::ViewerAction(action),
+            body,
+        );
+        x += w + gap;
+    }
+}
+
+/// Registers the text area for the pointer (I-beam, selection).
+pub(crate) fn push_text_hit(hits: &mut Vec<HitRegion>, rect: Rect) {
+    hits.push(HitRegion {
+        id: WidgetId::ViewerText,
+        rect,
+        cursor: CursorIcon::Text,
+        tooltip: None,
+        enabled: true,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn doc(text: &str) -> Document {
+        let starts = document::line_starts(text);
+        Document {
+            id: 1,
+            path: PathBuf::from("/x/a.rs"),
+            text: Arc::from(text),
+            line_starts: Arc::from(starts),
+            syntax: None,
+            plain: false,
+            max_columns: 10,
+        }
+    }
+
+    fn view(text: &str) -> FileView {
+        let mut v = FileView::new(PathBuf::from("/x/a.rs"), "a.rs".into(), 1);
+        v.doc = Some(doc(text));
+        v.layout = ViewerLayout {
+            body: Rect::new(0.0, 40.0, 400.0, 100.0),
+            text: Rect::new(50.0, 40.0, 350.0, 100.0),
+            line_h: 20.0,
+            char_w: 10.0,
+            ..ViewerLayout::default()
+        };
+        v
+    }
+
+    #[test]
+    fn hit_test_select_and_copy() {
+        let mut v = view("hello\n\tworld\nend");
+        let a = v.pos_at(50.0 + 12.0, 41.0, 0.0).unwrap();
+        assert_eq!(a, TextPos { line: 0, byte: 1 });
+        // Line 1, column 5 is inside `world` after the tab (byte 2).
+        let b = v.pos_at(50.0 + 50.0, 61.0, 0.0).unwrap();
+        assert_eq!(b, TextPos { line: 1, byte: 2 });
+        v.selection = Some(TextRange { anchor: b, head: a });
+        assert_eq!(v.selected_text().as_deref(), Some("ello\n\tw"));
+        // Below the last line: the last line.
+        assert_eq!(v.pos_at(0.0, 139.0, 0.0).unwrap().line, 2);
+        v.select_all();
+        assert_eq!(v.selected_text().as_deref(), Some("hello\n\tworld\nend"));
+        assert_eq!(v.editor_line(), 3);
+    }
+
+    #[test]
+    fn go_to_line_scrolls_and_clamps() {
+        let text = (1..=100)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut v = view(&text);
+        v.go_to_line(50);
+        assert_eq!(v.selection.unwrap().head.line, 49);
+        assert_eq!(v.scroll_line, 49.0 - 1.0);
+        assert_eq!(v.editor_line(), 50);
+        v.go_to_line(1000);
+        assert_eq!(v.selection.unwrap().head.line, 99);
+        assert_eq!(v.scroll_line, v.max_scroll_line());
+        assert_eq!(v.max_scroll_line(), 95.0);
+    }
+
+    #[test]
+    fn reload_keeps_scroll_and_unchanged_doc() {
+        let text = (1..=100)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut v = view(&text);
+        v.scroll_line = 40.0;
+        v.apply_loaded(Ok(doc(&text)));
+        assert_eq!(v.scroll_line, 40.0);
+        v.apply_loaded(Ok(doc("short")));
+        assert_eq!(v.scroll_line, 0.0);
+        v.apply_loaded(Err(OpenError::Io("gone".into())));
+        assert!(v.doc.is_none());
+        assert_eq!(v.error, Some(OpenError::Io("gone".into())));
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(size_label(10), "1 KB");
+        assert_eq!(size_label(6 * 1024 * 1024), "6.0 MB");
+    }
+}

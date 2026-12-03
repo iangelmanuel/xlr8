@@ -1,4 +1,5 @@
-//! `fs-worker`: the thread that lists folders for the file tree (SPEC 13).
+//! `fs-worker`: the thread that lists folders for the file tree and reads
+//! the files of the viewer (SPEC 13).
 //!
 //! Listing uses the `ignore` crate one level deep, so `.gitignore`, `.ignore`,
 //! `.git/info/exclude` and the global git excludes apply (including the ones
@@ -35,6 +36,13 @@ pub enum FsRequest {
         generation: u64,
         root: PathBuf,
         opts: WalkOpts,
+    },
+    /// Reads a file for the viewer; answered as `FileLoaded`. Served
+    /// between index batches, like `ListDir`.
+    ReadFile {
+        request: u64,
+        path: PathBuf,
+        force_plain: bool,
     },
 }
 
@@ -100,7 +108,8 @@ impl FsWorker {
                             let mut between = |emit: &mut dyn FnMut(UserEvent)| {
                                 while let Ok(next) = rx.try_recv() {
                                     match next {
-                                        list @ FsRequest::ListDir { .. } => handle(list, emit),
+                                        list @ (FsRequest::ListDir { .. }
+                                        | FsRequest::ReadFile { .. }) => handle(list, emit),
                                         other => queue.push_back(other),
                                     }
                                 }
@@ -226,6 +235,14 @@ fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
                 entries,
                 truncated,
             });
+        }
+        FsRequest::ReadFile {
+            request,
+            path,
+            force_plain,
+        } => {
+            let result = super::document::load(request, &path, force_plain);
+            emit(UserEvent::FileLoaded { request, result });
         }
     }
 }

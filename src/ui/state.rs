@@ -110,6 +110,10 @@ pub enum WidgetId {
     FileHit(u32),
     /// An item of the open context menu (SPEC 13).
     ContextMenuItem(u16),
+    /// A button of the file viewer (SPEC 13).
+    ViewerAction(super::viewer::ViewerAction),
+    /// The text of the file viewer (selection, context menu).
+    ViewerText,
 }
 
 /// Hit-testable rectangle registered during UI layout.

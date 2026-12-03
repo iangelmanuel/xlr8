@@ -56,20 +56,28 @@ pub(super) enum FileMenuAction {
     CopyRelativePath,
     Reveal,
     OpenInEditor,
+    /// The viewer's menu: the selection (or the line clicked).
+    CopyText,
+    /// The viewer's menu: `path:line`.
+    CopyPathLine,
+    /// The viewer's menu: the file at the line clicked.
+    OpenInEditorAtLine,
 }
 
 /// The open context menu of a Files or Changes row.
 #[derive(Debug, Clone)]
 pub(super) struct FileMenu {
     pub(super) menu: ContextMenu<FileMenuAction>,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// Relative to the tree root (Files) or the repo root (Changes).
-    relative: String,
-    is_dir: bool,
+    pub(super) relative: String,
+    pub(super) is_dir: bool,
     /// `(index, staged)` of its change, for «Open diff».
-    change: Option<(usize, bool)>,
+    pub(super) change: Option<(usize, bool)>,
     /// Opened from the tree with the keyboard: it gets it back.
-    from_tree: bool,
+    pub(super) from_tree: bool,
+    /// 1-based line it was opened on (the viewer's menu).
+    pub(super) line: Option<u32>,
 }
 
 /// Index progress redraws at most this often.
@@ -213,7 +221,7 @@ impl App {
         }
     }
 
-    fn walk_opts(&self) -> WalkOpts {
+    pub(super) fn walk_opts(&self) -> WalkOpts {
         WalkOpts::from(self.settings.config.files)
     }
 
@@ -291,7 +299,13 @@ impl App {
             Vec::new()
         };
         self.sidebar.files.watched = set.iter().map(|(n, _)| *n).collect();
-        let dirs: Vec<PathBuf> = set.into_iter().map(|(_, p)| p).collect();
+        let mut dirs: Vec<PathBuf> = set.into_iter().map(|(_, p)| p).collect();
+        // The folders of the files open in a viewer reload them.
+        for dir in self.viewer_watch_dirs() {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
         if dirs == self.files_watched {
             return;
         }
@@ -409,14 +423,10 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Opens a file in the viewer (SPEC 13 step 12).
-    fn open_file(&mut self, path: PathBuf) {
-        log::info!("files: open {}", path.display());
-    }
-
     /// `UserEvent::FsChanged`: relists the changed folders that are still
     /// shown, and asks git again.
     pub(super) fn on_fs_changed(&mut self, dirs: &[PathBuf]) {
+        self.reload_open_files(dirs);
         if !self.explorer_visible() {
             return;
         }
@@ -820,6 +830,7 @@ impl App {
             is_dir,
             change,
             from_tree,
+            line: None,
         }));
         self.schedule_redraw();
     }
@@ -907,6 +918,14 @@ impl App {
                     });
                 });
             }
+            FileMenuAction::CopyText => self.viewer_copy_or_line(menu.line),
+            FileMenuAction::CopyPathLine => self.clipboard.store(
+                ClipboardKind::Clipboard,
+                format!("{}:{}", menu.path.display(), menu.line.unwrap_or(1)),
+            ),
+            FileMenuAction::OpenInEditorAtLine => {
+                self.open_in_editor(EditorRequest::File(menu.path, menu.line));
+            }
             FileMenuAction::OpenInEditor => {
                 let target = if menu.is_dir {
                     EditorRequest::Folder(menu.path)
@@ -955,7 +974,7 @@ impl App {
     }
 
     /// The name of the editor «Open in …» uses («Editor» while unknown).
-    fn editor_name(&self) -> String {
+    pub(super) fn editor_name(&self) -> String {
         let preferred = &self.settings.config.external_editor.preferred;
         if preferred == "custom" {
             return self

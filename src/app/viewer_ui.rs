@@ -1,0 +1,522 @@
+//! The app side of the file viewer (SPEC 13): opening a file in the active
+//! tab's view, its reads in `fs-worker`, keys, pointer, scroll, the header
+//! buttons and reloading when the watcher reports a change.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta};
+use winit::keyboard::{Key, NamedKey};
+
+use super::files_ui::{EditorRequest, FileMenu, FileMenuAction};
+use super::{App, Prompt};
+use crate::clipboard::ClipboardKind;
+use crate::event::UserEvent;
+use crate::files::document::{Document, OpenError};
+use crate::files::worker::{FsRequest, FsWorker};
+use crate::input::Mods;
+use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
+use crate::ui::context_menu::{ContextMenu, MenuItem};
+use crate::ui::icons::Icon;
+use crate::ui::layout::Rect;
+use crate::ui::toast::ToastKind;
+use crate::ui::viewer::{FileView, TabView, TextRange, ViewerAction};
+
+/// Lines per wheel notch.
+const WHEEL_LINES: f32 = 3.0;
+
+impl App {
+    /// Whether the active tab shows a view instead of its grid.
+    pub(super) fn viewer_active(&self) -> bool {
+        self.active_tab().is_some_and(|t| !t.view.is_terminal())
+    }
+
+    fn active_file_view(&self) -> Option<&FileView> {
+        self.active_tab().and_then(|t| t.view.file())
+    }
+
+    fn active_file_view_mut(&mut self) -> Option<&mut FileView> {
+        self.active_tab_mut().and_then(|t| t.view.file_mut())
+    }
+
+    /// Opens `path` in the active tab's viewer; the viewer gets the
+    /// keyboard.
+    pub(super) fn open_file(&mut self, path: PathBuf) {
+        let relative = self.viewer_relative(&path);
+        let request = self.request_file(path.clone(), false);
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let id = tab.id.0;
+        tab.view = TabView::File(Box::new(FileView::new(path, relative, request)));
+        self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
+        self.viewer_dragging = false;
+        if matches!(self.prompt, Prompt::FilesTree) {
+            self.prompt = Prompt::None;
+        }
+        self.sync_watch();
+        self.schedule_redraw();
+    }
+
+    /// The header's path: relative to the tree's root (or the cwd) when
+    /// inside it, else absolute.
+    fn viewer_relative(&self, path: &std::path::Path) -> String {
+        let bases = [
+            self.sidebar.files.tree.as_ref().map(|t| t.root.clone()),
+            self.active_tab().and_then(|t| t.cwd.clone()),
+        ];
+        bases
+            .iter()
+            .flatten()
+            .find_map(|base| crate::files::tree::relative_parts(path, base))
+            .filter(|parts| !parts.is_empty())
+            .map_or_else(|| path.display().to_string(), |parts| parts.join("/"))
+    }
+
+    /// Asks `fs-worker` to read `path`; returns the request id.
+    fn request_file(&mut self, path: PathBuf, force_plain: bool) -> u64 {
+        self.viewer_request += 1;
+        let request = self.viewer_request;
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(FsRequest::ReadFile {
+                request,
+                path,
+                force_plain,
+            });
+        request
+    }
+
+    /// `UserEvent::FileLoaded`: the view that asked for it (any tab) takes
+    /// it; an older read is dropped.
+    pub(super) fn on_file_loaded(&mut self, request: u64, result: Result<Document, OpenError>) {
+        let view = self
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .filter_map(|t| t.view.file_mut())
+            .find(|v| v.request == request);
+        if let Some(view) = view {
+            view.apply_loaded(result);
+            self.schedule_redraw();
+        }
+    }
+
+    /// Back to the grid of the active tab (it gets the keyboard).
+    pub(super) fn close_viewer(&mut self) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.view.is_terminal() {
+            return;
+        }
+        let id = tab.id.0;
+        tab.view = TabView::Terminal;
+        self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
+        self.viewer_dragging = false;
+        // The grid was not rebuilt while hidden.
+        if let Some(renderer) = &mut self.renderer {
+            renderer.damage_all();
+        }
+        self.sync_watch();
+        self.schedule_redraw();
+    }
+
+    /// Folders of the files open in any tab's viewer (the watcher reloads
+    /// them).
+    pub(super) fn viewer_watch_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for tab in self.tabs.tabs() {
+            if let Some(dir) = tab.view.file().and_then(|v| v.path.parent())
+                && !dirs.iter().any(|d| d == dir)
+            {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+        dirs
+    }
+
+    /// `FsChanged`: reads again every open file in a changed folder,
+    /// keeping its scroll.
+    pub(super) fn reload_open_files(&mut self, dirs: &[PathBuf]) {
+        let wanted: Vec<(usize, PathBuf, bool)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let view = t.view.file()?;
+                let parent = view.path.parent()?;
+                dirs.iter()
+                    .any(|d| d == parent)
+                    .then(|| (i, view.path.clone(), view.force_plain))
+            })
+            .collect();
+        for (i, path, plain) in wanted {
+            let request = self.request_file(path, plain);
+            if let Some(view) = self
+                .tabs
+                .tabs_mut()
+                .get_mut(i)
+                .and_then(|t| t.view.file_mut())
+            {
+                view.request = request;
+            }
+        }
+    }
+
+    /// The editor request of the open view: its file at the selection's
+    /// line or the top visible one.
+    pub(super) fn viewer_editor_request(&self) -> Option<EditorRequest> {
+        let view = self.active_file_view()?;
+        let line = view.doc.as_ref().map(|_| view.editor_line());
+        Some(EditorRequest::File(view.path.clone(), line))
+    }
+
+    /// First line drawn this frame (the smooth scroll's value).
+    pub(super) fn viewer_top(&self, now: Instant) -> f32 {
+        let Some(tab) = self.active_tab() else {
+            return 0.0;
+        };
+        let Some(view) = tab.view.file() else {
+            return 0.0;
+        };
+        self.ui_state
+            .anims
+            .value(AnimKey::ViewerScroll(tab.id.0), view.scroll_line, now)
+    }
+
+    /// Moves the first visible line to `target` (clamped), sliding with
+    /// `ui.smooth_scroll`.
+    pub(super) fn viewer_scroll_to(&mut self, target: f32, smooth: bool) {
+        let now = Instant::now();
+        let from = self.viewer_top(now);
+        let smooth = smooth && self.settings.config.ui.smooth_scroll;
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let key = AnimKey::ViewerScroll(tab.id.0);
+        let Some(view) = tab.view.file_mut() else {
+            return;
+        };
+        let target = target.clamp(0.0, view.max_scroll_line());
+        view.scroll_line = target;
+        if smooth && (target - from).abs() >= 0.01 {
+            self.ui_state.anims.start(
+                key,
+                from,
+                target,
+                anim::FAST,
+                Easing::OutCubic,
+                MotionKind::Move,
+                now,
+            );
+        } else {
+            self.ui_state.anims.remove(key);
+        }
+        self.schedule_redraw();
+    }
+
+    fn viewer_scroll_by(&mut self, lines: f32, smooth: bool) {
+        let Some(view) = self.active_file_view() else {
+            return;
+        };
+        let target = view.scroll_line + lines;
+        self.viewer_scroll_to(target, smooth);
+    }
+
+    /// The scrollbar moved the view to `offset` pixels.
+    pub(super) fn viewer_set_offset(&mut self, offset: f32) {
+        let line_h = self
+            .active_file_view()
+            .map_or(1.0, |v| v.layout.line_h.max(1.0));
+        self.viewer_scroll_to(offset / line_h, false);
+    }
+
+    /// The wheel over the viewer; `false` when the pointer is elsewhere.
+    pub(super) fn viewer_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
+        let Some(view) = self.active_file_view() else {
+            return false;
+        };
+        if !view.layout.area.contains(x, y) {
+            return false;
+        }
+        let shift = Mods::from_winit(&self.modifiers).shift();
+        let (line_h, char_w) = (view.layout.line_h.max(1.0), view.layout.char_w.max(1.0));
+        let (dx, dy, smooth) = match delta {
+            MouseScrollDelta::LineDelta(dx, dy) => {
+                (-dx * WHEEL_LINES * char_w, -dy * WHEEL_LINES * line_h, true)
+            }
+            MouseScrollDelta::PixelDelta(p) => (-p.x as f32, -p.y as f32, false),
+        };
+        // Shift turns a vertical wheel into a horizontal one.
+        let (dx, dy) = if shift && dx == 0.0 {
+            (dy, 0.0)
+        } else {
+            (dx, dy)
+        };
+        if dx != 0.0
+            && let Some(view) = self.active_file_view_mut()
+        {
+            view.scroll_x = (view.scroll_x + dx).clamp(0.0, view.max_scroll_x());
+            self.schedule_redraw();
+        }
+        if dy != 0.0 {
+            self.viewer_scroll_by(dy / line_h, smooth);
+        }
+        true
+    }
+
+    /// A left press on the text: places the caret (Shift extends).
+    pub(super) fn viewer_press(&mut self, pos: [f32; 2]) {
+        let top = self.viewer_top(Instant::now());
+        let extend = Mods::from_winit(&self.modifiers).shift();
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        view.goto = None;
+        let Some(at) = view.pos_at(pos[0], pos[1], top) else {
+            return;
+        };
+        view.selection = match view.selection {
+            Some(sel) if extend => Some(TextRange {
+                anchor: sel.anchor,
+                head: at,
+            }),
+            _ => Some(TextRange::caret(at)),
+        };
+        self.viewer_dragging = true;
+        if !matches!(self.prompt, Prompt::None) {
+            self.prompt = Prompt::None;
+        }
+        self.schedule_redraw();
+    }
+
+    /// The pointer moved while selecting: extends the selection and
+    /// scrolls when it leaves the text.
+    pub(super) fn viewer_drag(&mut self, pos: [f32; 2]) {
+        let top = self.viewer_top(Instant::now());
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        let body = view.layout.body;
+        let step = if pos[1] < body.y {
+            -1.0
+        } else if pos[1] > body.bottom() {
+            1.0
+        } else {
+            0.0
+        };
+        if let Some(at) = view.pos_at(pos[0], pos[1], top)
+            && let Some(sel) = &mut view.selection
+        {
+            sel.head = at;
+        }
+        if step != 0.0 {
+            self.viewer_scroll_by(step, false);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Copies the selection (Linux: also to PRIMARY).
+    fn viewer_copy(&mut self) {
+        if let Some(text) = self.active_file_view().and_then(FileView::selected_text) {
+            self.clipboard.store(ClipboardKind::Clipboard, text);
+        }
+    }
+
+    /// The menu's «Copy»: the selection, else the line clicked.
+    pub(super) fn viewer_copy_or_line(&mut self, line: Option<u32>) {
+        let Some(view) = self.active_file_view() else {
+            return;
+        };
+        let text = view.selected_text().or_else(|| {
+            let doc = view.doc.as_ref()?;
+            let i = line?.checked_sub(1)? as usize;
+            Some(doc.line(i).to_owned())
+        });
+        if let Some(text) = text {
+            self.clipboard.store(ClipboardKind::Clipboard, text);
+        }
+    }
+
+    /// Right click on the text: Copy, Copy path:line, Open in <editor> at
+    /// line.
+    pub(super) fn open_viewer_menu(&mut self, pos: [f32; 2]) {
+        let top = self.viewer_top(Instant::now());
+        let Some(view) = self.active_file_view() else {
+            return;
+        };
+        let Some(at) = view.pos_at(pos[0], pos[1], top) else {
+            return;
+        };
+        let line = at.line + 1;
+        let (path, relative) = (view.path.clone(), view.relative.clone());
+        self.detect_editors(false);
+        let name = self.editor_name();
+        let items = vec![
+            MenuItem::new("Copy", Some(Icon::Copy), FileMenuAction::CopyText),
+            MenuItem::new("Copy path:line", None, FileMenuAction::CopyPathLine),
+            MenuItem::new(
+                format!("Open in {name} at line"),
+                Some(Icon::ExternalLink),
+                FileMenuAction::OpenInEditorAtLine,
+            )
+            .group(),
+        ];
+        self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
+            menu: ContextMenu::new(items, Rect::new(pos[0], pos[1], 0.0, 0.0)),
+            path,
+            relative,
+            is_dir: false,
+            change: None,
+            from_tree: false,
+            line: Some(line),
+        }));
+        self.schedule_redraw();
+    }
+
+    /// A button of the header or of an empty state.
+    pub(super) fn viewer_action(&mut self, action: ViewerAction) {
+        let Some(view) = self.active_file_view() else {
+            return;
+        };
+        let path = view.path.clone();
+        match action {
+            ViewerAction::Close => self.close_viewer(),
+            ViewerAction::CopyPath => self
+                .clipboard
+                .store(ClipboardKind::Clipboard, path.display().to_string()),
+            ViewerAction::OpenInEditor => {
+                if let Some(request) = self.viewer_editor_request() {
+                    self.open_in_editor(request);
+                }
+            }
+            ViewerAction::Reveal => {
+                let proxy = self.proxy.clone();
+                crate::files::reveal::reveal(path, move |message| {
+                    let _ = proxy.send_event(UserEvent::Toast {
+                        kind: ToastKind::Warning,
+                        message,
+                    });
+                });
+            }
+            ViewerAction::OpenPlain => {
+                let request = self.request_file(path, true);
+                if let Some(view) = self.active_file_view_mut() {
+                    view.request = request;
+                    view.force_plain = true;
+                    view.error = None;
+                }
+            }
+            ViewerAction::GoToLine => {
+                if let Some(view) = self.active_file_view_mut()
+                    && view.goto.is_none()
+                {
+                    view.goto = Some(String::new());
+                }
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Keys while the viewer shows (before the keymap). `true` when it
+    /// took the key.
+    pub(super) fn viewer_key(&mut self, event: &KeyEvent) -> bool {
+        if event.state != ElementState::Pressed {
+            // Releases of the viewer's own keys go nowhere either.
+            return self.viewer_active();
+        }
+        let mods = Mods::from_winit(&self.modifiers);
+        let primary = if cfg!(target_os = "macos") {
+            mods.super_key()
+        } else {
+            mods.ctrl()
+        };
+        let Some(view) = self.active_file_view_mut() else {
+            return false;
+        };
+        // The go-to-line field takes every key while open.
+        if let Some(text) = &mut view.goto {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => view.goto = None,
+                Key::Named(NamedKey::Backspace) => {
+                    text.pop();
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let line = text.parse::<usize>().ok();
+                    view.goto = None;
+                    if let Some(line) = line {
+                        view.go_to_line(line);
+                        let target = view.scroll_line;
+                        if let Some(tab) = self.tabs.active_id() {
+                            self.ui_state.anims.remove(AnimKey::ViewerScroll(tab.0));
+                        }
+                        self.viewer_scroll_to(target, true);
+                    }
+                }
+                _ => {
+                    if let Some(digits) = event.text.as_deref()
+                        && !primary
+                    {
+                        text.extend(digits.chars().filter(char::is_ascii_digit).take(9));
+                    }
+                }
+            }
+            self.schedule_redraw();
+            return true;
+        }
+        let page = (view.layout.visible_lines() - 1.0).max(1.0);
+        let char_w = view.layout.char_w.max(1.0);
+        let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => self.close_viewer(),
+            Key::Character(c) if primary && c.eq_ignore_ascii_case(goto_key) => {
+                view.goto = Some(String::new());
+                self.schedule_redraw();
+            }
+            Key::Character(c) if primary && !mods.shift() && c.eq_ignore_ascii_case("c") => {
+                self.viewer_copy();
+            }
+            Key::Character(c) if primary && !mods.shift() && c.eq_ignore_ascii_case("a") => {
+                view.select_all();
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::ArrowUp) => self.viewer_scroll_by(-1.0, true),
+            Key::Named(NamedKey::ArrowDown) => self.viewer_scroll_by(1.0, true),
+            Key::Named(NamedKey::PageUp) => self.viewer_scroll_by(-page, true),
+            Key::Named(NamedKey::PageDown) => self.viewer_scroll_by(page, true),
+            Key::Named(NamedKey::Home) if primary => self.viewer_scroll_to(0.0, true),
+            Key::Named(NamedKey::End) if primary => self.viewer_scroll_to(f32::MAX, true),
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
+                let dir = if matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft)) {
+                    -1.0
+                } else {
+                    1.0
+                };
+                view.scroll_x =
+                    (view.scroll_x + dir * 4.0 * char_w).clamp(0.0, view.max_scroll_x());
+                self.schedule_redraw();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl App {
+    /// The git badge of the open file (its most severe side).
+    pub(super) fn viewer_badge(&self) -> Option<crate::files::tree::GitBadge> {
+        let view = self.active_file_view()?;
+        let changes = self.changes.as_ref()?;
+        let parts = crate::files::tree::relative_parts(&view.path, &changes.repo_root)?;
+        let rel = parts.join("/");
+        let change = changes.files.iter().find(|f| f.path == rel)?;
+        [change.staged, change.unstaged]
+            .into_iter()
+            .flatten()
+            .map(crate::files::tree::GitBadge::of)
+            .max()
+    }
+}

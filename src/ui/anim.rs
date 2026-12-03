@@ -93,6 +93,8 @@ pub enum AnimKey {
     SmoothScroll(u64),
     /// Cursor slide of a session.
     SmoothCursor(u64),
+    /// First visible line of a tab's file viewer (SPEC 13).
+    ViewerScroll(u64),
     /// Copy feedback of a button (a single wakeup, no frames in between).
     CopyFeedback(WidgetId),
 }
@@ -107,7 +109,8 @@ impl AnimKey {
             | AnimKey::SidebarIndicator
             | AnimKey::SidebarOffset(_)
             | AnimKey::SmoothScroll(_)
-            | AnimKey::SmoothCursor(_) => MotionKind::Move,
+            | AnimKey::SmoothCursor(_)
+            | AnimKey::ViewerScroll(_) => MotionKind::Move,
             AnimKey::Hover(_)
             | AnimKey::TooltipFade
             | AnimKey::ToastFade(_)

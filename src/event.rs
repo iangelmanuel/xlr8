@@ -138,6 +138,11 @@ pub enum UserEvent {
         done: bool,
         truncated: bool,
     },
+    /// `fs-worker` read a file for the viewer (SPEC 13).
+    FileLoaded {
+        request: u64,
+        result: Result<crate::files::document::Document, crate::files::document::OpenError>,
+    },
     /// `editor-detect` found these external editors (SPEC 13).
     EditorsDetected(Vec<crate::files::editors::DetectedEditor>),
     /// A background job has something to tell the user (SPEC 13: reveal,
@@ -282,6 +287,17 @@ impl fmt::Debug for UserEvent {
                 .field("generation", generation)
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
+                .finish(),
+            Self::FileLoaded { request, result } => f
+                .debug_struct("FileLoaded")
+                .field("request", request)
+                .field(
+                    "result",
+                    &result
+                        .as_ref()
+                        .map(|d| d.line_count())
+                        .map_err(|e| e.clone()),
+                )
                 .finish(),
             Self::IndexProgress {
                 generation,

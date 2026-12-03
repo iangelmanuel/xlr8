@@ -1,0 +1,385 @@
+//! A file opened in the viewer (SPEC 13): read in `fs-worker`, decoded and
+//! split into lines once, then shared read-only with the UI.
+//!
+//! - UTF-8; a UTF-16 LE/BE byte order mark decodes as UTF-16; any other
+//!   invalid byte shows as `U+FFFD`.
+//! - `\r\n` and lone `\r` become `\n`, so lines paint the same everywhere.
+//! - Guards: a NUL byte in the first [`BINARY_SNIFF`] bytes is a binary
+//!   file (only those bytes are read); over [`LARGE_BYTES`] or
+//!   [`LARGE_LINES`] lines is a large file (opened only as plain text, on
+//!   request); over [`HARD_CAP`] is never read.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Identifier of a loaded document (the request that read it).
+pub type DocId = u64;
+
+/// Bytes looked at for a NUL to call a file binary.
+pub const BINARY_SNIFF: usize = 8 * 1024;
+/// Larger files open only as plain text, on request.
+pub const LARGE_BYTES: u64 = 5 * 1024 * 1024;
+/// Files with more lines open only as plain text, on request.
+pub const LARGE_LINES: usize = 100_000;
+/// Never read: only «Open in editor».
+pub const HARD_CAP: u64 = 64 * 1024 * 1024;
+/// Characters of a line painted; the rest shows as `…` (copy keeps it).
+pub const MAX_PAINTED_CHARS: usize = 10_000;
+/// Columns per tab stop.
+pub const TAB_WIDTH: usize = 4;
+
+/// A decoded text file.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // `id`, `path`, `syntax`, `plain`: the highlighter (step 13).
+pub struct Document {
+    pub id: DocId,
+    pub path: PathBuf,
+    pub text: Arc<str>,
+    /// Byte offset where each line starts; 10 000 lines ≈ 40 KB.
+    pub line_starts: Arc<[u32]>,
+    /// Name of the syntect syntax (SPEC 13 step 13); `None`: plain text.
+    pub syntax: Option<String>,
+    /// Without highlighting (a large file forced open, or a failure).
+    pub plain: bool,
+    /// Widest line in display columns (tabs expanded), at most
+    /// [`MAX_PAINTED_CHARS`] + 1: the horizontal scroll range.
+    pub max_columns: u32,
+}
+
+impl Document {
+    pub fn line_count(&self) -> usize {
+        self.line_starts.len()
+    }
+
+    /// Byte range of line `i` in `text`, without its `\n`.
+    pub fn line_range(&self, i: usize) -> std::ops::Range<usize> {
+        let Some(&start) = self.line_starts.get(i) else {
+            return self.text.len()..self.text.len();
+        };
+        let start = start as usize;
+        let end = self
+            .line_starts
+            .get(i + 1)
+            .map_or(self.text.len(), |&next| (next as usize).saturating_sub(1));
+        start..end.max(start)
+    }
+
+    /// Line `i` without its `\n` (empty past the end).
+    pub fn line(&self, i: usize) -> &str {
+        self.text.get(self.line_range(i)).unwrap_or("")
+    }
+}
+
+/// Why a file does not open as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    Binary { size: u64 },
+    TooLarge { size: u64, lines: Option<u32> },
+    Io(String),
+}
+
+/// Reads `path` as document `id`. `force_plain` opens a large file (up to
+/// [`HARD_CAP`]) without highlighting.
+pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenError> {
+    let io = |err: std::io::Error| OpenError::Io(err.to_string());
+    let size = std::fs::metadata(path).map_err(io)?.len();
+    if size > HARD_CAP || (size > LARGE_BYTES && !force_plain) {
+        return Err(OpenError::TooLarge { size, lines: None });
+    }
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    // The head first: a binary file is not read any further.
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(BINARY_SNIFF));
+    file.by_ref()
+        .take(BINARY_SNIFF as u64)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if is_binary(&bytes) {
+        return Err(OpenError::Binary { size });
+    }
+    file.read_to_end(&mut bytes).map_err(io)?;
+    let text = normalize_newlines(decode(&bytes));
+    let starts = line_starts(&text);
+    if starts.len() > LARGE_LINES && !force_plain {
+        return Err(OpenError::TooLarge {
+            size,
+            lines: Some(u32::try_from(starts.len()).unwrap_or(u32::MAX)),
+        });
+    }
+    let max_columns = (0..starts.len())
+        .map(|i| {
+            let start = starts[i] as usize;
+            let end = starts
+                .get(i + 1)
+                .map_or(text.len(), |&n| (n as usize).saturating_sub(1));
+            display_columns(text.get(start..end).unwrap_or(""))
+        })
+        .max()
+        .unwrap_or(0);
+    Ok(Document {
+        id,
+        path: path.to_path_buf(),
+        text: Arc::from(text),
+        line_starts: Arc::from(starts),
+        syntax: None,
+        plain: force_plain,
+        max_columns: u32::try_from(max_columns).unwrap_or(u32::MAX),
+    })
+}
+
+/// A NUL byte in `head` (a UTF-16 file, with its byte order mark, is text).
+pub fn is_binary(head: &[u8]) -> bool {
+    if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+        return false;
+    }
+    head.iter().take(BINARY_SNIFF).any(|&b| b == 0)
+}
+
+/// UTF-8 (BOM dropped), or UTF-16 LE/BE with a BOM; invalid sequences
+/// become `U+FFFD`.
+pub fn decode(bytes: &[u8]) -> String {
+    let utf16 = |bytes: &[u8], le: bool| {
+        let units = bytes.chunks(2).map(|c| {
+            let pair = [c[0], c.get(1).copied().unwrap_or(0)];
+            if le {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            }
+        });
+        char::decode_utf16(units)
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect::<String>()
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `\r\n` and lone `\r` to `\n`.
+pub fn normalize_newlines(text: String) -> String {
+    if !text.contains('\r') {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Byte offset of every line start (one line for an empty text).
+pub fn line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    starts.extend(
+        text.bytes()
+            .enumerate()
+            .filter(|&(_, b)| b == b'\n')
+            .map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX)),
+    );
+    starts
+}
+
+/// Display columns of `line` with tabs expanded, capped at
+/// [`MAX_PAINTED_CHARS`] + 1.
+pub fn display_columns(line: &str) -> usize {
+    let mut col = 0usize;
+    for c in line.chars() {
+        col = if c == '\t' {
+            (col / TAB_WIDTH + 1) * TAB_WIDTH
+        } else {
+            col + 1
+        };
+        if col > MAX_PAINTED_CHARS {
+            return MAX_PAINTED_CHARS + 1;
+        }
+    }
+    col
+}
+
+/// Display column where byte `byte` of `line` starts (tabs expanded).
+pub fn column_of_byte(line: &str, byte: usize) -> usize {
+    let mut col = 0usize;
+    for (i, c) in line.char_indices() {
+        if i >= byte {
+            break;
+        }
+        col = if c == '\t' {
+            (col / TAB_WIDTH + 1) * TAB_WIDTH
+        } else {
+            col + 1
+        };
+    }
+    col
+}
+
+/// Byte offset of the character boundary nearest display column `col`
+/// (a click in the middle of a tab goes to its nearest edge).
+pub fn byte_of_column(line: &str, col: usize) -> usize {
+    let mut at = 0usize;
+    for (i, c) in line.char_indices() {
+        let next = if c == '\t' {
+            (at / TAB_WIDTH + 1) * TAB_WIDTH
+        } else {
+            at + 1
+        };
+        if col < next {
+            return if col - at <= (next - at) / 2 {
+                i
+            } else {
+                i + c.len_utf8()
+            };
+        }
+        at = next;
+    }
+    line.len()
+}
+
+/// The painted text of `line`: tabs expanded, display columns
+/// `[first, first + count)`, and `…` when the line goes past
+/// [`MAX_PAINTED_CHARS`] inside that window.
+pub fn painted_slice(line: &str, first: usize, count: usize) -> String {
+    let end = first.saturating_add(count);
+    let mut out = String::new();
+    let mut col = 0usize;
+    for c in line.chars() {
+        if col >= end {
+            break;
+        }
+        if col >= MAX_PAINTED_CHARS {
+            if col >= first {
+                out.push('…');
+            }
+            break;
+        }
+        if c == '\t' {
+            let next = (col / TAB_WIDTH + 1) * TAB_WIDTH;
+            for k in col..next {
+                if k >= first && k < end {
+                    out.push(' ');
+                }
+            }
+            col = next;
+        } else {
+            if col >= first {
+                out.push(c);
+            }
+            col += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_file(tag: &str, bytes: &[u8]) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("xlr8-doc-{tag}-{}-{nanos}", std::process::id()));
+        fs::write(&path, bytes).expect("temp file");
+        path
+    }
+
+    #[test]
+    fn lines_and_newlines() {
+        let path = temp_file("lines", b"a\r\nb\rc\n\td\n");
+        let doc = load(1, &path, false).expect("text");
+        assert_eq!(&*doc.text, "a\nb\nc\n\td\n");
+        assert_eq!(doc.line_count(), 5);
+        assert_eq!(doc.line(0), "a");
+        assert_eq!(doc.line(3), "\td");
+        assert_eq!(doc.line(4), "");
+        assert_eq!(doc.line(9), "");
+        assert_eq!(doc.max_columns, 5);
+        assert!(!doc.plain);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn encodings() {
+        assert_eq!(decode(b"\xEF\xBB\xBFhola"), "hola");
+        assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "hi");
+        assert_eq!(decode(&[0xFE, 0xFF, 0, b'h', 0, b'i']), "hi");
+        assert_eq!(decode(b"a\xFFb"), "a\u{FFFD}b");
+        // UTF-16 has NULs but is not binary.
+        let path = temp_file("utf16", &[0xFF, 0xFE, b'x', 0, b'\n', 0]);
+        assert_eq!(&*load(1, &path, false).expect("text").text, "x\n");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn binary_large_and_missing() {
+        let mut bytes = vec![b'a'; 100];
+        bytes[50] = 0;
+        let bin = temp_file("bin", &bytes);
+        assert_eq!(
+            load(1, &bin, false).unwrap_err(),
+            OpenError::Binary { size: 100 }
+        );
+        // A NUL past the first 8 KB is not looked at.
+        let mut late = vec![b'a'; BINARY_SNIFF + 10];
+        late[BINARY_SNIFF + 5] = 0;
+        let late_path = temp_file("late", &late);
+        assert!(load(1, &late_path, false).is_ok());
+
+        let many = "x\n".repeat(LARGE_LINES + 1);
+        let lines = temp_file("lines", many.as_bytes());
+        assert!(matches!(
+            load(1, &lines, false),
+            Err(OpenError::TooLarge { lines: Some(_), .. })
+        ));
+        let forced = load(1, &lines, true).expect("plain");
+        assert!(forced.plain);
+
+        let big = temp_file("big", &vec![b'a'; LARGE_BYTES as usize + 1]);
+        assert!(matches!(
+            load(1, &big, false),
+            Err(OpenError::TooLarge { lines: None, .. })
+        ));
+        assert!(load(1, &big, true).is_ok());
+
+        assert!(matches!(
+            load(1, Path::new("/no/such/xlr8/file"), false),
+            Err(OpenError::Io(_))
+        ));
+        for p in [bin, late_path, lines, big] {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn columns_and_slices() {
+        assert_eq!(display_columns("a\tb"), 5);
+        assert_eq!(column_of_byte("a\tb", 2), 4);
+        assert_eq!(column_of_byte("ñx", 2), 1);
+        assert_eq!(byte_of_column("a\tb", 4), 2);
+        assert_eq!(byte_of_column("a\tb", 1), 1);
+        assert_eq!(byte_of_column("a\tb", 3), 2);
+        assert_eq!(byte_of_column("ñx", 1), 2);
+        assert_eq!(byte_of_column("ab", 9), 2);
+        assert_eq!(painted_slice("a\tb", 0, 10), "a   b");
+        assert_eq!(painted_slice("a\tb", 2, 10), "  b");
+        assert_eq!(painted_slice("abcdef", 2, 2), "cd");
+        let long = "x".repeat(MAX_PAINTED_CHARS + 50);
+        assert!(painted_slice(&long, MAX_PAINTED_CHARS - 2, 10).ends_with("xx…"));
+        assert_eq!(display_columns(&long), MAX_PAINTED_CHARS + 1);
+    }
+}

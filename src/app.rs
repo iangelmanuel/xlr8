@@ -85,6 +85,7 @@ use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, Side
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
 mod files_ui;
+mod viewer_ui;
 use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
@@ -169,6 +170,10 @@ pub struct App {
     editors_scanning: bool,
     /// An «open in editor» waiting for the detection.
     pending_editor_open: Option<files_ui::EditorRequest>,
+    /// Last `ReadFile` request id of the viewer (SPEC 13).
+    viewer_request: u64,
+    /// A selection drag in the viewer is in progress.
+    viewer_dragging: bool,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -465,6 +470,8 @@ impl App {
             editors: None,
             editors_scanning: false,
             pending_editor_open: None,
+            viewer_request: 0,
+            viewer_dragging: false,
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -1287,6 +1294,9 @@ impl App {
             event_loop.exit();
             return;
         }
+        if !tab.view.is_terminal() {
+            self.sync_watch();
+        }
         if active_changed {
             self.on_active_tab_changed();
         } else {
@@ -1377,7 +1387,7 @@ impl App {
         matches!(
             self.active_input_mode(),
             InputMode::Editor | InputMode::DirectCommand
-        )
+        ) && !self.viewer_active()
     }
 
     /// Dynamic physical pixel height of the input editor panel for `mode` (`0` in
@@ -2013,6 +2023,12 @@ impl App {
             self.prompt_key(event, event_loop);
             return;
         }
+        // The file viewer's own keys come before the keymap; the rest of
+        // its keys never reach the terminal.
+        let viewer = self.viewer_active();
+        if viewer && self.viewer_key(event) {
+            return;
+        }
         let mode = self.sync_active_input_mode();
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
@@ -2028,6 +2044,9 @@ impl App {
             if consumed {
                 return;
             }
+        }
+        if viewer {
+            return;
         }
         if mode == InputMode::Editor {
             if event.state == ElementState::Pressed {
@@ -2706,6 +2725,7 @@ impl App {
                     state.scroll = offset.clamp(0.0, state.max_scroll);
                 }
             }
+            ScrollTarget::Viewer => self.viewer_set_offset(offset),
         }
         self.schedule_redraw();
     }
@@ -2865,6 +2885,10 @@ impl App {
                 return;
             }
         }
+        if self.viewer_dragging {
+            self.viewer_drag([position.x as f32, position.y as f32]);
+            return;
+        }
         if self.editor_dragging {
             let px = position.x as f32;
             let py = position.y as f32;
@@ -2964,7 +2988,10 @@ impl App {
             self.hovered_block = block;
             self.schedule_redraw();
         }
-        if ui_out.over_ui || self.in_chrome_bars(position.x as f32, position.y as f32) {
+        if ui_out.over_ui
+            || self.in_chrome_bars(position.x as f32, position.y as f32)
+            || self.viewer_active()
+        {
             self.pointer_over_chrome = true;
             if let Some(window) = &self.window {
                 window.set_cursor(if ui_out.over_ui {
@@ -3328,6 +3355,14 @@ impl App {
             self.open_row_menu(hit.id, anchor);
             return;
         }
+        // Right-click on the viewer's text opens its menu.
+        if pressed
+            && button == MouseButton::Right
+            && self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id) == Some(WidgetId::ViewerText)
+        {
+            self.open_viewer_menu(pos);
+            return;
+        }
         // Right-click on `+` / `▾` opens the profile menu.
         if pressed
             && button == MouseButton::Right
@@ -3406,6 +3441,7 @@ impl App {
                                 });
                             }
                         }
+                        Some(WidgetId::ViewerText) => self.viewer_press(pos),
                         Some(WidgetId::InputEditor) => {
                             if let Some(tab) = self.tabs.active_mut() {
                                 let (line, col) =
@@ -3446,6 +3482,12 @@ impl App {
                     return;
                 }
             } else {
+                if self.viewer_dragging {
+                    self.viewer_dragging = false;
+                    self.ui_state.pressed = None;
+                    self.schedule_redraw();
+                    return;
+                }
                 if self.editor_dragging {
                     self.editor_dragging = false;
                     self.ui_state.pressed = None;
@@ -3488,6 +3530,7 @@ impl App {
                             }
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
+                            WidgetId::ViewerAction(action) => self.viewer_action(action),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
@@ -3613,6 +3656,10 @@ impl App {
                 }
             }
         } else if self.in_chrome_bars(pos[0], pos[1]) {
+            return;
+        }
+        // The viewer covers the grid: nothing below it gets the click.
+        if self.viewer_active() {
             return;
         }
         // Ctrl+click (Cmd+click) on a link opens it; the click is not
@@ -3787,6 +3834,9 @@ impl App {
                     self.schedule_redraw();
                 }
             }
+            return;
+        }
+        if self.viewer_wheel(delta, px, py) {
             return;
         }
         // Horizontal scroll over the tab strip when tabs overflow.
@@ -4719,7 +4769,10 @@ impl App {
                 true
             }
             Action::OpenInEditor => {
-                self.open_cwd_in_editor();
+                match self.viewer_editor_request() {
+                    Some(request) => self.open_in_editor(request),
+                    None => self.open_cwd_in_editor(),
+                }
                 true
             }
             Action::OpenBrowser => {
@@ -5600,6 +5653,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
+            UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
             UserEvent::IndexProgress {
                 generation,
                 paths,
@@ -5903,10 +5957,24 @@ impl ApplicationHandler<UserEvent> for App {
                     Some(combo) => format!("Files ({combo})"),
                     None => "Files".to_owned(),
                 };
+                // The file viewer (SPEC 13), gathered before the renderer is
+                // borrowed.
+                let viewer_on = self.viewer_active();
+                let viewer_top = self.viewer_top(now);
+                let viewer_badge = self.viewer_badge();
+                let viewer_editor = if viewer_on {
+                    self.editor_name()
+                } else {
+                    String::new()
+                };
+                let viewer_font_px = ((self.settings.config.font.size + self.font_zoom)
+                    * win_scale)
+                    .round()
+                    .max(8.0);
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                renderer.set_suppress_native_grid(blocks_active);
+                renderer.set_suppress_native_grid(blocks_active || viewer_on);
                 let bell_visible = self.tabs.active().is_some_and(|tab| tab.bell.visible(now));
                 renderer.set_bell(bell_visible);
                 self.ui_draw.clear();
@@ -5921,7 +5989,66 @@ impl ApplicationHandler<UserEvent> for App {
                 let hovered_widget = self.ui_state.hovered;
                 let copied_widget = self.copied_feedback.map(|(id, _)| id);
 
-                if blocks_active {
+                if viewer_on {
+                    let area = Rect::new(
+                        insets.left,
+                        insets.top,
+                        (viewport.w - insets.left).max(0.0),
+                        (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                    );
+                    if let Some(tab) = self.tabs.active_mut() {
+                        let key = AnimKey::ViewerScroll(tab.id.0);
+                        if self.ui_state.anims.has(key)
+                            && !self.ui_state.anims.is_key_active(key, now)
+                        {
+                            self.ui_state.anims.remove(key);
+                        }
+                        if let Some(view) = tab.view.file_mut() {
+                            let params = crate::ui::viewer::ViewerParams {
+                                area,
+                                font_px: viewer_font_px,
+                                line_h: cell_metrics.height,
+                                top: viewer_top,
+                                badge: viewer_badge,
+                                editor_name: &viewer_editor,
+                            };
+                            crate::ui::viewer::render_viewer(
+                                view,
+                                &params,
+                                &self.ui_state,
+                                &self.settings.theme,
+                                ui_scale,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                            );
+                            if view.doc.is_some() {
+                                let layout = view.layout;
+                                let metrics = ScrollMetrics {
+                                    content: view.max_scroll_line() * layout.line_h + layout.body.h,
+                                    view: layout.body.h,
+                                    offset: viewer_top * layout.line_h,
+                                };
+                                let mut p = Painter::new(
+                                    renderer,
+                                    &mut self.text_cache,
+                                    &mut self.ui_draw,
+                                    &self.settings.theme,
+                                    ui_scale,
+                                );
+                                self.scrollbars.draw(
+                                    &mut p,
+                                    ScrollTarget::Viewer,
+                                    layout.body,
+                                    metrics,
+                                    now,
+                                );
+                            }
+                        }
+                    }
+                    self.ui_draw.finish_layer();
+                } else if blocks_active {
                     let block_area = Rect::new(
                         insets.left,
                         insets.top,
