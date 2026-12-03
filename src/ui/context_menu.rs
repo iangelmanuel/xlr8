@@ -1,0 +1,202 @@
+//! Reusable context menu (SPEC 13): a level 2 popup of [`ROW_COMPACT_H`]
+//! rows with an optional icon, separators between groups, keyboard
+//! navigation (`↑`/`↓`/`Home`/`End`, `Enter`, `Esc`) and hover selection.
+//! What each item does is the caller's `A`.
+
+use crate::config::theme::Theme;
+use crate::renderer::Renderer;
+
+use super::design::{
+    BODY, Elevation, ICON_SM, MENU_W, MIN_POPUP_W, RADIUS_LG, ROW_COMPACT_H, SPACE,
+};
+use super::icons::Icon;
+use super::layout::{Padding, Rect, rgba};
+use super::primitives::UiDrawList;
+use super::profile_menu::place_menu;
+use super::state::{HitRegion, UiState, WidgetId};
+use super::text::TextCache;
+use super::widgets::{self, Painter};
+
+/// One entry of a [`ContextMenu`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuItem<A> {
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub action: A,
+    /// A hairline above this item (it starts a group).
+    pub separator: bool,
+}
+
+impl<A> MenuItem<A> {
+    pub fn new(label: impl Into<String>, icon: Option<Icon>, action: A) -> Self {
+        Self {
+            label: label.into(),
+            icon,
+            action,
+            separator: false,
+        }
+    }
+
+    /// The same item starting a new group.
+    pub fn group(mut self) -> Self {
+        self.separator = true;
+        self
+    }
+}
+
+/// An open context menu.
+#[derive(Debug, Clone)]
+pub struct ContextMenu<A> {
+    pub items: Vec<MenuItem<A>>,
+    pub selected: usize,
+    /// Where it opens: a point (right click) or a row (keyboard), as a
+    /// rectangle the menu is placed below.
+    pub anchor: Rect,
+    /// Where it was drawn last frame (clicks outside close it).
+    pub rect: Rect,
+}
+
+impl<A: Copy> ContextMenu<A> {
+    pub fn new(items: Vec<MenuItem<A>>, anchor: Rect) -> Self {
+        Self {
+            items,
+            selected: 0,
+            anchor,
+            rect: Rect::default(),
+        }
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = (self.selected as isize + delta).rem_euclid(n as isize) as usize;
+    }
+
+    pub fn select(&mut self, i: usize) {
+        if i < self.items.len() {
+            self.selected = i;
+        }
+    }
+
+    pub fn selected_action(&self) -> Option<A> {
+        self.items.get(self.selected).map(|item| item.action)
+    }
+
+    pub fn action_at(&self, i: usize) -> Option<A> {
+        self.items.get(i).map(|item| item.action)
+    }
+}
+
+/// Draws `menu` on top of everything else, inside `viewport`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_context_menu<A: Copy>(
+    menu: &mut ContextMenu<A>,
+    ui_state: &UiState,
+    theme: &Theme,
+    viewport: Rect,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    if menu.items.is_empty() {
+        menu.rect = Rect::default();
+        return;
+    }
+    out.finish_layer();
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let pad = p.s(SPACE[2]);
+    let item_h = p.s(ROW_COMPACT_H);
+    let sep_h = p.s(SPACE[3]);
+    let icon_px = p.s(ICON_SM);
+    let row_pad = p.s(SPACE[3]);
+    // As wide as the longest label, within the usual menu width bounds.
+    let mut label_w: f32 = 0.0;
+    for item in &menu.items {
+        label_w = label_w.max(p.styled(&item.label, BODY, None).width);
+    }
+    let width = (label_w + icon_px + row_pad * 3.0 + pad * 2.0)
+        .clamp(p.s(MIN_POPUP_W), p.s(MENU_W) * 1.4)
+        .min((viewport.w - p.s(SPACE[5])).max(p.s(MIN_POPUP_W)));
+    let seps = menu.items.iter().skip(1).filter(|i| i.separator).count();
+    let height = menu.items.len() as f32 * item_h + seps as f32 * sep_h + pad * 2.0;
+    let rect = place_menu(Some(menu.anchor), width, height, p.s(SPACE[3]), viewport);
+    menu.rect = rect;
+    let style = p.design.elevation(Elevation::Floating);
+    p.surface(rect, &style, p.s(RADIUS_LG), viewport);
+
+    let inner = rect.inset(Padding::all(pad));
+    let mut y = inner.y;
+    for (i, item) in menu.items.iter().enumerate() {
+        if item.separator && i > 0 {
+            let line = p.hairline();
+            p.rect(
+                Rect::new(
+                    inner.x + row_pad,
+                    y + ((sep_h - line) * 0.5).floor(),
+                    inner.w - row_pad * 2.0,
+                    line,
+                ),
+                rgba(t.border, 1.0),
+                None,
+                0.0,
+                rect,
+            );
+            y += sep_h;
+        }
+        let row = Rect::new(inner.x, y, inner.w, item_h);
+        y += item_h;
+        let id = WidgetId::ContextMenuItem(u16::try_from(i).unwrap_or(u16::MAX));
+        let selected = i == menu.selected;
+        widgets::list_row(&mut p, ui_state, hits, row, selected, Some(id), rect);
+        if let Some(icon) = item.icon {
+            let color = if selected { t.accent } else { t.text_muted };
+            p.icon(
+                icon,
+                Rect::new(row.x + row_pad, row.y, icon_px, row.h),
+                icon_px,
+                rgba(color, 1.0),
+                rect,
+            );
+        }
+        let x = row.x + row_pad * 2.0 + icon_px;
+        let w = (row.right() - row_pad - x).max(0.0);
+        if w > 4.0 {
+            let shaped = p.styled(&item.label, BODY, Some(w));
+            let fg = p.fg(1.0);
+            p.emit_centered_y(&shaped, x, row.y, row.h, fg, rect);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_wraps_and_returns_actions() {
+        let mut menu = ContextMenu::new(
+            vec![
+                MenuItem::new("Open", None, 1),
+                MenuItem::new("Copy", Some(Icon::Copy), 2).group(),
+                MenuItem::new("Reveal", None, 3),
+            ],
+            Rect::default(),
+        );
+        assert_eq!(menu.selected_action(), Some(1));
+        menu.move_by(-1);
+        assert_eq!(menu.selected_action(), Some(3));
+        menu.move_by(1);
+        assert_eq!(menu.selected_action(), Some(1));
+        menu.select(1);
+        assert_eq!(menu.selected_action(), Some(2));
+        menu.select(9);
+        assert_eq!(menu.selected, 1);
+        assert_eq!(menu.action_at(2), Some(3));
+        assert!(menu.items[1].separator);
+    }
+}

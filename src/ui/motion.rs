@@ -29,6 +29,7 @@ pub enum OverlayKind {
     HistorySearch,
     Completion,
     Welcome,
+    ContextMenu,
 }
 
 impl OverlayKind {
@@ -36,6 +37,7 @@ impl OverlayKind {
         match self {
             OverlayKind::Palette | OverlayKind::Stats | OverlayKind::Welcome => AnimKey::ModalEnter,
             OverlayKind::ProfileMenu => AnimKey::PopupEnter(WidgetId::NewTabMenu),
+            OverlayKind::ContextMenu => AnimKey::PopupEnter(WidgetId::ContextMenuItem(u16::MAX)),
             OverlayKind::HistorySearch | OverlayKind::Completion => {
                 AnimKey::PopupEnter(WidgetId::InputEditor)
             }

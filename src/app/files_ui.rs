@@ -10,14 +10,47 @@ use winit::keyboard::{Key, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use super::{App, Prompt};
+use crate::clipboard::ClipboardKind;
 use crate::config::LayoutMode;
+use crate::event::UserEvent;
+use crate::files::tree::NodeKind;
 use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT, badge_map};
 use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
 use crate::git::RepoChanges;
 use crate::input::Mods;
+use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::files::changes::ChangeListRow;
 use crate::ui::files::panel::{PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand};
+use crate::ui::icons::Icon;
+use crate::ui::layout::Rect;
 use crate::ui::sidebar::SidebarSection;
+use crate::ui::state::WidgetId;
+use crate::ui::toast::ToastKind;
+
+/// What an item of a row's context menu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FileMenuAction {
+    Open,
+    OpenDiff,
+    CopyPath,
+    CopyRelativePath,
+    Reveal,
+    OpenInEditor,
+}
+
+/// The open context menu of a Files or Changes row.
+#[derive(Debug, Clone)]
+pub(super) struct FileMenu {
+    pub(super) menu: ContextMenu<FileMenuAction>,
+    path: PathBuf,
+    /// Relative to the tree root (Files) or the repo root (Changes).
+    relative: String,
+    is_dir: bool,
+    /// `(index, staged)` of its change, for «Open diff».
+    change: Option<(usize, bool)>,
+    /// Opened from the tree with the keyboard: it gets it back.
+    from_tree: bool,
+}
 
 /// Index progress redraws at most this often.
 const INDEX_REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -548,9 +581,14 @@ impl App {
                 }
             }
             TreeCommand::Menu(node) => {
-                if let Some(tree) = &self.sidebar.files.tree {
-                    log::info!("files: context menu {}", tree.path(node).display());
-                }
+                // Below the row (or the list's top when it was off screen
+                // last frame).
+                let id = WidgetId::FileRow(node);
+                let anchor = self
+                    .ui_state
+                    .rect_of(id)
+                    .unwrap_or(self.sidebar.files.list_rect);
+                self.open_row_menu(id, anchor);
             }
         }
     }
@@ -653,10 +691,207 @@ impl App {
                     self.files_hit_click(i);
                 }
             }
+            Key::Named(NamedKey::F10 | NamedKey::ContextMenu) => {
+                let shift = Mods::from_winit(&self.modifiers).shift();
+                let menu_key = matches!(event.logical_key, Key::Named(NamedKey::ContextMenu));
+                if let Some(i) = panel.hit_cursor.filter(|_| shift || menu_key) {
+                    let id = WidgetId::FileHit(i as u32);
+                    if let Some(anchor) = self.ui_state.rect_of(id) {
+                        self.open_row_menu(id, anchor);
+                    }
+                }
+            }
             _ => return false,
         }
         self.schedule_redraw();
         true
+    }
+
+    /// Opens the context menu of a Files row, filter result or Changes row
+    /// below `anchor`.
+    pub(super) fn open_row_menu(&mut self, row: WidgetId, anchor: Rect) {
+        let from_tree = matches!(self.prompt, Prompt::FilesTree);
+        let target = match row {
+            WidgetId::FileRow(node) => self.sidebar.files.tree.as_ref().and_then(|tree| {
+                let n = tree.node(node)?;
+                let is_dir = matches!(
+                    n.kind,
+                    NodeKind::Dir { .. }
+                        | NodeKind::Symlink {
+                            target_is_dir: true
+                        }
+                );
+                Some((tree.path(node), tree.relative_path(node), is_dir))
+            }),
+            WidgetId::FileHit(i) => {
+                let panel = &self.sidebar.files;
+                match (&panel.tree, panel.hit_path(i as usize)) {
+                    (Some(tree), Some(rel)) => Some((tree.root.join(rel), rel.to_owned(), false)),
+                    _ => None,
+                }
+            }
+            WidgetId::ChangeRow(id) => {
+                let (index, _) = crate::ui::files::changes::row_of_id(id);
+                self.changes.as_ref().and_then(|c| {
+                    let f = c.files.get(index)?;
+                    Some((c.repo_root.join(&f.path), f.path.clone(), false))
+                })
+            }
+            _ => None,
+        };
+        let Some((path, relative, is_dir)) = target else {
+            return;
+        };
+        // «Open diff» when the file has changes: the row's own side in
+        // Changes, else the first side it changed on.
+        let change = match row {
+            WidgetId::ChangeRow(id) => Some(crate::ui::files::changes::row_of_id(id)),
+            _ if is_dir => None,
+            _ => self.change_of(&path),
+        };
+        let mut items = Vec::new();
+        if !is_dir {
+            items.push(MenuItem::new("Open", Some(Icon::Eye), FileMenuAction::Open));
+            if change.is_some() {
+                items.push(MenuItem::new(
+                    "Open diff",
+                    Some(Icon::GitCompare),
+                    FileMenuAction::OpenDiff,
+                ));
+            }
+        }
+        let first_group = items.is_empty();
+        let copy = MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath);
+        items.push(if first_group { copy } else { copy.group() });
+        items.push(MenuItem::new(
+            "Copy relative path",
+            None,
+            FileMenuAction::CopyRelativePath,
+        ));
+        items.push(
+            MenuItem::new(
+                "Reveal in file manager",
+                Some(Icon::FolderOpen),
+                FileMenuAction::Reveal,
+            )
+            .group(),
+        );
+        let editor = if is_dir {
+            "Open folder in Editor"
+        } else {
+            "Open in Editor"
+        };
+        items.push(
+            MenuItem::new(
+                editor,
+                Some(Icon::ExternalLink),
+                FileMenuAction::OpenInEditor,
+            )
+            .group(),
+        );
+        self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
+            menu: ContextMenu::new(items, anchor),
+            path,
+            relative,
+            is_dir,
+            change,
+            from_tree,
+        }));
+        self.schedule_redraw();
+    }
+
+    /// `(index, staged)` in the current changes of the file at `path`.
+    fn change_of(&self, path: &std::path::Path) -> Option<(usize, bool)> {
+        let changes = self.changes.as_ref()?;
+        let parts = crate::files::tree::relative_parts(path, &changes.repo_root)?;
+        let rel = parts.join("/");
+        let index = changes.files.iter().position(|f| f.path == rel)?;
+        let staged = changes.files[index].unstaged.is_none();
+        Some((index, staged))
+    }
+
+    /// Keys of the open context menu.
+    pub(super) fn context_menu_key(&mut self, event: &KeyEvent) {
+        let Prompt::ContextMenu(menu) = &mut self.prompt else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowUp) => menu.menu.move_by(-1),
+            Key::Named(NamedKey::ArrowDown) => menu.menu.move_by(1),
+            Key::Named(NamedKey::Home) => menu.menu.select(0),
+            Key::Named(NamedKey::End) => menu.menu.select(menu.menu.items.len().saturating_sub(1)),
+            Key::Named(NamedKey::Enter) => {
+                let action = menu.menu.selected_action();
+                self.close_context_menu(action);
+            }
+            Key::Named(NamedKey::Escape) => self.close_context_menu(None),
+            _ => {}
+        }
+        self.schedule_redraw();
+    }
+
+    /// A press while the menu is open: a left click on an item runs it,
+    /// anything else outside closes the menu.
+    pub(super) fn context_menu_press(&mut self, pos: [f32; 2], left: bool) {
+        let Prompt::ContextMenu(menu) = &self.prompt else {
+            return;
+        };
+        let hit = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+        if let Some(WidgetId::ContextMenuItem(i)) = hit {
+            if left {
+                let action = menu.menu.action_at(usize::from(i));
+                self.close_context_menu(action);
+            }
+        } else if !menu.menu.rect.contains(pos[0], pos[1]) {
+            self.close_context_menu(None);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Closes the menu (the tree gets the keyboard back if it had it) and
+    /// runs `action`.
+    fn close_context_menu(&mut self, action: Option<FileMenuAction>) {
+        let Prompt::ContextMenu(menu) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+            return;
+        };
+        if menu.from_tree {
+            self.prompt = Prompt::FilesTree;
+        }
+        let Some(action) = action else {
+            return;
+        };
+        match action {
+            FileMenuAction::Open => self.open_file(menu.path),
+            FileMenuAction::OpenDiff => {
+                if let Some((index, staged)) = menu.change {
+                    self.open_change(index, staged);
+                }
+            }
+            FileMenuAction::CopyPath => self
+                .clipboard
+                .store(ClipboardKind::Clipboard, menu.path.display().to_string()),
+            FileMenuAction::CopyRelativePath => {
+                self.clipboard
+                    .store(ClipboardKind::Clipboard, menu.relative);
+            }
+            FileMenuAction::Reveal => {
+                let proxy = self.proxy.clone();
+                crate::files::reveal::reveal(menu.path, move |message| {
+                    let _ = proxy.send_event(UserEvent::Toast {
+                        kind: ToastKind::Warning,
+                        message,
+                    });
+                });
+            }
+            // SPEC 13 step 11: the external editor.
+            FileMenuAction::OpenInEditor => {
+                log::info!(
+                    "files: open {} in the editor (dir: {})",
+                    menu.path.display(),
+                    menu.is_dir
+                );
+            }
+        }
     }
 
     /// The Files empty state's link, opened off the UI thread.

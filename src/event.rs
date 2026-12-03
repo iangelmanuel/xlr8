@@ -138,6 +138,12 @@ pub enum UserEvent {
         done: bool,
         truncated: bool,
     },
+    /// A background job has something to tell the user (SPEC 13: reveal,
+    /// external editor).
+    Toast {
+        kind: crate::ui::toast::ToastKind,
+        message: String,
+    },
     /// `fs-watch` saw entries change in these watched folders (SPEC 13).
     FsChanged { dirs: Vec<PathBuf> },
 }
@@ -286,6 +292,11 @@ impl fmt::Debug for UserEvent {
                 .field("paths", &paths.len())
                 .field("done", done)
                 .field("truncated", truncated)
+                .finish(),
+            Self::Toast { kind, message } => f
+                .debug_struct("Toast")
+                .field("kind", kind)
+                .field("message", message)
                 .finish(),
             Self::FsChanged { dirs } => f.debug_struct("FsChanged").field("dirs", dirs).finish(),
         }

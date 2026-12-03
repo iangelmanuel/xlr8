@@ -108,6 +108,8 @@ pub enum WidgetId {
     ChangeRow(u32),
     /// A filter result of the Files section (index in its results).
     FileHit(u32),
+    /// An item of the open context menu (SPEC 13).
+    ContextMenuItem(u16),
 }
 
 /// Hit-testable rectangle registered during UI layout.

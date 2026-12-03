@@ -2874,6 +2874,13 @@ impl App {
         let ui_out = self
             .ui_state
             .on_cursor_move([position.x as f32, position.y as f32], now);
+        if let Prompt::ContextMenu(menu) = &mut self.prompt
+            && let Some(WidgetId::ContextMenuItem(idx)) = self.ui_state.hovered
+            && menu.menu.selected != usize::from(idx)
+        {
+            menu.menu.select(usize::from(idx));
+            self.schedule_redraw();
+        }
         if let Prompt::ProfileMenu(menu) = &mut self.prompt
             && let Some(WidgetId::ProfileMenuItem(idx)) = self.ui_state.hovered
             && idx < menu.profiles.len()
@@ -3288,6 +3295,23 @@ impl App {
                     _ => {}
                 }
             }
+        }
+        if pressed && matches!(self.prompt, Prompt::ContextMenu(_)) {
+            self.context_menu_press(pos, button == MouseButton::Left);
+            return;
+        }
+        // Right-click on a Files or Changes row opens its context menu.
+        if pressed
+            && button == MouseButton::Right
+            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
+            && matches!(
+                hit.id,
+                WidgetId::FileRow(_) | WidgetId::FileHit(_) | WidgetId::ChangeRow(_)
+            )
+        {
+            let anchor = Rect::new(pos[0], pos[1], 0.0, 0.0);
+            self.open_row_menu(hit.id, anchor);
+            return;
         }
         // Right-click on `+` / `▾` opens the profile menu.
         if pressed
@@ -4021,6 +4045,10 @@ impl App {
             ) {
                 self.dismiss_welcome();
             }
+            return;
+        }
+        if matches!(self.prompt, Prompt::ContextMenu(_)) {
+            self.context_menu_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
@@ -4968,6 +4996,8 @@ enum Prompt {
     SidebarSearch,
     /// The Files tree has the keyboard (SPEC 13).
     FilesTree,
+    /// A context menu of a Files or Changes row (SPEC 13).
+    ContextMenu(Box<files_ui::FileMenu>),
 }
 
 /// What a key in the search bar asks for.
@@ -5554,6 +5584,7 @@ impl ApplicationHandler<UserEvent> for App {
                 changes,
             } => self.on_changes_updated(generation, root, changes),
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
+            UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::IndexProgress {
                 generation,
                 paths,
@@ -6478,6 +6509,21 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                if let Prompt::ContextMenu(menu) = &mut self.prompt {
+                    let from = self.ui_draw.mark();
+                    crate::ui::context_menu::render_context_menu(
+                        &mut menu.menu,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                    overlay_drawn = Some((OverlayKind::ContextMenu, from, self.ui_draw.mark()));
+                }
                 if let Prompt::ProfileMenu(menu) = &mut self.prompt {
                     let from = self.ui_draw.mark();
                     profile_menu::render_profile_menu(
