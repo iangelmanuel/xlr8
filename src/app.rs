@@ -156,6 +156,11 @@ pub struct App {
     files_overlay: bool,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
+    /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
+    /// repository or before the first answer.
+    changes: Option<crate::git::RepoChanges>,
+    /// Generation of the last `ChangesUpdated` applied.
+    changes_generation: u64,
     /// Whether the user is actively dragging the sidebar right border.
     sidebar_resizing: bool,
     /// Deferred PTY resize once the sidebar animation or drag finishes.
@@ -435,6 +440,8 @@ impl App {
             files_generation: 0,
             files_overlay: false,
             files_root_override: None,
+            changes: None,
+            changes_generation: 0,
             sidebar_resizing: false,
             sidebar_resize_pending: false,
             tab_drag: None,
@@ -1920,6 +1927,11 @@ impl App {
         if self.bench.is_some() {
             return;
         }
+        // The same triggers refresh the file tree's badges.
+        if force_refresh && self.active_tab().and_then(|t| t.cwd.as_deref()) == Some(cwd.as_path())
+        {
+            self.request_changes();
+        }
         self.git_worker.request(cwd, force_refresh);
     }
 
@@ -1938,6 +1950,7 @@ impl App {
         }
         let cwds = self.tabs.tabs().iter().filter_map(|t| t.cwd.clone());
         self.git_worker.request_many(cwds);
+        self.request_changes();
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -5483,6 +5496,11 @@ impl ApplicationHandler<UserEvent> for App {
                 entries,
                 truncated,
             } => self.on_dir_listed(generation, node, entries, truncated),
+            UserEvent::ChangesUpdated {
+                generation,
+                root,
+                changes,
+            } => self.on_changes_updated(generation, root, changes),
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {

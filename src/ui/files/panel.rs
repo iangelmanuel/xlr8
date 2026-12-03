@@ -6,12 +6,13 @@
 //! flattened rows, the keyboard cursor, scroll) and paints the visible rows
 //! only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use winit::window::CursorIcon;
 
-use crate::files::tree::{DirState, FileTree, FlatRow, NodeId, NodeKind, ROOT};
+use crate::config::theme::ResolvedUiTokens;
+use crate::files::tree::{DirState, FileTree, FlatRow, GitBadge, NodeId, NodeKind, ROOT};
 use crate::ui::design::{
     CAPTION, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE, StateAlpha,
 };
@@ -44,6 +45,9 @@ pub struct FilesPanel {
     pub list_rect: Rect,
     /// Row height of the last frame, in physical pixels.
     pub row_h: f32,
+    /// Git badges by relative path (files and their folders), from the
+    /// last `ChangesUpdated`; empty outside a repository.
+    pub badges: HashMap<String, GitBadge>,
 }
 
 /// What a key or click in the tree asks the app to do.
@@ -63,15 +67,27 @@ impl FilesPanel {
     /// Shows `tree` from its top, nothing expanded.
     pub fn set_tree(&mut self, tree: Option<FileTree>) {
         self.tree = tree;
+        self.badges.clear();
         self.expanded.clear();
         self.rows.clear();
         self.cursor = None;
         self.scroll_y = 0.0;
     }
 
-    /// Recomputes the visible rows; a cursor inside a collapsed folder moves
-    /// to that folder.
+    /// New git badges (`None`: outside a repository).
+    pub fn set_badges(&mut self, badges: HashMap<String, GitBadge>) {
+        self.badges = badges;
+        if let Some(tree) = &mut self.tree {
+            tree.apply_badges(&self.badges);
+        }
+    }
+
+    /// Recomputes the visible rows (and the badges of newly listed rows); a
+    /// cursor inside a collapsed folder moves to that folder.
     pub fn refresh_rows(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            tree.apply_badges(&self.badges);
+        }
         let Some(tree) = &self.tree else {
             self.rows.clear();
             self.cursor = None;
@@ -481,7 +497,28 @@ pub(crate) fn render_files(
         let icon_slot = Rect::new(x0 + chevron_w + gap * 0.5, rect.y, icon_px, rect.h);
         p.icon(icon, icon_slot, icon_px, rgba(icon_color, 1.0), clip);
         let name_x = icon_slot.right() + gap;
-        let name_w = (rect.right() - name_x - p.s(SPACE[2])).max(0.0);
+        let mut name_right = rect.right() - p.s(SPACE[2]);
+        if let Some(badge) = node.git {
+            let color = rgba(badge_color(&t, badge), 1.0);
+            if matches!(node.kind, NodeKind::Dir { .. }) {
+                // A folder: a dot in the color of its most severe change.
+                let dot = p.s(SPACE[2]).max(4.0);
+                let slot = Rect::new(
+                    name_right - dot - p.s(SPACE[1]),
+                    rect.y + ((rect.h - dot) * 0.5).floor(),
+                    dot,
+                    dot,
+                );
+                p.rect(slot, color, None, dot * 0.5, clip);
+                name_right = slot.x - gap;
+            } else {
+                let letter = p.styled(badge.letter(), LABEL_STRONG, None);
+                let x = name_right - letter.width;
+                p.emit_centered_y(&letter, x, rect.y, rect.h, color, clip);
+                name_right = x - gap;
+            }
+        }
+        let name_w = (name_right - name_x).max(0.0);
         if name_w > 4.0 {
             let shaped = p.styled(&node.name, LABEL, Some(name_w));
             p.emit_centered_y(&shaped, name_x, rect.y, rect.h, name_color, clip);
@@ -493,6 +530,19 @@ pub(crate) fn render_files(
             tooltip,
             enabled: true,
         });
+    }
+}
+
+/// Badge colors: `M` warning, `A` git_added, `D` git_deleted, `U` error,
+/// `?` text_muted, `R` accent.
+pub fn badge_color(t: &ResolvedUiTokens, badge: GitBadge) -> crate::config::theme::Rgb {
+    match badge {
+        GitBadge::Modified => t.warning,
+        GitBadge::Added => t.git_added,
+        GitBadge::Deleted => t.git_deleted,
+        GitBadge::Conflict => t.error,
+        GitBadge::Untracked => t.text_muted,
+        GitBadge::Renamed => t.accent,
     }
 }
 

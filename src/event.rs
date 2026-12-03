@@ -8,7 +8,7 @@ use std::time::Instant;
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::{ConfigWarning, Settings};
 use crate::files::tree::{DirEntryInfo, NodeId};
-use crate::git::GitStatus;
+use crate::git::{GitStatus, RepoChanges};
 use crate::history::History;
 use crate::history::stats::Stats;
 use crate::session::TermSession;
@@ -121,6 +121,13 @@ pub enum UserEvent {
         node: NodeId,
         entries: Result<Vec<DirEntryInfo>, String>,
         truncated: u32,
+    },
+    /// The git worker listed the changes of the repo containing `root`
+    /// (SPEC 13); `None` outside a repository.
+    ChangesUpdated {
+        generation: u64,
+        root: PathBuf,
+        changes: Option<RepoChanges>,
     },
 }
 
@@ -246,6 +253,16 @@ impl fmt::Debug for UserEvent {
                 .field("node", node)
                 .field("entries", &entries.as_ref().map(Vec::len))
                 .field("truncated", truncated)
+                .finish(),
+            Self::ChangesUpdated {
+                generation,
+                root,
+                changes,
+            } => f
+                .debug_struct("ChangesUpdated")
+                .field("generation", generation)
+                .field("root", root)
+                .field("files", &changes.as_ref().map(|c| c.files.len()))
                 .finish(),
         }
     }

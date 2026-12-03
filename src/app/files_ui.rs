@@ -11,8 +11,9 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use super::{App, Prompt};
 use crate::config::LayoutMode;
-use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT};
+use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT, badge_map};
 use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
+use crate::git::RepoChanges;
 use crate::input::Mods;
 use crate::ui::files::panel::{SHELL_INTEGRATION_DOCS, TreeCommand};
 use crate::ui::sidebar::SidebarSection;
@@ -136,9 +137,54 @@ impl App {
                 self.files_generation += 1;
                 panel.set_tree(Some(FileTree::new(root, repo, self.files_generation)));
                 self.request_dir(ROOT);
+                self.request_changes();
             }
         }
         self.schedule_redraw();
+    }
+
+    /// Asks the git worker for the changes of the repo the tree is in (only
+    /// while Files is visible).
+    pub(super) fn request_changes(&self) {
+        if self.bench.is_some() || !self.files_visible() {
+            return;
+        }
+        if let Some(tree) = &self.sidebar.files.tree {
+            self.git_worker.request_changes(tree.root.clone());
+        }
+    }
+
+    /// `UserEvent::ChangesUpdated`: badges for the tree when it answers the
+    /// tree's current root (the newest answer wins).
+    pub(super) fn on_changes_updated(
+        &mut self,
+        generation: u64,
+        root: PathBuf,
+        changes: Option<RepoChanges>,
+    ) {
+        if generation <= self.changes_generation {
+            return;
+        }
+        let panel = &mut self.sidebar.files;
+        let Some(tree) = panel.tree.as_ref().filter(|t| t.root == root) else {
+            return;
+        };
+        self.changes_generation = generation;
+        let badges = changes
+            .as_ref()
+            .map(|c| badge_map(&tree.root, c))
+            .unwrap_or_default();
+        if let Some(changes) = &changes
+            && tree.repo_root.is_none()
+            && let Some(tree) = &mut panel.tree
+        {
+            tree.repo_root = Some(changes.repo_root.clone());
+        }
+        panel.set_badges(badges);
+        self.changes = changes;
+        if self.files_visible() {
+            self.schedule_redraw();
+        }
     }
 
     /// «Go to repo root»: the tree shows the repository root until the tab's

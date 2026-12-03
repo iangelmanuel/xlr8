@@ -63,7 +63,6 @@ pub enum DirState {
 /// Git state of a tree row. The order is the severity: a folder shows the
 /// greatest badge of its descendants (U > D > M > A > R > ?).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[allow(dead_code)] // Set from `git status` in SPEC 13 step 6.
 pub enum GitBadge {
     Untracked,
     Renamed,
@@ -172,7 +171,6 @@ impl FileTree {
     }
 
     /// Path of `id` relative to the root, with `/` separators.
-    #[allow(dead_code)] // Copy relative path: SPEC 13 step 10.
     pub fn relative_path(&self, id: NodeId) -> String {
         let mut names = Vec::new();
         let mut cur = Some(id);
@@ -305,6 +303,21 @@ impl FileTree {
         }
     }
 
+    /// Sets every node's badge from `badges` (relative path → badge, see
+    /// [`badge_map`]); nodes not in it get none.
+    pub fn apply_badges(&mut self, badges: &HashMap<String, GitBadge>) {
+        for id in 1..self.nodes.len() {
+            let badge = if badges.is_empty() {
+                None
+            } else {
+                badges.get(&self.relative_path(id as NodeId)).copied()
+            };
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.git = badge;
+            }
+        }
+    }
+
     /// The visible rows: the root's children at depth 0, and the children of
     /// every expanded, listed folder below it. Links are never entered.
     pub fn flatten(&self, expanded: &HashSet<NodeId>) -> Vec<FlatRow> {
@@ -350,6 +363,86 @@ impl FileTree {
             });
         }
     }
+}
+
+impl GitBadge {
+    /// The badge of a change kind.
+    pub fn of(kind: crate::git::ChangeKind) -> Self {
+        use crate::git::ChangeKind;
+        match kind {
+            ChangeKind::Untracked => GitBadge::Untracked,
+            ChangeKind::Renamed => GitBadge::Renamed,
+            ChangeKind::Added => GitBadge::Added,
+            ChangeKind::Modified => GitBadge::Modified,
+            ChangeKind::Deleted => GitBadge::Deleted,
+            ChangeKind::Conflict => GitBadge::Conflict,
+        }
+    }
+
+    /// The letter drawn on a file row.
+    pub fn letter(self) -> &'static str {
+        match self {
+            GitBadge::Untracked => "?",
+            GitBadge::Renamed => "R",
+            GitBadge::Added => "A",
+            GitBadge::Modified => "M",
+            GitBadge::Deleted => "D",
+            GitBadge::Conflict => "U",
+        }
+    }
+}
+
+/// Badges of the paths under `tree_root` (relative, `/` separators): each
+/// changed file with its most severe side, and each folder above it with
+/// the most severe badge of its descendants. Changes outside `tree_root`
+/// are left out.
+pub fn badge_map(tree_root: &Path, changes: &crate::git::RepoChanges) -> HashMap<String, GitBadge> {
+    let mut map: HashMap<String, GitBadge> = HashMap::new();
+    for change in &changes.files {
+        let Some(badge) = [change.staged, change.unstaged]
+            .into_iter()
+            .flatten()
+            .map(GitBadge::of)
+            .max()
+        else {
+            continue;
+        };
+        let abs = changes.repo_root.join(&change.path);
+        let Some(parts) = relative_parts(&abs, tree_root) else {
+            continue;
+        };
+        for end in 1..=parts.len() {
+            let key = parts[..end].join("/");
+            let slot = map.entry(key).or_insert(badge);
+            *slot = (*slot).max(badge);
+        }
+    }
+    map
+}
+
+/// The components of `path` below `base`. On Windows the comparison
+/// ignores case (git prints `C:/…`, the shell may report `c:\…`).
+pub fn relative_parts(path: &Path, base: &Path) -> Option<Vec<String>> {
+    let names = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    };
+    let (path, base) = (names(path), names(base));
+    if path.len() < base.len() {
+        return None;
+    }
+    let same = |a: &String, b: &String| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    path.iter()
+        .zip(&base)
+        .all(|(a, b)| same(a, b))
+        .then(|| path[base.len()..].to_vec())
 }
 
 fn node_kind(kind: EntryKind) -> NodeKind {
@@ -487,6 +580,61 @@ mod tests {
             NodeKind::Dir { state: DirState::Error(e), .. } if e == "access denied"
         ));
         assert!(tree.begin_load(ROOT).is_some());
+    }
+
+    #[test]
+    fn badges_propagate_to_folders_inside_the_root() {
+        use crate::git::{ChangeKind, FileChange, RepoChanges};
+        let change = |path: &str, staged, unstaged| FileChange {
+            path: path.to_owned(),
+            old_path: None,
+            staged,
+            unstaged,
+            staged_stat: None,
+            unstaged_stat: None,
+        };
+        let changes = RepoChanges {
+            repo_root: PathBuf::from("/repo"),
+            files: vec![
+                change("src/a.rs", None, Some(ChangeKind::Modified)),
+                change("src/ui/b.rs", Some(ChangeKind::Added), None),
+                change("src/ui/c.rs", None, Some(ChangeKind::Untracked)),
+                change("src/gone.rs", Some(ChangeKind::Deleted), None),
+                change("docs/x.md", None, Some(ChangeKind::Conflict)),
+                // Both sides: the most severe wins.
+                change(
+                    "lib.rs",
+                    Some(ChangeKind::Added),
+                    Some(ChangeKind::Modified),
+                ),
+            ],
+        };
+        let map = badge_map(Path::new("/repo"), &changes);
+        assert_eq!(map["src/a.rs"], GitBadge::Modified);
+        assert_eq!(map["src/ui"], GitBadge::Added);
+        assert_eq!(map["src"], GitBadge::Deleted);
+        assert_eq!(map["docs"], GitBadge::Conflict);
+        assert_eq!(map["lib.rs"], GitBadge::Modified);
+        // A tree rooted in a subfolder sees paths relative to it, and
+        // nothing from outside.
+        let map = badge_map(Path::new("/repo/src"), &changes);
+        assert_eq!(map["ui/c.rs"], GitBadge::Untracked);
+        assert_eq!(map["ui"], GitBadge::Added);
+        assert!(!map.contains_key("docs"));
+
+        let mut tree = FileTree::new(PathBuf::from("/repo/src"), None, 1);
+        tree.begin_load(ROOT);
+        tree.apply_listing(ROOT, Ok(vec![dir("ui"), file("a.rs"), file("z.rs")]), 0);
+        tree.apply_badges(&map);
+        let badge = |tree: &FileTree, p: &str| {
+            tree.find(&Path::new("/repo/src").join(p))
+                .and_then(|n| tree.nodes[n as usize].git)
+        };
+        assert_eq!(badge(&tree, "ui"), Some(GitBadge::Added));
+        assert_eq!(badge(&tree, "a.rs"), Some(GitBadge::Modified));
+        assert_eq!(badge(&tree, "z.rs"), None);
+        tree.apply_badges(&HashMap::new());
+        assert_eq!(badge(&tree, "a.rs"), None);
     }
 
     #[test]

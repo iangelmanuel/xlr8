@@ -2,7 +2,9 @@
 //! --porcelain=v2 --branch` + `git diff --numstat HEAD`), with per-`cwd`
 //! caching, deduplication, 150 ms debounce, and a 2 s per-command timeout.
 //! The same thread also lists branches for completion (SPEC 09:
-//! `git for-each-ref`) per repo root.
+//! `git for-each-ref`) per repo root, and the per-file changes of a repo
+//! for the file explorer (SPEC 13: `git status --porcelain=v2 -z` and
+//! `git diff --numstat -z`, 5 s timeout).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -23,6 +25,13 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Maximum time a single `git` subprocess is allowed to run before being killed.
 const CMD_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Timeout of each command of [`query_changes`]: `--untracked-files=all`
+/// is slow in huge repos (SPEC 13).
+const CHANGES_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Untracked files up to this size have their lines counted (`+N`).
+const UNTRACKED_COUNT_MAX: u64 = 5 * 1024 * 1024;
 
 /// Poll interval while waiting for a `git` subprocess with a timeout.
 const POLL_STEP: Duration = Duration::from_millis(10);
@@ -61,6 +70,57 @@ enum Msg {
     Status(GitRequest),
     /// Local and remote branches of the repo at this root.
     Refs(PathBuf),
+    /// Per-file changes of the repo containing this folder (SPEC 13).
+    Changes {
+        generation: u64,
+        root: PathBuf,
+    },
+}
+
+/// How a path changed (one side: index vs HEAD, or working tree vs index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflict,
+}
+
+/// One changed path of a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    /// Relative to the repo root, `/` as separator.
+    pub path: String,
+    /// The old path of a rename.
+    pub old_path: Option<String>,
+    /// Index vs HEAD.
+    pub staged: Option<ChangeKind>,
+    /// Working tree vs index (untracked and conflicts too).
+    pub unstaged: Option<ChangeKind>,
+    /// `(+, −)` lines; `None` for a binary file (or an untracked one that is
+    /// binary or 5 MB or more).
+    pub staged_stat: Option<(u32, u32)>,
+    pub unstaged_stat: Option<(u32, u32)>,
+}
+
+/// The changes of the repository a folder belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoChanges {
+    /// `git rev-parse --show-toplevel`.
+    pub repo_root: PathBuf,
+    pub files: Vec<FileChange>,
+}
+
+/// Result of [`query_changes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangesOutcome {
+    /// The folder is not inside a repository (or `git` is missing).
+    NotRepo,
+    Changes(RepoChanges),
+    /// A command failed or timed out: the last valid state stays.
+    Failed,
 }
 
 pub struct GitWorker {
@@ -91,12 +151,22 @@ impl GitWorker {
         R: FnMut(&Path) -> Option<Vec<String>> + Send + 'static,
         E: FnMut(UserEvent) + Send + 'static,
     {
+        Self::spawn_full(debounce, query, refs, query_changes, emit)
+    }
+
+    fn spawn_full<Q, R, C, E>(debounce: Duration, query: Q, refs: R, changes: C, emit: E) -> Self
+    where
+        Q: FnMut(&Path) -> Option<GitStatus> + Send + 'static,
+        R: FnMut(&Path) -> Option<Vec<String>> + Send + 'static,
+        C: FnMut(&Path) -> ChangesOutcome + Send + 'static,
+        E: FnMut(UserEvent) + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel::<Msg>();
         let latest_gen = Arc::new(AtomicU64::new(0));
 
         let spawned = thread::Builder::new()
             .name("git-worker".into())
-            .spawn(move || worker_loop(rx, debounce, query, refs, emit));
+            .spawn(move || worker_loop(rx, debounce, query, refs, changes, emit));
         if let Err(err) = spawned {
             log::warn!("git-worker thread failed to start: {err}");
         }
@@ -126,6 +196,15 @@ impl GitWorker {
         let _ = self.tx.send(Msg::Refs(root));
     }
 
+    /// Lists the changed files of the repo containing `root` (debounced and
+    /// deduplicated like statuses); answers with `UserEvent::ChangesUpdated`
+    /// carrying the returned generation, except when git fails or times out.
+    pub fn request_changes(&self, root: PathBuf) -> u64 {
+        let generation = self.latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.tx.send(Msg::Changes { generation, root });
+        generation
+    }
+
     /// Schedules a forced refresh for each unique `cwd` in `cwds`.
     pub fn request_many(&self, cwds: impl IntoIterator<Item = PathBuf>) {
         let mut seen = Vec::<PathBuf>::new();
@@ -150,6 +229,8 @@ struct Queue {
     pending: HashMap<PathBuf, PendingEntry>,
     order: VecDeque<PathBuf>,
     refs: Vec<PathBuf>,
+    /// Changes requests: root and newest generation.
+    changes: Vec<(PathBuf, u64)>,
 }
 
 impl Queue {
@@ -176,19 +257,27 @@ impl Queue {
                     self.refs.push(root);
                 }
             }
+            Msg::Changes { generation, root } => {
+                match self.changes.iter_mut().find(|(r, _)| *r == root) {
+                    Some((_, g)) => *g = (*g).max(generation),
+                    None => self.changes.push((root, generation)),
+                }
+            }
         }
     }
 }
 
-fn worker_loop<Q, R, E>(
+fn worker_loop<Q, R, C, E>(
     rx: mpsc::Receiver<Msg>,
     debounce: Duration,
     mut query: Q,
     mut query_refs: R,
+    mut query_changes: C,
     mut emit: E,
 ) where
     Q: FnMut(&Path) -> Option<GitStatus>,
     R: FnMut(&Path) -> Option<Vec<String>>,
+    C: FnMut(&Path) -> ChangesOutcome,
     E: FnMut(UserEvent),
 {
     let mut cache: HashMap<PathBuf, Option<GitStatus>> = HashMap::new();
@@ -224,12 +313,44 @@ fn worker_loop<Q, R, E>(
             }
             // Branch listings run right away (no debounce).
             refs @ Msg::Refs(_) => queue.push(refs),
+            // Changes are debounced like statuses: one listing per burst.
+            changes @ Msg::Changes { .. } => {
+                queue.push(changes);
+                let deadline = Instant::now() + debounce;
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    match rx.recv_timeout(remaining) {
+                        Ok(msg) => queue.push(msg),
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            }
         }
 
         // Statuses first (they drive the status bar), then branch listings;
         // repeat while messages keep arriving.
         loop {
             run_statuses(&rx, &mut queue, &mut cache, &mut query, &mut emit);
+            for (root, generation) in std::mem::take(&mut queue.changes) {
+                match query_changes(&root) {
+                    ChangesOutcome::Failed => {
+                        log::debug!(
+                            "git changes of {} failed; keeping the last state",
+                            root.display()
+                        );
+                    }
+                    ChangesOutcome::NotRepo => emit(UserEvent::ChangesUpdated {
+                        generation,
+                        root,
+                        changes: None,
+                    }),
+                    ChangesOutcome::Changes(changes) => emit(UserEvent::ChangesUpdated {
+                        generation,
+                        root,
+                        changes: Some(changes),
+                    }),
+                }
+            }
             for root in std::mem::take(&mut queue.refs) {
                 let refs = query_refs(&root).unwrap_or_default();
                 emit(UserEvent::GitRefsUpdated { root, refs });
@@ -237,7 +358,7 @@ fn worker_loop<Q, R, E>(
             while let Ok(msg) = rx.try_recv() {
                 queue.push(msg);
             }
-            if queue.order.is_empty() && queue.refs.is_empty() {
+            if queue.order.is_empty() && queue.refs.is_empty() && queue.changes.is_empty() {
                 break;
             }
         }
@@ -342,6 +463,23 @@ pub fn query_git_status(cwd: &Path) -> Option<GitStatus> {
 }
 
 fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    match run_git_outcome(cwd, args, timeout) {
+        GitRun::Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        GitRun::Exited | GitRun::Failed => None,
+    }
+}
+
+/// How a `git` command ended.
+enum GitRun {
+    /// Exit code 0, with its stdout.
+    Ok(Vec<u8>),
+    /// Ran and exited with an error (e.g. not a repository).
+    Exited,
+    /// Could not start, or timed out.
+    Failed,
+}
+
+fn run_git_outcome(cwd: &Path, args: &[&str], timeout: Duration) -> GitRun {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
@@ -360,12 +498,14 @@ fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Option<String> {
         Ok(child) => child,
         Err(err) => {
             log::debug!("git {:?} spawn failed: {err}", args);
-            return None;
+            return GitRun::Failed;
         }
     };
 
     // Drain stdout on a helper thread so large diffs never block on a full pipe.
-    let mut stdout = child.stdout.take()?;
+    let Some(mut stdout) = child.stdout.take() else {
+        return GitRun::Failed;
+    };
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
@@ -395,11 +535,179 @@ fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     };
 
     let bytes = reader.join().unwrap_or_default();
-    let status = status?;
-    if !status.success() {
+    match status {
+        None => GitRun::Failed,
+        Some(status) if status.success() => GitRun::Ok(bytes),
+        Some(_) => GitRun::Exited,
+    }
+}
+
+/// The changed files of the repository containing `root` (SPEC 13):
+/// `git status --porcelain=v2 -z --untracked-files=all` for the kinds,
+/// `git diff --numstat -z` with and without `--cached` for the line counts,
+/// and a line count of each untracked text file under 5 MB.
+pub fn query_changes(root: &Path) -> ChangesOutcome {
+    let toplevel = match run_git_outcome(root, &["rev-parse", "--show-toplevel"], CHANGES_TIMEOUT) {
+        GitRun::Ok(out) => PathBuf::from(String::from_utf8_lossy(&out).trim()),
+        GitRun::Exited => return ChangesOutcome::NotRepo,
+        GitRun::Failed => return ChangesOutcome::Failed,
+    };
+    if toplevel.as_os_str().is_empty() {
+        // A bare repository or `.git` itself: nothing to show.
+        return ChangesOutcome::NotRepo;
+    }
+    let run = |args: &[&str]| match run_git_outcome(&toplevel, args, CHANGES_TIMEOUT) {
+        GitRun::Ok(out) => Some(out),
+        GitRun::Exited | GitRun::Failed => None,
+    };
+    let Some(status) = run(&["status", "--porcelain=v2", "-z", "--untracked-files=all"]) else {
+        return ChangesOutcome::Failed;
+    };
+    let Some(staged) = run(&["diff", "--numstat", "-z", "--cached"]) else {
+        return ChangesOutcome::Failed;
+    };
+    let Some(unstaged) = run(&["diff", "--numstat", "-z"]) else {
+        return ChangesOutcome::Failed;
+    };
+    let mut files = parse_status_z(&status);
+    let staged = parse_numstat_z(&staged);
+    let unstaged = parse_numstat_z(&unstaged);
+    for f in &mut files {
+        if f.staged.is_some() {
+            f.staged_stat = staged.get(&f.path).copied().unwrap_or(Some((0, 0)));
+        }
+        f.unstaged_stat = match f.unstaged {
+            None => None,
+            Some(ChangeKind::Untracked) => count_untracked(&toplevel.join(&f.path)),
+            Some(_) => unstaged.get(&f.path).copied().unwrap_or(Some((0, 0))),
+        };
+    }
+    ChangesOutcome::Changes(RepoChanges {
+        repo_root: toplevel,
+        files,
+    })
+}
+
+/// `+N` of an untracked file: its lines when it is text (no NUL in the
+/// first 8 KB) under 5 MB.
+fn count_untracked(path: &Path) -> Option<(u32, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() >= UNTRACKED_COUNT_MAX {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let bytes = std::fs::read(path).ok()?;
+    if bytes[..bytes.len().min(8 * 1024)].contains(&0) {
+        return None;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    let lines = newlines + usize::from(bytes.last().is_some_and(|&b| b != b'\n'));
+    Some((u32::try_from(lines).unwrap_or(u32::MAX), 0))
+}
+
+/// One side of a porcelain v2 `XY` pair; `.` is unchanged.
+fn change_kind(c: u8) -> Option<ChangeKind> {
+    match c {
+        b'M' | b'T' => Some(ChangeKind::Modified),
+        b'A' | b'C' => Some(ChangeKind::Added),
+        b'D' => Some(ChangeKind::Deleted),
+        b'R' => Some(ChangeKind::Renamed),
+        b'U' => Some(ChangeKind::Conflict),
+        _ => None,
+    }
+}
+
+/// Parses `git status --porcelain=v2 -z` entries (headers and ignored
+/// entries are skipped). Paths are relative to the repo root.
+fn parse_status_z(out: &[u8]) -> Vec<FileChange> {
+    let mut fields = out.split(|&b| b == 0);
+    let mut files = Vec::new();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    while let Some(entry) = fields.next() {
+        let Some(&kind) = entry.first() else {
+            continue;
+        };
+        let change = |staged, unstaged, path, old_path| FileChange {
+            path,
+            old_path,
+            staged,
+            unstaged,
+            staged_stat: None,
+            unstaged_stat: None,
+        };
+        match kind {
+            // `1 XY sub mH mI mW hH hI path`
+            b'1' => {
+                let parts: Vec<&[u8]> = entry.splitn(9, |&b| b == b' ').collect();
+                let (Some(xy), Some(path)) = (parts.get(1), parts.get(8)) else {
+                    continue;
+                };
+                let xy = xy.get(..2).unwrap_or(b"..");
+                files.push(change(
+                    change_kind(xy[0]),
+                    change_kind(xy[1]),
+                    text(path),
+                    None,
+                ));
+            }
+            // `2 XY sub mH mI mW hH hI Xscore path` then `origPath`.
+            b'2' => {
+                let parts: Vec<&[u8]> = entry.splitn(10, |&b| b == b' ').collect();
+                let orig = fields.next().map(text);
+                let (Some(xy), Some(path)) = (parts.get(1), parts.get(9)) else {
+                    continue;
+                };
+                let xy = xy.get(..2).unwrap_or(b"..");
+                files.push(change(
+                    change_kind(xy[0]),
+                    change_kind(xy[1]),
+                    text(path),
+                    orig,
+                ));
+            }
+            // `u XY sub m1 m2 m3 mW h1 h2 h3 path`: a conflict to resolve in
+            // the working tree.
+            b'u' => {
+                let parts: Vec<&[u8]> = entry.splitn(11, |&b| b == b' ').collect();
+                let Some(path) = parts.get(10) else {
+                    continue;
+                };
+                files.push(change(None, Some(ChangeKind::Conflict), text(path), None));
+            }
+            b'?' => {
+                let path = entry.get(2..).unwrap_or_default();
+                files.push(change(None, Some(ChangeKind::Untracked), text(path), None));
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+/// Parses `git diff --numstat -z`: path → `(+, −)`, `None` for binary
+/// files. A rename is keyed by its new path.
+fn parse_numstat_z(out: &[u8]) -> HashMap<String, Option<(u32, u32)>> {
+    let mut map = HashMap::new();
+    let mut fields = out.split(|&b| b == 0);
+    while let Some(entry) = fields.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        let mut parts = entry.splitn(3, |&b| b == b'\t');
+        let (Some(a), Some(d), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            // Rename: `a\td\t\0old\0new\0`.
+            let _old = fields.next();
+            fields.next().unwrap_or_default()
+        } else {
+            path
+        };
+        let num = |b: &[u8]| std::str::from_utf8(b).ok()?.parse::<u32>().ok();
+        let stat = num(a).zip(num(d));
+        map.insert(String::from_utf8_lossy(path).into_owned(), stat);
+    }
+    map
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -712,5 +1020,198 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn status_z_parses_every_entry_kind() {
+        let out = b"# branch.oid abc\0# branch.head main\0\
+1 .M N... 100644 100644 100644 aaa aaa src/main.rs\0\
+1 A. N... 000000 100644 100644 000 bbb new file.rs\0\
+1 D. N... 100644 000000 000000 ccc 000 gone.rs\0\
+1 MM N... 100644 100644 100644 ddd eee both.rs\0\
+2 R. N... 100644 100644 100644 fff fff R100 dir/new.rs\0old.rs\0\
+u UU N... 100644 100644 100644 100644 ggg hhh iii conflict.rs\0\
+? untracked dir/u.txt\0\
+! ignored.log\0";
+        let files = parse_status_z(out);
+        let got: Vec<_> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.staged, f.unstaged, f.old_path.as_deref()))
+            .collect();
+        use ChangeKind::*;
+        assert_eq!(
+            got,
+            [
+                ("src/main.rs", None, Some(Modified), None),
+                ("new file.rs", Some(Added), None, None),
+                ("gone.rs", Some(Deleted), None, None),
+                ("both.rs", Some(Modified), Some(Modified), None),
+                ("dir/new.rs", Some(Renamed), None, Some("old.rs")),
+                ("conflict.rs", None, Some(Conflict), None),
+                ("untracked dir/u.txt", None, Some(Untracked), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn numstat_z_parses_counts_binaries_and_renames() {
+        let out = b"3\t1\tsrc/a.rs\0-\t-\tlogo.png\0\
+2\t0\t\0old name.rs\0new name.rs\0";
+        let map = parse_numstat_z(out);
+        assert_eq!(map["src/a.rs"], Some((3, 1)));
+        assert_eq!(map["logo.png"], None);
+        assert_eq!(map["new name.rs"], Some((2, 0)));
+        assert!(!map.contains_key("old name.rs"));
+    }
+
+    #[test]
+    fn query_changes_in_a_real_repo() {
+        let git_ok = Command::new("git")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !git_ok {
+            eprintln!("skipping live git test: git not in PATH");
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("xlr8-changes-{}-{nanos}", std::process::id()));
+        let repo = root.join("repo");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+
+        assert_eq!(query_changes(&outside), ChangesOutcome::NotRepo);
+
+        // A repo without commits: everything is untracked.
+        assert!(git(&["init", "-b", "main"]));
+        assert!(git(&["config", "core.autocrlf", "false"]));
+        write("m.txt", "1\n2\n3\n");
+        write("d.txt", "d\n");
+        write("r.txt", "r\n");
+        write("s.txt", "s\n");
+        write("c.txt", "base\n");
+        let ChangesOutcome::Changes(initial) = query_changes(&repo) else {
+            panic!("changes expected");
+        };
+        assert!(
+            initial
+                .files
+                .iter()
+                .all(|f| f.unstaged == Some(ChangeKind::Untracked))
+        );
+
+        assert!(git(&["add", "."]));
+        assert!(git(&["commit", "-m", "base"]));
+        // A conflict: the same line changed on two branches.
+        assert!(git(&["checkout", "-b", "other"]));
+        write("c.txt", "theirs\n");
+        assert!(git(&["commit", "-am", "theirs"]));
+        assert!(git(&["checkout", "main"]));
+        write("c.txt", "ours\n");
+        assert!(git(&["commit", "-am", "ours"]));
+        assert!(!git(&["merge", "other"]));
+
+        write("m.txt", "1\nX\n3\n4\n");
+        write("a.txt", "a\nb\n");
+        assert!(git(&["add", "a.txt"]));
+        assert!(git(&["rm", "-q", "d.txt"]));
+        assert!(git(&["mv", "r.txt", "sub/r2.txt"]));
+        write("s.txt", "s\nstaged\n");
+        assert!(git(&["add", "s.txt"]));
+        write("s.txt", "s\nstaged\nunstaged\n");
+        write("u.txt", "x\ny\nz");
+
+        // Asked from a subfolder, paths stay relative to the repo root.
+        let ChangesOutcome::Changes(changes) = query_changes(&repo.join("sub")) else {
+            panic!("changes expected");
+        };
+        assert!(
+            changes.repo_root.join("m.txt").is_file(),
+            "{:?}",
+            changes.repo_root
+        );
+        let find = |path: &str| {
+            changes
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("{path} missing: {:?}", changes.files))
+        };
+        use ChangeKind::*;
+        let m = find("m.txt");
+        assert_eq!(
+            (m.staged, m.unstaged, m.unstaged_stat),
+            (None, Some(Modified), Some((2, 1)))
+        );
+        let a = find("a.txt");
+        assert_eq!((a.staged, a.staged_stat), (Some(Added), Some((2, 0))));
+        let d = find("d.txt");
+        assert_eq!((d.staged, d.staged_stat), (Some(Deleted), Some((0, 1))));
+        let r = find("sub/r2.txt");
+        assert_eq!(
+            (r.staged, r.old_path.as_deref()),
+            (Some(Renamed), Some("r.txt"))
+        );
+        let s = find("s.txt");
+        assert_eq!(
+            (s.staged, s.staged_stat, s.unstaged, s.unstaged_stat),
+            (Some(Modified), Some((1, 0)), Some(Modified), Some((1, 0)))
+        );
+        let u = find("u.txt");
+        assert_eq!(
+            (u.unstaged, u.unstaged_stat),
+            (Some(Untracked), Some((3, 0)))
+        );
+        assert_eq!(find("c.txt").unstaged, Some(Conflict));
+
+        // The counts match `git diff --numstat` (staged and unstaged).
+        for (args, staged) in [
+            (&["diff", "--numstat"][..], false),
+            (&["diff", "--numstat", "--cached"][..], true),
+        ] {
+            let out = run_git(&repo, args, CMD_TIMEOUT).unwrap_or_default();
+            for line in out.lines() {
+                let mut parts = line.split('\t');
+                let (Some(a), Some(d), Some(path)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                if path.contains("=>") || path == "c.txt" {
+                    continue;
+                }
+                let (Ok(a), Ok(d)) = (a.parse::<u32>(), d.parse::<u32>()) else {
+                    continue;
+                };
+                let f = find(path);
+                let stat = if staged {
+                    f.staged_stat
+                } else {
+                    f.unstaged_stat
+                };
+                assert_eq!(stat, Some((a, d)), "{path} staged={staged}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
