@@ -6,14 +6,17 @@
 //! loop as [`UserEvent::DirListed`]; the UI drops answers of an old
 //! generation.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
 use winit::event_loop::EventLoopProxy;
 
-use super::MAX_DIR_ENTRIES;
 use super::tree::{DirEntryInfo, EntryKind, NodeId, compare_entries};
+use super::{INDEX_BATCH, MAX_DIR_ENTRIES, MAX_INDEX_ENTRIES};
 use crate::event::UserEvent;
 
 /// What `fs-worker` is asked to do.
@@ -23,6 +26,14 @@ pub enum FsRequest {
         generation: u64,
         node: NodeId,
         path: PathBuf,
+        opts: WalkOpts,
+    },
+    /// Every path under `root` for the filter, in batches. A newer
+    /// `BuildIndex` or [`FsWorker::cancel_index`] stops it; `ListDir`
+    /// requests are served between batches.
+    BuildIndex {
+        generation: u64,
+        root: PathBuf,
         opts: WalkOpts,
     },
 }
@@ -46,6 +57,8 @@ impl From<crate::config::FilesConfig> for WalkOpts {
 /// Handle of the `fs-worker` thread. Dropping it ends the thread.
 pub struct FsWorker {
     tx: mpsc::Sender<FsRequest>,
+    /// Generation of the index wanted now; `0` cancels any walk.
+    wanted_index: Arc<AtomicU64>,
 }
 
 impl FsWorker {
@@ -61,28 +74,142 @@ impl FsWorker {
         E: FnMut(UserEvent) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<FsRequest>();
+        let wanted_index = Arc::new(AtomicU64::new(0));
+        let wanted = Arc::clone(&wanted_index);
         let spawned = thread::Builder::new()
             .name("fs-worker".into())
             .spawn(move || {
-                while let Ok(request) = rx.recv() {
-                    handle(request, &mut emit);
+                let mut queue: VecDeque<FsRequest> = VecDeque::new();
+                loop {
+                    let request = match queue.pop_front() {
+                        Some(request) => request,
+                        None => match rx.recv() {
+                            Ok(request) => request,
+                            Err(_) => break,
+                        },
+                    };
+                    match request {
+                        FsRequest::BuildIndex {
+                            generation,
+                            root,
+                            opts,
+                        } => {
+                            let cancelled = || wanted.load(Ordering::Acquire) != generation;
+                            // Between batches: listings first, the rest
+                            // waits in the queue.
+                            let mut between = |emit: &mut dyn FnMut(UserEvent)| {
+                                while let Ok(next) = rx.try_recv() {
+                                    match next {
+                                        list @ FsRequest::ListDir { .. } => handle(list, emit),
+                                        other => queue.push_back(other),
+                                    }
+                                }
+                            };
+                            build_index(
+                                &root,
+                                opts,
+                                generation,
+                                MAX_INDEX_ENTRIES,
+                                INDEX_BATCH,
+                                &cancelled,
+                                &mut between,
+                                &mut emit,
+                            );
+                        }
+                        other => handle(other, &mut emit),
+                    }
                 }
             });
         if let Err(err) = spawned {
             log::warn!("fs-worker thread failed to start: {err}");
         }
-        Self { tx }
+        Self { tx, wanted_index }
     }
 
     pub fn request(&self, request: FsRequest) {
+        if let FsRequest::BuildIndex { generation, .. } = &request {
+            self.wanted_index.store(*generation, Ordering::Release);
+        }
         if self.tx.send(request).is_err() {
             log::warn!("fs-worker is not running; request dropped");
         }
     }
+
+    /// Stops the index walk in progress (new root, sidebar closed).
+    pub fn cancel_index(&self) {
+        self.wanted_index.store(0, Ordering::Release);
+    }
 }
 
-fn handle(request: FsRequest, emit: &mut impl FnMut(UserEvent)) {
+/// Walks `root` for the filter: relative file paths, sent in batches of
+/// `batch` as `IndexProgress`, at most `cap`. Stops quietly once
+/// `cancelled` (nothing more is sent); `between` runs after every batch
+/// with the same sink.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn build_index(
+    root: &Path,
+    opts: WalkOpts,
+    generation: u64,
+    cap: usize,
+    batch: usize,
+    cancelled: &dyn Fn() -> bool,
+    between: &mut dyn FnMut(&mut dyn FnMut(UserEvent)),
+    emit: &mut dyn FnMut(UserEvent),
+) {
+    let mut paths: Vec<String> = Vec::with_capacity(batch);
+    let mut total = 0usize;
+    let mut truncated = false;
+    for item in walker(root, opts, None).build() {
+        if cancelled() {
+            return;
+        }
+        let Ok(entry) = item else {
+            continue;
+        };
+        if !entry
+            .file_type()
+            .is_some_and(|t| t.is_file() || t.is_symlink())
+        {
+            continue;
+        }
+        if total == cap {
+            truncated = true;
+            break;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let rel: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        paths.push(rel.join("/"));
+        total += 1;
+        if paths.len() == batch {
+            emit(UserEvent::IndexProgress {
+                generation,
+                paths: std::mem::replace(&mut paths, Vec::with_capacity(batch)),
+                done: false,
+                truncated: false,
+            });
+            between(emit);
+        }
+    }
+    if cancelled() {
+        return;
+    }
+    emit(UserEvent::IndexProgress {
+        generation,
+        paths,
+        done: true,
+        truncated,
+    });
+}
+
+fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
     match request {
+        // Run by the worker loop itself (it needs the queue).
+        FsRequest::BuildIndex { .. } => {}
         FsRequest::ListDir {
             generation,
             node,
@@ -308,6 +435,157 @@ mod tests {
         tree.apply_listing(0, Ok(entries), 0);
         let id = tree.find(&dir.join("link")).expect("link node");
         assert_eq!(tree.begin_load(id), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Runs [`build_index`] on `dir` and returns its messages.
+    fn index(dir: &Path, cap: usize, batch: usize, cancel_after: Option<usize>) -> Vec<UserEvent> {
+        let mut events = Vec::new();
+        let sent = std::cell::Cell::new(0usize);
+        let cancelled = || cancel_after.is_some_and(|n| sent.get() >= n);
+        let mut between = |_: &mut dyn FnMut(UserEvent)| {};
+        let mut emit = |ev: UserEvent| {
+            sent.set(sent.get() + 1);
+            events.push(ev);
+        };
+        build_index(dir, ALL, 9, cap, batch, &cancelled, &mut between, &mut emit);
+        events
+    }
+
+    fn index_dir(tag: &str, files: usize) -> PathBuf {
+        let dir = temp_dir(tag);
+        fs::create_dir_all(dir.join("a").join("deep")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(
+            dir.join(".gitignore"),
+            "ignored/
+",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("ignored")).unwrap();
+        fs::write(dir.join("ignored").join("x.txt"), "").unwrap();
+        for i in 0..files {
+            fs::write(dir.join("a").join("deep").join(format!("f{i}.txt")), "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn index_walks_everything_in_batches_with_relative_paths() {
+        let dir = index_dir("index", 5);
+        let events = index(&dir, 100, 2, None);
+        let mut all = Vec::new();
+        let mut last_done = false;
+        for ev in &events {
+            let UserEvent::IndexProgress {
+                generation,
+                paths,
+                done,
+                truncated,
+            } = ev
+            else {
+                panic!("unexpected {ev:?}");
+            };
+            assert_eq!(*generation, 9);
+            assert!(!truncated);
+            assert!(paths.len() <= 2);
+            all.extend(paths.iter().cloned());
+            last_done = *done;
+        }
+        assert!(last_done);
+        all.sort();
+        assert_eq!(all.len(), 6, "{all:?}");
+        assert!(all.contains(&".gitignore".to_owned()));
+        assert!(all.contains(&"a/deep/f0.txt".to_owned()));
+        assert!(
+            !all.iter()
+                .any(|p| p.starts_with("ignored") || p.starts_with(".git/"))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_stops_at_the_cap_and_says_so() {
+        let dir = index_dir("index-cap", 30);
+        let events = index(&dir, 10, 4, None);
+        let total: usize = events
+            .iter()
+            .map(|ev| match ev {
+                UserEvent::IndexProgress { paths, .. } => paths.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(total, 10);
+        assert!(matches!(
+            events.last(),
+            Some(UserEvent::IndexProgress {
+                done: true,
+                truncated: true,
+                ..
+            })
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_index_sends_nothing_more() {
+        let dir = index_dir("index-cancel", 30);
+        // Cancelled after the first batch: no final message.
+        let events = index(&dir, 1_000, 4, Some(1));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            UserEvent::IndexProgress { done: false, .. }
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listings_are_answered_while_indexing_and_a_new_index_cancels_the_old() {
+        let dir = index_dir("index-worker", 3);
+        let (tx, rx) = mpsc::channel();
+        let worker = FsWorker::spawn_with(move |ev| {
+            let _ = tx.send(ev);
+        });
+        worker.request(FsRequest::BuildIndex {
+            generation: 1,
+            root: dir.clone(),
+            opts: ALL,
+        });
+        worker.request(FsRequest::ListDir {
+            generation: 5,
+            node: 0,
+            path: dir.clone(),
+            opts: ALL,
+        });
+        worker.request(FsRequest::BuildIndex {
+            generation: 2,
+            root: dir.clone(),
+            opts: ALL,
+        });
+        let mut listed = false;
+        let mut done_generations = Vec::new();
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(5)) {
+            match ev {
+                UserEvent::DirListed { generation: 5, .. } => listed = true,
+                UserEvent::IndexProgress {
+                    generation,
+                    done: true,
+                    ..
+                } => {
+                    done_generations.push(generation);
+                    if generation == 2 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(listed);
+        // Generation 1 may have finished before 2 was asked for, but 2
+        // always completes and nothing of 1 follows it.
+        assert_eq!(done_generations.last(), Some(&2));
+        worker.cancel_index();
         let _ = fs::remove_dir_all(&dir);
     }
 

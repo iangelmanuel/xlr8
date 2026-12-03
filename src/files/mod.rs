@@ -13,5 +13,12 @@ pub mod worker;
 /// row.
 pub const MAX_DIR_ENTRIES: usize = 5_000;
 
+/// Paths kept in the filter's index; the rest are left out with a
+/// «Index truncated» row.
+pub const MAX_INDEX_ENTRIES: usize = 50_000;
+
+/// Paths per `IndexProgress` message.
+pub const INDEX_BATCH: usize = 2_000;
+
 /// Folders watched at once: the root and the most recently expanded ones.
 pub const MAX_WATCHED_DIRS: usize = 256;

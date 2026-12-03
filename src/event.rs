@@ -129,6 +129,15 @@ pub enum UserEvent {
         root: PathBuf,
         changes: Option<RepoChanges>,
     },
+    /// `fs-worker` indexed more paths of the tree of `generation` for the
+    /// filter (relative, `/` separators); `done` ends the walk, `truncated`
+    /// says it stopped at the cap (SPEC 13).
+    IndexProgress {
+        generation: u64,
+        paths: Vec<String>,
+        done: bool,
+        truncated: bool,
+    },
     /// `fs-watch` saw entries change in these watched folders (SPEC 13).
     FsChanged { dirs: Vec<PathBuf> },
 }
@@ -265,6 +274,18 @@ impl fmt::Debug for UserEvent {
                 .field("generation", generation)
                 .field("root", root)
                 .field("files", &changes.as_ref().map(|c| c.files.len()))
+                .finish(),
+            Self::IndexProgress {
+                generation,
+                paths,
+                done,
+                truncated,
+            } => f
+                .debug_struct("IndexProgress")
+                .field("generation", generation)
+                .field("paths", &paths.len())
+                .field("done", done)
+                .field("truncated", truncated)
                 .finish(),
             Self::FsChanged { dirs } => f.debug_struct("FsChanged").field("dirs", dirs).finish(),
         }

@@ -16,8 +16,11 @@ use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
 use crate::git::RepoChanges;
 use crate::input::Mods;
 use crate::ui::files::changes::ChangeListRow;
-use crate::ui::files::panel::{SHELL_INTEGRATION_DOCS, TreeCommand};
+use crate::ui::files::panel::{PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand};
 use crate::ui::sidebar::SidebarSection;
+
+/// Index progress redraws at most this often.
+const INDEX_REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Sections of the switcher with and without the sessions list.
 const WITH_SESSIONS: [SidebarSection; 3] = [
@@ -178,8 +181,14 @@ impl App {
                 cwd
             }
         };
+        let current = self.sidebar.files.tree.as_ref().map(|t| t.root.clone());
+        if current != root || force {
+            // A new root: the old walk is useless.
+            if let Some(worker) = &self.files_worker {
+                worker.cancel_index();
+            }
+        }
         let panel = &mut self.sidebar.files;
-        let current = panel.tree.as_ref().map(|t| t.root.clone());
         if !force && current == root {
             if let Some(tree) = &mut panel.tree
                 && tree.repo_root != repo
@@ -205,6 +214,8 @@ impl App {
             }
         }
         self.sync_watch();
+        // A filter typed before the new root keeps filtering it.
+        self.files_filter_changed();
         self.schedule_redraw();
     }
 
@@ -212,6 +223,10 @@ impl App {
     /// folders while Files or Changes shows, nothing otherwise (no idle
     /// cost).
     pub(super) fn sync_watch(&mut self) {
+        // Hiding the explorer drops the filter's index (and its walk).
+        if !self.explorer_visible() && self.sidebar.files.index.is_some() {
+            self.drop_file_index();
+        }
         if self.bench.is_some() || self.files_watch_failed {
             return;
         }
@@ -240,6 +255,108 @@ impl App {
             watcher.set(dirs.clone());
         }
         self.files_watched = dirs;
+    }
+
+    /// The Files filter text changed: builds the index the first time (in
+    /// `fs-worker`) and refilters at the next frame.
+    pub(super) fn files_filter_changed(&mut self) {
+        if self.sidebar.section != SidebarSection::Files {
+            return;
+        }
+        let panel = &mut self.sidebar.files;
+        panel.hits_dirty = true;
+        panel.hits_scroll_y = 0.0;
+        panel.hit_cursor = None;
+        if !panel.filtering() {
+            return;
+        }
+        let Some(tree) = &panel.tree else {
+            return;
+        };
+        if panel
+            .index
+            .as_ref()
+            .is_some_and(|i| i.generation == tree.generation)
+        {
+            return;
+        }
+        let (generation, root) = (tree.generation, tree.root.clone());
+        panel.index = Some(PathIndex {
+            generation,
+            ..PathIndex::default()
+        });
+        let opts = self.walk_opts();
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(FsRequest::BuildIndex {
+                generation,
+                root,
+                opts,
+            });
+    }
+
+    /// Forgets the filter's index and stops its walk.
+    fn drop_file_index(&mut self) {
+        self.sidebar.files.index = None;
+        self.sidebar.files.hits.clear();
+        self.sidebar.files.hits_dirty = true;
+        if let Some(worker) = &self.files_worker {
+            worker.cancel_index();
+        }
+    }
+
+    /// `UserEvent::IndexProgress`: more paths; the results refilter at the
+    /// next frame, at most every 100 ms while indexing.
+    pub(super) fn on_index_progress(
+        &mut self,
+        generation: u64,
+        paths: Vec<String>,
+        done: bool,
+        truncated: bool,
+    ) {
+        let panel = &mut self.sidebar.files;
+        let Some(index) = panel.index.as_mut().filter(|i| i.generation == generation) else {
+            return;
+        };
+        index.paths.extend(paths);
+        index.done = done;
+        index.truncated = truncated;
+        panel.hits_dirty = true;
+        let filtering = panel.filtering();
+        if !self.files_visible() || !filtering {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let at = self
+            .index_redraw_at
+            .map_or(now, |last| (last + INDEX_REDRAW_EVERY).max(now));
+        self.index_redraw_at = Some(at);
+        if done || at <= now {
+            self.schedule_redraw();
+        } else {
+            self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
+        }
+    }
+
+    /// A click (or `Enter`) on a filter result: it gets the keyboard and
+    /// the file opens.
+    pub(super) fn files_hit_click(&mut self, i: usize) {
+        self.prompt = Prompt::FilesTree;
+        self.sidebar.files.hit_cursor = Some(i);
+        let path = match (&self.sidebar.files.tree, self.sidebar.files.hit_path(i)) {
+            (Some(tree), Some(rel)) => Some(tree.root.join(rel)),
+            _ => None,
+        };
+        if let Some(path) = path {
+            self.open_file(path);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Opens a file in the viewer (SPEC 13 step 12).
+    fn open_file(&mut self, path: PathBuf) {
+        log::info!("files: open {}", path.display());
     }
 
     /// `UserEvent::FsChanged`: relists the changed folders that are still
@@ -426,8 +543,8 @@ impl App {
             TreeCommand::Reload(node) => self.reload_dir(node),
             // SPEC 13: the viewer (step 12) and the context menu (step 10).
             TreeCommand::Open(node) => {
-                if let Some(tree) = &self.sidebar.files.tree {
-                    log::info!("files: open {}", tree.path(node).display());
+                if let Some(path) = self.sidebar.files.tree.as_ref().map(|t| t.path(node)) {
+                    self.open_file(path);
                 }
             }
             TreeCommand::Menu(node) => {
@@ -444,6 +561,9 @@ impl App {
     /// shortcuts still work.
     pub(super) fn files_tree_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         let mods = Mods::from_winit(&self.modifiers);
+        if self.sidebar.files.filtering() && self.files_results_key(event) {
+            return;
+        }
         let panel = &mut self.sidebar.files;
         let page = if panel.row_h > 0.0 {
             ((panel.list_rect.h / panel.row_h).floor() as isize - 1).max(1)
@@ -506,6 +626,37 @@ impl App {
         self.run_tree_command(command);
         self.sync_watch();
         self.schedule_redraw();
+    }
+
+    /// Keys on the filter results; `false` for the keys they leave to the
+    /// tree's handler (`Esc`, shortcuts).
+    fn files_results_key(&mut self, event: &KeyEvent) -> bool {
+        let panel = &mut self.sidebar.files;
+        let page = if panel.row_h > 0.0 {
+            ((panel.list_rect.h / panel.row_h).floor() as isize - 1).max(1)
+        } else {
+            10
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowUp) if panel.hit_cursor == Some(0) => {
+                // Back to the filter field.
+                self.prompt = Prompt::SidebarSearch;
+            }
+            Key::Named(NamedKey::ArrowUp) => panel.move_hit_cursor(-1),
+            Key::Named(NamedKey::ArrowDown) => panel.move_hit_cursor(1),
+            Key::Named(NamedKey::PageUp) => panel.move_hit_cursor(-page),
+            Key::Named(NamedKey::PageDown) => panel.move_hit_cursor(page),
+            Key::Named(NamedKey::Home) => panel.move_hit_cursor(isize::MIN / 2),
+            Key::Named(NamedKey::End) => panel.move_hit_cursor(isize::MAX / 2),
+            Key::Named(NamedKey::Enter) => {
+                if let Some(i) = panel.hit_cursor {
+                    self.files_hit_click(i);
+                }
+            }
+            _ => return false,
+        }
+        self.schedule_redraw();
+        true
     }
 
     /// The Files empty state's link, opened off the UI thread.

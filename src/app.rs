@@ -161,6 +161,8 @@ pub struct App {
     files_watch_failed: bool,
     /// The folders `fs-watch` was last told to watch.
     files_watched: Vec<PathBuf>,
+    /// Last frame asked for by index progress (at most one per 100 ms).
+    index_redraw_at: Option<Instant>,
     /// «Go to repo root»: (tab folder it was chosen in, root shown).
     files_root_override: Option<(PathBuf, PathBuf)>,
     /// Changes of the repo the file tree is in (SPEC 13); `None` outside a
@@ -453,6 +455,7 @@ impl App {
             files_watcher: None,
             files_watch_failed: false,
             files_watched: Vec::new(),
+            index_redraw_at: None,
             changes: None,
             changes_generation: 0,
             changes_answered: false,
@@ -3439,6 +3442,7 @@ impl App {
                                 self.select_sidebar_section(section);
                             }
                             WidgetId::FileRow(node) => self.files_click(node),
+                            WidgetId::FileHit(i) => self.files_hit_click(i as usize),
                             WidgetId::ChangeRow(id) => {
                                 let (index, staged) = crate::ui::files::changes::row_of_id(id);
                                 self.open_change(index, staged);
@@ -4262,8 +4266,18 @@ impl App {
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
         match &event.logical_key {
-            Key::Named(NamedKey::Enter) if self.sidebar.section != SidebarSection::Sessions => {
-                // SPEC 13 step 9: the filter finds files.
+            Key::Named(NamedKey::Enter) if self.sidebar.section == SidebarSection::Files => {
+                // The selected (or first) result opens.
+                if let Some(i) = self.sidebar.files.hit_cursor {
+                    self.files_hit_click(i);
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) if self.sidebar.section == SidebarSection::Files => {
+                // `↓` moves the keyboard to the tree or the results.
+                self.prompt = Prompt::FilesTree;
+                self.schedule_redraw();
+            }
+            Key::Named(NamedKey::Enter) if self.sidebar.section == SidebarSection::Changes => {
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
             }
@@ -4298,10 +4312,12 @@ impl App {
             Key::Named(NamedKey::Escape) => {
                 self.sidebar.active_filter_mut().clear();
                 self.prompt = Prompt::None;
+                self.files_filter_changed();
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Backspace) => {
                 self.sidebar.active_filter_mut().pop();
+                self.files_filter_changed();
                 self.schedule_redraw();
             }
             _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
@@ -4317,6 +4333,7 @@ impl App {
                     && (!mods.ctrl() || mods.alt())
                 {
                     self.sidebar.active_filter_mut().push_str(s);
+                    self.files_filter_changed();
                     self.schedule_redraw();
                 }
             }
@@ -5380,6 +5397,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     Prompt::SidebarSearch => {
                         self.sidebar.active_filter_mut().push_str(first_line);
+                        self.files_filter_changed();
                         self.schedule_redraw();
                     }
                     Prompt::Palette(p) => {
@@ -5536,6 +5554,12 @@ impl ApplicationHandler<UserEvent> for App {
                 changes,
             } => self.on_changes_updated(generation, root, changes),
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
+            UserEvent::IndexProgress {
+                generation,
+                paths,
+                done,
+                truncated,
+            } => self.on_index_progress(generation, paths, done, truncated),
             // Listings arrived: an open popup refilters with them.
             UserEvent::SuggestCacheUpdated { .. } => {
                 if self.completion.is_some() {

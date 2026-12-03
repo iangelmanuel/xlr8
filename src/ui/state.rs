@@ -106,6 +106,8 @@ pub enum WidgetId {
     FilesDocsLink,
     /// A file row of the Changes section (`changes::row_id`).
     ChangeRow(u32),
+    /// A filter result of the Files section (index in its results).
+    FileHit(u32),
 }
 
 /// Hit-testable rectangle registered during UI layout.

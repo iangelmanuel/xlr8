@@ -18,6 +18,7 @@ use crate::ui::design::{
 };
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
+use crate::ui::palette::FuzzyQuery;
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::widgets::{self, Painter};
 
@@ -54,6 +55,25 @@ pub struct FilesPanel {
     /// Git badges by relative path (files and their folders), from the
     /// last `ChangesUpdated`; empty outside a repository.
     pub badges: HashMap<String, GitBadge>,
+    /// Every path under the root, built the first time the filter is used.
+    pub index: Option<PathIndex>,
+    /// Filter results: indices into `index.paths`, best first.
+    pub hits: Vec<u32>,
+    /// The filter or the index changed since `hits` was computed.
+    pub hits_dirty: bool,
+    /// Keyboard cursor in `hits`.
+    pub hit_cursor: Option<usize>,
+    pub hits_scroll_y: f32,
+    pub hits_max_scroll: f32,
+}
+
+/// The filter's index (SPEC 13): relative paths, `/` separators.
+#[derive(Debug, Default)]
+pub struct PathIndex {
+    pub generation: u64,
+    pub paths: Vec<String>,
+    pub done: bool,
+    pub truncated: bool,
 }
 
 /// What a key or click in the tree asks the app to do.
@@ -75,6 +95,11 @@ impl FilesPanel {
     /// Shows `tree` from its top, nothing expanded.
     pub fn set_tree(&mut self, tree: Option<FileTree>) {
         self.tree = tree;
+        self.index = None;
+        self.hits.clear();
+        self.hits_dirty = true;
+        self.hit_cursor = None;
+        self.hits_scroll_y = 0.0;
         self.badges.clear();
         self.expanded.clear();
         self.expand_order.clear();
@@ -82,6 +107,72 @@ impl FilesPanel {
         self.rows.clear();
         self.cursor = None;
         self.scroll_y = 0.0;
+    }
+
+    /// The filter has text: the section lists matching paths, not the tree.
+    pub fn filtering(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
+    /// Recomputes the filter results: paths that contain the filter's
+    /// characters in order, scored like the palette (best first, then
+    /// shorter paths).
+    pub fn refilter(&mut self) {
+        self.hits_dirty = false;
+        self.hits.clear();
+        let Some(index) = &self.index else {
+            self.hit_cursor = None;
+            return;
+        };
+        let query = FuzzyQuery::new(&self.filter);
+        let mut buf = Vec::new();
+        let mut scored: Vec<(i32, u32)> = index
+            .paths
+            .iter()
+            .enumerate()
+            .filter_map(|(i, path)| Some((query.score(path, &mut buf)?, i as u32)))
+            .collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| {
+                let (pa, pb) = (&index.paths[a.1 as usize], &index.paths[b.1 as usize]);
+                pa.len().cmp(&pb.len()).then_with(|| pa.cmp(pb))
+            })
+        });
+        self.hits = scored.into_iter().map(|(_, i)| i).collect();
+        self.hit_cursor = match self.hit_cursor {
+            _ if self.hits.is_empty() => None,
+            Some(c) => Some(c.min(self.hits.len() - 1)),
+            None => Some(0),
+        };
+    }
+
+    /// The relative path of result `i`.
+    pub fn hit_path(&self, i: usize) -> Option<&str> {
+        let index = self.index.as_ref()?;
+        index
+            .paths
+            .get(*self.hits.get(i)? as usize)
+            .map(String::as_str)
+    }
+
+    /// Moves the result cursor `delta` rows.
+    pub fn move_hit_cursor(&mut self, delta: isize) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let last = self.hits.len() - 1;
+        self.hit_cursor = Some(match self.hit_cursor {
+            None => 0,
+            Some(c) => c.saturating_add_signed(delta).min(last),
+        });
+        if let (Some(c), true) = (self.hit_cursor, self.row_h > 0.0) {
+            let top = c as f32 * self.row_h;
+            if top < self.hits_scroll_y {
+                self.hits_scroll_y = top;
+            } else if top + self.row_h > self.hits_scroll_y + self.list_rect.h {
+                self.hits_scroll_y = (top + self.row_h - self.list_rect.h).max(0.0);
+            }
+        }
     }
 
     /// New git badges (`None`: outside a repository).
@@ -258,11 +349,17 @@ impl FilesPanel {
     }
 
     pub fn scroll_by(&mut self, delta_px: f32) -> bool {
-        let next = (self.scroll_y + delta_px).clamp(0.0, self.max_scroll);
-        if (next - self.scroll_y).abs() < 0.5 {
+        let filtering = self.filtering();
+        let (scroll, max) = if filtering {
+            (&mut self.hits_scroll_y, self.hits_max_scroll)
+        } else {
+            (&mut self.scroll_y, self.max_scroll)
+        };
+        let next = (*scroll + delta_px).clamp(0.0, max);
+        if (next - *scroll).abs() < 0.5 {
             return false;
         }
-        self.scroll_y = next;
+        *scroll = next;
         true
     }
 
@@ -400,16 +497,35 @@ pub(crate) fn render_files(
             enabled: true,
         });
     }
-    let root_name = tree.nodes.first().map_or("", |n| n.name.as_str());
+    let filtering = state.filtering();
+    let (title, title_style, title_color) = if filtering {
+        let text = match &state.index {
+            Some(index) if !index.done => {
+                format!("Indexing… {} files", group_thousands(index.paths.len()))
+            }
+            _ => {
+                let n = state.hits.len();
+                format!(
+                    "{} match{}",
+                    group_thousands(n),
+                    if n == 1 { "" } else { "es" }
+                )
+            }
+        };
+        (text, CAPTION, rgba(t.text_muted, 1.0))
+    } else {
+        let root_name = tree.nodes.first().map_or("", |n| n.name.as_str());
+        (root_name.to_owned(), LABEL_STRONG, p.fg(0.86))
+    };
     let name_w = (name_right - header.x - p.s(SPACE[3])).max(0.0);
     if name_w > 8.0 {
-        let shaped = p.styled(root_name, LABEL_STRONG, Some(name_w));
+        let shaped = p.styled(&title, title_style, Some(name_w));
         p.emit_centered_y(
             &shaped,
             header.x + p.s(SPACE[3]),
             header.y,
             header.h,
-            p.fg(0.86),
+            title_color,
             area,
         );
     }
@@ -421,6 +537,11 @@ pub(crate) fn render_files(
         (area.bottom() - header.bottom() - p.s(SPACE[1])).max(0.0),
     );
     state.list_rect = list;
+
+    if filtering {
+        render_hits(p, state, ui_state, list, focused, now, hits);
+        return;
+    }
 
     // Root empty states.
     if let Some(NodeKind::Dir { state: dir, .. }) = tree.node(ROOT).map(|n| &n.kind) {
@@ -569,6 +690,206 @@ pub(crate) fn render_files(
     }
 }
 
+/// The filter results: icon, name and folder, the matched characters in
+/// `accent`; a last «Index truncated» row when the walk hit the cap.
+fn render_hits(
+    p: &mut Painter,
+    state: &mut FilesPanel,
+    ui_state: &UiState,
+    list: Rect,
+    focused: bool,
+    now: Instant,
+    hits: &mut Vec<HitRegion>,
+) {
+    let t = *p.tokens();
+    if state.hits_dirty {
+        state.refilter();
+    }
+    let truncated = state.index.as_ref().is_some_and(|i| i.truncated);
+    let indexing = state.index.as_ref().is_some_and(|i| !i.done);
+    if state.hits.is_empty() && !indexing && !truncated {
+        widgets::empty_state(
+            p,
+            list,
+            Icon::FolderSearch,
+            "No match",
+            "No file path contains these characters in order",
+        );
+        return;
+    }
+    let row_h = state.row_h;
+    let rows = state.hits.len() + usize::from(truncated);
+    state.hits_max_scroll = (rows as f32 * row_h - list.h).max(0.0);
+    state.hits_scroll_y = state.hits_scroll_y.clamp(0.0, state.hits_max_scroll);
+    let first = (state.hits_scroll_y / row_h).floor() as usize;
+    let visible = (list.h / row_h).ceil() as usize + 1;
+    let pad = p.s(SPACE[2]);
+    let gap = p.s(SPACE[2]);
+    let icon_px = p.s(ICON_SM);
+    let ansi = p.theme.ansi.to_array();
+    let query = state.filter.clone();
+    for i in first..(first + visible).min(rows) {
+        let rect = Rect::new(
+            list.x + pad,
+            list.y + i as f32 * row_h - state.hits_scroll_y,
+            (list.w - pad * 2.0).max(0.0),
+            row_h,
+        );
+        let clip = rect.intersect(list);
+        if clip.is_empty() {
+            continue;
+        }
+        let x0 = rect.x + p.s(SPACE[3]);
+        let Some(path) = state.hit_path(i).map(str::to_owned) else {
+            let text = format!(
+                "Index truncated at {} files",
+                group_thousands(crate::files::MAX_INDEX_ENTRIES)
+            );
+            let shaped = p.styled(&text, CAPTION, Some((rect.right() - x0).max(0.0)));
+            p.emit_centered_y(&shaped, x0, rect.y, rect.h, rgba(t.text_muted, 1.0), clip);
+            continue;
+        };
+        let id = WidgetId::FileHit(i as u32);
+        if state.hit_cursor == Some(i) {
+            let color = if focused {
+                rgba(t.accent_soft, 1.0)
+            } else {
+                p.fg(StateAlpha::SELECTED)
+            };
+            p.rect(rect, color, None, p.s(RADIUS_MD), list);
+        } else {
+            let hover = ui_state.hover_t(id, now);
+            if hover > 0.001 {
+                let tint = p.fg(StateAlpha::HOVER * hover);
+                p.rect(rect, tint, None, p.s(RADIUS_MD), list);
+            }
+        }
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+        let FileIcon { icon, ansi: color } = file_icon(name);
+        let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
+        p.icon(
+            icon,
+            Rect::new(x0, rect.y, icon_px, rect.h),
+            icon_px,
+            rgba(icon_color, 1.0),
+            clip,
+        );
+        let matched = match_positions(&query, &path);
+        let name_start = path.chars().count() - name.chars().count();
+        let right = rect.right() - p.s(SPACE[2]);
+        let colors = (p.fg(0.9), rgba(t.accent, 1.0));
+        let x = emit_runs(
+            p,
+            name,
+            LABEL,
+            |c| matched.contains(&(name_start + c)),
+            colors,
+            x0 + icon_px + gap,
+            rect,
+            right,
+            clip,
+        );
+        if !dir.is_empty() && right - x > p.s(SPACE[5]) {
+            emit_runs(
+                p,
+                dir,
+                CAPTION,
+                |c| matched.contains(&c),
+                (rgba(t.text_muted, 1.0), rgba(t.accent, 1.0)),
+                x + gap,
+                rect,
+                right,
+                clip,
+            );
+        }
+        hits.push(HitRegion {
+            id,
+            rect: clip,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(path.clone()),
+            enabled: true,
+        });
+    }
+}
+
+/// Draws `text` in runs of plain and highlighted characters (`hl(char
+/// index)`), clipped at `right`. Returns where the text ends.
+#[allow(clippy::too_many_arguments)]
+fn emit_runs(
+    p: &mut Painter,
+    text: &str,
+    style: crate::ui::design::TypeStyle,
+    hl: impl Fn(usize) -> bool,
+    (plain, accent): ([f32; 4], [f32; 4]),
+    mut x: f32,
+    rect: Rect,
+    right: f32,
+    clip: Rect,
+) -> f32 {
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() && x < right {
+        let on = hl(start);
+        let mut end = start + 1;
+        while end < chars.len() && hl(end) == on {
+            end += 1;
+        }
+        let run: String = chars[start..end].iter().collect();
+        let shaped = p.styled(&run, style, Some((right - x).max(0.0)));
+        let run_clip = clip.intersect(Rect::new(x, rect.y, (right - x).max(0.0), rect.h));
+        let color = if on { accent } else { plain };
+        p.emit_centered_y(&shaped, x, rect.y, rect.h, color, run_clip);
+        x += shaped.width;
+        start = end;
+    }
+    x
+}
+
+/// Character indices of `text` that match `query` (case ignored): the
+/// first contiguous occurrence when there is one, else the first
+/// subsequence; empty when it does not match.
+pub fn match_positions(query: &str, text: &str) -> Vec<usize> {
+    let q: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let t: Vec<char> = text
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    if q.is_empty() || q.len() > t.len() {
+        return Vec::new();
+    }
+    if let Some(start) = (0..=t.len() - q.len()).find(|&s| t[s..s + q.len()] == q[..]) {
+        return (start..start + q.len()).collect();
+    }
+    let mut out = Vec::with_capacity(q.len());
+    for (i, &c) in t.iter().enumerate() {
+        if out.len() < q.len() && c == q[out.len()] {
+            out.push(i);
+        }
+    }
+    if out.len() == q.len() {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
+/// `50000` → `50 000`, as the spec's texts write it.
+pub fn group_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Badge colors: `M` warning, `A` git_added, `D` git_deleted, `U` error,
 /// `?` text_muted, `R` accent.
 pub fn badge_color(t: &ResolvedUiTokens, badge: GitBadge) -> crate::config::theme::Rgb {
@@ -624,6 +945,41 @@ mod tests {
             .as_ref()
             .and_then(|t| t.find(&Path::new("/r").join(path)))
             .expect(path)
+    }
+
+    #[test]
+    fn filter_ranks_paths_and_marks_matched_characters() {
+        let mut p = panel();
+        p.index = Some(PathIndex {
+            generation: 1,
+            paths: vec![
+                "src/ui/files/panel.rs".to_owned(),
+                "src/main.rs".to_owned(),
+                "docs/plan.md".to_owned(),
+                "README.md".to_owned(),
+            ],
+            done: true,
+            truncated: false,
+        });
+        p.filter = "main".to_owned();
+        p.refilter();
+        assert_eq!(p.hit_path(0), Some("src/main.rs"));
+        assert_eq!(p.hits.len(), 1);
+        assert_eq!(p.hit_cursor, Some(0));
+        p.filter = "pnl".to_owned();
+        p.refilter();
+        assert_eq!(p.hit_path(0), Some("src/ui/files/panel.rs"));
+        p.filter = "zzz".to_owned();
+        p.refilter();
+        assert!(p.hits.is_empty());
+        assert_eq!(p.hit_cursor, None);
+
+        assert_eq!(match_positions("main", "src/Main.rs"), [4, 5, 6, 7]);
+        assert_eq!(match_positions("pnl", "panel.rs"), [0, 2, 4]);
+        assert!(match_positions("xyz", "panel.rs").is_empty());
+        assert_eq!(group_thousands(50_000), "50 000");
+        assert_eq!(group_thousands(999), "999");
+        assert_eq!(group_thousands(1_234_567), "1 234 567");
     }
 
     #[test]
