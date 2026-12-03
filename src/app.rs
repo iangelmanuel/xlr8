@@ -67,6 +67,7 @@ use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
 use crate::ui::chrome::{self, ChromeHit, WindowButton};
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::design;
+use crate::ui::files::changes::ChangesView;
 use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -161,6 +162,9 @@ pub struct App {
     changes: Option<crate::git::RepoChanges>,
     /// Generation of the last `ChangesUpdated` applied.
     changes_generation: u64,
+    /// git answered for the current tree root (`changes: None` then means
+    /// «not a repository»).
+    changes_answered: bool,
     /// Whether the user is actively dragging the sidebar right border.
     sidebar_resizing: bool,
     /// Deferred PTY resize once the sidebar animation or drag finishes.
@@ -442,6 +446,7 @@ impl App {
             files_root_override: None,
             changes: None,
             changes_generation: 0,
+            changes_answered: false,
             sidebar_resizing: false,
             sidebar_resize_pending: false,
             tab_drag: None,
@@ -3423,6 +3428,10 @@ impl App {
                                 self.select_sidebar_section(section);
                             }
                             WidgetId::FileRow(node) => self.files_click(node),
+                            WidgetId::ChangeRow(id) => {
+                                let (index, staged) = crate::ui::files::changes::row_of_id(id);
+                                self.open_change(index, staged);
+                            }
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
@@ -3740,6 +3749,17 @@ impl App {
                 }
             };
             if self.tab_bar.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if self.sidebar.changes.list_rect.contains(px, py) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            if self.sidebar.changes.scroll_by(shift_px) {
                 self.schedule_redraw();
             }
             return;
@@ -4619,13 +4639,16 @@ impl App {
                 self.open_settings(SettingsPage::Appearance);
                 true
             }
-            // SPEC 13: only logged until the editor launcher and the
-            // Changes section exist.
+            // SPEC 13: only logged until the editor launcher exists.
             Action::ToggleFiles => {
                 self.toggle_files();
                 true
             }
-            Action::OpenInEditor | Action::OpenChanges => {
+            Action::OpenChanges => {
+                self.open_changes();
+                true
+            }
+            Action::OpenInEditor => {
                 log::info!("files: action {}", action.name());
                 true
             }
@@ -6331,6 +6354,12 @@ impl ApplicationHandler<UserEvent> for App {
                     search_focused: matches!(self.prompt, Prompt::SidebarSearch),
                     sections: sidebar_sections,
                     files_focused: matches!(self.prompt, Prompt::FilesTree),
+                    changes: match (&self.changes, self.changes_answered) {
+                        (_, false) => ChangesView::Unknown,
+                        (None, true) => ChangesView::NotRepo,
+                        (Some(changes), true) => ChangesView::Repo(changes),
+                    },
+                    changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                     now,
                 };
                 sidebar::render_sidebar(

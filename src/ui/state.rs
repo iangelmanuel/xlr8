@@ -104,6 +104,8 @@ pub enum WidgetId {
     FilesRepoRoot,
     /// Shell integration docs link of the Files empty state.
     FilesDocsLink,
+    /// A file row of the Changes section (`changes::row_id`).
+    ChangeRow(u32),
 }
 
 /// Hit-testable rectangle registered during UI layout.

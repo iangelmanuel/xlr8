@@ -17,6 +17,7 @@ use super::design::{
     ACTIVITY_DOT, BODY, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD,
     RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha,
 };
+use super::files::changes::{self, ChangesPanel, ChangesView};
 use super::files::panel::{self, FilesPanel};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
@@ -55,7 +56,6 @@ pub enum SidebarSection {
     #[default]
     Sessions,
     Files,
-    #[allow(dead_code)] // The Changes section arrives in SPEC 13 step 7.
     Changes,
 }
 
@@ -84,6 +84,10 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// The Files section (SPEC 13).
     pub files: FilesPanel,
+    /// The Changes section (SPEC 13).
+    pub changes: ChangesPanel,
+    /// Text of the search field while Changes is the active section.
+    pub changes_filter: String,
     /// Text of the search field in Sessions: sessions whose title, cwd or
     /// branch contain it (case ignored) are listed.
     pub filter: String,
@@ -101,14 +105,16 @@ impl SidebarState {
     /// The search text of the active section (each section keeps its own).
     pub fn active_filter_mut(&mut self) -> &mut String {
         match self.section {
-            SidebarSection::Files | SidebarSection::Changes => &mut self.files.filter,
+            SidebarSection::Files => &mut self.files.filter,
+            SidebarSection::Changes => &mut self.changes_filter,
             SidebarSection::Sessions => &mut self.filter,
         }
     }
 
     pub fn active_filter(&self) -> &str {
         match self.section {
-            SidebarSection::Files | SidebarSection::Changes => &self.files.filter,
+            SidebarSection::Files => &self.files.filter,
+            SidebarSection::Changes => &self.changes_filter,
             SidebarSection::Sessions => &self.filter,
         }
     }
@@ -192,6 +198,10 @@ pub struct SidebarParams<'a> {
     pub sections: &'a [SidebarSection],
     /// The Files tree has the keyboard.
     pub files_focused: bool,
+    /// What the Changes section shows.
+    pub changes: ChangesView<'a>,
+    /// Changed files: the badge of the Changes switcher icon.
+    pub changes_count: usize,
     pub now: Instant,
 }
 
@@ -260,6 +270,9 @@ pub fn render_sidebar(
     state.item_rects.clear();
     state.panel_rect = Rect::default();
     state.list_rect = Rect::default();
+    // Only the drawn section keeps a scroll area this frame.
+    state.files.list_rect = Rect::default();
+    state.changes.list_rect = Rect::default();
 
     let h = (params.bottom_y - params.top_y).max(0.0);
     if params.width_px < 1.0 || h <= 0.0 {
@@ -453,7 +466,25 @@ pub fn render_sidebar(
         SidebarSection::Sessions => {
             render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
         }
-        SidebarSection::Files | SidebarSection::Changes => {
+        SidebarSection::Changes => {
+            let area = Rect::new(
+                panel.x,
+                list_top,
+                content_w,
+                (footer.y - list_top - p.s(SPACE[2])).max(0.0),
+            );
+            changes::render_changes(
+                p,
+                &mut state.changes,
+                params.changes,
+                &state.changes_filter,
+                ui_state,
+                area,
+                now,
+                hits,
+            );
+        }
+        SidebarSection::Files => {
             let area = Rect::new(
                 panel.x,
                 list_top,
@@ -553,6 +584,27 @@ fn render_section_switcher(
                 seg.h,
                 fg,
                 seg.intersect(panel),
+            );
+        }
+        // The number of changed files on the Changes icon.
+        if section == SidebarSection::Changes && params.changes_count > 0 {
+            let text = if params.changes_count > 99 {
+                "99+".to_owned()
+            } else {
+                params.changes_count.to_string()
+            };
+            let shaped = p.styled(&text, CAPTION, None);
+            let h = shaped.height.max(p.s(ICON_SM) * 0.8);
+            let w = (shaped.width + p.s(SPACE[2])).max(h);
+            let pill = Rect::new(x + icon_px - w * 0.35, seg.y + p.s(SPACE[1]), w, h);
+            p.rect(pill, rgba(t.accent, 1.0), None, h * 0.5, panel);
+            p.emit_centered_y(
+                &shaped,
+                pill.x + ((pill.w - shaped.width) * 0.5).floor(),
+                pill.y,
+                pill.h,
+                rgba(t.on_accent, 1.0),
+                panel,
             );
         }
         hits.push(HitRegion {

@@ -15,12 +15,17 @@ use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT, badge_map};
 use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
 use crate::git::RepoChanges;
 use crate::input::Mods;
+use crate::ui::files::changes::ChangeListRow;
 use crate::ui::files::panel::{SHELL_INTEGRATION_DOCS, TreeCommand};
 use crate::ui::sidebar::SidebarSection;
 
 /// Sections of the switcher with and without the sessions list.
-const WITH_SESSIONS: [SidebarSection; 2] = [SidebarSection::Sessions, SidebarSection::Files];
-const WITHOUT_SESSIONS: [SidebarSection; 1] = [SidebarSection::Files];
+const WITH_SESSIONS: [SidebarSection; 3] = [
+    SidebarSection::Sessions,
+    SidebarSection::Files,
+    SidebarSection::Changes,
+];
+const WITHOUT_SESSIONS: [SidebarSection; 2] = [SidebarSection::Files, SidebarSection::Changes];
 
 impl App {
     /// Whether the sidebar takes space: open in `"both"`/`"sidebar"`, or
@@ -35,6 +40,16 @@ impl App {
     /// Whether the Files section is on screen.
     pub(super) fn files_visible(&self) -> bool {
         self.sidebar_visible() && self.sidebar.section == SidebarSection::Files
+    }
+
+    /// Whether Files or Changes is on screen: both follow the active tab's
+    /// folder and its repository.
+    pub(super) fn explorer_visible(&self) -> bool {
+        self.sidebar_visible()
+            && matches!(
+                self.sidebar.section,
+                SidebarSection::Files | SidebarSection::Changes
+            )
     }
 
     /// Sections the switcher offers: no Sessions in `"tabs"`, where the top
@@ -61,6 +76,7 @@ impl App {
         self.sidebar.section = SidebarSection::Files;
         self.prompt = Prompt::FilesTree;
         self.sync_files_root(false);
+        self.request_changes();
         if self.sidebar.files.cursor.is_none() {
             self.sidebar.files.move_cursor(1);
         }
@@ -91,10 +107,48 @@ impl App {
         if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
             self.prompt = Prompt::None;
         }
-        if section == SidebarSection::Files {
+        if section != SidebarSection::Sessions {
             self.sync_files_root(false);
+            self.request_changes();
         }
         self.schedule_redraw();
+    }
+
+    /// `open_changes`: the sidebar on Changes and the diff of the first
+    /// changed file (with no changes, only the section).
+    pub(super) fn open_changes(&mut self) {
+        if !self.sidebar_visible() {
+            match self.layout_mode {
+                LayoutMode::Tabs => self.files_overlay = true,
+                LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = true,
+            }
+            self.sync_layout_anims();
+        }
+        if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
+            self.prompt = Prompt::None;
+        }
+        self.sidebar.section = SidebarSection::Changes;
+        self.sync_files_root(false);
+        self.request_changes();
+        let first = self.changes.as_ref().and_then(|changes| {
+            crate::ui::files::changes::change_rows(&changes.files, "")
+                .into_iter()
+                .find_map(|row| match row {
+                    ChangeListRow::File { index, staged } => Some((index, staged)),
+                    ChangeListRow::Header { .. } => None,
+                })
+        });
+        if let Some((index, staged)) = first {
+            self.open_change(index, staged);
+        }
+        self.schedule_redraw();
+    }
+
+    /// A click on a Changes row: its diff (SPEC 13 step 16).
+    pub(super) fn open_change(&mut self, index: usize, staged: bool) {
+        if let Some(file) = self.changes.as_ref().and_then(|c| c.files.get(index)) {
+            log::info!("files: open diff of {} (staged: {staged})", file.path);
+        }
     }
 
     fn walk_opts(&self) -> WalkOpts {
@@ -106,7 +160,7 @@ impl App {
     /// synced when it shows again. `force` rebuilds it even when the root
     /// did not change (new `files` settings).
     pub(super) fn sync_files_root(&mut self, force: bool) {
-        if !self.files_visible() {
+        if !self.explorer_visible() {
             return;
         }
         let (cwd, repo) = self
@@ -131,8 +185,14 @@ impl App {
             }
             return;
         }
+        self.changes = None;
+        self.changes_answered = false;
         match root {
-            None => panel.set_tree(None),
+            None => {
+                // No folder: nothing to ask git about.
+                self.changes_answered = true;
+                panel.set_tree(None);
+            }
             Some(root) => {
                 self.files_generation += 1;
                 panel.set_tree(Some(FileTree::new(root, repo, self.files_generation)));
@@ -146,7 +206,7 @@ impl App {
     /// Asks the git worker for the changes of the repo the tree is in (only
     /// while Files is visible).
     pub(super) fn request_changes(&self) {
-        if self.bench.is_some() || !self.files_visible() {
+        if self.bench.is_some() || !self.explorer_visible() {
             return;
         }
         if let Some(tree) = &self.sidebar.files.tree {
@@ -182,7 +242,8 @@ impl App {
         }
         panel.set_badges(badges);
         self.changes = changes;
-        if self.files_visible() {
+        self.changes_answered = true;
+        if self.explorer_visible() {
             self.schedule_redraw();
         }
     }
