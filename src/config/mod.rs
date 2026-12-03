@@ -54,6 +54,9 @@ const CONFIG_KEYS: &[&str] = &[
     "blocks",
     "editor",
     "history",
+    "external_editor",
+    "files",
+    "diff",
     "keybindings",
 ];
 
@@ -114,6 +117,13 @@ pub struct Config {
     pub editor: EditorConfig,
     /// Command history and usage statistics.
     pub history: HistoryConfig,
+    /// External editor used by "Open in editor" (SPEC 13). Not `editor`,
+    /// which is the built-in input editor.
+    pub external_editor: ExternalEditorConfig,
+    /// File explorer in the sidebar (SPEC 13).
+    pub files: FilesConfig,
+    /// Diff view (SPEC 13).
+    pub diff: DiffConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -139,6 +149,9 @@ impl Default for Config {
             blocks: BlocksConfig::default(),
             editor: EditorConfig::default(),
             history: HistoryConfig::default(),
+            external_editor: ExternalEditorConfig::default(),
+            files: FilesConfig::default(),
+            diff: DiffConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -421,6 +434,99 @@ impl Default for HistoryConfig {
             max_entries: 10_000,
         }
     }
+}
+
+/// External editor used by "Open in editor" (SPEC 13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct ExternalEditorConfig {
+    /// "auto" (the first detected editor), an editor id ("vscode", "cursor",
+    /// "zed", "sublime", "jetbrains:idea", "nvim", "vim", "helix"…) or
+    /// "custom" (uses `custom`).
+    pub preferred: String,
+    /// The editor used when `preferred` is "custom".
+    pub custom: Option<CustomEditor>,
+}
+
+impl Default for ExternalEditorConfig {
+    fn default() -> Self {
+        Self {
+            preferred: "auto".to_owned(),
+            custom: None,
+        }
+    }
+}
+
+/// A user-defined editor: a program and argument lists, run without a shell.
+/// `{path}` and `{line}` in the arguments are replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct CustomEditor {
+    /// Executable: a full path or a name looked up in `PATH`.
+    pub program: PathBuf,
+    /// Arguments to open a folder.
+    pub args_folder: Vec<String>,
+    /// Arguments to open a file.
+    pub args_file: Vec<String>,
+    /// Arguments to open a file at a line.
+    pub args_line: Vec<String>,
+    /// Runs inside the terminal: opened in a new xlr8 tab.
+    pub terminal: bool,
+}
+
+impl Default for CustomEditor {
+    fn default() -> Self {
+        let path = vec!["{path}".to_owned()];
+        Self {
+            program: PathBuf::new(),
+            args_folder: path.clone(),
+            args_file: path.clone(),
+            args_line: path,
+            terminal: false,
+        }
+    }
+}
+
+/// File explorer in the sidebar (SPEC 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct FilesConfig {
+    /// Show files and folders whose name starts with a dot.
+    pub show_hidden: bool,
+    /// Hide what `.gitignore`, `.ignore` and the git excludes list.
+    pub respect_gitignore: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self {
+            show_hidden: true,
+            respect_gitignore: true,
+        }
+    }
+}
+
+/// Diff view (SPEC 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct DiffConfig {
+    /// "auto" (side by side when the view is at least 160 columns wide,
+    /// inline otherwise), "inline" or "side_by_side".
+    pub default_view: DiffDefaultView,
+}
+
+/// Starting layout of the diff view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffDefaultView {
+    #[default]
+    Auto,
+    Inline,
+    SideBySide,
 }
 
 /// `"keybindings": { "copy": "ctrl+shift+c", "open_search": null,
@@ -843,6 +949,49 @@ pub fn parse_config(
         None => d.history.clone(),
     };
 
+    let external_editor = match r.section(root, "external_editor", "") {
+        Some(obj) => r.external_editor(obj),
+        None => d.external_editor.clone(),
+    };
+
+    let files = match r.section(root, "files", "") {
+        Some(obj) => {
+            let p = "files";
+            r.unknown_keys(obj, p, &["show_hidden", "respect_gitignore"]);
+            FilesConfig {
+                show_hidden: r.boolean(obj, "show_hidden", p, d.files.show_hidden),
+                respect_gitignore: r.boolean(
+                    obj,
+                    "respect_gitignore",
+                    p,
+                    d.files.respect_gitignore,
+                ),
+            }
+        }
+        None => d.files,
+    };
+
+    let diff = match r.section(root, "diff", "") {
+        Some(obj) => {
+            let p = "diff";
+            r.unknown_keys(obj, p, &["default_view"]);
+            DiffConfig {
+                default_view: r.choice(
+                    obj,
+                    "default_view",
+                    p,
+                    d.diff.default_view,
+                    &[
+                        ("auto", DiffDefaultView::Auto),
+                        ("inline", DiffDefaultView::Inline),
+                        ("side_by_side", DiffDefaultView::SideBySide),
+                    ],
+                ),
+            }
+        }
+        None => d.diff,
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -876,6 +1025,9 @@ pub fn parse_config(
         blocks,
         editor,
         history,
+        external_editor,
+        files,
+        diff,
         keybindings,
     })
 }
@@ -1356,6 +1508,117 @@ impl Reader<'_> {
         None
     }
 
+    /// `external_editor`: `preferred` is any string here (an unknown id is
+    /// warned when the editor is resolved, against the detected list);
+    /// `custom` without a usable `program` is dropped with a warning.
+    fn external_editor(&mut self, obj: &Map<String, Value>) -> ExternalEditorConfig {
+        let p = "external_editor";
+        self.unknown_keys(obj, p, &["preferred", "custom"]);
+        let d = ExternalEditorConfig::default();
+        let mut preferred = self.string(obj, "preferred", p, d.preferred.clone());
+        if preferred.trim().is_empty() {
+            self.warn(
+                join(p, "preferred"),
+                "empty editor id; using \"auto\"".to_owned(),
+            );
+            preferred = d.preferred;
+        }
+        let custom = match obj.get("custom") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(c)) => self.custom_editor(c, &join(p, "custom")),
+            Some(other) => {
+                self.warn(
+                    join(p, "custom"),
+                    format!("expected an object or null, found {}; ignored", kind(other)),
+                );
+                None
+            }
+        };
+        if preferred == "custom" && custom.is_none() {
+            self.warn(
+                join(p, "preferred"),
+                "\"custom\" needs `external_editor.custom.program`; using \"auto\"".to_owned(),
+            );
+            preferred = "auto".to_owned();
+        }
+        ExternalEditorConfig { preferred, custom }
+    }
+
+    fn custom_editor(&mut self, obj: &Map<String, Value>, p: &str) -> Option<CustomEditor> {
+        self.unknown_keys(
+            obj,
+            p,
+            &[
+                "program",
+                "args_folder",
+                "args_file",
+                "args_line",
+                "terminal",
+            ],
+        );
+        let d = CustomEditor::default();
+        let program = match obj.get("program") {
+            Some(Value::String(s)) if !s.trim().is_empty() => PathBuf::from(s),
+            Some(other) if !other.is_string() => {
+                self.warn(
+                    join(p, "program"),
+                    format!(
+                        "expected a string, found {}; custom editor ignored",
+                        kind(other)
+                    ),
+                );
+                return None;
+            }
+            _ => {
+                self.warn(
+                    join(p, "program"),
+                    "missing or empty; custom editor ignored".to_owned(),
+                );
+                return None;
+            }
+        };
+        Some(CustomEditor {
+            program,
+            args_folder: self.string_list(obj, "args_folder", p, d.args_folder),
+            args_file: self.string_list(obj, "args_file", p, d.args_file),
+            args_line: self.string_list(obj, "args_line", p, d.args_line),
+            terminal: self.boolean(obj, "terminal", p, d.terminal),
+        })
+    }
+
+    /// A list of strings; the default when missing or of another type
+    /// (warned).
+    fn string_list(
+        &mut self,
+        obj: &Map<String, Value>,
+        key: &str,
+        prefix: &str,
+        default: Vec<String>,
+    ) -> Vec<String> {
+        let Some(v) = obj.get(key) else {
+            return default;
+        };
+        let list = match v {
+            Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        match list {
+            Some(list) => list,
+            None => {
+                self.wrong_type(
+                    join(prefix, key),
+                    "a list of strings",
+                    v,
+                    format!("{default:?}"),
+                );
+                default
+            }
+        }
+    }
+
     fn keybindings(&mut self, obj: &Map<String, Value>) -> KeybindingsConfig {
         let p = "keybindings";
         let mut general = obj.clone();
@@ -1517,6 +1780,90 @@ mod tests {
         let (cfg, warnings) = parse("{}");
         assert_eq!(cfg, Config::default());
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn files_diff_and_external_editor_defaults() {
+        let d = Config::default();
+        assert_eq!(d.external_editor.preferred, "auto");
+        assert_eq!(d.external_editor.custom, None);
+        assert!(d.files.show_hidden);
+        assert!(d.files.respect_gitignore);
+        assert_eq!(d.diff.default_view, DiffDefaultView::Auto);
+        let c = CustomEditor::default();
+        for args in [&c.args_folder, &c.args_file, &c.args_line] {
+            assert_eq!(args, &["{path}"]);
+        }
+        assert!(!c.terminal);
+    }
+
+    #[test]
+    fn files_diff_and_external_editor_parse() {
+        let (cfg, warnings) = parse(
+            r#"{
+              "external_editor": {
+                "preferred": "custom",
+                "custom": {"program": "C:/Tools/MyEditor/editor.exe", "args_line": ["--goto", "{path}:{line}"]}
+              },
+              "files": {"show_hidden": false, "respect_gitignore": false},
+              "diff": {"default_view": "side_by_side"}
+            }"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.external_editor.preferred, "custom");
+        let custom = cfg.external_editor.custom.expect("custom editor");
+        assert_eq!(
+            custom.program,
+            PathBuf::from("C:/Tools/MyEditor/editor.exe")
+        );
+        assert_eq!(custom.args_line, ["--goto", "{path}:{line}"]);
+        assert_eq!(custom.args_file, ["{path}"]);
+        assert_eq!(custom.args_folder, ["{path}"]);
+        assert!(!custom.terminal);
+        assert!(!cfg.files.show_hidden);
+        assert!(!cfg.files.respect_gitignore);
+        assert_eq!(cfg.diff.default_view, DiffDefaultView::SideBySide);
+        // An editor id is kept as written: it is checked against the
+        // detected editors when used.
+        let (cfg, warnings) = parse(r#"{"external_editor": {"preferred": "jetbrains:idea"}}"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.external_editor.preferred, "jetbrains:idea");
+    }
+
+    #[test]
+    fn files_diff_and_external_editor_problems_fall_back() {
+        let (cfg, warnings) = parse(
+            r#"{
+              "external_editor": {"preferred": "custom", "custom": {"args_line": ["x"]}, "extra": 1},
+              "files": {"show_hidden": "yes"},
+              "diff": {"default_view": "split"}
+            }"#,
+        );
+        assert_eq!(cfg.external_editor, ExternalEditorConfig::default());
+        assert!(cfg.files.show_hidden);
+        assert_eq!(cfg.diff.default_view, DiffDefaultView::Auto);
+        for path in [
+            "external_editor.extra",
+            "external_editor.custom.program",
+            "external_editor.preferred",
+            "files.show_hidden",
+            "diff.default_view",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+        let (cfg, warnings) = parse(
+            r#"{"external_editor": {"preferred": "", "custom": {"program": "ed", "args_file": "x", "terminal": true}}}"#,
+        );
+        assert_eq!(cfg.external_editor.preferred, "auto");
+        let custom = cfg.external_editor.custom.expect("custom editor");
+        assert_eq!(custom.args_file, ["{path}"]);
+        assert!(custom.terminal);
+        assert!(warned(&warnings, "external_editor.preferred"));
+        assert!(warned(&warnings, "external_editor.custom.args_file"));
+        let (_, warnings) = parse(r#"{"files": 1, "diff": [], "external_editor": "code"}"#);
+        for path in ["files", "diff", "external_editor"] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
     }
 
     #[test]

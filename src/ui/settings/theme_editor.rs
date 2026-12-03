@@ -30,8 +30,9 @@ use crate::ui::design::*;
 pub const NAME: u16 = FORM_BASE + 0x30;
 pub const AUTHOR: u16 = FORM_BASE + 0x31;
 pub const VARIANT: u16 = FORM_BASE + 0x32;
-/// Color `i` is control `COLOR_BASE + i`.
-pub const COLOR_BASE: u16 = FORM_BASE + 0x40;
+/// Color `i` is control `COLOR_BASE + i` (`0x80..0x80 + COLOR_COUNT`: clear
+/// of the other pages' ids, e.g. `transfer`'s `0x60`).
+pub const COLOR_BASE: u16 = FORM_BASE + 0x80;
 
 pub fn owns(id: u16) -> bool {
     (NAME..=VARIANT).contains(&id) || (COLOR_BASE..COLOR_BASE + COLOR_COUNT as u16).contains(&id)
@@ -571,6 +572,17 @@ mod tests {
     use crate::ui::settings::ThemeCard;
     use crate::ui::settings::fields::SettingsPage;
     use serde_json::json;
+
+    #[test]
+    fn color_ids_do_not_collide_with_other_pages() {
+        use crate::ui::settings::{keybindings, profiles, transfer};
+        for id in COLOR_BASE..COLOR_BASE + COLOR_COUNT as u16 {
+            assert!(
+                !transfer::owns(id) && !keybindings::owns(id) && !profiles::owns(id),
+                "{id:#x}"
+            );
+        }
+    }
 
     fn state(active: bool) -> SettingsState {
         let mut values = serde_json::to_value(Config::default()).unwrap();

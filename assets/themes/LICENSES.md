@@ -12,6 +12,11 @@ every xlr8 surface, the `ui.text_muted` token of Catppuccin Mocha, Catppuccin La
 Dracula, Nord, Gruvbox Dark and Tokyo Night was moved toward the theme's own foreground.
 Their 16 ANSI colors, `foreground` and `background` are the projects' colors, unchanged.
 
+Modifications (xlr8 0.14, SPEC 13): for 4.5:1 code text on the diff view's
+changed-word backgrounds, Catppuccin Mocha sets `ui.diff_added_word` and
+Catppuccin Latte sets `ui.diff_deleted_word` to a mix of the theme's own
+background and git color, closer to the background than the derived default.
+
 | Theme | Project | License | Source |
 | --- | --- | --- | --- |
 | Catppuccin Mocha, Catppuccin Latte | Catppuccin | MIT | <https://github.com/catppuccin/catppuccin/blob/main/LICENSE> (palette: <https://github.com/catppuccin/palette>) |

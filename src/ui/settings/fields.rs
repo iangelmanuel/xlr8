@@ -394,6 +394,14 @@ mod tests {
             "",
             &mut out,
         );
+        // TEMPORARY (SPEC 13): the Files settings page arrives in step 11 of
+        // the plan; until then its sections have no FieldDesc. Step 11
+        // removes this exemption.
+        out.retain(|path, _| {
+            !["external_editor.", "files.", "diff."]
+                .iter()
+                .any(|section| path.starts_with(section))
+        });
         out
     }
 

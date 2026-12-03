@@ -54,6 +54,23 @@ pub fn ui_text_pairs(theme: &Theme) -> Vec<(&'static str, f32)> {
             "text_muted on chrome",
             contrast_ratio(u.text_muted, u.chrome),
         ),
+        // SPEC 13: code in the diff view.
+        (
+            "foreground on diff_added_bg",
+            contrast_ratio(fg, u.diff_added_bg),
+        ),
+        (
+            "foreground on diff_deleted_bg",
+            contrast_ratio(fg, u.diff_deleted_bg),
+        ),
+        (
+            "foreground on diff_added_word",
+            contrast_ratio(fg, u.diff_added_word),
+        ),
+        (
+            "foreground on diff_deleted_word",
+            contrast_ratio(fg, u.diff_deleted_word),
+        ),
     ]
 }
 

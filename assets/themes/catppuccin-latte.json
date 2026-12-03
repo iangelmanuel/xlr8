@@ -42,6 +42,7 @@
     "error": "#d20f39",
     "warning": "#fe640b",
     "git_added": "#40a02b",
-    "git_deleted": "#d20f39"
+    "git_deleted": "#d20f39",
+    "diff_deleted_word": "#e9bfcc"
   }
 }

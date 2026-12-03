@@ -327,6 +327,89 @@ pub struct UiTokens {
     /// Window chrome: the top bar (title bar), the sidebar and the status bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<Rgb>,
+    /// Background of added lines in the diff view (SPEC 13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_added_bg: Option<Rgb>,
+    /// Background of deleted lines in the diff view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_deleted_bg: Option<Rgb>,
+    /// Background of the changed words inside an added line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_added_word: Option<Rgb>,
+    /// Background of the changed words inside a deleted line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_deleted_word: Option<Rgb>,
+    /// Syntax highlighting colors of the code viewer; each one is optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<SyntaxTokens>,
+}
+
+/// Syntax highlighting colors (SPEC 13). A missing color comes from the
+/// theme's ANSI palette (see [`resolve_ui`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SyntaxTokens {
+    /// Comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<Rgb>,
+    /// Strings and character literals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub string: Option<Rgb>,
+    /// Numbers and language constants (`true`, `null`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<Rgb>,
+    /// Keywords and storage modifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<Rgb>,
+    /// Function names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<Rgb>,
+    /// Type and class names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<Rgb>,
+    /// Parameters and attribute names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<Rgb>,
+    /// Punctuation and operators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punctuation: Option<Rgb>,
+    /// Markup headings (drawn bold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<Rgb>,
+}
+
+impl SyntaxTokens {
+    /// Whether no color is set (the theme then writes no `syntax` object).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// JSON keys of [`SyntaxTokens`], in field order.
+pub const SYNTAX_KEYS: [&str; 9] = [
+    "comment",
+    "string",
+    "number",
+    "keyword",
+    "function",
+    "type",
+    "parameter",
+    "punctuation",
+    "heading",
+];
+
+/// Syntax colors with every token resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedSyntax {
+    pub comment: Rgb,
+    pub string: Rgb,
+    pub number: Rgb,
+    pub keyword: Rgb,
+    pub function: Rgb,
+    pub r#type: Rgb,
+    pub parameter: Rgb,
+    pub punctuation: Rgb,
+    pub heading: Rgb,
 }
 
 /// Interface colors with the optional tokens resolved (see [`resolve_ui`]).
@@ -352,6 +435,11 @@ pub struct ResolvedUiTokens {
     pub chip_text: Rgb,
     pub chip_branch: Rgb,
     pub chrome: Rgb,
+    pub diff_added_bg: Rgb,
+    pub diff_deleted_bg: Rgb,
+    pub diff_added_word: Rgb,
+    pub diff_deleted_word: Rgb,
+    pub syntax: ResolvedSyntax,
 }
 
 /// Linear mix of `a` and `b` in sRGB: `t = 0` is `a`, `t = 1` is `b`.
@@ -380,6 +468,24 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 /// | `chip_text` | `mix(text_muted, foreground, 0.5)` |
 /// | `chip_branch` | `chip_text` |
 /// | `chrome` | `surface` |
+///
+/// and the SPEC 13 diff and syntax tokens:
+///
+/// | Token | Derivation |
+/// | ----- | ---------- |
+/// | `diff_added_bg` | `mix(background, git_added, 0.15)` |
+/// | `diff_deleted_bg` | `mix(background, git_deleted, 0.15)` |
+/// | `diff_added_word` | `mix(background, git_added, 0.35)` |
+/// | `diff_deleted_word` | `mix(background, git_deleted, 0.35)` |
+/// | `syntax.comment` | `text_muted` |
+/// | `syntax.string` | ANSI green (2) |
+/// | `syntax.number` | ANSI yellow (3) |
+/// | `syntax.keyword` | ANSI magenta (5) |
+/// | `syntax.function` | ANSI blue (4) |
+/// | `syntax.type` | ANSI cyan (6) |
+/// | `syntax.parameter` | ANSI bright red (9) |
+/// | `syntax.punctuation` | `foreground` at 80 % (`mix(background, foreground, 0.8)`) |
+/// | `syntax.heading` | ANSI blue (4) |
 pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
     let u = &theme.ui;
     const BLACK: Rgb = Rgb(0, 0, 0);
@@ -422,11 +528,44 @@ pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
         chip_text,
         chip_branch: u.chip_branch.unwrap_or(chip_text),
         chrome: u.chrome.unwrap_or(u.surface),
+        diff_added_bg: u
+            .diff_added_bg
+            .unwrap_or_else(|| mix(theme.background, u.git_added, 0.15)),
+        diff_deleted_bg: u
+            .diff_deleted_bg
+            .unwrap_or_else(|| mix(theme.background, u.git_deleted, 0.15)),
+        diff_added_word: u
+            .diff_added_word
+            .unwrap_or_else(|| mix(theme.background, u.git_added, 0.35)),
+        diff_deleted_word: u
+            .diff_deleted_word
+            .unwrap_or_else(|| mix(theme.background, u.git_deleted, 0.35)),
+        syntax: resolve_syntax(theme),
     }
 }
 
-/// Optional `ui` tokens (SPEC 12): derived by [`resolve_ui`] when missing.
-pub const UI_OPTIONAL_KEYS: [&str; 10] = [
+/// The syntax colors of `theme` (see the table of [`resolve_ui`]).
+fn resolve_syntax(theme: &Theme) -> ResolvedSyntax {
+    let s = theme.ui.syntax.unwrap_or_default();
+    let a = &theme.ansi;
+    ResolvedSyntax {
+        comment: s.comment.unwrap_or(theme.ui.text_muted),
+        string: s.string.unwrap_or(a.green),
+        number: s.number.unwrap_or(a.yellow),
+        keyword: s.keyword.unwrap_or(a.magenta),
+        function: s.function.unwrap_or(a.blue),
+        r#type: s.r#type.unwrap_or(a.cyan),
+        parameter: s.parameter.unwrap_or(a.bright_red),
+        punctuation: s
+            .punctuation
+            .unwrap_or_else(|| mix(theme.background, theme.foreground, 0.8)),
+        heading: s.heading.unwrap_or(a.blue),
+    }
+}
+
+/// Optional `ui` color tokens (SPEC 12 and the SPEC 13 diff tokens): derived
+/// by [`resolve_ui`] when missing. The `syntax` object is [`SYNTAX_KEYS`].
+pub const UI_OPTIONAL_KEYS: [&str; 14] = [
     "surface_overlay",
     "scrim",
     "shadow",
@@ -437,9 +576,13 @@ pub const UI_OPTIONAL_KEYS: [&str; 10] = [
     "chip_text",
     "chip_branch",
     "chrome",
+    "diff_added_bg",
+    "diff_deleted_bg",
+    "diff_added_word",
+    "diff_deleted_word",
 ];
 
-const UI_KEYS: [&str; 20] = [
+const UI_KEYS: [&str; 25] = [
     "surface",
     "surface_elevated",
     "border",
@@ -460,6 +603,11 @@ const UI_KEYS: [&str; 20] = [
     "chip_text",
     "chip_branch",
     "chrome",
+    "diff_added_bg",
+    "diff_deleted_bg",
+    "diff_added_word",
+    "diff_deleted_word",
+    "syntax",
 ];
 
 impl Theme {
@@ -527,6 +675,11 @@ impl Theme {
                 chip_text: None,
                 chip_branch: None,
                 chrome: None,
+                diff_added_bg: None,
+                diff_deleted_bg: None,
+                diff_added_word: None,
+                diff_deleted_word: None,
+                syntax: None,
             },
         }
     }
@@ -624,6 +777,11 @@ fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
                 chip_text: opt_color(&mut r, obj, "chip_text", "ui"),
                 chip_branch: opt_color(&mut r, obj, "chip_branch", "ui"),
                 chrome: opt_color(&mut r, obj, "chrome", "ui"),
+                diff_added_bg: opt_color(&mut r, obj, "diff_added_bg", "ui"),
+                diff_deleted_bg: opt_color(&mut r, obj, "diff_deleted_bg", "ui"),
+                diff_added_word: opt_color(&mut r, obj, "diff_added_word", "ui"),
+                diff_deleted_word: opt_color(&mut r, obj, "diff_deleted_word", "ui"),
+                syntax: syntax_tokens(&mut r, obj),
             }
         }
         None => base.ui,
@@ -677,6 +835,39 @@ fn theme_from_value(value: Value, warnings: &mut Vec<ConfigWarning>) -> Theme {
         ),
         ui,
     }
+}
+
+/// `ui.syntax`: each color optional; `None` when the object is missing,
+/// `null`, of another type (warned) or sets no color.
+fn syntax_tokens(r: &mut Reader<'_>, ui: &Map<String, Value>) -> Option<SyntaxTokens> {
+    let obj = match ui.get("syntax") {
+        None | Some(Value::Null) => return None,
+        Some(Value::Object(obj)) => obj,
+        Some(other) => {
+            r.warn(
+                "ui.syntax".to_owned(),
+                format!(
+                    "expected an object or null, found {}; deriving every syntax color",
+                    kind(other)
+                ),
+            );
+            return None;
+        }
+    };
+    let p = "ui.syntax";
+    r.unknown_keys(obj, p, &SYNTAX_KEYS);
+    let tokens = SyntaxTokens {
+        comment: opt_color(r, obj, "comment", p),
+        string: opt_color(r, obj, "string", p),
+        number: opt_color(r, obj, "number", p),
+        keyword: opt_color(r, obj, "keyword", p),
+        function: opt_color(r, obj, "function", p),
+        r#type: opt_color(r, obj, "type", p),
+        parameter: opt_color(r, obj, "parameter", p),
+        punctuation: opt_color(r, obj, "punctuation", p),
+        heading: opt_color(r, obj, "heading", p),
+    };
+    (!tokens.is_empty()).then_some(tokens)
 }
 
 /// An optional `"#rrggbb"` field: `None` when missing or `null` (derived by
@@ -1013,6 +1204,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn diff_and_syntax_tokens_are_derived_without_warnings() {
+        let theme = parse_clean(
+            r##"{ "name": "T", "foreground": "#ffffff", "background": "#000000",
+                "ansi": { "green": "#00aa00", "yellow": "#aaaa00", "blue": "#0000aa",
+                          "magenta": "#aa00aa", "cyan": "#00aaaa", "bright_red": "#ff5555" },
+                "ui": { "text_muted": "#808080", "git_added": "#00ff00", "git_deleted": "#ff0000" } }"##,
+        );
+        assert_eq!(theme.ui.diff_added_bg, None);
+        assert_eq!(theme.ui.syntax, None);
+        let r = resolve_ui(&theme);
+        let bg = Rgb(0, 0, 0);
+        assert_eq!(r.diff_added_bg, mix(bg, Rgb(0, 0xff, 0), 0.15));
+        assert_eq!(r.diff_deleted_bg, mix(bg, Rgb(0xff, 0, 0), 0.15));
+        assert_eq!(r.diff_added_word, mix(bg, Rgb(0, 0xff, 0), 0.35));
+        assert_eq!(r.diff_deleted_word, mix(bg, Rgb(0xff, 0, 0), 0.35));
+        let s = r.syntax;
+        assert_eq!(s.comment, Rgb(0x80, 0x80, 0x80));
+        assert_eq!(s.string, Rgb(0, 0xaa, 0));
+        assert_eq!(s.number, Rgb(0xaa, 0xaa, 0));
+        assert_eq!(s.keyword, Rgb(0xaa, 0, 0xaa));
+        assert_eq!(s.function, Rgb(0, 0, 0xaa));
+        assert_eq!(s.r#type, Rgb(0, 0xaa, 0xaa));
+        assert_eq!(s.parameter, Rgb(0xff, 0x55, 0x55));
+        assert_eq!(s.punctuation, Rgb(0xcc, 0xcc, 0xcc));
+        assert_eq!(s.heading, Rgb(0, 0, 0xaa));
+    }
+
+    #[test]
+    fn diff_and_syntax_tokens_parse_and_round_trip() {
+        let theme = parse_clean(
+            r##"{ "name": "T", "ui": { "diff_added_bg": "#010101", "diff_deleted_word": "#020202",
+                "syntax": { "keyword": "#030303", "type": "#040404", "heading": null } } }"##,
+        );
+        let r = resolve_ui(&theme);
+        assert_eq!(r.diff_added_bg, Rgb(1, 1, 1));
+        assert_eq!(r.diff_deleted_word, Rgb(2, 2, 2));
+        assert_eq!(r.syntax.keyword, Rgb(3, 3, 3));
+        assert_eq!(r.syntax.r#type, Rgb(4, 4, 4));
+        // The rest stay derived.
+        assert_eq!(r.syntax.string, theme.ansi.green);
+        let json = serde_json::to_string(&theme).expect("serialize");
+        assert!(
+            json.contains(r##""syntax":{"keyword":"#030303","type":"#040404"}"##),
+            "{json}"
+        );
+        assert_eq!(parse_clean(&json).ui, theme.ui);
+        // An empty or all-null object is the same as no object.
+        let theme = parse_clean(r##"{ "name": "T", "ui": { "syntax": { "string": null } } }"##);
+        assert_eq!(theme.ui.syntax, None);
+    }
+
+    #[test]
+    fn malformed_syntax_tokens_warn_and_are_derived() {
+        let mut warnings = Vec::new();
+        let theme = parse_theme(
+            r##"{ "name": "T", "ui": { "syntax": { "keyword": "pink", "colour": "#000000" },
+                "diff_added_word": 4 } }"##,
+            &mut warnings,
+        )
+        .expect("valid JSON");
+        assert_eq!(theme.ui.syntax, None);
+        assert_eq!(theme.ui.diff_added_word, None);
+        let mut paths: Vec<_> = warnings.iter().map(|w| w.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "ui.diff_added_word",
+                "ui.syntax.colour",
+                "ui.syntax.keyword"
+            ]
+        );
+        let mut warnings = Vec::new();
+        let theme = parse_theme(
+            r##"{ "name": "T", "ui": { "syntax": [] } }"##,
+            &mut warnings,
+        )
+        .expect("valid JSON");
+        assert_eq!(theme.ui.syntax, None);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "ui.syntax");
+    }
+
+    #[test]
     fn defined_optional_ui_tokens_are_used_as_is() {
         let theme = parse_clean(
             r##"{ "name": "T", "ui": {
@@ -1082,6 +1357,10 @@ pub(crate) mod tests {
             "chip_text" => u.chip_text.is_some(),
             "chip_branch" => u.chip_branch.is_some(),
             "chrome" => u.chrome.is_some(),
+            "diff_added_bg" => u.diff_added_bg.is_some(),
+            "diff_deleted_bg" => u.diff_deleted_bg.is_some(),
+            "diff_added_word" => u.diff_added_word.is_some(),
+            "diff_deleted_word" => u.diff_deleted_word.is_some(),
             _ => false,
         }
     }

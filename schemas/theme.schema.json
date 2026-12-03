@@ -397,9 +397,170 @@
             }
           ],
           "description": "Window chrome: the top bar (title bar), the sidebar and the status bar."
+        },
+        "diff_added_bg": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Background of added lines in the diff view (SPEC 13)."
+        },
+        "diff_deleted_bg": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Background of deleted lines in the diff view."
+        },
+        "diff_added_word": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Background of the changed words inside an added line."
+        },
+        "diff_deleted_word": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Background of the changed words inside a deleted line."
+        },
+        "syntax": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SyntaxTokens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Syntax highlighting colors of the code viewer; each one is optional."
         }
       },
       "description": "Interface colors."
+    },
+    "SyntaxTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "comment": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Comments."
+        },
+        "string": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Strings and character literals."
+        },
+        "number": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Numbers and language constants (`true`, `null`…)."
+        },
+        "keyword": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keywords and storage modifiers."
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Function names."
+        },
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Type and class names."
+        },
+        "parameter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Parameters and attribute names."
+        },
+        "punctuation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Punctuation and operators."
+        },
+        "heading": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Markup headings (drawn bold)."
+        }
+      },
+      "description": "Syntax highlighting colors (SPEC 13). A missing color comes from the theme's ANSI palette (see [`resolve_ui`])."
     }
   }
 }

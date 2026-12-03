@@ -114,11 +114,46 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `editor.max_height_lines` | integer | `8` | 2–32 | Maximum visible lines before the input editor scrolls internally. |
 | `history.enabled` | boolean | `true` | | Record successful commands in the history and usage statistics. `false` stops recording both (suggestions keep using what is already stored). |
 | `history.max_entries` | integer | `10000` | 100–100000 | Maximum history entries. Lowering it while xlr8 runs trims the history (memory and `history.json`), dropping the lowest-ranked entries. |
+| `external_editor.preferred` | string | `"auto"` | `"auto"`, an editor id, `"custom"` | Editor used by `Open in editor`. `"auto"` picks the first detected editor; an id (`"vscode"`, `"cursor"`, `"zed"`, `"sublime"`, `"jetbrains:idea"`, `"nvim"`, `"vim"`, `"helix"`…) picks that one; `"custom"` uses `external_editor.custom`. See [external editor](#external-editor). |
+| `external_editor.custom` | object or `null` | `null` | see below | Your own editor: `program` and argument lists, run without a shell. |
+| `files.show_hidden` | boolean | `true` | | Show files and folders whose name starts with a dot in the file tree. |
+| `files.respect_gitignore` | boolean | `true` | | Hide what `.gitignore`, `.ignore`, `.git/info/exclude` and the global git excludes list. `.git/` is always hidden. |
+| `diff.default_view` | string | `"auto"` | `"auto"`, `"inline"`, `"side_by_side"` | Starting layout of the diff view. `"auto"`: side by side when the view is at least 160 columns wide, inline otherwise. `Alt+V` switches it for the rest of the session. |
 | `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,
 double and single quote, space, tab and the brackets `()[]{}<>`. In JSON:
 `` ",│`|:\"' ()[]{}<>\t" ``.
+
+## External editor
+
+`external_editor` is the editor that `Open in editor` launches (not `editor`, which is
+the built-in input editor). With `"preferred": "custom"`, `custom` describes it:
+
+```json
+{
+  "external_editor": {
+    "preferred": "custom",
+    "custom": {
+      "program": "C:/Tools/MyEditor/editor.exe",
+      "args_line": ["--goto", "{path}:{line}"]
+    }
+  }
+}
+```
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `program` | string | required | Executable: a full path or a name looked up in `PATH`. |
+| `args_folder` | array of strings | `["{path}"]` | Arguments to open a folder. |
+| `args_file` | array of strings | `["{path}"]` | Arguments to open a file. |
+| `args_line` | array of strings | `["{path}"]` | Arguments to open a file at a line. |
+| `terminal` | boolean | `false` | The editor runs in a terminal: xlr8 opens it in a new tab. |
+
+`{path}` and `{line}` are replaced in each argument. Arguments are passed as a list,
+never through a shell, so paths with spaces or quotes need no escaping. `custom`
+without a `program` is ignored with a warning, and `"custom"` then falls back to
+`"auto"`; so does an editor id that is not installed (with a warning when used).
 
 ## Profiles
 

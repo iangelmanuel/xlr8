@@ -113,8 +113,45 @@ from the theme's own colors (never from the base theme), mixing linearly in sRGB
 | `ui.chip_branch` | `ui.chip_text` |
 | `ui.chrome` | `ui.surface` |
 
+### Diff and syntax tokens
+
+Added in xlr8 0.14 for the diff view and the code viewer, also optional and also
+without a `version` change. The four `diff_*` tokens are plain `ui` colors; `syntax`
+is an object inside `ui` whose nine colors are each optional:
+
+```json
+{
+  "name": "Darker diffs",
+  "ui": {
+    "diff_added_bg": "#1f3a2a",
+    "syntax": { "keyword": "#c678dd", "type": "#56b6c2" }
+  }
+}
+```
+
+| Token | Derived as |
+| --- | --- |
+| `ui.diff_added_bg` | `background` with 15 % of `ui.git_added` (added lines) |
+| `ui.diff_deleted_bg` | `background` with 15 % of `ui.git_deleted` (deleted lines) |
+| `ui.diff_added_word` | `background` with 35 % of `ui.git_added` (changed words in an added line) |
+| `ui.diff_deleted_word` | `background` with 35 % of `ui.git_deleted` (changed words in a deleted line) |
+| `ui.syntax.comment` | `ui.text_muted` |
+| `ui.syntax.string` | `ansi.green` (strings, character literals) |
+| `ui.syntax.number` | `ansi.yellow` (numbers, `true`, `null`…) |
+| `ui.syntax.keyword` | `ansi.magenta` (keywords, storage modifiers) |
+| `ui.syntax.function` | `ansi.blue` (function names) |
+| `ui.syntax.type` | `ansi.cyan` (types, classes) |
+| `ui.syntax.parameter` | `ansi.bright_red` (parameters, attribute names) |
+| `ui.syntax.punctuation` | `foreground` at 80 % over `background` (punctuation, operators) |
+| `ui.syntax.heading` | `ansi.blue` (Markdown and markup headings, drawn bold) |
+
+Code is drawn in `foreground` on the diff backgrounds; every bundled theme keeps it at
+4.5:1 or more (Catppuccin Mocha and Catppuccin Latte set one `diff_*_word` token for
+it). Highlighting colors are resolved when painting, so switching themes recolors open
+files at once.
+
 A malformed value is reported and derived as if missing. In the theme editor these
-rows show `auto` and their derived color; `Set color` starts from that color and
+rows (sections `Diff` and `Syntax` for the tokens above) show `auto` and their derived color; `Set color` starts from that color and
 `Set auto` goes back to deriving it.
 
 Derived colors (no token of their own): the overlay row is `ui.surface_elevated` with

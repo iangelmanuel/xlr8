@@ -168,6 +168,41 @@
         }
       ]
     },
+    "external_editor": {
+      "default": {
+        "preferred": "auto",
+        "custom": null
+      },
+      "description": "External editor used by \"Open in editor\" (SPEC 13). Not `editor`, which is the built-in input editor.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/ExternalEditorConfig"
+        }
+      ]
+    },
+    "files": {
+      "default": {
+        "show_hidden": true,
+        "respect_gitignore": true
+      },
+      "description": "File explorer in the sidebar (SPEC 13).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/FilesConfig"
+        }
+      ]
+    },
+    "diff": {
+      "default": {
+        "default_view": "auto"
+      },
+      "description": "Diff view (SPEC 13).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/DiffConfig"
+        }
+      ]
+    },
     "keybindings": {
       "default": {},
       "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS.",
@@ -535,6 +570,119 @@
         }
       },
       "description": "Command history and usage statistics (SPEC 09)."
+    },
+    "ExternalEditorConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preferred": {
+          "type": "string",
+          "description": "\"auto\" (the first detected editor), an editor id (\"vscode\", \"cursor\", \"zed\", \"sublime\", \"jetbrains:idea\", \"nvim\", \"vim\", \"helix\"…) or \"custom\" (uses `custom`).",
+          "default": "auto"
+        },
+        "custom": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CustomEditor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The editor used when `preferred` is \"custom\".",
+          "default": null
+        }
+      },
+      "description": "External editor used by \"Open in editor\" (SPEC 13)."
+    },
+    "CustomEditor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "program": {
+          "type": "string",
+          "description": "Executable: a full path or a name looked up in `PATH`.",
+          "default": ""
+        },
+        "args_folder": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments to open a folder.",
+          "default": [
+            "{path}"
+          ]
+        },
+        "args_file": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments to open a file.",
+          "default": [
+            "{path}"
+          ]
+        },
+        "args_line": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments to open a file at a line.",
+          "default": [
+            "{path}"
+          ]
+        },
+        "terminal": {
+          "type": "boolean",
+          "description": "Runs inside the terminal: opened in a new xlr8 tab.",
+          "default": false
+        }
+      },
+      "description": "A user-defined editor: a program and argument lists, run without a shell. `{path}` and `{line}` in the arguments are replaced."
+    },
+    "FilesConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "show_hidden": {
+          "type": "boolean",
+          "description": "Show files and folders whose name starts with a dot.",
+          "default": true
+        },
+        "respect_gitignore": {
+          "type": "boolean",
+          "description": "Hide what `.gitignore`, `.ignore` and the git excludes list.",
+          "default": true
+        }
+      },
+      "description": "File explorer in the sidebar (SPEC 13)."
+    },
+    "DiffConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_view": {
+          "default": "auto",
+          "description": "\"auto\" (side by side when the view is at least 160 columns wide, inline otherwise), \"inline\" or \"side_by_side\".",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiffDefaultView"
+            }
+          ]
+        }
+      },
+      "description": "Diff view (SPEC 13)."
+    },
+    "DiffDefaultView": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "inline",
+        "side_by_side"
+      ],
+      "description": "Starting layout of the diff view."
     },
     "KeybindingsConfig": {
       "type": "object",

@@ -4,7 +4,9 @@
 
 use winit::window::CursorIcon;
 
-use crate::config::theme::{ANSI_NAMES, Rgb, Theme, UI_OPTIONAL_KEYS, resolve_ui};
+use crate::config::theme::{
+    ANSI_NAMES, Rgb, SYNTAX_KEYS, SyntaxTokens, Theme, UI_OPTIONAL_KEYS, resolve_ui,
+};
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState};
 
@@ -65,9 +67,13 @@ pub const CHANNEL_MAX: [f32; 3] = [360.0, 1.0, 1.0];
 pub const CHANNEL_NAMES: [&str; 3] = ["H", "S", "V"];
 
 /// Number of editable colors of a theme.
-pub const COLOR_COUNT: usize = 46;
+pub const COLOR_COUNT: usize = 59;
 /// Index of the first optional `ui` token (SPEC 12).
 const FIRST_OPTIONAL_UI: usize = 36;
+/// Index of the first SPEC 13 diff token (`ui.diff_added_bg`).
+const FIRST_DIFF: usize = 46;
+/// Index of the first `ui.syntax` color (SPEC 13).
+const FIRST_SYNTAX: usize = 50;
 
 /// JSON key of color `i` (`ansi.red`, `ui.accent`…).
 pub fn color_key(i: usize) -> String {
@@ -84,6 +90,10 @@ pub fn color_key(i: usize) -> String {
         9 => "search_current_text".into(),
         10..26 => format!("ansi.{}", ANSI_NAMES[i - 10]),
         26..FIRST_OPTIONAL_UI => format!("ui.{}", UI_NAMES.get(i - 26).copied().unwrap_or("?")),
+        FIRST_SYNTAX.. => format!(
+            "ui.syntax.{}",
+            SYNTAX_KEYS.get(i - FIRST_SYNTAX).copied().unwrap_or("?")
+        ),
         _ => format!(
             "ui.{}",
             UI_OPTIONAL_KEYS
@@ -113,12 +123,14 @@ pub fn color_section(i: usize) -> &'static str {
         0..6 => "Terminal",
         6..10 => "Search",
         10..26 => "ANSI colors",
+        FIRST_DIFF..FIRST_SYNTAX => "Diff",
+        FIRST_SYNTAX.. => "Syntax",
         _ => "Interface",
     }
 }
 
-/// `selection_foreground` may be `none`, and the SPEC 12 `ui` tokens may be
-/// left out (derived).
+/// `selection_foreground` may be `none`, and the SPEC 12 and SPEC 13 `ui`
+/// tokens may be left out (derived).
 pub fn optional(i: usize) -> bool {
     i == 5 || (FIRST_OPTIONAL_UI..COLOR_COUNT).contains(&i)
 }
@@ -140,6 +152,35 @@ pub fn fallback(t: &Theme, i: usize) -> Option<Rgb> {
         43 => r.chip_text,
         44 => r.chip_branch,
         45 => r.chrome,
+        46 => r.diff_added_bg,
+        47 => r.diff_deleted_bg,
+        48 => r.diff_added_word,
+        49 => r.diff_deleted_word,
+        50 => r.syntax.comment,
+        51 => r.syntax.string,
+        52 => r.syntax.number,
+        53 => r.syntax.keyword,
+        54 => r.syntax.function,
+        55 => r.syntax.r#type,
+        56 => r.syntax.parameter,
+        57 => r.syntax.punctuation,
+        58 => r.syntax.heading,
+        _ => return None,
+    })
+}
+
+/// The `ui.syntax` color slot of index `i` (`FIRST_SYNTAX..COLOR_COUNT`).
+fn syntax_slot(s: &mut SyntaxTokens, i: usize) -> Option<&mut Option<Rgb>> {
+    Some(match i.checked_sub(FIRST_SYNTAX)? {
+        0 => &mut s.comment,
+        1 => &mut s.string,
+        2 => &mut s.number,
+        3 => &mut s.keyword,
+        4 => &mut s.function,
+        5 => &mut s.r#type,
+        6 => &mut s.parameter,
+        7 => &mut s.punctuation,
+        8 => &mut s.heading,
         _ => return None,
     })
 }
@@ -185,12 +226,28 @@ pub fn get(t: &Theme, i: usize) -> Option<Rgb> {
         43 => return u.chip_text,
         44 => return u.chip_branch,
         45 => return u.chrome,
-        _ => return None,
+        46 => return u.diff_added_bg,
+        47 => return u.diff_deleted_bg,
+        48 => return u.diff_added_word,
+        49 => return u.diff_deleted_word,
+        FIRST_SYNTAX.. => {
+            let mut s = u.syntax.unwrap_or_default();
+            return syntax_slot(&mut s, i).and_then(|slot| *slot);
+        }
     })
 }
 
 /// Sets color `i` of `t`. `None` is only accepted for the optional colors.
 pub fn set(t: &mut Theme, i: usize, c: Option<Rgb>) {
+    if i >= FIRST_SYNTAX {
+        let mut s = t.ui.syntax.unwrap_or_default();
+        if let Some(slot) = syntax_slot(&mut s, i) {
+            *slot = c;
+        }
+        // No color set: the theme writes no `syntax` object.
+        t.ui.syntax = (!s.is_empty()).then_some(s);
+        return;
+    }
     let u = &mut t.ui;
     let optional = match i {
         5 => Some(&mut t.selection_foreground),
@@ -204,6 +261,10 @@ pub fn set(t: &mut Theme, i: usize, c: Option<Rgb>) {
         43 => Some(&mut u.chip_text),
         44 => Some(&mut u.chip_branch),
         45 => Some(&mut u.chrome),
+        46 => Some(&mut u.diff_added_bg),
+        47 => Some(&mut u.diff_deleted_bg),
+        48 => Some(&mut u.diff_added_word),
+        49 => Some(&mut u.diff_deleted_word),
         _ => None,
     };
     if let Some(slot) = optional {
@@ -410,6 +471,24 @@ mod tests {
         assert_eq!(color_key(36), "ui.surface_overlay");
         assert_eq!(color_key(41), "ui.on_accent");
         assert_eq!(color_section(41), "Interface");
+        assert_eq!(color_key(46), "ui.diff_added_bg");
+        assert_eq!(color_section(49), "Diff");
+        assert_eq!(color_key(50), "ui.syntax.comment");
+        assert_eq!(color_key(55), "ui.syntax.type");
+        assert_eq!(color_key(58), "ui.syntax.heading");
+        assert_eq!(color_section(58), "Syntax");
+    }
+
+    #[test]
+    fn syntax_colors_unset_leave_no_syntax_object() {
+        let mut t = Theme::base(Variant::Dark);
+        assert_eq!(t.ui.syntax, None);
+        set(&mut t, 53, Some(Rgb(1, 2, 3)));
+        assert_eq!(t.ui.syntax.and_then(|s| s.keyword), Some(Rgb(1, 2, 3)));
+        assert_eq!(fallback(&t, 53), Some(Rgb(1, 2, 3)));
+        set(&mut t, 53, None);
+        assert_eq!(t.ui.syntax, None);
+        assert_eq!(fallback(&t, 53), Some(t.ansi.magenta));
     }
 
     #[test]
@@ -432,6 +511,19 @@ mod tests {
                 "ui.chip_text",
                 "ui.chip_branch",
                 "ui.chrome",
+                "ui.diff_added_bg",
+                "ui.diff_deleted_bg",
+                "ui.diff_added_word",
+                "ui.diff_deleted_word",
+                "ui.syntax.comment",
+                "ui.syntax.string",
+                "ui.syntax.number",
+                "ui.syntax.keyword",
+                "ui.syntax.function",
+                "ui.syntax.type",
+                "ui.syntax.parameter",
+                "ui.syntax.punctuation",
+                "ui.syntax.heading",
             ]
         );
         assert_eq!(unset_label(5), "none");
