@@ -9,3 +9,5 @@ pub mod lock;
 // restore at startup) of SPEC 14.
 #[allow(dead_code)]
 pub mod model;
+#[allow(dead_code)]
+pub mod snapshot;
