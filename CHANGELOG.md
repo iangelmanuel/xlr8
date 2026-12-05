@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
+### Added
+
+- SPEC 13 — file explorer, code viewer, git diff and «Open in editor»:
+  - The sidebar has three sections, **Sessions**, **Files** and **Changes**, with a switcher in its header; the search field filters the active one. The top bar's Files button and `toggle_files` (`Ctrl+Shift+E` / `Cmd+Shift+E`) open and close it on Files, also with `layout.mode: "tabs"`.
+  - **Files:** a lazy tree of the active tab's folder (it follows `cd` and the active tab), listed on the `fs-worker` thread with the `ignore` crate (`.gitignore`, `.ignore`, `.git/info/exclude` and the global excludes; `.git/` hidden). Folders first, colored Lucide icons by file type, git badges (`M`, `A`, `D`, `U`, `?`, `R`) and a dot on folders with the most severe badge below them. Folders over 5,000 entries show the first 5,000 and «N more — filter to find». Full keyboard (`↑`/`↓`, `→`, `←`, `Enter`, `Shift+F10`/Menu), «Go to repo root», and an empty state when the shell did not report its folder.
+  - Filter by name: a fuzzy search over an index of up to 50,000 paths built in the background the first time you type (cancelled when the root changes or the sidebar closes), with «Indexing… N files» meanwhile.
+  - A bounded folder watcher (`notify`, not recursive, at most 256 folders, 200 ms debounce) updates the tree, the changes and the open file within a second.
+  - **Changes:** the files changed against `HEAD` in Staged and Unstaged groups with `+N −M` per file and «N files · +A −D» in all, a count on the switcher, and «Not a git repository» / «Working tree clean». Read with `git status --porcelain=v2` and `git diff --numstat` in the git worker (5 s timeout). `open_changes` (`Ctrl+Shift+G` / `Cmd+Shift+G`) opens the section and the first file's diff.
+  - A context menu on Files and Changes rows (right click, `Shift+F10`, Menu key): Open, Open diff, Copy path, Copy relative path, Reveal in file manager (Explorer, Finder, or the D-Bus file manager with a fallback on Linux) and Open in your editor.
+  - **Code viewer:** a file opens in place of the tab's terminal (the session keeps running; the PTY keeps its size) with a header (path, git badge, find, open in editor, copy path, close), line numbers, the current line, selection and copy, `Ctrl+G` / `Cmd+L` to go to a line, vertical and horizontal scrolling, a menu on each line (Copy, Copy path:line, Open in <editor> at line) and reloading when the file changes. UTF-8 and UTF-16 with a byte order mark; binary files, files over 5 MB or 100,000 lines (opened in plain text on request) and files over 64 MB get their own empty states. `Esc` goes back to the terminal.
+  - Syntax highlighting with `syntect` and the `two-face` grammars, on a `highlight-worker` thread: grammars loaded on first use, detection by extension, file name and shebang, checkpoints every 256 lines so only the visible lines are highlighted, a 50 ms budget per 256 lines, and colors from the theme (ANSI colors and the new `ui.syntax_*` tokens), so changing the theme recolors without highlighting again.
+  - Find in the viewer and the diff (`Ctrl+F` / `Cmd+F`): literal text, `Aa` for case, «i / N», `Enter`/`F3` and `Shift+Enter`/`Shift+F3`, up to 10,000 matches found on `fs-worker`.
+  - **Diff view:** All (working tree against `HEAD`), Unstaged and Staged, inline or side by side (`Alt+V` / `Option+V`, the header's button or the palette; `diff.default_view`, side by side from 160 columns in `auto`), computed on a `diff-worker` thread with `similar` (Patience, 3 lines of context). Changed words are marked inside paired lines, syntax colors go on top, unchanged stretches fold into «⋯ N unchanged lines» rows that open with a click, renames show «old → new», and untracked, deleted, binary and large files are handled. `F7`/`Shift+F7` and `]`/`[` jump between hunks («Hunk i / N»), with marks on the scrollbar. A button switches between the file and its diff at the same line.
+  - **Open in editor:** VS Code, Cursor, Zed, Sublime Text, JetBrains IDEs, Neovim, Vim and Helix detected on `PATH` and in their usual install folders (`editor-detect` thread). `open_in_editor` (`Ctrl+Shift+O` / `Cmd+Shift+O`) opens the open file at its line, or the tab's folder. Terminal editors open in a new xlr8 tab; GUI editors start without a console window. With none found, the system default app opens it.
+  - `config.json`: `external_editor` (`preferred`: `"auto"`, an editor id or `"custom"` with `program` and argument lists, no shell), `files` (`show_hidden`, `respect_gitignore`) and `diff.default_view`, in the JSON Schema and in a new Settings page, **Files**, with the detected editors and «Rescan».
+  - Optional theme tokens `ui.diff_added_bg`, `ui.diff_deleted_bg`, `ui.diff_added_word`, `ui.diff_deleted_word` and `ui.syntax` (comment, string, number, keyword, function, type, parameter, punctuation, heading), derived when missing and in the contrast test, the theme editor and [themes](docs/themes.md).
+  - Palette entries «Show Changes», «Open Folder in Editor», «Reveal Current Folder» and «Diff: Toggle Inline/Side by Side».
+  - Lucide icons `file-text`, `file-json`, `file-image`, `file-archive`, `file-lock`, `file-cog`, `git-compare`, `list-tree`, `external-link`, `folder-search` and `eye`.
+  - `xlr8 --bench files`: a synthetic repository of 50,000 files and the tree, index, viewer, scroll and diff timings (see [performance](docs/PERFORMANCE.md)).
+
+### Changed
+
+- The top bar's Files button is enabled.
+- The release binary grows by 2.1 MiB (the grammars and the regex engine).
+
+### Fixed
+
+- Theme editor: the color fields' widget ids collided with the export/import buttons (`COLOR_BASE` moved).
+
 ## [0.13.1] - 2026-12-02
 
 Completes SPEC 12 (design system and visual polish): work left out of the v0.13.0 tag.
@@ -402,7 +433,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/iangelmanuel/xlr8/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/iangelmanuel/xlr8/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/iangelmanuel/xlr8/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/iangelmanuel/xlr8/compare/v0.11.2...v0.12.0

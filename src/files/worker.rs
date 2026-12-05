@@ -292,12 +292,17 @@ pub fn walker(path: &Path, opts: WalkOpts, depth: Option<usize>) -> ignore::Walk
 
 /// Lists `path` one level deep: entries in tree order, at most
 /// [`MAX_DIR_ENTRIES`], and how many were left out.
+///
+/// `std::fs::read_dir` plus the ignore rules of `path` and its parents
+/// (`.ignore`, and inside a git repository `.gitignore`,
+/// `.git/info/exclude` and the global excludes). An `ignore` walk one level
+/// deep reads the ignore files of every subfolder too, ~250 µs each on
+/// Windows: half a second for a folder of 2 000 folders.
 pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32), String> {
-    // The walker reports an unreadable root as an error entry; check it
-    // first for a clear message.
-    std::fs::read_dir(path).map_err(|err| err.to_string())?;
+    let read = std::fs::read_dir(path).map_err(|err| err.to_string())?;
+    let rules = opts.respect_gitignore.then(|| DirRules::of(path));
     let mut entries: Vec<(DirEntryInfo, PathBuf)> = Vec::new();
-    for item in walker(path, opts, Some(1)).build() {
+    for item in read {
         let entry = match item {
             Ok(entry) => entry,
             Err(err) => {
@@ -305,15 +310,17 @@ pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32),
                 continue;
             }
         };
-        if entry.depth() == 0 {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || (!opts.show_hidden && name.starts_with('.')) {
             continue;
         }
-        let Some(file_type) = entry.file_type() else {
+        let Ok(file_type) = entry.file_type() else {
             continue;
         };
+        let entry_path = entry.path();
         let kind = if file_type.is_symlink() {
             EntryKind::Symlink {
-                target_is_dir: std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()),
+                target_is_dir: std::fs::metadata(&entry_path).is_ok_and(|m| m.is_dir()),
             }
         } else if file_type.is_dir() {
             EntryKind::Dir
@@ -321,13 +328,17 @@ pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32),
             // Size is read below, only for the entries that are kept.
             EntryKind::File { size: 0 }
         };
-        entries.push((
-            DirEntryInfo {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                kind,
-            },
-            entry.into_path(),
-        ));
+        let is_dir = matches!(
+            kind,
+            EntryKind::Dir
+                | EntryKind::Symlink {
+                    target_is_dir: true
+                }
+        );
+        if rules.as_ref().is_some_and(|r| r.ignores(&entry_path, is_dir)) {
+            continue;
+        }
+        entries.push((DirEntryInfo { name, kind }, entry_path));
     }
     entries.sort_by(|a, b| compare_entries(&a.0, &b.0));
     let truncated = entries.len().saturating_sub(MAX_DIR_ENTRIES);
@@ -342,6 +353,68 @@ pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32),
         })
         .collect();
     Ok((entries, u32::try_from(truncated).unwrap_or(u32::MAX)))
+}
+
+/// The ignore rules that apply to the entries of one folder, most
+/// specific first.
+struct DirRules {
+    matchers: Vec<ignore::gitignore::Gitignore>,
+}
+
+impl DirRules {
+    fn of(dir: &Path) -> Self {
+        use ignore::gitignore::{Gitignore, GitignoreBuilder};
+        let repo = dir.ancestors().find(|a| a.join(".git").exists());
+        let mut matchers = Vec::new();
+        for level in dir.ancestors() {
+            // `.ignore` wins over `.gitignore` at the same level;
+            // `.gitignore` counts only inside a repository.
+            for name in [".ignore", ".gitignore"] {
+                if name == ".gitignore" && repo.is_none() {
+                    continue;
+                }
+                let file = level.join(name);
+                if file.is_file() {
+                    let (matcher, err) = Gitignore::new(&file);
+                    if let Some(err) = err {
+                        log::debug!("fs-worker: {}: {err}", file.display());
+                    }
+                    if !matcher.is_empty() {
+                        matchers.push(matcher);
+                    }
+                }
+            }
+            if Some(level) == repo {
+                break;
+            }
+        }
+        if let Some(repo) = repo {
+            let mut exclude = GitignoreBuilder::new(repo);
+            exclude.add(repo.join(".git").join("info").join("exclude"));
+            if let Ok(matcher) = exclude.build()
+                && !matcher.is_empty()
+            {
+                matchers.push(matcher);
+            }
+            let (global, _) = Gitignore::global();
+            if !global.is_empty() {
+                matchers.push(global);
+            }
+        }
+        Self { matchers }
+    }
+
+    /// Whether the first rule that says anything about `path` ignores it.
+    fn ignores(&self, path: &Path, is_dir: bool) -> bool {
+        for matcher in &self.matchers {
+            match matcher.matched(path, is_dir) {
+                ignore::Match::Ignore(_) => return true,
+                ignore::Match::Whitelist(_) => return false,
+                ignore::Match::None => {}
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -669,4 +742,5 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
 }

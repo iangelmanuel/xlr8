@@ -18,7 +18,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 10 | Centro de configuración: ajustes, galería de temas, editor JSON, exportar/importar | v0.11.0 | Implementado |
 | 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Implementado |
 | 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Implementado |
-| 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Pendiente |
+| 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Implementado |
 | 14 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.15.0 | Pendiente |
 | 15 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
@@ -41,7 +41,15 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Identidad visual de xlr8 | El logo ya está (SPEC 12: icono de ventana, del ejecutable, barra superior y bienvenida). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 15) y recursos gráficos para la web y las capturas. |
 | Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
-| Stage/commit desde el panel de diff | Extiende SPEC 13. |
+| Stage/commit desde el panel de diff | Extiende SPEC 13 (también unstage y descartar). |
+| Editar archivos en el visor | SPEC 13 es de solo lectura (decisión cerrada); se edita en el editor externo. |
+| Crear, renombrar, mover y borrar archivos desde el árbol; arrastrar archivos a la terminal | Fuera de SPEC 13. |
+| Diff frente a otras ramas o commits, historial y blame | Fuera de SPEC 13. |
+| Vista de imágenes y vista previa de Markdown | No hay primitiva de imágenes RGBA (SPEC 13). |
+| Búsqueda de texto en todo el proyecto (grep global) | Fuera de SPEC 13. |
+| Plegado de código y minimapa en el visor | Fuera de SPEC 13. |
+| Logos de marca por lenguaje en el árbol | SPEC 13 usa iconos Lucide genéricos coloreados. |
+| Resultados de `--bench files` | Pendientes de ejecutar en la máquina de referencia (SPEC 13, `docs/PERFORMANCE.md`). |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
 | Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 12; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |

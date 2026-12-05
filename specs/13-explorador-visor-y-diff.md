@@ -1,6 +1,6 @@
 # SPEC 13 — Explorador de archivos, visor de código y diff
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 06, SPEC 07, SPEC 12
 > **Fecha:** 2026-12-02
 > **Objetivo:** Explorar, leer y revisar los cambios de git del cwd de la pestaña activa sin salir de xlr8, y abrir carpeta o archivo en el editor externo instalado.
@@ -506,7 +506,7 @@ pub struct FilesBenchReport {
 
 - [ ] El botón Files de la barra superior y `Ctrl+Shift+E` (`Cmd+Shift+E`) abren y cierran el lateral en Files, también con `layout.mode: "tabs"`.
 - [ ] El árbol muestra el cwd de la pestaña activa y cambia al cambiar de pestaña o hacer `cd`.
-- [ ] Un archivo listado en `.gitignore` no aparece; con `files.respect_gitignore: false` sí aparece (test).
+- [x] Un archivo listado en `.gitignore` no aparece; con `files.respect_gitignore: false` sí aparece (test).
 - [ ] Una carpeta con 6 000 archivos muestra 5 000 filas y la fila «1000 more — filter to find».
 - [ ] El árbol se navega solo con teclado (`↑`, `↓`, `→`, `←`, `Enter`, `Shift+F10`).
 - [ ] Crear, borrar y renombrar un archivo desde la terminal en una carpeta expandida actualiza el árbol en menos de 1 s sin acción del usuario.
@@ -516,7 +516,7 @@ pub struct FilesBenchReport {
 
 **Changes:**
 
-- [ ] Changes lista cada archivo cambiado con `+N −M` correctos frente a `git diff --numstat` y los agrupa en Staged y Unstaged (test de integración con repo temporal).
+- [x] Changes lista cada archivo cambiado con `+N −M` correctos frente a `git diff --numstat` y los agrupa en Staged y Unstaged (test de integración con repo temporal).
 - [ ] `Ctrl+Shift+G` (`Cmd+Shift+G`) abre Changes y el diff del primer archivo; sin cambios muestra «Working tree clean».
 - [ ] Fuera de un repo, Changes muestra «Not a git repository» y el árbol no muestra insignias.
 
@@ -533,11 +533,11 @@ pub struct FilesBenchReport {
 
 **Diff:**
 
-- [ ] All, Unstaged y Staged muestran lo mismo que `git diff HEAD`, `git diff` y `git diff --cached` para ese archivo (test de integración comparando hunks).
+- [x] All, Unstaged y Staged muestran lo mismo que `git diff HEAD`, `git diff` y `git diff --cached` para ese archivo (test de integración comparando hunks).
 - [ ] Un archivo untracked se ve entero como añadido; uno borrado, entero como eliminado; uno renombrado muestra «old → new».
-- [ ] En un repo sin commits, All y Staged comparan con vacío sin errores.
+- [x] En un repo sin commits, All y Staged comparan con vacío sin errores.
 - [ ] Inline y lado a lado se conmutan con `Alt+V` y con el botón; en lado a lado las dos columnas hacen scroll juntas.
-- [ ] Las palabras cambiadas dentro de una línea se marcan con `diff_*_word` (test del modelo).
+- [x] Las palabras cambiadas dentro de una línea se marcan con `diff_*_word` (test del modelo).
 - [ ] `F7`/`Shift+F7` y `]`/`[` saltan entre hunks y la cabecera muestra «Hunk i / N».
 - [ ] «⋯ N unchanged lines» se despliega con clic.
 - [ ] El botón Diff/File conmuta entre visor y diff conservando la línea.
@@ -545,10 +545,10 @@ pub struct FilesBenchReport {
 **Editor externo:**
 
 - [ ] Con VS Code instalado, `Ctrl+Shift+O` sin vista abierta abre el cwd como carpeta; con el visor abierto, abre el archivo en la línea superior visible.
-- [ ] `command_for` da los argumentos de la tabla para cada editor, con y sin línea, y para carpeta (test).
+- [x] `command_for` da los argumentos de la tabla para cada editor, con y sin línea, y para carpeta (test).
 - [ ] Un editor instalado fuera del PATH en su ruta típica se detecta (prueba manual en Windows con VS Code de usuario y en macOS con `/Applications`).
 - [ ] `external_editor.preferred: "nvim"` abre Neovim en una pestaña nueva de xlr8 en la línea pedida.
-- [ ] `external_editor.preferred: "custom"` usa `program` y `args_line` sin pasar por un shell (test).
+- [x] `external_editor.preferred: "custom"` usa `program` y `args_line` sin pasar por un shell (test).
 - [ ] Sin editores detectados, abre con la app por defecto del SO y muestra el toast.
 - [ ] En Windows no parpadea ninguna consola al abrir editores, revelar o consultar git.
 - [ ] La página de ajustes Files muestra los editores detectados con su ruta y «Rescan» vuelve a detectar.
@@ -556,8 +556,8 @@ pub struct FilesBenchReport {
 **Configuración y tema:**
 
 - [ ] `external_editor`, `files` y `diff` están en `schemas/config.schema.json` (test `schemas_up_to_date`), en `docs/configuration.md` y en la página Files, y se aplican en caliente.
-- [ ] Un tema sin los tokens nuevos carga sin avisos y deriva los valores de la tabla (test).
-- [ ] `foreground` sobre `diff_*_bg` y `diff_*_word` pasa ≥ 4,5 en todos los temas incluidos (test).
+- [x] Un tema sin los tokens nuevos carga sin avisos y deriva los valores de la tabla (test).
+- [x] `foreground` sobre `diff_*_bg` y `diff_*_word` pasa ≥ 4,5 en todos los temas incluidos (test).
 
 **Rendimiento (`xlr8 --bench files`, release, en `docs/PERFORMANCE.md`):**
 
@@ -572,6 +572,18 @@ pub struct FilesBenchReport {
 
 - [ ] `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows y Ubuntu (CI) y el build pasa en macOS.
 - [ ] Versión `0.14.0` en `Cargo.toml`, `## [0.14.0] - fecha` con enlaces de comparación en `CHANGELOG.md`, `README.md` con capturas, `docs/ROADMAP.md`, `docs/configuration.md`, `docs/themes.md` y `docs/shortcuts.md` actualizados.
+
+## Desviaciones aprobadas
+
+- **Filas del árbol:** `FlatRow` lleva además `more` (la fila «N more — filter to find» de una carpeta truncada).
+- **Página Files:** el selector de editor muestra un nombre por opción; los editores detectados con su ruta (`CAPTION`) se listan debajo, junto a «Rescan» (el desplegable del toolkit tiene una línea por opción).
+- **Documento:** sin el campo `syntax` (la sintaxis la detecta `highlight-worker`, que es quien tiene las gramáticas; por eso `HighlightRequest::Open` lleva la ruta) y con `max_columns` (el ancho del scroll horizontal, calculado en `fs-worker`).
+- **Puntos de control del resaltado:** `ParseState` más la pila de ámbitos (`ScopeStack`) en lugar del `HighlightState` de syntect, que exige un tema `.tmTheme`. La caché LRU de líneas vive en la vista (hilo de UI); el worker guarda solo los puntos de control. En builds de depuración el tope de 50 ms se multiplica por 20.
+- **Búsqueda:** `FsRequest::Search` lleva el texto (`Arc<str>`) y los inicios de línea en lugar de un `DocId` (`fs-worker` no guarda documentos). En el diff busca sobre las filas del modo actual.
+- **Diff:** las líneas se comparan sin su `\n`, así que un salto final añadido o quitado no cuenta como cambio. `DiffModel` lleva además los inicios de línea de cada lado. Changes y «Open diff» abren el modo All (el predeterminado).
+- **Visor:** abrir un archivo da el teclado al visor. El watcher relista la carpeta del archivo abierto; la recarga conserva el documento si el texto no cambió.
+- **«Show diff» en el visor:** aparece cuando el archivo tiene cambios conocidos, y esos se consultan mientras el lateral muestra Files o Changes.
+- **Benchmark:** `--bench files` añade un objeto `files` (`FilesBenchReport`) al informe habitual. El paso del índice escribe `file1` en el filtro; el de scroll avanza 10 líneas por frame sin scroll suave.
 
 ## Decisiones
 

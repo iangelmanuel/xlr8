@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.13.1-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.14.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,7 +16,8 @@
 
 ## Status
 
-`v0.13.0`: a terminal with its own design system and window decorations, a
+`v0.14.0`: a terminal with a file explorer, a code viewer, git diffs and
+«Open in editor», its own design system and window decorations, a
 multi-session terminal with navigable command blocks, a built-in
 multiline input editor (that steps aside for running commands and TUIs) with
 history-based suggestions, `Tab` completion and usage statistics, a settings
@@ -26,6 +27,21 @@ collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's
 own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
+
+- **Files, viewer & diff (v0.14):** the sidebar switches between Sessions,
+  **Files** and **Changes** (`Ctrl+Shift+E` / `Cmd+Shift+E`). Files is a lazy
+  tree of the tab's folder that respects `.gitignore`, with git badges, a
+  fuzzy filter over up to 50,000 paths and a watcher that keeps it current;
+  Changes lists what changed against `HEAD`, staged and unstaged, with
+  `+N −M` (`Ctrl+Shift+G` / `Cmd+Shift+G`). Files open in place of the
+  terminal in a read-only viewer with syntax highlighting (about 200
+  grammars, colored by your theme), find, go to line and copy; changes open
+  as a diff, inline or side by side (`Alt+V`), with changed words marked,
+  folded context and hunk navigation (`F7`, `]`/`[`). `Ctrl+Shift+O` /
+  `Cmd+Shift+O` opens the file at its line, or the folder, in VS Code,
+  Cursor, Zed, Sublime Text, a JetBrains IDE, Neovim, Vim or Helix — detected
+  for you, or your own command. A right click reveals any file in Explorer,
+  Finder or your Linux file manager.
 
 - **Design system & polish (v0.13):** one visual language for every surface
   — spacing, radii, three elevation levels, a type scale and motion tokens
@@ -156,8 +172,9 @@ Rendering:
 - Box drawing, block, mosaic, Braille and Powerline characters drawn in code,
   sized to the cell (`font.builtin_box_drawing`).
 - `xlr8 --bench` measures throughput, frame times and the time to the first frame,
-  `xlr8 --bench drawing` the same with drawing characters and `xlr8 --bench typing`
-  the latency from a key to the frame that shows it; results are in
+  `xlr8 --bench drawing` the same with drawing characters, `xlr8 --bench typing`
+  the latency from a key to the frame that shows it and `xlr8 --bench files` the
+  file tree, viewer and diff on a 50,000-file repository; results are in
   [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 Configuration and profiles:
@@ -196,6 +213,10 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Go to tab 1–9 | Ctrl+1 .. Ctrl+9 | Cmd+1 .. Cmd+9 |
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
 | Toggle sidebar | Ctrl+B | Cmd+B |
+| Files / Changes in the sidebar | Ctrl+Shift+E / Ctrl+Shift+G | Cmd+Shift+E / Cmd+Shift+G |
+| Open in the external editor | Ctrl+Shift+O | Cmd+Shift+O |
+| Viewer: find / go to line / close | Ctrl+F / Ctrl+G / Esc | Cmd+F / Cmd+L / Esc |
+| Diff: inline or side by side / next, previous hunk | Alt+V / F7, Shift+F7 | Option+V / F7, Shift+F7 |
 | Zoom in / out / reset | Ctrl+= / Ctrl+- / Ctrl+0 | Cmd+= / Cmd+- / Cmd+0 |
 | Clear the blocks view / remove the blocks | Ctrl+L / Ctrl+Shift+K | Ctrl+L / Cmd+K |
 | Command palette | Ctrl+Shift+P | Cmd+Shift+P |

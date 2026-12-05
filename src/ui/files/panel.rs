@@ -65,6 +65,10 @@ pub struct FilesPanel {
     pub hit_cursor: Option<usize>,
     pub hits_scroll_y: f32,
     pub hits_max_scroll: f32,
+    /// `(score, path)` of the results, best first.
+    scored: Vec<(i32, u32)>,
+    /// What `scored` covers: index generation, query, paths scored.
+    scored_for: Option<(u64, String, usize)>,
 }
 
 /// The filter's index (SPEC 13): relative paths, `/` separators.
@@ -119,26 +123,62 @@ impl FilesPanel {
     /// shorter paths).
     pub fn refilter(&mut self) {
         self.hits_dirty = false;
-        self.hits.clear();
         let Some(index) = &self.index else {
+            self.hits.clear();
+            self.scored.clear();
+            self.scored_for = None;
             self.hit_cursor = None;
             return;
         };
+        // While the index grows, only the new paths are scored and merged
+        // into the sorted results (a full pass over 50 000 paths per batch
+        // cost frames).
+        let same = self.scored_for.as_ref().is_some_and(|(generation, query, upto)| {
+            *generation == index.generation && *query == self.filter && *upto <= index.paths.len()
+        });
+        if !same {
+            self.scored.clear();
+            self.scored_for = Some((index.generation, self.filter.clone(), 0));
+        }
+        let from = self.scored_for.as_ref().map_or(0, |(_, _, upto)| *upto);
         let query = FuzzyQuery::new(&self.filter);
         let mut buf = Vec::new();
-        let mut scored: Vec<(i32, u32)> = index
-            .paths
-            .iter()
-            .enumerate()
-            .filter_map(|(i, path)| Some((query.score(path, &mut buf)?, i as u32)))
-            .collect();
-        scored.sort_by(|a, b| {
+        let paths = &index.paths;
+        let order = |a: &(i32, u32), b: &(i32, u32)| {
             b.0.cmp(&a.0).then_with(|| {
-                let (pa, pb) = (&index.paths[a.1 as usize], &index.paths[b.1 as usize]);
+                let (pa, pb) = (&paths[a.1 as usize], &paths[b.1 as usize]);
                 pa.len().cmp(&pb.len()).then_with(|| pa.cmp(pb))
             })
-        });
-        self.hits = scored.into_iter().map(|(_, i)| i).collect();
+        };
+        let mut fresh: Vec<(i32, u32)> = paths
+            .iter()
+            .enumerate()
+            .skip(from)
+            .filter_map(|(i, path)| Some((query.score(path, &mut buf)?, i as u32)))
+            .collect();
+        fresh.sort_by(order);
+        if self.scored.is_empty() {
+            self.scored = fresh;
+        } else if !fresh.is_empty() {
+            let old = std::mem::take(&mut self.scored);
+            let mut merged = Vec::with_capacity(old.len() + fresh.len());
+            let (mut a, mut b) = (old.into_iter().peekable(), fresh.into_iter().peekable());
+            while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+                if order(x, y) != std::cmp::Ordering::Greater {
+                    merged.extend(a.next());
+                } else {
+                    merged.extend(b.next());
+                }
+            }
+            merged.extend(a);
+            merged.extend(b);
+            self.scored = merged;
+        }
+        if let Some((_, _, upto)) = &mut self.scored_for {
+            *upto = paths.len();
+        }
+        self.hits.clear();
+        self.hits.extend(self.scored.iter().map(|&(_, i)| i));
         self.hit_cursor = match self.hit_cursor {
             _ if self.hits.is_empty() => None,
             Some(c) => Some(c.min(self.hits.len() - 1)),
@@ -973,6 +1013,26 @@ mod tests {
         p.refilter();
         assert!(p.hits.is_empty());
         assert_eq!(p.hit_cursor, None);
+        // A growing index merges the new paths into the order a full pass
+        // gives.
+        p.filter = "rs".to_owned();
+        p.refilter();
+        let before = p.hits.len();
+        if let Some(index) = &mut p.index {
+            index.paths.push("a.rs".to_owned());
+            index.paths.push("zz/longer/path.rs".to_owned());
+        }
+        p.refilter();
+        let incremental: Vec<String> = (0..p.hits.len())
+            .map(|i| p.hit_path(i).unwrap().to_owned())
+            .collect();
+        assert_eq!(incremental.len(), before + 2);
+        p.scored_for = None;
+        p.refilter();
+        let full: Vec<String> = (0..p.hits.len())
+            .map(|i| p.hit_path(i).unwrap().to_owned())
+            .collect();
+        assert_eq!(incremental, full);
 
         assert_eq!(match_positions("main", "src/Main.rs"), [4, 5, 6, 7]);
         assert_eq!(match_positions("pnl", "panel.rs"), [0, 2, 4]);
