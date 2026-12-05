@@ -84,6 +84,7 @@ use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, r
 use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
+mod bench_files;
 mod diff_ui;
 mod files_ui;
 mod viewer_ui;
@@ -303,6 +304,8 @@ pub struct BenchRun {
     started: Option<Instant>,
     /// `Some` in `--bench typing`.
     typing: Option<TypingRun>,
+    /// `Some` in `--bench files`.
+    files: Option<bench_files::FilesRun>,
 }
 
 impl BenchRun {
@@ -312,7 +315,14 @@ impl BenchRun {
             file,
             started: None,
             typing: (kind == BenchKind::Typing).then(TypingRun::new),
+            files: None,
         }
+    }
+
+    /// `--bench files`: the synthetic repository to drive.
+    pub fn with_files_repo(mut self, repo: bench::FilesRepo) -> Self {
+        self.files = Some(bench_files::FilesRun::new(repo));
+        self
     }
 
     /// Whether the active tab is forced to classic mode: always in the
@@ -1574,6 +1584,8 @@ impl App {
             log::debug!("first frame after {:.1} ms", bench::ms(first));
             self.first_frame = Some(first);
         }
+        let frame = self.last_frame.map(|t| now.saturating_duration_since(t));
+        self.bench_files_frame(frame, event_loop);
         let mode = self.active_input_mode();
         let Some(typing) = self.bench.as_mut().and_then(|r| r.typing.as_mut()) else {
             return;
@@ -1723,6 +1735,10 @@ impl App {
                 .typing
                 .as_ref()
                 .map_or(0.0, |t| bench::ms(t.classic.p99())),
+            files: run
+                .files
+                .as_ref()
+                .map(bench_files::FilesRun::finished_report),
         };
         match report.write() {
             Ok(path) => log::info!("bench report written to {}", path.display()),
@@ -5714,6 +5730,7 @@ impl ApplicationHandler<UserEvent> for App {
         // remove it.
         let now = Instant::now();
         self.bench_typing_tick(now);
+        self.bench_files_tick(now, event_loop);
         let typing_at = self
             .bench
             .as_ref()

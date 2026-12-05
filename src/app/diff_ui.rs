@@ -146,6 +146,7 @@ impl App {
 
     /// `UserEvent::DiffReady`.
     pub(super) fn on_diff_ready(&mut self, request: u64, result: Result<DiffModel, OpenError>) {
+        self.bench_files_diff_ready();
         let active = self.tabs.active_index();
         let Some((i, tab)) = self
             .tabs

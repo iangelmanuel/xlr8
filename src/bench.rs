@@ -4,7 +4,9 @@
 //! characters, and reports the first-use rasterizing times. `xlr8 --bench
 //! typing` (SPEC 12) injects key presses into the input editor and then in
 //! classic mode, and measures from each key event to the `present` of the
-//! frame that shows it.
+//! frame that shows it. `xlr8 --bench files` (SPEC 13) builds a synthetic
+//! repository and measures the file tree, its index, the viewer and a
+//! large diff.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -30,6 +32,8 @@ pub enum BenchKind {
     Drawing,
     /// `--bench typing` (SPEC 12): key-to-present latency.
     Typing,
+    /// `--bench files` (SPEC 13): file tree, index, viewer and diff.
+    Files,
 }
 
 impl BenchKind {
@@ -39,7 +43,7 @@ impl BenchKind {
         match self {
             Self::Throughput => Some("xlr8-bench-100mb.txt"),
             Self::Drawing => Some("xlr8-bench-drawing-100mb.txt"),
-            Self::Typing => None,
+            Self::Typing | Self::Files => None,
         }
     }
 }
@@ -176,6 +180,9 @@ pub struct BenchReport {
     /// echoes it).
     pub key_to_present_classic_ms_mean: f64,
     pub key_to_present_classic_ms_p99: f64,
+    /// `--bench files` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesBenchReport>,
 }
 
 impl BenchReport {
@@ -190,6 +197,131 @@ impl BenchReport {
         std::fs::write(&path, json)?;
         Ok(path)
     }
+}
+
+/// Folders of the `--bench files` repo.
+pub const FILES_DIRS: usize = 2_000;
+/// Files per folder (50 000 in all).
+pub const FILES_PER_DIR: usize = 25;
+/// Lines of the big `.rs` file and of the diffed file.
+pub const FILES_BIG_LINES: usize = 10_000;
+/// Lines changed in the diffed file.
+pub const FILES_DIFF_CHANGES: usize = 1_000;
+
+/// The synthetic repository of `--bench files`, removed on drop.
+#[derive(Debug)]
+pub struct FilesRepo {
+    pub root: PathBuf,
+    /// The 10 000-line `.rs` opened in the viewer.
+    pub big_file: PathBuf,
+    /// Relative path of the file with 1 000 changed lines.
+    pub diff_file: &'static str,
+}
+
+impl Drop for FilesRepo {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.root) {
+            log::warn!("bench: cannot remove {}: {err}", self.root.display());
+        }
+    }
+}
+
+/// Deterministic Rust-like source of `lines` lines; `salt` changes every
+/// tenth line (the diffed file's edits).
+pub fn bench_source(lines: usize, salt: Option<u32>) -> String {
+    let mut out = String::with_capacity(lines * 48);
+    for i in 0..lines {
+        let changed = salt.filter(|_| i % (lines / FILES_DIFF_CHANGES).max(1) == 0);
+        let line = match (i % 8, changed) {
+            (_, Some(s)) => format!("    let changed_{i} = {s} + {i}; // edited\n"),
+            (0, _) => format!("/// Item number {i}, with a doc comment.\n"),
+            (1, _) => format!("pub fn item_{i}(value: u32) -> u32 {{\n"),
+            (2, _) => format!("    let text = \"line {i}\";\n"),
+            (3, _) => "    if value > 10 && text.len() < 100 {\n".to_owned(),
+            (4, _) => format!("        return value * {i};\n"),
+            (5, _) => "    }\n".to_owned(),
+            (6, _) => "    value.wrapping_add(text.len() as u32)\n".to_owned(),
+            _ => "}\n".to_owned(),
+        };
+        out.push_str(&line);
+    }
+    out
+}
+
+/// Creates the `--bench files` repo in the temp directory: 50 000 files
+/// in 2 000 folders, a 10 000-line `big.rs`, and `diff.rs` committed and
+/// then edited on 1 000 lines. Without `git` the repo is a plain folder
+/// (the diff is then measured against nothing).
+pub fn prepare_files_repo() -> io::Result<FilesRepo> {
+    let root = std::env::temp_dir().join(format!("xlr8-bench-files-{}", std::process::id()));
+    if root.exists() {
+        std::fs::remove_dir_all(&root)?;
+    }
+    std::fs::create_dir_all(&root)?;
+    let repo = FilesRepo {
+        big_file: root.join("big.rs"),
+        diff_file: "diff.rs",
+        root,
+    };
+    log::info!(
+        "bench: generating {} files in {}",
+        FILES_DIRS * FILES_PER_DIR,
+        repo.root.display()
+    );
+    for d in 0..FILES_DIRS {
+        let dir = repo.root.join(format!("dir{d:04}"));
+        std::fs::create_dir(&dir)?;
+        for f in 0..FILES_PER_DIR {
+            std::fs::write(dir.join(format!("file{f:02}.txt")), format!("{d} {f}\n"))?;
+        }
+    }
+    std::fs::write(&repo.big_file, bench_source(FILES_BIG_LINES, None))?;
+    std::fs::write(
+        repo.root.join(repo.diff_file),
+        bench_source(FILES_BIG_LINES, None),
+    )?;
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo.root)
+            .env("GIT_AUTHOR_NAME", "xlr8 bench")
+            .env("GIT_AUTHOR_EMAIL", "bench@xlr8.invalid")
+            .env("GIT_COMMITTER_NAME", "xlr8 bench")
+            .env("GIT_COMMITTER_EMAIL", "bench@xlr8.invalid")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let committed =
+        git(&["init", "-q"]) && git(&["add", "-A"]) && git(&["commit", "-q", "-m", "bench"]);
+    if !committed {
+        log::warn!("bench: git unavailable or failed; the diff compares with nothing");
+    }
+    std::fs::write(
+        repo.root.join(repo.diff_file),
+        bench_source(FILES_BIG_LINES, Some(7)),
+    )?;
+    Ok(repo)
+}
+
+/// `--bench files` results (SPEC 13), in milliseconds.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct FilesBenchReport {
+    /// Opening Files on the repo until the first rows are drawn.
+    pub tree_first_rows_ms: f64,
+    /// The whole 50 000-file index (off the UI thread).
+    pub index_50k_ms: f64,
+    /// Opening the 10 000-line `.rs` until its first frame (grammars
+    /// already loaded).
+    pub open_10k_lines_ms: f64,
+    /// Scrolling the file from top to bottom.
+    pub scroll_frame_p99_ms: f64,
+    /// The diff of 10 000 lines with 1 000 changes, from request to answer.
+    pub diff_large_ms: f64,
+    /// UI frames while the index is built.
+    pub ui_frame_p99_during_index_ms: f64,
 }
 
 /// Milliseconds as `f64`, for the report.
@@ -214,7 +346,7 @@ pub fn prepare_file(kind: BenchKind) -> io::Result<Option<PathBuf>> {
             match kind {
                 BenchKind::Throughput => generate(&mut out, BENCH_BYTES)?,
                 BenchKind::Drawing => generate_drawing(&mut out, BENCH_BYTES)?,
-                BenchKind::Typing => return Ok(None),
+                BenchKind::Typing | BenchKind::Files => return Ok(None),
             }
             out.flush()?;
         }
@@ -579,6 +711,21 @@ mod tests {
         small.push(Duration::from_millis(9));
         assert_eq!(small.p99(), Duration::from_millis(9));
         assert_eq!(FrameStats::default().p99(), Duration::ZERO);
+    }
+
+    #[test]
+    fn files_bench_sources() {
+        let a = bench_source(FILES_BIG_LINES, None);
+        let b = bench_source(FILES_BIG_LINES, Some(7));
+        assert_eq!(a.lines().count(), FILES_BIG_LINES);
+        assert_eq!(b.lines().count(), FILES_BIG_LINES);
+        let changed = a.lines().zip(b.lines()).filter(|(x, y)| x != y).count();
+        assert_eq!(changed, FILES_DIFF_CHANGES);
+        assert_eq!(a, bench_source(FILES_BIG_LINES, None));
+        assert_eq!(
+            serde_json::to_string(&BenchKind::Files).expect("json"),
+            "\"files\""
+        );
     }
 
     #[test]

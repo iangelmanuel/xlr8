@@ -5,7 +5,8 @@
 //! `xlr8 --import-settings <path>` transfer the settings without a window;
 //! `xlr8 --bench` runs the throughput bench; `xlr8 --bench drawing` the
 //! drawing characters bench (SPEC 11); `xlr8 --bench typing` the
-//! key-to-present latency bench (SPEC 12).
+//! key-to-present latency bench (SPEC 12); `xlr8 --bench files` the file
+//! explorer, viewer and diff bench (SPEC 13).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -72,6 +73,13 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     };
     let bench = if let Some(kind) = bench {
         match bench::prepare_file(kind) {
+            Ok(file) if kind == BenchKind::Files => match bench::prepare_files_repo() {
+                Ok(repo) => Some(BenchRun::new(kind, file).with_files_repo(repo)),
+                Err(err) => {
+                    log::error!("bench: cannot create the files bench repo: {err}");
+                    std::process::exit(1);
+                }
+            },
             Ok(file) => Some(BenchRun::new(kind, file)),
             Err(err) => {
                 log::error!("bench: cannot prepare the bench file: {err}");
@@ -210,6 +218,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     Some("typing") => {
                         args.next();
                         BenchKind::Typing
+                    }
+                    Some("files") => {
+                        args.next();
+                        BenchKind::Files
                     }
                     _ => BenchKind::Throughput,
                 });
@@ -407,6 +419,10 @@ mod tests {
         assert_eq!(
             parse_args(args(&["--bench", "drawing"])),
             run(Some(BenchKind::Drawing))
+        );
+        assert_eq!(
+            parse_args(args(&["--bench", "files"])),
+            run(Some(BenchKind::Files))
         );
         assert_eq!(
             parse_args(args(&["--bench", "typing"])),

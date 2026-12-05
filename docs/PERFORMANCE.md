@@ -69,6 +69,44 @@ cover the whole run.
 .\target\release\xlr8.exe --bench typing
 ```
 
+### Files, viewer and diff (`xlr8 --bench files`)
+
+Added in SPEC 13. Before the window opens it builds a synthetic repository in
+the temp directory (`xlr8-bench-files-<pid>`): 50,000 small files in 2,000
+folders, a 10,000-line `big.rs`, and a 10,000-line `diff.rs` committed and
+then edited on 1,000 lines (every tenth). Without `git` the folder is not a
+repository and the diff compares with nothing. The repository is removed when
+the bench ends. Then, one step after the other, through the real UI:
+
+1. **Tree.** Points the tab at the repository and opens the sidebar on Files;
+   stops at the first presented frame with rows.
+2. **Index.** Types `file1` in the filter, which makes `fs-worker` walk the
+   whole repository; stops when the last batch arrives. Frames are drawn
+   continuously meanwhile and timed.
+3. **Open.** Waits until the syntax grammars are loaded (they load in the
+   background from step 1, so this step measures the viewer, not the
+   one-time load), opens `big.rs` and stops at the first frame that shows it.
+4. **Scroll.** Scrolls the file 10 lines per frame, without smooth
+   scrolling, from top to bottom; every frame is timed.
+5. **Diff.** Opens the diff of `diff.rs` (All); stops when `diff-worker`'s
+   answer arrives (`git show`, reading the file and `similar`).
+
+A frame here runs from `RedrawRequested` until `present()` returns. The
+bench gives up after 180 s and reports what it has.
+
+| Field (`files` object) | Meaning | Target |
+| ----- | ------- | ------ |
+| `tree_first_rows_ms` | Step 1. | < 100 ms |
+| `index_50k_ms` | Step 2, off the UI thread. | — |
+| `ui_frame_p99_during_index_ms` | Frames during step 2. | < 8 ms |
+| `open_10k_lines_ms` | Step 3. | < 150 ms |
+| `scroll_frame_p99_ms` | Frames during step 4. | < 8 ms |
+| `diff_large_ms` | Step 5, in `diff-worker`. | < 300 ms |
+
+```powershell
+.\target\release\xlr8.exe --bench files
+```
+
 ## How to run it
 
 ```powershell
@@ -393,3 +431,22 @@ the `fancy-regex` engine, which is most of what the viewer will add. It is
 well inside the 6 MB budget, so the risk fallback (`syntect`'s smaller
 `default-syntaxes`) is not needed. The final size is measured again at the
 end of the spec.
+
+The final release build of SPEC 13 (step 18, everything wired):
+13,059,584 bytes, **+2,219,520 (+2.12 MiB)** over v0.13.1, inside the 6 MB
+budget.
+
+## Results for SPEC 13 (v0.14.0, Windows)
+
+Pending: run on the reference machine and fill in.
+
+| Measure | Target | Result |
+| ------- | ------ | ------ |
+| `tree_first_rows_ms` | < 100 ms | — |
+| `index_50k_ms` | — | — |
+| `ui_frame_p99_during_index_ms` | < 8 ms | — |
+| `open_10k_lines_ms` | < 150 ms | — |
+| `scroll_frame_p99_ms` | < 8 ms | — |
+| `diff_large_ms` | < 300 ms | — |
+| `first_frame_ms` (`--bench`) | ≤ v0.13.0 + 10 ms | — |
+| `frame_p99_ms` (`--bench`, full grid) | < 8 ms | — |
