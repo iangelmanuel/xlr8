@@ -33,8 +33,12 @@ pub const MAX_WORD_DIFF_CHARS: usize = 4_000;
 /// `git show` gives up after this.
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the two sides of a diff are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// What the two sides of a diff are. Saved in `session.json` (SPEC 14) as
+/// `"all"`, `"unstaged"` or `"staged"`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffMode {
     /// Working tree against `HEAD`.
     #[default]

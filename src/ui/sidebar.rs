@@ -50,8 +50,12 @@ pub fn clamp_width_logical(width_logical: f32, viewport_w_px: f32, scale: f32) -
     width_logical.clamp(lower, upper)
 }
 
-/// Section shown in the sidebar (SPEC 13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Section shown in the sidebar (SPEC 13). Saved in `session.json`
+/// (SPEC 14) as `"sessions"`, `"files"` or `"changes"`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarSection {
     #[default]
     Sessions,

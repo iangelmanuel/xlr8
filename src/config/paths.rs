@@ -127,6 +127,26 @@ impl Paths {
     }
 }
 
+// Used from steps 4, 6 and 7 of SPEC 14 (lock, store, restore).
+#[allow(dead_code)]
+impl Paths {
+    /// `data_dir/session.json` (SPEC 14): the saved session's metadata.
+    pub fn session_file(&self) -> PathBuf {
+        self.data_dir.join("session.json")
+    }
+
+    /// `data_dir/session/` (SPEC 14): one `<tab_key>.ansi` per tab.
+    pub fn session_dir(&self) -> PathBuf {
+        self.data_dir.join("session")
+    }
+
+    /// `data_dir/session.lock` (SPEC 14): held by the instance that owns
+    /// the session.
+    pub fn session_lock(&self) -> PathBuf {
+        self.data_dir.join("session.lock")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +245,8 @@ mod tests {
         assert_eq!(p.themes_dir(), p.config_dir.join("themes"));
         assert_eq!(p.history_file(), p.data_dir.join("history.json"));
         assert_eq!(p.stats_file(), p.data_dir.join("stats.json"));
+        assert_eq!(p.session_file(), p.data_dir.join("session.json"));
+        assert_eq!(p.session_dir(), p.data_dir.join("session"));
+        assert_eq!(p.session_lock(), p.data_dir.join("session.lock"));
     }
 }

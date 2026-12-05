@@ -14,7 +14,10 @@ use super::marks::Mark;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbsLine(pub u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Saved in `session.json` (SPEC 14) as `"running"`, `"succeeded"`,
+/// `"failed"` or `"interrupted"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CommandState {
     Running,
     Succeeded,
