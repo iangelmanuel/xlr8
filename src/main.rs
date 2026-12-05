@@ -98,6 +98,13 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     if let Some(paths) = &paths {
         config::init::spawn(paths.clone());
     }
+    // Session ownership (SPEC 14): only the instance holding the lock
+    // restores and saves the session. Held until `main` returns; the OS
+    // releases it if the process dies. `--bench` never touches the session.
+    let session_lock = paths
+        .as_ref()
+        .filter(|_| bench.is_none())
+        .and_then(|paths| acquire_session_lock(&paths.session_lock()));
     let data_dir = paths.as_ref().map(|paths| paths.data_dir.clone());
     // Local state (SPEC 12): tiny, read once; not used by `--bench`.
     let state_file = paths
@@ -142,7 +149,30 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         app_state,
         state_file,
     );
-    event_loop.run_app(&mut app)
+    let result = event_loop.run_app(&mut app);
+    drop(session_lock);
+    result
+}
+
+/// Takes `session.lock`; `None` (logged) when another instance owns the
+/// session or the lock cannot be taken.
+fn acquire_session_lock(path: &Path) -> Option<restore::lock::InstanceLock> {
+    match restore::lock::acquire(path) {
+        Ok(lock) => Some(lock),
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            log::info!(
+                "session: another xlr8 instance owns the session; this one starts clean and does not save it"
+            );
+            None
+        }
+        Err(err) => {
+            log::warn!(
+                "session: cannot take {} ({err}); this instance starts clean and does not save the session",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 /// Starts the `history-store` thread; its data reaches the UI thread as
