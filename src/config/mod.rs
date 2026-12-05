@@ -57,6 +57,9 @@ const CONFIG_KEYS: &[&str] = &[
     "external_editor",
     "files",
     "diff",
+    "session",
+    "browser",
+    "notifications",
     "keybindings",
 ];
 
@@ -69,6 +72,10 @@ pub const SCROLLBACK_RANGE: (u64, u64) = (0, 100_000);
 pub const SIDEBAR_WIDTH_RANGE: (f32, f32) = (160.0, 480.0);
 pub const EDITOR_MAX_HEIGHT_RANGE: (u64, u64) = (2, 32);
 pub const HISTORY_MAX_ENTRIES_RANGE: (u64, u64) = (100, 100_000);
+pub const SESSION_MAX_LINES_RANGE: (u64, u64) = (0, 50_000);
+pub const SESSION_MAX_SAVE_DELAY_RANGE: (u64, u64) = (2, 60);
+pub const SESSION_CLOSE_TIMEOUT_RANGE: (u64, u64) = (500, 10_000);
+pub const LONG_COMMAND_SECS_RANGE: (u64, u64) = (0, 3_600);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -124,6 +131,12 @@ pub struct Config {
     pub files: FilesConfig,
     /// Diff view (SPEC 13).
     pub diff: DiffConfig,
+    /// Saved session: restore at startup and safe close (SPEC 14).
+    pub session: SessionConfig,
+    /// Browser preview of local servers (SPEC 14).
+    pub browser: BrowserConfig,
+    /// Desktop notifications (SPEC 14).
+    pub notifications: NotificationsConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -152,6 +165,9 @@ impl Default for Config {
             external_editor: ExternalEditorConfig::default(),
             files: FilesConfig::default(),
             diff: DiffConfig::default(),
+            session: SessionConfig::default(),
+            browser: BrowserConfig::default(),
+            notifications: NotificationsConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -527,6 +543,94 @@ pub enum DiffDefaultView {
     Auto,
     Inline,
     SideBySide,
+}
+
+/// Saved session (SPEC 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct SessionConfig {
+    /// Reopen the saved tabs, their folders and their output at startup.
+    /// The session is saved either way.
+    pub restore: bool,
+    /// Output lines saved per tab (clamped to 0..=50000); 0 saves the tabs
+    /// and folders without their output.
+    #[schemars(range(min = 0, max = 50000))]
+    pub max_lines_per_tab: u32,
+    /// Longest wait, in seconds, before saving while output keeps coming
+    /// (clamped to 2..=60).
+    #[schemars(range(min = 2, max = 60))]
+    pub max_save_delay_secs: u32,
+    /// Ask before closing: "never", "running" (only with running commands)
+    /// or "always".
+    pub confirm_close: ConfirmClose,
+    /// Milliseconds a running command gets after Ctrl+C before it is killed
+    /// on close (clamped to 500..=10000).
+    #[schemars(range(min = 500, max = 10000))]
+    pub close_timeout_ms: u32,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            restore: true,
+            max_lines_per_tab: 5_000,
+            max_save_delay_secs: 10,
+            confirm_close: ConfirmClose::Never,
+            close_timeout_ms: 1_500,
+        }
+    }
+}
+
+/// When closing the window or a tab asks first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmClose {
+    #[default]
+    Never,
+    Running,
+    Always,
+}
+
+/// Browser preview (SPEC 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct BrowserConfig {
+    /// Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in
+    /// the output for the Browser button.
+    pub detect_ports: bool,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self { detect_ports: true }
+    }
+}
+
+/// Desktop notifications (SPEC 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Notify about events of tabs that are not visible.
+    pub enabled: bool,
+    /// Accept notifications sent by programs (OSC 9 and OSC 777).
+    pub osc: bool,
+    /// Notify when a command that ran at least this many seconds finishes
+    /// (clamped to 0..=3600); 0 turns it off.
+    #[schemars(range(min = 0, max = 3600))]
+    pub long_command_secs: u32,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            osc: true,
+            long_command_secs: 10,
+        }
+    }
 }
 
 /// `"keybindings": { "copy": "ctrl+shift+c", "open_search": null,
@@ -992,6 +1096,89 @@ pub fn parse_config(
         None => d.diff,
     };
 
+    let session = match r.section(root, "session", "") {
+        Some(obj) => {
+            let p = "session";
+            r.unknown_keys(
+                obj,
+                p,
+                &[
+                    "restore",
+                    "max_lines_per_tab",
+                    "max_save_delay_secs",
+                    "confirm_close",
+                    "close_timeout_ms",
+                ],
+            );
+            SessionConfig {
+                restore: r.boolean(obj, "restore", p, d.session.restore),
+                max_lines_per_tab: r.int(
+                    obj,
+                    "max_lines_per_tab",
+                    p,
+                    d.session.max_lines_per_tab.into(),
+                    SESSION_MAX_LINES_RANGE,
+                ) as u32,
+                max_save_delay_secs: r.int(
+                    obj,
+                    "max_save_delay_secs",
+                    p,
+                    d.session.max_save_delay_secs.into(),
+                    SESSION_MAX_SAVE_DELAY_RANGE,
+                ) as u32,
+                confirm_close: r.choice(
+                    obj,
+                    "confirm_close",
+                    p,
+                    d.session.confirm_close,
+                    &[
+                        ("never", ConfirmClose::Never),
+                        ("running", ConfirmClose::Running),
+                        ("always", ConfirmClose::Always),
+                    ],
+                ),
+                close_timeout_ms: r.int(
+                    obj,
+                    "close_timeout_ms",
+                    p,
+                    d.session.close_timeout_ms.into(),
+                    SESSION_CLOSE_TIMEOUT_RANGE,
+                ) as u32,
+            }
+        }
+        None => d.session,
+    };
+
+    let browser = match r.section(root, "browser", "") {
+        Some(obj) => {
+            let p = "browser";
+            r.unknown_keys(obj, p, &["detect_ports"]);
+            BrowserConfig {
+                detect_ports: r.boolean(obj, "detect_ports", p, d.browser.detect_ports),
+            }
+        }
+        None => d.browser,
+    };
+
+    let notifications = match r.section(root, "notifications", "") {
+        Some(obj) => {
+            let p = "notifications";
+            r.unknown_keys(obj, p, &["enabled", "osc", "long_command_secs"]);
+            NotificationsConfig {
+                enabled: r.boolean(obj, "enabled", p, d.notifications.enabled),
+                osc: r.boolean(obj, "osc", p, d.notifications.osc),
+                long_command_secs: r.int(
+                    obj,
+                    "long_command_secs",
+                    p,
+                    d.notifications.long_command_secs.into(),
+                    LONG_COMMAND_SECS_RANGE,
+                ) as u32,
+            }
+        }
+        None => d.notifications,
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -1028,6 +1215,9 @@ pub fn parse_config(
         external_editor,
         files,
         diff,
+        session,
+        browser,
+        notifications,
         keybindings,
     })
 }
@@ -2379,6 +2569,104 @@ mod tests {
         assert!(second.config.editor.submit_on_enter);
         assert_eq!(second.config.editor.max_height_lines, 6);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn session_browser_notifications_defaults_and_valid_values() {
+        let d = Config::default();
+        assert_eq!(
+            d.session,
+            SessionConfig {
+                restore: true,
+                max_lines_per_tab: 5_000,
+                max_save_delay_secs: 10,
+                confirm_close: ConfirmClose::Never,
+                close_timeout_ms: 1_500,
+            }
+        );
+        assert!(d.browser.detect_ports);
+        assert_eq!(
+            d.notifications,
+            NotificationsConfig {
+                enabled: true,
+                osc: true,
+                long_command_secs: 10,
+            }
+        );
+
+        let (cfg, warnings) = parse(
+            r#"{
+                "session": {"restore": false, "max_lines_per_tab": 0,
+                            "max_save_delay_secs": 30, "confirm_close": "running",
+                            "close_timeout_ms": 3000},
+                "browser": {"detect_ports": false},
+                "notifications": {"enabled": false, "osc": false, "long_command_secs": 0}
+            }"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.session.restore);
+        assert_eq!(cfg.session.max_lines_per_tab, 0);
+        assert_eq!(cfg.session.max_save_delay_secs, 30);
+        assert_eq!(cfg.session.confirm_close, ConfirmClose::Running);
+        assert_eq!(cfg.session.close_timeout_ms, 3_000);
+        assert!(!cfg.browser.detect_ports);
+        assert!(!cfg.notifications.enabled);
+        assert!(!cfg.notifications.osc);
+        assert_eq!(cfg.notifications.long_command_secs, 0);
+
+        let (cfg, _) = parse(r#"{"session": {"confirm_close": "always"}}"#);
+        assert_eq!(cfg.session.confirm_close, ConfirmClose::Always);
+    }
+
+    #[test]
+    fn session_browser_notifications_clamp_with_warnings() {
+        let (cfg, warnings) = parse(
+            r#"{
+                "session": {"max_lines_per_tab": 99999, "max_save_delay_secs": 1,
+                            "close_timeout_ms": 20000},
+                "notifications": {"long_command_secs": 7200}
+            }"#,
+        );
+        assert_eq!(cfg.session.max_lines_per_tab, 50_000);
+        assert_eq!(cfg.session.max_save_delay_secs, 2);
+        assert_eq!(cfg.session.close_timeout_ms, 10_000);
+        assert_eq!(cfg.notifications.long_command_secs, 3_600);
+        for path in [
+            "session.max_lines_per_tab",
+            "session.max_save_delay_secs",
+            "session.close_timeout_ms",
+            "notifications.long_command_secs",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, _) = parse(r#"{"session": {"close_timeout_ms": 100}}"#);
+        assert_eq!(cfg.session.close_timeout_ms, 500);
+
+        let (cfg, warnings) = parse(
+            r#"{
+                "session": {"restore": "yes", "confirm_close": "sometimes", "extra": 1},
+                "browser": {"detect_ports": 1},
+                "notifications": {"osc": null}
+            }"#,
+        );
+        assert_eq!(cfg.session, SessionConfig::default());
+        assert_eq!(cfg.browser, BrowserConfig::default());
+        assert_eq!(cfg.notifications, NotificationsConfig::default());
+        for path in [
+            "session.restore",
+            "session.confirm_close",
+            "session.extra",
+            "browser.detect_ports",
+            "notifications.osc",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, warnings) = parse(r#"{"session": [], "browser": false}"#);
+        assert_eq!(cfg.session, SessionConfig::default());
+        assert_eq!(cfg.browser, BrowserConfig::default());
+        assert!(warned(&warnings, "session") && warned(&warnings, "browser"));
     }
 
     #[test]

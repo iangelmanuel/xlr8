@@ -5,7 +5,9 @@
 
 use crate::config::{
     EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,
-    PADDING_RANGE, SCROLLBACK_RANGE, SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE, WEIGHT_RANGE,
+    LONG_COMMAND_SECS_RANGE, PADDING_RANGE, SCROLLBACK_RANGE, SESSION_CLOSE_TIMEOUT_RANGE,
+    SESSION_MAX_LINES_RANGE, SESSION_MAX_SAVE_DELAY_RANGE, SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE,
+    WEIGHT_RANGE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +19,8 @@ pub enum SettingsPage {
     Layout,
     /// File explorer, diff and external editor (SPEC 13).
     Files,
+    /// Restore, closing, browser preview and notifications (SPEC 14).
+    Session,
     Keybindings,
     History,
     ConfigJson,
@@ -25,13 +29,14 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Pages in the order of the category column.
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 11] = [
         SettingsPage::Appearance,
         SettingsPage::Themes,
         SettingsPage::Terminal,
         SettingsPage::Profiles,
         SettingsPage::Layout,
         SettingsPage::Files,
+        SettingsPage::Session,
         SettingsPage::Keybindings,
         SettingsPage::History,
         SettingsPage::ConfigJson,
@@ -46,6 +51,7 @@ impl SettingsPage {
             SettingsPage::Profiles => "Profiles",
             SettingsPage::Layout => "Layout",
             SettingsPage::Files => "Files",
+            SettingsPage::Session => "Session",
             SettingsPage::Keybindings => "Keybindings",
             SettingsPage::History => "History",
             SettingsPage::ConfigJson => "config.json",
@@ -346,6 +352,70 @@ pub static FIELDS: &[FieldDesc] = &[
         label: "Diff view",
         help: "\"auto\" (side by side when the view is at least 160 columns wide, inline otherwise), \"inline\" or \"side_by_side\".",
         kind: Choice(&["auto", "inline", "side_by_side"]),
+    },
+    // Session (SPEC 14)
+    FieldDesc {
+        path: "session.restore",
+        page: Session,
+        label: "Restore last session",
+        help: "Reopen the saved tabs, their folders and their output at startup. The session is saved either way.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "session.max_lines_per_tab",
+        page: Session,
+        label: "Saved lines per tab",
+        help: "Output lines saved per tab (clamped to 0..=50000); 0 saves the tabs and folders without their output.",
+        kind: int(SESSION_MAX_LINES_RANGE, 1_000),
+    },
+    FieldDesc {
+        path: "session.max_save_delay_secs",
+        page: Session,
+        label: "Max save delay (s)",
+        help: "Longest wait, in seconds, before saving while output keeps coming (clamped to 2..=60).",
+        kind: int(SESSION_MAX_SAVE_DELAY_RANGE, 1),
+    },
+    FieldDesc {
+        path: "session.confirm_close",
+        page: Session,
+        label: "Confirm before closing",
+        help: "Ask before closing: \"never\", \"running\" (only with running commands) or \"always\".",
+        kind: Choice(&["never", "running", "always"]),
+    },
+    FieldDesc {
+        path: "session.close_timeout_ms",
+        page: Session,
+        label: "Close timeout (ms)",
+        help: "Milliseconds a running command gets after Ctrl+C before it is killed on close (clamped to 500..=10000).",
+        kind: int(SESSION_CLOSE_TIMEOUT_RANGE, 100),
+    },
+    FieldDesc {
+        path: "browser.detect_ports",
+        page: Session,
+        label: "Detect local servers",
+        help: "Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in the output for the Browser button.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "notifications.enabled",
+        page: Session,
+        label: "Desktop notifications",
+        help: "Notify about events of tabs that are not visible.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "notifications.osc",
+        page: Session,
+        label: "Notifications from programs",
+        help: "Accept notifications sent by programs (OSC 9 and OSC 777).",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "notifications.long_command_secs",
+        page: Session,
+        label: "Long command (s)",
+        help: "Notify when a command that ran at least this many seconds finishes (clamped to 0..=3600); 0 turns it off.",
+        kind: int(LONG_COMMAND_SECS_RANGE, 1),
     },
     // Keybindings
     FieldDesc {

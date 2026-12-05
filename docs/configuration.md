@@ -23,6 +23,9 @@ its default removes the key) and applies at once through hot reload. If
   in the config.json page), hidden files, `.gitignore` and the diff view. Below, the
   editors found on this machine with their path, and `Rescan` to look again (after
   installing one). See [external editor](#external-editor).
+- **Session:** restoring the last session, closing with running commands, the
+  browser preview of local servers and desktop notifications (the `session`,
+  `browser` and `notifications` keys).
 - **Keybindings:** see [shortcuts](shortcuts.md#customizing-shortcuts).
 - **Themes:** gallery and editor, see [themes](themes.md).
 - **config.json:** the file itself, with highlighting, line numbers and validation
@@ -123,6 +126,15 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `files.show_hidden` | boolean | `true` | | Show files and folders whose name starts with a dot in the file tree. |
 | `files.respect_gitignore` | boolean | `true` | | Hide what `.gitignore`, `.ignore`, `.git/info/exclude` and the global git excludes list. `.git/` is always hidden. |
 | `diff.default_view` | string | `"auto"` | `"auto"`, `"inline"`, `"side_by_side"` | Starting layout of the diff view. `"auto"`: side by side when the view is at least 160 columns wide, inline otherwise. `Alt+V` switches it for the rest of the session. |
+| `session.restore` | boolean | `true` | | Reopen the saved tabs (profile, folder, title, open file or diff), their output and blocks, the window and the sidebar at startup. `false` starts with one new tab, but the session is still saved, so turning it on again restores the last one. |
+| `session.max_lines_per_tab` | integer | `5000` | 0–50000 | Output lines saved per tab (the last ones of the main screen, with colors and links). `0` saves the tabs, folders and blocks without their output. |
+| `session.max_save_delay_secs` | integer | `10` | 2–60 | The session is saved 2 s after the last change, and at most this many seconds apart while output keeps coming. It is also the most a crash can lose. |
+| `session.confirm_close` | string | `"never"` | `"never"`, `"running"`, `"always"` | Ask before closing the window or a tab. `"running"` asks only when a command is running; `"always"` asks every time. Running commands are stopped with `Ctrl+C` either way. |
+| `session.close_timeout_ms` | integer | `1500` | 500–10000 | On close, a running command gets `Ctrl+C`, a second one after 300 ms, and is killed after this many milliseconds. |
+| `browser.detect_ports` | boolean | `true` | | Detect local server URLs (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`) in the output and list them in the Browser button of the top bar. `false` leaves only `Open port…`. |
+| `notifications.enabled` | boolean | `true` | | Desktop notifications, taskbar/Dock attention and the tab badge for events of tabs you are not looking at. `false` turns all of them off. |
+| `notifications.osc` | boolean | `true` | | Accept notifications sent by programs with `OSC 9` and `OSC 777;notify`. `false` keeps only the long command notification. |
+| `notifications.long_command_secs` | integer | `10` | 0–3600 | Notify when a command that ran at least this many seconds finishes. `0` turns it off. |
 | `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,

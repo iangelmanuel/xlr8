@@ -203,6 +203,45 @@
         }
       ]
     },
+    "session": {
+      "default": {
+        "restore": true,
+        "max_lines_per_tab": 5000,
+        "max_save_delay_secs": 10,
+        "confirm_close": "never",
+        "close_timeout_ms": 1500
+      },
+      "description": "Saved session: restore at startup and safe close (SPEC 14).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/SessionConfig"
+        }
+      ]
+    },
+    "browser": {
+      "default": {
+        "detect_ports": true
+      },
+      "description": "Browser preview of local servers (SPEC 14).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BrowserConfig"
+        }
+      ]
+    },
+    "notifications": {
+      "default": {
+        "enabled": true,
+        "osc": true,
+        "long_command_secs": 10
+      },
+      "description": "Desktop notifications (SPEC 14).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/NotificationsConfig"
+        }
+      ]
+    },
     "keybindings": {
       "default": {},
       "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS.",
@@ -683,6 +722,97 @@
         "side_by_side"
       ],
       "description": "Starting layout of the diff view."
+    },
+    "SessionConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "restore": {
+          "type": "boolean",
+          "description": "Reopen the saved tabs, their folders and their output at startup. The session is saved either way.",
+          "default": true
+        },
+        "max_lines_per_tab": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Output lines saved per tab (clamped to 0..=50000); 0 saves the tabs and folders without their output.",
+          "maximum": 50000,
+          "default": 5000
+        },
+        "max_save_delay_secs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 2,
+          "description": "Longest wait, in seconds, before saving while output keeps coming (clamped to 2..=60).",
+          "maximum": 60,
+          "default": 10
+        },
+        "confirm_close": {
+          "default": "never",
+          "description": "Ask before closing: \"never\", \"running\" (only with running commands) or \"always\".",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConfirmClose"
+            }
+          ]
+        },
+        "close_timeout_ms": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 500,
+          "description": "Milliseconds a running command gets after Ctrl+C before it is killed on close (clamped to 500..=10000).",
+          "maximum": 10000,
+          "default": 1500
+        }
+      },
+      "description": "Saved session (SPEC 14)."
+    },
+    "ConfirmClose": {
+      "type": "string",
+      "enum": [
+        "never",
+        "running",
+        "always"
+      ],
+      "description": "When closing the window or a tab asks first."
+    },
+    "BrowserConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "detect_ports": {
+          "type": "boolean",
+          "description": "Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in the output for the Browser button.",
+          "default": true
+        }
+      },
+      "description": "Browser preview (SPEC 14)."
+    },
+    "NotificationsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Notify about events of tabs that are not visible.",
+          "default": true
+        },
+        "osc": {
+          "type": "boolean",
+          "description": "Accept notifications sent by programs (OSC 9 and OSC 777).",
+          "default": true
+        },
+        "long_command_secs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Notify when a command that ran at least this many seconds finishes (clamped to 0..=3600); 0 turns it off.",
+          "maximum": 3600,
+          "default": 10
+        }
+      },
+      "description": "Desktop notifications (SPEC 14)."
     },
     "KeybindingsConfig": {
       "type": "object",
