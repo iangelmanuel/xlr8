@@ -60,6 +60,18 @@ impl JsonWriter {
         }
     }
 
+    /// Changes the timing of future deadlines (hot config reload, SPEC 14).
+    pub fn set_timing(&mut self, debounce: Duration, max_delay: Duration) {
+        self.debounce = debounce;
+        self.max_delay = max_delay;
+    }
+
+    /// Drops the pending write of `path` (SPEC 14: the saved session was
+    /// cleared, so the change before it must not write it again).
+    pub fn cancel(&mut self, path: &Path) {
+        self.pending.remove(path);
+    }
+
     /// `path` changed at `now`: (re)schedules its write. Changes to the same
     /// path coalesce into one write.
     pub fn mark_dirty(&mut self, path: &Path, now: Instant) {

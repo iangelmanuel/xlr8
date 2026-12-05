@@ -87,6 +87,7 @@ use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 mod bench_files;
 mod diff_ui;
 mod files_ui;
+mod session_ui;
 mod viewer_ui;
 use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
 use crate::ui::statusbar;
@@ -265,6 +266,12 @@ pub struct App {
     /// Background writer of `history.json`/`stats.json` (mirror of
     /// `history` and `stats`); `None` without a data directory or in bench.
     history_store: Option<HistoryStore>,
+    /// The `session-store` thread (SPEC 14); `None` when another instance
+    /// owns the session, or with `--bench`.
+    session_store: Option<crate::restore::store::SessionStore>,
+    /// The saved session's metadata may have changed since it was sent.
+    session_meta_dirty: bool,
+    session_meta_sent_at: Option<Instant>,
     /// `settings-worker`: every settings-screen read/write of config.json
     /// and themes (SPEC 10). `None` without a config directory or in bench.
     settings_worker: Option<SettingsWorker>,
@@ -401,6 +408,7 @@ impl App {
         settings_worker: Option<SettingsWorker>,
         app_state: AppState,
         state_file: Option<PathBuf>,
+        session_store: Option<crate::restore::store::SessionStore>,
     ) -> Self {
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
@@ -533,6 +541,9 @@ impl App {
             snap: None,
             stats: Stats::default(),
             history_store,
+            session_store,
+            session_meta_dirty: false,
+            session_meta_sent_at: None,
             settings_worker,
             settings_ui: None,
             history_loaded: false,
@@ -695,6 +706,10 @@ impl App {
             command,
             nonce: if integrated { nonce } else { String::new() },
             cwd: start_dir,
+            save: self
+                .session_store
+                .as_ref()
+                .map(crate::restore::store::SessionStore::sink),
         }
     }
 
@@ -1310,6 +1325,7 @@ impl App {
             return;
         };
         tab.session.kill();
+        self.session_tab_closed(id);
         if self.tabs.is_empty() {
             event_loop.exit();
             return;
@@ -5305,6 +5321,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if matches!(
+            event,
+            UserEvent::CommandLogChanged(_)
+                | UserEvent::Title(..)
+                | UserEvent::ResetTitle(_)
+                | UserEvent::TabSpawned { .. }
+                | UserEvent::SettingsReloaded { .. }
+        ) {
+            self.mark_session_dirty();
+        }
         match event {
             UserEvent::PtyOutput(tab_id) => {
                 let is_active = self.tabs.active_id() == Some(tab_id);
@@ -5711,6 +5737,8 @@ impl ApplicationHandler<UserEvent> for App {
                     .push_and_activate(Tab::new(id, *session, profile, initial_cwd));
                 self.on_active_tab_changed();
             }
+            UserEvent::SessionSaved => log::debug!("session: final save done"),
+            UserEvent::SessionCleared => log::debug!("session: saved session cleared"),
             UserEvent::TabSpawnFailed {
                 profile_name,
                 error,
@@ -5804,6 +5832,7 @@ impl ApplicationHandler<UserEvent> for App {
         let bell_at = self.tabs.active().and_then(|tab| tab.bell.hide_at());
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
+        let session_at = self.flush_session_meta(now);
         let scrollbar_at = self.scrollbars.next_hide(now);
         let next = [
             self.redraw_at,
@@ -5816,6 +5845,7 @@ impl ApplicationHandler<UserEvent> for App {
             copy_at,
             validate_at,
             typing_at,
+            session_at,
         ]
         .into_iter()
         .flatten()
@@ -5834,6 +5864,19 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // What the saved session holds changes with the window and with
+        // what the user does (tabs, sidebar, folders, views: SPEC 14).
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            self.mark_session_dirty();
+        }
         match &event {
             WindowEvent::KeyboardInput { .. }
             | WindowEvent::MouseInput { .. }

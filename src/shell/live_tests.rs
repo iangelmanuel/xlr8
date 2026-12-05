@@ -128,6 +128,7 @@ impl Live {
                 command,
                 nonce,
                 cwd: Some(start_dir.to_path_buf()),
+                save: None,
             },
             TermSize {
                 cols: 120,

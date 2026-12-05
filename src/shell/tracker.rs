@@ -45,6 +45,25 @@ impl LineCounter {
     pub fn lines_to_history(&self) -> u64 {
         self.lines_to_history
     }
+
+    /// `lines_to_history` as it is for `term` now: a resize since the last
+    /// read moved lines between the screen and the history, and the count
+    /// only catches up at the next read (SPEC 14, the `session-store`
+    /// thread reads the grid between reads).
+    pub fn lines_to_history_now<T>(&self, term: &Term<T>) -> u64 {
+        let dims = (term.columns(), term.screen_lines());
+        match self.last {
+            Some((last_dims, Some(before))) if last_dims != dims => {
+                match primary_cursor_line(term) {
+                    Some(now) => self
+                        .lines_to_history
+                        .saturating_add_signed(i64::from(before) - i64::from(now)),
+                    None => self.lines_to_history,
+                }
+            }
+            _ => self.lines_to_history,
+        }
+    }
 }
 
 /// `Term` as a vte `Handler` that counts the lines entering the history.

@@ -30,6 +30,10 @@ pub enum UserEvent {
     CommandLogChanged(TabId),
     /// The child printed the bench end sentinel title (`xlr8 --bench`).
     BenchDone,
+    /// The `session-store` thread finished the final save (SPEC 14).
+    SessionSaved,
+    /// The `session-store` thread deleted the saved session (SPEC 14).
+    SessionCleared,
     /// Window title set by the child (OSC 0/2).
     Title(TabId, String),
     /// The child reset the window title.
@@ -180,6 +184,8 @@ impl fmt::Debug for UserEvent {
             Self::PtyExited(id) => f.debug_tuple("PtyExited").field(id).finish(),
             Self::CommandLogChanged(id) => f.debug_tuple("CommandLogChanged").field(id).finish(),
             Self::BenchDone => f.write_str("BenchDone"),
+            Self::SessionSaved => f.write_str("SessionSaved"),
+            Self::SessionCleared => f.write_str("SessionCleared"),
             Self::Title(id, title) => f.debug_tuple("Title").field(id).field(title).finish(),
             Self::ResetTitle(id) => f.debug_tuple("ResetTitle").field(id).finish(),
             Self::Bell(id) => f.debug_tuple("Bell").field(id).finish(),

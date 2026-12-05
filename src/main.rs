@@ -133,6 +133,11 @@ fn main() -> Result<(), winit::error::EventLoopError> {
             let proxy = event_loop.create_proxy();
             SettingsWorker::spawn(paths.clone(), move |event| proxy.send_event(event).is_ok())
         });
+    // The saved session (SPEC 14): only the instance that owns it.
+    let session_store = paths
+        .as_ref()
+        .filter(|_| session_lock.is_some())
+        .and_then(|paths| spawn_session_store(paths, event_loop.create_proxy()));
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
@@ -148,10 +153,37 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         settings_worker,
         app_state,
         state_file,
+        session_store,
     );
     let result = event_loop.run_app(&mut app);
     drop(session_lock);
     result
+}
+
+/// Starts the `session-store` thread (SPEC 14); its answers reach the UI
+/// thread as `UserEvent::SessionSaved` / `SessionCleared`.
+fn spawn_session_store(
+    paths: &Paths,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+) -> Option<restore::store::SessionStore> {
+    use restore::store::{SessionStore, StoreConfig, StoreEvent};
+    let config = StoreConfig {
+        session_file: paths.session_file(),
+        session_dir: paths.session_dir(),
+    };
+    let store = SessionStore::spawn(config, move |event| {
+        let _ = proxy.send_event(match event {
+            StoreEvent::Saved => UserEvent::SessionSaved,
+            StoreEvent::Cleared => UserEvent::SessionCleared,
+        });
+    });
+    match store {
+        Ok(store) => Some(store),
+        Err(err) => {
+            log::warn!("session: cannot start the session-store thread: {err}");
+            None
+        }
+    }
 }
 
 /// Takes `session.lock`; `None` (logged) when another instance owns the

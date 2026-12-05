@@ -38,6 +38,7 @@ use crate::config::{self as settings, CursorShapeConfig};
 use crate::event::{TabId, UserEvent};
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::{CellMetrics, ViewportInsets};
+use crate::restore::store::{OutputSink, OutputSource};
 use crate::shell::SessionNotifier;
 use crate::shell::marks::{Mark, MarkScanner, local_hostname};
 use crate::shell::profiles::Profile;
@@ -207,6 +208,9 @@ pub struct Launch {
     pub nonce: String,
     /// The cwd the shell starts in, until the first OSC 7.
     pub cwd: Option<PathBuf>,
+    /// Where the reader reports new output for the saved session (SPEC 14);
+    /// `None` when this instance does not own the session.
+    pub save: Option<OutputSink>,
 }
 
 impl Launch {
@@ -216,6 +220,7 @@ impl Launch {
             command,
             nonce: String::new(),
             cwd: None,
+            save: None,
         }
     }
 }
@@ -237,6 +242,10 @@ pub struct TermSession {
     size: TermSize,
     /// The PTY was resized since the last [`TermSession::take_resized`].
     resized: AtomicBool,
+    tab_id: TabId,
+    /// Saved session (SPEC 14): told about resizes (the reflow invalidates
+    /// the converted lines).
+    save: Option<OutputSink>,
 }
 
 /// Terminal options from `config.json`: default cursor style (DECSCUSR still
@@ -297,6 +306,15 @@ impl TermSession {
         let log_pending = Arc::new(AtomicBool::new(false));
         let win32_input = Arc::new(AtomicBool::new(false));
         let command_log = Arc::new(Mutex::new(CommandLog::new(launch.cwd)));
+        let counter = Arc::new(Mutex::new(LineCounter::default()));
+        let save = launch.save.map(|sink| {
+            let source = Arc::new(OutputSource {
+                term: Arc::clone(&term),
+                counter: Arc::clone(&counter),
+            });
+            SaveReporter::new(sink, source)
+        });
+        let resize_sink = save.as_ref().map(|s| s.sink.clone());
 
         {
             let shared = ReaderShared {
@@ -311,7 +329,7 @@ impl TermSession {
             let scanner = MarkScanner::new(launch.nonce, local_hostname());
             thread::Builder::new()
                 .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &shared, scanner))?;
+                .spawn(move || read_loop(reader, &shared, scanner, counter, save))?;
         }
         {
             let command_log = Arc::clone(&command_log);
@@ -344,6 +362,8 @@ impl TermSession {
             win32_input,
             size,
             resized: AtomicBool::new(false),
+            tab_id,
+            save: resize_sink,
         })
     }
 
@@ -416,6 +436,9 @@ impl TermSession {
         self.size = size;
         self.resized.store(true, Ordering::Relaxed);
         self.term.lock().resize(size);
+        if let Some(save) = &self.save {
+            save.resized(self.tab_id);
+        }
         if let Err(err) = self.master.resize(size.pty_size()) {
             log::warn!("PTY resize to {}x{} failed: {err}", size.cols, size.rows);
         }
@@ -521,11 +544,53 @@ struct ReaderShared {
     notifier: Notifier,
 }
 
+/// The reader's side of the saved session (SPEC 14): one `OutputDirty` in
+/// flight per tab, at most one per second.
+struct SaveReporter {
+    sink: OutputSink,
+    source: Arc<OutputSource<EventProxy>>,
+    last_sent: Option<Instant>,
+}
+
+impl SaveReporter {
+    fn new(sink: OutputSink, source: Arc<OutputSource<EventProxy>>) -> Self {
+        Self {
+            sink,
+            source,
+            last_sent: None,
+        }
+    }
+
+    /// New output arrived. Costs one atomic load while a report is in
+    /// flight.
+    fn output(&mut self, tab: TabId) {
+        if self.sink.is_pending() {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_sent
+            .is_some_and(|at| now.duration_since(at) < OUTPUT_DIRTY_EVERY)
+        {
+            return;
+        }
+        self.last_sent = Some(now);
+        self.sink.output_dirty(tab, Arc::clone(&self.source) as _);
+    }
+}
+
+/// Most frequent `OutputDirty` from one reader. The store's debounce (2 s)
+/// is longer, so output between two reports is still in the next snapshot,
+/// which reads the live grid.
+const OUTPUT_DIRTY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Reader-thread state that lives across reads.
 struct ReadState {
     processor: Processor,
     scanner: MarkScanner,
-    counter: LineCounter,
+    /// Shared with the `session-store` thread, which reads it holding the
+    /// `Term` lock (SPEC 14); the reader only locks it holding that lock too.
+    counter: Arc<Mutex<LineCounter>>,
     /// Marks found in the current read, applied after the `Term` lock is
     /// released. Reused between reads.
     marks: Vec<(Mark, AbsLine)>,
@@ -537,11 +602,11 @@ struct ReadState {
 }
 
 impl ReadState {
-    fn new(scanner: MarkScanner) -> Self {
+    fn new(scanner: MarkScanner, counter: Arc<Mutex<LineCounter>>) -> Self {
         Self {
             processor: Processor::new(),
             scanner,
-            counter: LineCounter::default(),
+            counter,
             marks: Vec::new(),
             history_size: 0,
             synced: (0, 0),
@@ -552,9 +617,11 @@ impl ReadState {
     /// Feeds `bytes` to the emulator, stopping at each shell mark to take
     /// the cursor's absolute line. Returns whether the command log changed.
     fn process(&mut self, bytes: &[u8], shared: &ReaderShared) -> bool {
+        let lines_to_history;
         {
             let mut term = shared.term.lock();
-            let mut tracker = LineTracker::new(&mut term, &mut self.counter);
+            let mut counter = lock(&self.counter);
+            let mut tracker = LineTracker::new(&mut term, &mut counter);
             let mut from = 0;
             while let Some((end, mark)) = self.scanner.next(bytes, from) {
                 self.processor.advance(&mut tracker, &bytes[from..end]);
@@ -563,6 +630,8 @@ impl ReadState {
             }
             self.processor.advance(&mut tracker, &bytes[from..]);
             drop(tracker);
+            lines_to_history = counter.lines_to_history();
+            drop(counter);
             if !term.mode().contains(TermMode::ALT_SCREEN) {
                 self.history_size = term.grid().history_size();
             }
@@ -572,7 +641,7 @@ impl ReadState {
                 self.kitty_mode = kitty;
             }
         }
-        let history = (self.counter.lines_to_history(), self.history_size);
+        let history = (lines_to_history, self.history_size);
         if self.marks.is_empty() && history == self.synced {
             return false;
         }
@@ -589,8 +658,14 @@ impl ReadState {
 
 /// Reader thread body. Feeds PTY bytes to the VT processor and wakes the
 /// event loop, coalescing wakeups until the previous one is acknowledged.
-fn read_loop(mut reader: Box<dyn Read + Send>, shared: &ReaderShared, scanner: MarkScanner) {
-    let mut state = ReadState::new(scanner);
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    shared: &ReaderShared,
+    scanner: MarkScanner,
+    counter: Arc<Mutex<LineCounter>>,
+    mut save: Option<SaveReporter>,
+) {
+    let mut state = ReadState::new(scanner, counter);
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     #[cfg(windows)]
     let mut win32_scanner = Win32ModeScanner::default();
@@ -618,6 +693,9 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: &ReaderShared, scanner: M
             }
         }
         let log_changed = state.process(&buf[..n], shared);
+        if let Some(save) = &mut save {
+            save.output(shared.tab_id);
+        }
         if log_changed
             && !shared.log_pending.swap(true, Ordering::AcqRel)
             && !shared
@@ -1098,7 +1176,13 @@ mod tests {
             notifier,
         };
         let scanner = MarkScanner::new(REPLAY_NONCE.to_owned(), "box".to_owned());
-        read_loop(Box::new(ChunkReader(chunks.into())), &shared, scanner);
+        read_loop(
+            Box::new(ChunkReader(chunks.into())),
+            &shared,
+            scanner,
+            Arc::new(Mutex::new(LineCounter::default())),
+            None,
+        );
         let log = lock(&shared.command_log);
         let records = log.records().iter().cloned().collect();
         let cwd = log.cwd().map(PathBuf::from);

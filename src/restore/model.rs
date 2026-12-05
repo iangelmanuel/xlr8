@@ -179,6 +179,13 @@ pub struct BlockSnapshot {
     pub end_line: u32,
 }
 
+/// A new random tab key: 16 lowercase hex digits.
+pub fn new_key() -> String {
+    let mut key = crate::shell::integration::new_nonce();
+    key.truncate(TAB_KEY_LEN);
+    key
+}
+
 /// `true` for 16 lowercase or uppercase hex digits.
 pub fn is_valid_key(key: &str) -> bool {
     key.len() == TAB_KEY_LEN && key.bytes().all(|b| b.is_ascii_hexdigit())
@@ -446,6 +453,14 @@ mod tests {
         ] {
             assert!(matches!(parse(text), Err(ParseError::Invalid(_))), "{text}");
         }
+    }
+
+    #[test]
+    fn new_keys_are_valid_and_distinct() {
+        let a = new_key();
+        let b = new_key();
+        assert!(is_valid_key(&a) && is_valid_key(&b), "{a} {b}");
+        assert_ne!(a, b);
     }
 
     #[test]

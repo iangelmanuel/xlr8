@@ -31,6 +31,9 @@ pub enum TabActivity {
 /// [`TabManager`] without spawning real PTYs.
 pub struct Tab<S = TermSession> {
     pub id: TabId,
+    /// Saved session key (SPEC 14): names the tab's `.ansi` file and is
+    /// kept across restores.
+    pub key: String,
     pub session: S,
     pub profile: Profile,
     pub osc_title: Option<String>,
@@ -68,6 +71,7 @@ impl<S> Tab<S> {
     pub fn new(id: TabId, session: S, profile: Profile, cwd: Option<PathBuf>) -> Self {
         Self {
             id,
+            key: crate::restore::model::new_key(),
             session,
             profile,
             osc_title: None,

@@ -11,3 +11,4 @@ pub mod lock;
 pub mod model;
 #[allow(dead_code)]
 pub mod snapshot;
+pub mod store;
