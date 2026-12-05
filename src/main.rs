@@ -133,6 +133,13 @@ fn main() -> Result<(), winit::error::EventLoopError> {
             let proxy = event_loop.create_proxy();
             SettingsWorker::spawn(paths.clone(), move |event| proxy.send_event(event).is_ok())
         });
+    // The session to restore (SPEC 14): read once (it is small), only by the
+    // instance that owns it and with `session.restore`.
+    let startup_session = paths
+        .as_ref()
+        .filter(|_| session_lock.is_some() && settings.config.session.restore)
+        .map(|paths| restore::model::read_for_startup(&paths.session_file()))
+        .unwrap_or_default();
     // The saved session (SPEC 14): only the instance that owns it.
     let session_store = paths
         .as_ref()
@@ -154,6 +161,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         app_state,
         state_file,
         session_store,
+        startup_session,
     );
     let result = event_loop.run_app(&mut app);
     drop(session_lock);

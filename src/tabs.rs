@@ -210,6 +210,17 @@ impl<S> TabManager<S> {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Inserts `tab` at `index` (clamped) without changing which tab is
+    /// active (a restored tab that finished spawning, SPEC 14).
+    pub fn insert_at(&mut self, index: usize, tab: Tab<S>) {
+        let index = index.min(self.tabs.len());
+        let had_tabs = !self.tabs.is_empty();
+        self.tabs.insert(index, tab);
+        if had_tabs && index <= self.active {
+            self.active += 1;
+        }
+    }
+
     /// Activates the tab at `index`. Clears its background activity indicator.
     /// Returns `true` if the active tab changed.
     pub fn activate_index(&mut self, index: usize) -> bool {
@@ -390,6 +401,24 @@ mod tests {
         assert_eq!(mgr.active_id(), Some(c));
         assert!(mgr.prev_tab());
         assert_eq!(mgr.active_id(), Some(b));
+    }
+
+    #[test]
+    fn insert_at_keeps_the_active_tab() {
+        let mut mgr = TabManager::<()>::new();
+        let active = make_tab(&mut mgr, "pwsh", None);
+        let before = mgr.allocate_id();
+        mgr.insert_at(0, Tab::new(before, (), profile("bash"), None));
+        let after = mgr.allocate_id();
+        mgr.insert_at(99, Tab::new(after, (), profile("zsh"), None));
+        let order: Vec<TabId> = mgr.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(order, [before, active, after]);
+        assert_eq!(mgr.active_id(), Some(active));
+
+        let mut empty = TabManager::<()>::new();
+        let only = empty.allocate_id();
+        empty.insert_at(3, Tab::new(only, (), profile("fish"), None));
+        assert_eq!(empty.active_id(), Some(only));
     }
 
     #[test]

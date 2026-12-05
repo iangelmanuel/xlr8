@@ -284,6 +284,37 @@ pub(crate) fn resolve_with(
     platform_default(sys, &visible)
 }
 
+/// The profiles of the saved tabs (SPEC 14), with one detection for all of
+/// them: `None` where the saved name is no longer a visible profile.
+pub fn resolve_saved(names: &[&str], config: &Config) -> Vec<Option<Profile>> {
+    resolve_saved_with(&RealSystem, names, config)
+}
+
+pub(crate) fn resolve_saved_with(
+    sys: &dyn System,
+    names: &[&str],
+    config: &Config,
+) -> Vec<Option<Profile>> {
+    let home = sys.home();
+    let profiles = merge(
+        detect::detect(sys),
+        &config.profiles,
+        home.as_deref(),
+        &mut Vec::new(),
+    );
+    names
+        .iter()
+        .map(|name| {
+            profiles
+                .iter()
+                .filter(|p| !p.hidden)
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .cloned()
+                .or_else(|| wsl_by_name(sys, name))
+        })
+        .collect()
+}
+
 /// `WSL: <distro>` launches `wsl.exe -d <distro>` without checking that the
 /// distribution exists (listing them takes a process).
 #[cfg(windows)]
@@ -541,6 +572,29 @@ mod tests {
             };
             let (_, warnings) = resolve(&sys(), None, &config);
             assert_eq!(warnings[0].path, "default_profile");
+        }
+
+        #[test]
+        fn saved_profiles_resolve_by_name() {
+            let config = Config::default();
+            let got = resolve_saved_with(
+                &sys().file(r"C:\Windows\System32\wsl.exe"),
+                &["powershell", "Git Bash", "WSL: Debian", "Gone"],
+                &config,
+            );
+            let names: Vec<Option<&str>> = got
+                .iter()
+                .map(|p| p.as_ref().map(|p| p.name.as_str()))
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    Some("PowerShell"),
+                    Some("Git Bash"),
+                    Some("WSL: Debian"),
+                    None
+                ]
+            );
         }
 
         #[test]

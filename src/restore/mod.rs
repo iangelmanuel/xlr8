@@ -5,10 +5,8 @@
 
 pub mod lock;
 
-// Read and written from step 6 (the `session-store` thread) and step 7 (the
-// restore at startup) of SPEC 14.
-#[allow(dead_code)]
 pub mod model;
 #[allow(dead_code)]
 pub mod snapshot;
 pub mod store;
+pub mod window;

@@ -5,17 +5,45 @@
 
 use std::time::{Duration, Instant};
 
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Fullscreen, WindowAttributes};
+
 use super::App;
+use crate::event::TabId;
 use crate::restore::model::{
-    ExpandedDirs, LayoutSnapshot, MAX_EXPANDED_PER_ROOT, ViewSnapshot, WindowSnapshot,
+    self, ExpandedDirs, LayoutSnapshot, MAX_EXPANDED_PER_ROOT, SessionFile, ViewSnapshot,
+    WindowSnapshot,
 };
 use crate::restore::store::{BlockMeta, SessionMeta, StoreLimits, StoreRequest, TabMeta};
+use crate::restore::window::{MonitorInfo, place};
+use crate::session::{Launch, TermSession};
+use crate::shell::detect::RealSystem;
+use crate::shell::profiles::{Profile, resolve_saved};
 use crate::shell::record::CommandRecord;
+use crate::tabs::Tab;
 use crate::ui::viewer::TabView;
 
 /// Most frequent metadata update: dragging the window or typing sends one
 /// every 250 ms at most.
 const META_THROTTLE: Duration = Duration::from_millis(250);
+
+/// What a restored tab keeps from the saved session until its shell is
+/// running (it is spawned on `tab-spawn`).
+pub(super) struct PendingRestore {
+    /// Position in the saved order.
+    pub order: usize,
+    pub key: String,
+    pub custom_title: Option<String>,
+    pub osc_title: Option<String>,
+}
+
+/// A saved tab ready to spawn.
+pub(super) struct RestoreTab {
+    pub profile: Profile,
+    pub launch: Launch,
+    pub pending: PendingRestore,
+}
 
 impl App {
     /// Something the session saves may have changed (a tab, a title, the
@@ -53,6 +81,156 @@ impl App {
             store.send(StoreRequest::TabClosed { tab });
         }
         self.mark_session_dirty();
+    }
+
+    /// The saved window's monitor, position, size, maximized and full
+    /// screen state applied to `attrs`.
+    pub(super) fn restored_window_attrs(
+        &self,
+        event_loop: &ActiveEventLoop,
+        mut attrs: WindowAttributes,
+    ) -> WindowAttributes {
+        let Some(saved) = self.restored_session.as_ref().map(|f| &f.window) else {
+            return attrs;
+        };
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        let infos: Vec<MonitorInfo> = monitors
+            .iter()
+            .map(|m| MonitorInfo {
+                name: m.name(),
+                position: (m.position().x, m.position().y),
+                size: (m.size().width, m.size().height),
+                scale_factor: m.scale_factor(),
+            })
+            .collect();
+        let primary = event_loop
+            .primary_monitor()
+            .and_then(|p| monitors.iter().position(|m| *m == p));
+        let placement = place(saved, &infos, primary);
+        if let Some((w, h)) = placement.size {
+            attrs = attrs.with_inner_size(PhysicalSize::new(w, h));
+        }
+        if let Some((x, y)) = placement.position {
+            attrs = attrs.with_position(PhysicalPosition::new(x, y));
+        }
+        if saved.maximized {
+            attrs = attrs.with_maximized(true);
+        }
+        if saved.fullscreen {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        attrs
+    }
+
+    /// The saved tabs, in order, with their profiles resolved (the default
+    /// one, with a warning, when it no longer exists) and their shells set
+    /// to start in their saved folder (the profile's when it is gone).
+    pub(super) fn restore_plan(
+        &self,
+        file: &SessionFile,
+        warnings: &mut Vec<String>,
+    ) -> Vec<RestoreTab> {
+        let names: Vec<&str> = file.tabs.iter().map(|t| t.profile.as_str()).collect();
+        let profiles = resolve_saved(&names, &self.settings.config);
+        let mut missing = Vec::new();
+        let plan = file
+            .tabs
+            .iter()
+            .zip(profiles)
+            .enumerate()
+            .map(|(order, (saved, profile))| {
+                let profile = profile.unwrap_or_else(|| {
+                    if !missing.contains(&saved.profile) {
+                        missing.push(saved.profile.clone());
+                    }
+                    self.default_profile()
+                });
+                let start_dir = match &saved.cwd {
+                    Some(cwd) if cwd.is_dir() => Some(cwd.clone()),
+                    Some(cwd) => {
+                        log::info!(
+                            "session: {} no longer exists; tab starts in the profile's folder",
+                            cwd.display()
+                        );
+                        profile.start_dir(&RealSystem)
+                    }
+                    None => profile.start_dir(&RealSystem),
+                };
+                let launch = self.launch_in(&profile, start_dir);
+                let key = if model::is_valid_key(&saved.key) {
+                    saved.key.to_ascii_lowercase()
+                } else {
+                    model::new_key()
+                };
+                RestoreTab {
+                    profile,
+                    launch,
+                    pending: PendingRestore {
+                        order,
+                        key,
+                        custom_title: saved.custom_title.clone(),
+                        osc_title: saved.osc_title.clone(),
+                    },
+                }
+            })
+            .collect();
+        for name in missing {
+            warnings.push(format!(
+                "Profile \"{name}\" no longer exists; its tabs were restored with the default profile."
+            ));
+        }
+        plan
+    }
+
+    /// Spawns a restored tab on `tab-spawn`; it is placed in its saved
+    /// position when ready, without becoming active.
+    pub(super) fn spawn_restored(&mut self, restore: RestoreTab) {
+        let id = self.tabs.allocate_id();
+        self.pending_restore.insert(id, restore.pending);
+        TermSession::spawn_async(
+            id,
+            restore.profile,
+            restore.launch,
+            self.current_term_size(),
+            self.proxy.clone(),
+            self.settings.config.clone(),
+        );
+    }
+
+    /// Gives `tab` what it had in the saved session.
+    pub(super) fn apply_restore(&mut self, tab: &mut Tab, pending: &PendingRestore) {
+        tab.key.clone_from(&pending.key);
+        tab.custom_title.clone_from(&pending.custom_title);
+        tab.osc_title.clone_from(&pending.osc_title);
+        self.restore_order.insert(tab.id, pending.order);
+    }
+
+    /// The saved state of `id` if it is a restored tab still spawning.
+    pub(super) fn take_pending_restore(&mut self, id: TabId) -> Option<PendingRestore> {
+        self.pending_restore.remove(&id)
+    }
+
+    /// A restored tab finished spawning: it goes after the restored tabs
+    /// that come before it, and the active tab stays.
+    pub(super) fn place_restored_tab(&mut self, mut tab: Tab, pending: &PendingRestore) {
+        self.apply_restore(&mut tab, pending);
+        let index = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|t| {
+                self.restore_order
+                    .get(&t.id)
+                    .is_some_and(|&order| order < pending.order)
+            })
+            .count();
+        self.tabs.insert_at(index, tab);
+        self.mark_session_dirty();
+    }
+
+    /// A restored tab could not start.
+    pub(super) fn restored_tab_failed(&mut self, id: TabId) {
+        self.pending_restore.remove(&id);
     }
 
     fn session_meta(&self) -> Option<SessionMeta> {

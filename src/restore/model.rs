@@ -27,6 +27,8 @@ pub const CORRUPT_FILE_NAME: &str = "session.corrupt.json";
 pub const TAB_KEY_LEN: usize = 16;
 
 /// Most roots with expanded folders saved.
+// Used when the tree's folders are remembered per root (step 9).
+#[allow(dead_code)]
 pub const MAX_EXPANDED_ROOTS: usize = 50;
 /// Most expanded folders saved per root.
 pub const MAX_EXPANDED_PER_ROOT: usize = 500;
@@ -136,6 +138,8 @@ pub struct TabSnapshot {
 impl TabSnapshot {
     /// `dir/<key>.ansi`, or `None` when the key is not 16 hex digits (a
     /// hand-edited file must not point outside `dir`).
+    // Read by the reader thread's prelude (step 8).
+    #[allow(dead_code)]
     pub fn ansi_file(&self, dir: &Path) -> Option<PathBuf> {
         is_valid_key(&self.key).then(|| dir.join(format!("{}.ansi", self.key)))
     }
@@ -225,6 +229,39 @@ pub fn load(path: &Path) -> LoadOutcome {
         Ok(file) => LoadOutcome::Loaded(Box::new(file)),
         Err(ParseError::Newer(version)) => LoadOutcome::NewerVersion(version),
         Err(ParseError::Invalid(reason)) => quarantine(path, reason),
+    }
+}
+
+/// Reads `session.json` at startup: the session to restore (if any) and the
+/// warning toast to show (an invalid file was set aside).
+pub fn read_for_startup(path: &Path) -> (Option<Box<SessionFile>>, Option<String>) {
+    match load(path) {
+        LoadOutcome::Missing => (None, None),
+        LoadOutcome::Loaded(file) => (Some(file), None),
+        LoadOutcome::Corrupt { reason, moved } => {
+            let notice = if moved {
+                format!(
+                    "The saved session could not be read ({reason}). It was renamed to {CORRUPT_FILE_NAME} and xlr8 started clean."
+                )
+            } else {
+                format!("The saved session could not be read ({reason}); xlr8 started clean.")
+            };
+            (None, Some(notice))
+        }
+        LoadOutcome::NewerVersion(version) => {
+            log::info!(
+                "session: {} was written by a newer xlr8 (version {version}); starting clean",
+                path.display()
+            );
+            (None, None)
+        }
+        LoadOutcome::Unreadable(err) => {
+            log::warn!(
+                "session: cannot read {}: {err}; starting clean",
+                path.display()
+            );
+            (None, None)
+        }
     }
 }
 

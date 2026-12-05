@@ -266,6 +266,15 @@ pub struct App {
     /// Background writer of `history.json`/`stats.json` (mirror of
     /// `history` and `stats`); `None` without a data directory or in bench.
     history_store: Option<HistoryStore>,
+    /// The saved session read at startup (SPEC 14), until the window and
+    /// the tabs are restored from it.
+    restored_session: Option<Box<crate::restore::model::SessionFile>>,
+    /// Warning about the saved session to show once the window is up.
+    restore_notice: Option<String>,
+    /// Restored tabs still spawning.
+    pending_restore: std::collections::HashMap<TabId, session_ui::PendingRestore>,
+    /// Saved order of the restored tabs (to insert the late ones).
+    restore_order: std::collections::HashMap<TabId, usize>,
     /// The `session-store` thread (SPEC 14); `None` when another instance
     /// owns the session, or with `--bench`.
     session_store: Option<crate::restore::store::SessionStore>,
@@ -409,7 +418,12 @@ impl App {
         app_state: AppState,
         state_file: Option<PathBuf>,
         session_store: Option<crate::restore::store::SessionStore>,
+        startup_session: (
+            Option<Box<crate::restore::model::SessionFile>>,
+            Option<String>,
+        ),
     ) -> Self {
+        let (restored_session, restore_notice) = startup_session;
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
         // Listings, project files and project roots for suggestions, off the
@@ -428,8 +442,18 @@ impl App {
         });
         let profiles = spawn_profile_detection();
         let layout_mode = settings.config.layout.mode;
-        let sidebar_open = settings.config.layout.sidebar_open;
-        let sidebar_width_logical = settings.config.layout.sidebar_width;
+        // The saved session's sidebar wins over the config's (SPEC 14).
+        let saved_layout = restored_session.as_ref().map(|f| &f.layout);
+        let sidebar_open =
+            saved_layout.map_or(settings.config.layout.sidebar_open, |l| l.sidebar_open);
+        let sidebar_width_logical =
+            saved_layout.map_or(settings.config.layout.sidebar_width, |l| {
+                l.sidebar_width.clamp(
+                    crate::config::SIDEBAR_WIDTH_RANGE.0,
+                    crate::config::SIDEBAR_WIDTH_RANGE.1,
+                )
+            });
+        let sidebar_section = saved_layout.map(|l| l.sidebar_section).unwrap_or_default();
         let mut ui_state = UiState::new();
         ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
@@ -484,7 +508,10 @@ impl App {
             sidebar_open,
             sidebar_width_logical,
             tab_bar: TabBarLayout::default(),
-            sidebar: SidebarState::default(),
+            sidebar: SidebarState {
+                section: sidebar_section,
+                ..SidebarState::default()
+            },
             files_worker: None,
             files_generation: 0,
             files_overlay: false,
@@ -541,6 +568,10 @@ impl App {
             snap: None,
             stats: Stats::default(),
             history_store,
+            restored_session,
+            restore_notice,
+            pending_restore: std::collections::HashMap::new(),
+            restore_order: std::collections::HashMap::new(),
             session_store,
             session_meta_dirty: false,
             session_meta_sent_at: None,
@@ -684,6 +715,11 @@ impl App {
                 .cloned()
                 .or_else(|| profile.start_dir(&RealSystem))
         };
+        self.launch_in(profile, start_dir)
+    }
+
+    /// A [`Launch`] of `profile` started in `start_dir`.
+    fn launch_in(&self, profile: &Profile, start_dir: Option<PathBuf>) -> Launch {
         log::info!(
             "profile: {:?} ({}) in {:?}",
             profile.name,
@@ -5198,6 +5234,7 @@ impl ApplicationHandler<UserEvent> for App {
             .with_window_icon(crate::ui::logo::window_icon())
             .with_inner_size(DEFAULT_SIZE)
             .with_decorations(!self.custom_chrome());
+        let attrs = self.restored_window_attrs(event_loop, attrs);
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
@@ -5264,14 +5301,40 @@ impl ApplicationHandler<UserEvent> for App {
             renderer.padding(),
             renderer.insets(),
         );
-        let (launch, notice, profile) = match self.bench.as_ref().and_then(|r| r.file.as_ref()) {
-            Some(file) => (
+        // The saved session (SPEC 14): its active tab starts here, the others
+        // on `tab-spawn`. With `--profile`, that tab starts here and is the
+        // active one, after the restored tabs.
+        let mut notices = Vec::new();
+        let mut plan = match self.restored_session.take() {
+            Some(file) if !file.tabs.is_empty() => {
+                let active = file.active_tab.min(file.tabs.len() - 1);
+                let plan = self.restore_plan(&file, &mut notices);
+                Some((plan, active))
+            }
+            _ => None,
+        };
+        let restored_first = match &mut plan {
+            Some((plan, active)) if self.requested_profile.is_none() && self.bench.is_none() => {
+                Some(plan.remove(*active))
+            }
+            _ => None,
+        };
+        let (launch, notice, profile, first_pending) = match (
+            self.bench.as_ref().and_then(|r| r.file.as_ref()),
+            restored_first,
+        ) {
+            (Some(file), _) => (
                 Launch::classic(bench::command(file)),
                 None,
                 Profile::detected(APP_NAME, PathBuf::from("bench")),
+                None,
             ),
+            (None, Some(first)) => (first.launch, None, first.profile, Some(first.pending)),
             // A normal run, or `--bench typing` (the real shell).
-            None => self.startup_launch(),
+            (None, None) => {
+                let (launch, notice, profile) = self.startup_launch();
+                (launch, notice, profile, None)
+            }
         };
         let initial_cwd = launch.cwd.clone();
         let tab_id = self.tabs.allocate_id();
@@ -5283,8 +5346,11 @@ impl ApplicationHandler<UserEvent> for App {
             &self.settings.config,
         ) {
             Ok(session) => {
-                self.tabs
-                    .push_and_activate(Tab::new(tab_id, session, profile, initial_cwd));
+                let mut tab = Tab::new(tab_id, session, profile, initial_cwd);
+                if let Some(pending) = &first_pending {
+                    self.apply_restore(&mut tab, pending);
+                }
+                self.tabs.push_and_activate(tab);
             }
             Err(err) => {
                 log::error!("failed to start shell session: {err}");
@@ -5311,7 +5377,17 @@ impl ApplicationHandler<UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         self.request_git_refresh();
-        if let Some(text) = notice {
+        if let Some((plan, _)) = plan {
+            for restore in plan {
+                self.spawn_restored(restore);
+            }
+        }
+        self.mark_session_dirty();
+        for text in notice
+            .into_iter()
+            .chain(self.restore_notice.take())
+            .chain(notices)
+        {
             self.push_toast(ToastKind::Warning, text);
         }
         // First run: the welcome screen (SPEC 12).
@@ -5733,17 +5809,23 @@ impl ApplicationHandler<UserEvent> for App {
             } => {
                 let size = self.current_term_size();
                 session.resize(size);
-                self.tabs
-                    .push_and_activate(Tab::new(id, *session, profile, initial_cwd));
-                self.on_active_tab_changed();
+                let tab = Tab::new(id, *session, profile, initial_cwd);
+                if let Some(pending) = self.take_pending_restore(id) {
+                    self.place_restored_tab(tab, &pending);
+                    self.schedule_redraw();
+                } else {
+                    self.tabs.push_and_activate(tab);
+                    self.on_active_tab_changed();
+                }
             }
             UserEvent::SessionSaved => log::debug!("session: final save done"),
             UserEvent::SessionCleared => log::debug!("session: saved session cleared"),
             UserEvent::TabSpawnFailed {
+                id,
                 profile_name,
                 error,
-                ..
             } => {
+                self.restored_tab_failed(id);
                 log::error!("failed to spawn tab ({profile_name}): {error}");
                 self.push_toast(
                     ToastKind::Error,
