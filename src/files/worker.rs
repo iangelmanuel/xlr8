@@ -335,7 +335,10 @@ pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32),
                     target_is_dir: true
                 }
         );
-        if rules.as_ref().is_some_and(|r| r.ignores(&entry_path, is_dir)) {
+        if rules
+            .as_ref()
+            .is_some_and(|r| r.ignores(&entry_path, is_dir))
+        {
             continue;
         }
         entries.push((DirEntryInfo { name, kind }, entry_path));
@@ -742,5 +745,4 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
-
 }

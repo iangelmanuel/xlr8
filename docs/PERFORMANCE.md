@@ -450,3 +450,21 @@ Pending: run on the reference machine and fill in.
 | `diff_large_ms` | < 300 ms | — |
 | `first_frame_ms` (`--bench`) | ≤ v0.13.0 + 10 ms | — |
 | `frame_p99_ms` (`--bench`, full grid) | < 8 ms | — |
+
+## Binary size for SPEC 14 (v0.15.0, Windows)
+
+SPEC 14 adds `notify-rust` 4.17 (the last release with an MSRV below 1.89),
+built with only its `z` feature: WinRT on Windows, `mac-notification-sys`
+on macOS and the pure-Rust `zbus` on Linux (no C `libdbus`). Release
+builds (`lto = true`, `strip = true`):
+
+| Build | Bytes | Δ |
+| ----- | ----- | - |
+| v0.14.0 | 13,072,896 | — |
+| Step 1: dependency and empty modules, nothing uses them yet | 13,072,896 | +0 |
+| Step 1 probe: one `Notification::new().summary().body().show()` reachable from `main` (temporary code, not committed) | 13,099,008 | +26,112 (+25.5 KiB) |
+
+On Windows the notification goes through the WinRT bindings, which are
+small. The Linux build adds `zbus` and its async runtime; it is measured
+by CI's release build, not here. The final size is measured again at the
+end of the spec.

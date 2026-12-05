@@ -21,6 +21,10 @@ ignore = "0.4.30"
 log = "0.4.35"
 memchr = "2.8.3"
 notify = "8.2.1"
+# Desktop notifications (SPEC 14): WinRT on Windows, mac-notification-sys
+# on macOS, D-Bus through the pure-Rust `zbus` on Linux (no C libdbus).
+# 4.17 is the last release with an MSRV below 1.89.
+notify-rust = { version = "4.17.0", default-features = false, features = ["z"] }
 open = "5.4.5"
 pollster = "1.0.3"
 portable-pty = "0.9.0"

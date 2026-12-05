@@ -133,9 +133,14 @@ impl FilesPanel {
         // While the index grows, only the new paths are scored and merged
         // into the sorted results (a full pass over 50 000 paths per batch
         // cost frames).
-        let same = self.scored_for.as_ref().is_some_and(|(generation, query, upto)| {
-            *generation == index.generation && *query == self.filter && *upto <= index.paths.len()
-        });
+        let same = self
+            .scored_for
+            .as_ref()
+            .is_some_and(|(generation, query, upto)| {
+                *generation == index.generation
+                    && *query == self.filter
+                    && *upto <= index.paths.len()
+            });
         if !same {
             self.scored.clear();
             self.scored_for = Some((index.generation, self.filter.clone(), 0));
