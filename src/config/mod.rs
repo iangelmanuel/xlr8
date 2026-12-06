@@ -592,19 +592,42 @@ pub enum ConfirmClose {
     Always,
 }
 
-/// Browser preview (SPEC 14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Default `browser.search_url`: `%s` is replaced by the typed text.
+pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%s";
+
+/// The embedded browser and the local server detection (SPEC 14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[schemars(deny_unknown_fields)]
 pub struct BrowserConfig {
     /// Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in
     /// the output for the Browser button.
     pub detect_ports: bool,
+    /// Open pages in xlr8's browser panel (docked on the right or
+    /// floating); off uses the system browser.
+    pub embedded: bool,
+    /// Open the browser panel when a server of the active tab starts
+    /// listening and the panel shows nothing.
+    pub open_on_detect: bool,
+    /// Reload the page when its local server prints its URL again and
+    /// listens (a restart).
+    pub reload_on_restart: bool,
+    /// Count the page's console errors and warnings in the toolbar.
+    pub capture_console: bool,
+    /// Search URL for text that is not an address; `%s` is the query.
+    pub search_url: String,
 }
 
 impl Default for BrowserConfig {
     fn default() -> Self {
-        Self { detect_ports: true }
+        Self {
+            detect_ports: true,
+            embedded: true,
+            open_on_detect: false,
+            reload_on_restart: true,
+            capture_console: true,
+            search_url: DEFAULT_SEARCH_URL.to_owned(),
+        }
     }
 }
 
@@ -1152,12 +1175,39 @@ pub fn parse_config(
     let browser = match r.section(root, "browser", "") {
         Some(obj) => {
             let p = "browser";
-            r.unknown_keys(obj, p, &["detect_ports"]);
+            r.unknown_keys(
+                obj,
+                p,
+                &[
+                    "detect_ports",
+                    "embedded",
+                    "open_on_detect",
+                    "reload_on_restart",
+                    "capture_console",
+                    "search_url",
+                ],
+            );
+            let db = &d.browser;
+            let mut search_url = r.string(obj, "search_url", p, db.search_url.clone());
+            if !search_url.contains("%s")
+                || !(search_url.starts_with("https://") || search_url.starts_with("http://"))
+            {
+                r.warn(
+                    "browser.search_url".to_owned(),
+                    format!("must be an http(s) URL with %s; using {DEFAULT_SEARCH_URL}"),
+                );
+                search_url = DEFAULT_SEARCH_URL.to_owned();
+            }
             BrowserConfig {
-                detect_ports: r.boolean(obj, "detect_ports", p, d.browser.detect_ports),
+                detect_ports: r.boolean(obj, "detect_ports", p, db.detect_ports),
+                embedded: r.boolean(obj, "embedded", p, db.embedded),
+                open_on_detect: r.boolean(obj, "open_on_detect", p, db.open_on_detect),
+                reload_on_restart: r.boolean(obj, "reload_on_restart", p, db.reload_on_restart),
+                capture_console: r.boolean(obj, "capture_console", p, db.capture_console),
+                search_url,
             }
         }
-        None => d.browser,
+        None => d.browser.clone(),
     };
 
     let notifications = match r.section(root, "notifications", "") {
@@ -2585,6 +2635,11 @@ mod tests {
             }
         );
         assert!(d.browser.detect_ports);
+        assert!(d.browser.embedded);
+        assert!(!d.browser.open_on_detect);
+        assert!(d.browser.reload_on_restart);
+        assert!(d.browser.capture_console);
+        assert_eq!(d.browser.search_url, DEFAULT_SEARCH_URL);
         assert_eq!(
             d.notifications,
             NotificationsConfig {
@@ -2599,7 +2654,9 @@ mod tests {
                 "session": {"restore": false, "max_lines_per_tab": 0,
                             "max_save_delay_secs": 30, "confirm_close": "running",
                             "close_timeout_ms": 3000},
-                "browser": {"detect_ports": false},
+                "browser": {"detect_ports": false, "embedded": false, "open_on_detect": true,
+                            "reload_on_restart": false, "capture_console": false,
+                            "search_url": "https://example.com/search?q=%s"},
                 "notifications": {"enabled": false, "osc": false, "long_command_secs": 0}
             }"#,
         );
@@ -2610,6 +2667,11 @@ mod tests {
         assert_eq!(cfg.session.confirm_close, ConfirmClose::Running);
         assert_eq!(cfg.session.close_timeout_ms, 3_000);
         assert!(!cfg.browser.detect_ports);
+        assert!(!cfg.browser.embedded);
+        assert!(cfg.browser.open_on_detect);
+        assert!(!cfg.browser.reload_on_restart);
+        assert!(!cfg.browser.capture_console);
+        assert_eq!(cfg.browser.search_url, "https://example.com/search?q=%s");
         assert!(!cfg.notifications.enabled);
         assert!(!cfg.notifications.osc);
         assert_eq!(cfg.notifications.long_command_secs, 0);
@@ -2662,6 +2724,13 @@ mod tests {
         ] {
             assert!(warned(&warnings, path), "{path}: {warnings:?}");
         }
+
+        let (cfg, warnings) = parse(r#"{"browser": {"search_url": "ftp://x/%s"}}"#);
+        assert_eq!(cfg.browser.search_url, DEFAULT_SEARCH_URL);
+        assert!(warned(&warnings, "browser.search_url"), "{warnings:?}");
+        let (cfg, warnings) = parse(r#"{"browser": {"search_url": "https://x.com/"}}"#);
+        assert_eq!(cfg.browser.search_url, DEFAULT_SEARCH_URL);
+        assert!(warned(&warnings, "browser.search_url"), "{warnings:?}");
 
         let (cfg, warnings) = parse(r#"{"session": [], "browser": false}"#);
         assert_eq!(cfg.session, SessionConfig::default());

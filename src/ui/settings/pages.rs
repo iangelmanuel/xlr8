@@ -121,7 +121,18 @@ fn render_session(
             Icon::Close,
             &["session.confirm_close", "session.close_timeout_ms"],
         ),
-        ("Browser preview", Icon::Globe, &["browser.detect_ports"]),
+        (
+            "Browser",
+            Icon::Globe,
+            &[
+                "browser.embedded",
+                "browser.detect_ports",
+                "browser.open_on_detect",
+                "browser.reload_on_restart",
+                "browser.capture_console",
+                "browser.search_url",
+            ],
+        ),
         (
             "Notifications",
             Icon::Bell,

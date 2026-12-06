@@ -220,7 +220,12 @@
     },
     "browser": {
       "default": {
-        "detect_ports": true
+        "detect_ports": true,
+        "embedded": true,
+        "open_on_detect": false,
+        "reload_on_restart": true,
+        "capture_console": true,
+        "search_url": "https://duckduckgo.com/?q=%s"
       },
       "description": "Browser preview of local servers (SPEC 14).",
       "allOf": [
@@ -785,9 +790,34 @@
           "type": "boolean",
           "description": "Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in the output for the Browser button.",
           "default": true
+        },
+        "embedded": {
+          "type": "boolean",
+          "description": "Open pages in xlr8's browser panel (docked on the right or floating); off uses the system browser.",
+          "default": true
+        },
+        "open_on_detect": {
+          "type": "boolean",
+          "description": "Open the browser panel when a server of the active tab starts listening and the panel shows nothing.",
+          "default": false
+        },
+        "reload_on_restart": {
+          "type": "boolean",
+          "description": "Reload the page when its local server prints its URL again and listens (a restart).",
+          "default": true
+        },
+        "capture_console": {
+          "type": "boolean",
+          "description": "Count the page's console errors and warnings in the toolbar.",
+          "default": true
+        },
+        "search_url": {
+          "type": "string",
+          "description": "Search URL for text that is not an address; `%s` is the query.",
+          "default": "https://duckduckgo.com/?q=%s"
         }
       },
-      "description": "Browser preview (SPEC 14)."
+      "description": "The embedded browser and the local server detection (SPEC 14)."
     },
     "NotificationsConfig": {
       "type": "object",
