@@ -77,7 +77,7 @@ impl App {
             }
         }
         // No window or tabs yet (startup): wait for them.
-        let meta = self.session_meta()?;
+        let meta = self.session_meta(false)?;
         let store = self.session_store.as_ref()?;
         store.send(StoreRequest::Meta(Box::new(meta)));
         self.session_meta_dirty = false;
@@ -415,9 +415,11 @@ impl App {
         self.pending_restore.remove(&id);
     }
 
-    fn session_meta(&self) -> Option<SessionMeta> {
+    /// The metadata to save; `allow_empty` for the final save after the
+    /// last tab closed.
+    pub(super) fn session_meta(&self, allow_empty: bool) -> Option<SessionMeta> {
         let window = self.window.as_ref()?;
-        if self.tabs.is_empty() {
+        if self.tabs.is_empty() && !allow_empty {
             return None;
         }
         let size = window.inner_size();
@@ -429,7 +431,12 @@ impl App {
             maximized: window.is_maximized(),
             fullscreen: window.fullscreen().is_some(),
         };
-        let tabs = self.tabs.tabs().iter().map(tab_meta).collect();
+        let tabs = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|tab| tab_meta(tab, &self.closing_records))
+            .collect();
         let session = &self.settings.config.session;
         Some(SessionMeta {
             window,
@@ -474,7 +481,7 @@ impl App {
     }
 }
 
-fn tab_meta(tab: &crate::tabs::Tab) -> TabMeta {
+fn tab_meta(tab: &crate::tabs::Tab, closing: &std::collections::HashSet<(TabId, u64)>) -> TabMeta {
     let view = match &tab.view {
         TabView::Terminal => None,
         TabView::File(view) => Some(ViewSnapshot::File {
@@ -496,7 +503,19 @@ fn tab_meta(tab: &crate::tabs::Tab) -> TabMeta {
         log.records()
             .iter()
             .filter(|r| !log.is_evicted(r.lines.prompt))
-            .map(block_meta)
+            .map(|r| {
+                let mut block = block_meta(r);
+                // Running when the close began and stopped since: cancelled
+                // by the close, whatever its exit code (`ping` exits 0 after
+                // Ctrl+C on Unix).
+                if r.state != crate::shell::record::CommandState::Running
+                    && closing.contains(&(tab.id, r.id))
+                {
+                    block.state = crate::shell::record::CommandState::Interrupted;
+                    block.interrupted_on_close = true;
+                }
+                block
+            })
             .collect()
     };
     TabMeta {
@@ -520,6 +539,7 @@ fn block_meta(record: &CommandRecord) -> BlockMeta {
         duration_ms: record.duration.map(|d| d.as_millis() as u64),
         exit_code: record.exit_code,
         state: record.state,
+        interrupted_on_close: false,
         prompt: record.lines.prompt,
         output: record.lines.output,
         end: record.lines.end,

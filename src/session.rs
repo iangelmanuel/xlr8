@@ -236,7 +236,13 @@ pub struct TermSession {
     /// reader thread.
     command_log: Arc<Mutex<CommandLog>>,
     writer: SharedWriter,
-    master: Box<dyn MasterPty + Send>,
+    /// `None` once [`TermSession::close_pty`] dropped it.
+    master: Option<Box<dyn MasterPty + Send>>,
+    /// The shell's process id (for the foreground check on Unix).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    shell_pid: Option<u32>,
+    /// The shell exited (set by the waiter thread).
+    exited: Arc<AtomicBool>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     output_pending: Arc<AtomicBool>,
     /// A `CommandLogChanged` wakeup is in flight.
@@ -295,6 +301,8 @@ impl TermSession {
         // The slave end belongs to the child now; holding it would delay EOF.
         drop(pair.slave);
         let killer = child.clone_killer();
+        let shell_pid = child.process_id();
+        let exited = Arc::new(AtomicBool::new(false));
 
         let reader = pair.master.try_clone_reader()?;
         let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer()?));
@@ -341,6 +349,7 @@ impl TermSession {
         }
         {
             let command_log = Arc::clone(&command_log);
+            let exited = Arc::clone(&exited);
             thread::Builder::new()
                 .name("pty-waiter".into())
                 .spawn(move || {
@@ -348,6 +357,7 @@ impl TermSession {
                         Ok(status) => log::info!("shell exited: {status:?}"),
                         Err(err) => log::warn!("waiting for shell failed: {err}"),
                     }
+                    exited.store(true, Ordering::Release);
                     lock(&command_log).shell_exited();
                     notifier.notify(UserEvent::PtyExited(tab_id));
                 })?;
@@ -364,7 +374,9 @@ impl TermSession {
             command_log,
             log_pending,
             writer,
-            master: pair.master,
+            master: Some(pair.master),
+            shell_pid,
+            exited,
             killer,
             output_pending,
             win32_input,
@@ -447,7 +459,10 @@ impl TermSession {
         if let Some(save) = &self.save {
             save.resized(self.tab_id);
         }
-        if let Err(err) = self.master.resize(size.pty_size()) {
+        let Some(master) = &self.master else {
+            return;
+        };
+        if let Err(err) = master.resize(size.pty_size()) {
             log::warn!("PTY resize to {}x{} failed: {err}", size.cols, size.rows);
         }
     }
@@ -534,6 +549,80 @@ impl TermSession {
         if let Err(err) = self.killer.kill() {
             log::warn!("failed to kill shell: {err}");
         }
+    }
+
+    /// Ctrl+C for what runs in the shell (SPEC 14, safe close): `0x03`
+    /// through the PTY (ConPTY turns it into `CTRL_C_EVENT`; on Unix the
+    /// line discipline sends `SIGINT` to the foreground group), or the key
+    /// records under ConPTY's win32-input-mode. On Unix also
+    /// `killpg(SIGINT)` to the foreground group, for a TUI in raw mode
+    /// without `ISIG`.
+    pub fn interrupt(&self) {
+        #[cfg(windows)]
+        if self.win32_input.load(Ordering::Acquire) {
+            use crate::input::win32::{LEFT_CTRL_PRESSED, Win32Key, encode_win32};
+            let key = |vk, scan, unicode, down, ctrl_state| Win32Key {
+                vk,
+                scan,
+                unicode,
+                down,
+                ctrl_state,
+                repeat: 1,
+            };
+            for record in [
+                key(0x11, 0x1d, 0, true, LEFT_CTRL_PRESSED),
+                key(0x43, 0x2e, 3, true, LEFT_CTRL_PRESSED),
+                key(0x43, 0x2e, 3, false, LEFT_CTRL_PRESSED),
+                key(0x11, 0x1d, 0, false, 0),
+            ] {
+                self.write(&encode_win32(&record));
+            }
+            return;
+        }
+        self.write(&[0x03]);
+        #[cfg(unix)]
+        if let Some(group) = self
+            .foreground_group()
+            .filter(|&g| Some(g as u32) != self.shell_pid)
+        {
+            // SAFETY: plain syscall; a stale group id only fails with ESRCH.
+            unsafe {
+                libc::killpg(group, libc::SIGINT);
+            }
+        }
+    }
+
+    /// The PTY's foreground process group (Unix).
+    #[cfg(unix)]
+    fn foreground_group(&self) -> Option<libc::pid_t> {
+        self.master.as_ref()?.process_group_leader()
+    }
+
+    /// Whether something other than the shell runs in the foreground:
+    /// `Some` on Unix (the PTY's foreground group is not the shell's),
+    /// `None` where the OS cannot tell (Windows).
+    pub fn foreground_busy(&self) -> Option<bool> {
+        #[cfg(unix)]
+        {
+            let group = self.foreground_group()?;
+            Some(Some(group as u32) != self.shell_pid)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// The shell exited.
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    /// Kills the shell and closes the PTY (`ClosePseudoConsole` on Windows;
+    /// closing the master sends `SIGHUP` to the session on Unix).
+    pub fn close_pty(&mut self) {
+        self.kill();
+        self.master = None;
     }
 }
 

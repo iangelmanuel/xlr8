@@ -173,6 +173,10 @@ pub struct BlockSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     pub state: CommandState,
+    /// Stopped with Ctrl+C by the safe close (it ended `interrupted`):
+    /// restored with the «interrupted when xlr8 closed» label.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted_on_close: bool,
     /// Logical lines relative to the start of the `.ansi` file.
     pub prompt_line: u32,
     pub output_start: u32,
@@ -375,6 +379,7 @@ mod tests {
                         duration_ms: None,
                         exit_code: None,
                         state: CommandState::Running,
+                        interrupted_on_close: false,
                         prompt_line: 790,
                         output_start: 791,
                         end_line: 811,
@@ -399,6 +404,7 @@ mod tests {
                         duration_ms: Some(2_000),
                         exit_code: Some(130),
                         state: CommandState::Interrupted,
+                        interrupted_on_close: true,
                         prompt_line: 0,
                         output_start: 1,
                         end_line: 3,

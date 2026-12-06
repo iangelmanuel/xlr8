@@ -698,6 +698,44 @@ fn pty_ctrl_c_interrupts_the_command() {
     }
 }
 
+/// The safe close's Ctrl+C (SPEC 14) stops a continuous `ping`.
+#[test]
+fn close_interrupt_stops_ping() {
+    for profile in pty_shells() {
+        let home = TempDir::new("close-ping");
+        let live = Live::start(&profile, &[], &home.0);
+        let command = if cfg!(windows) {
+            "ping -t 127.0.0.1"
+        } else {
+            "ping 127.0.0.1"
+        };
+        live.type_line(command);
+        live.wait("ping to start", COMMAND_TIMEOUT, |live| {
+            live.with_log(|log| log.current().is_some())
+        });
+        // Let ping install its Ctrl+C handling (see the test above).
+        std::thread::sleep(Duration::from_millis(500));
+        live.session.interrupt();
+        live.wait("ping to stop", COMMAND_TIMEOUT, |live| {
+            live.with_log(|log| log.current().is_none())
+        });
+        let record = live.records().pop().expect("a record");
+        assert_eq!(record.command.as_deref(), Some(command));
+        // Windows reports the interrupt; Unix `ping` exits 0 after its
+        // statistics (the close saves it as interrupted either way).
+        if cfg!(windows) {
+            assert_eq!(
+                record.state,
+                CommandState::Interrupted,
+                "{}: exit {:?}\nscreen:\n{}",
+                profile.name,
+                record.exit_code,
+                live.screen()
+            );
+        }
+    }
+}
+
 /// Ctrl+C as the keyboard sends it: `0x03`, or under ConPTY's
 /// win32-input-mode the key records (Ctrl down, C down/up, Ctrl up) that
 /// ConPTY turns into `CTRL_C_EVENT`.

@@ -88,6 +88,7 @@ mod bench_files;
 mod diff_ui;
 mod files_ui;
 mod session_ui;
+mod shutdown_ui;
 mod viewer_ui;
 use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
 use crate::ui::statusbar;
@@ -279,6 +280,11 @@ pub struct App {
     /// Remembered folders of the tree's root still waiting for their
     /// parent's listing.
     pending_expand: Vec<String>,
+    /// The safe close (SPEC 14).
+    shutdown: crate::shutdown::ShutdownState,
+    /// `(tab, record id)` running when the close began: saved with the
+    /// «interrupted when xlr8 closed» label if they end interrupted.
+    closing_records: std::collections::HashSet<(TabId, u64)>,
     /// Saved order of the restored tabs (to insert the late ones).
     restore_order: std::collections::HashMap<TabId, usize>,
     /// The `session-store` thread (SPEC 14); `None` when another instance
@@ -578,6 +584,8 @@ impl App {
             restored_session,
             restore_notice,
             pending_restore: std::collections::HashMap::new(),
+            shutdown: crate::shutdown::ShutdownState::Running,
+            closing_records: std::collections::HashSet::new(),
             expanded_roots,
             pending_expand: Vec::new(),
             restore_order: std::collections::HashMap::new(),
@@ -1373,7 +1381,10 @@ impl App {
         tab.session.kill();
         self.session_tab_closed(id);
         if self.tabs.is_empty() {
-            event_loop.exit();
+            // The last shell exited: saved (with no tabs) before exiting.
+            if !matches!(self.shutdown, crate::shutdown::ShutdownState::Saving { .. }) {
+                self.finish_stopping(Instant::now(), event_loop);
+            }
             return;
         }
         if !tab.view.is_terminal() {
@@ -1595,12 +1606,7 @@ impl App {
         match button {
             WindowButton::Minimize => window.set_minimized(true),
             WindowButton::MaximizeRestore => window.set_maximized(!window.is_maximized()),
-            WindowButton::Close => {
-                for tab in self.tabs.tabs_mut() {
-                    tab.session.kill();
-                }
-                event_loop.exit();
-            }
+            WindowButton::Close => self.request_close(event_loop),
         }
     }
 
@@ -2102,6 +2108,10 @@ impl App {
     /// Keyboard input: shortcuts first, then routed to the built-in input
     /// editor in [`InputMode::Editor`] or directly to the PTY otherwise.
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        // Closing (SPEC 14): nothing goes to the shells any more.
+        if !self.shutdown.is_running() {
+            return;
+        }
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
@@ -3209,6 +3219,20 @@ impl App {
             self.pointer.position.x as f32,
             self.pointer.position.y as f32,
         ];
+        // Closing (SPEC 14): only the window's own controls work.
+        if !self.shutdown.is_running() {
+            if pressed && button == MouseButton::Left && self.custom_chrome() {
+                match self.chrome_hit(pos) {
+                    ChromeHit::Close => self.window_button(WindowButton::Close, event_loop),
+                    ChromeHit::Minimize => self.window_button(WindowButton::Minimize, event_loop),
+                    ChromeHit::None => {}
+                    other => {
+                        self.chrome_press(other, Instant::now());
+                    }
+                }
+            }
+            return;
+        }
         // The shared scrollbars (SPEC 12): the thumb drags, the track pages.
         if button == MouseButton::Left {
             if pressed {
@@ -5832,7 +5856,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.on_active_tab_changed();
                 }
             }
-            UserEvent::SessionSaved => log::debug!("session: final save done"),
+            UserEvent::SessionSaved => self.on_session_saved(event_loop),
             UserEvent::SessionCleared => log::debug!("session: saved session cleared"),
             UserEvent::TabSpawnFailed {
                 id,
@@ -5929,6 +5953,7 @@ impl ApplicationHandler<UserEvent> for App {
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
+        let shutdown_at = self.shutdown_tick(now, event_loop);
         let scrollbar_at = self.scrollbars.next_hide(now);
         let next = [
             self.redraw_at,
@@ -5942,6 +5967,7 @@ impl ApplicationHandler<UserEvent> for App {
             validate_at,
             typing_at,
             session_at,
+            shutdown_at,
         ]
         .into_iter()
         .flatten()
@@ -5985,12 +6011,7 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
         match event {
-            WindowEvent::CloseRequested => {
-                for tab in self.tabs.tabs_mut() {
-                    tab.session.kill();
-                }
-                event_loop.exit();
-            }
+            WindowEvent::CloseRequested => self.request_close(event_loop),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
                 // Pressing or releasing Ctrl/Cmd with the pointer still.
@@ -6841,6 +6862,16 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                if let crate::shutdown::ShutdownState::Stopping { busy, .. } = &self.shutdown {
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    Self::draw_shutdown_strip(&mut p, viewport, statusbar_h_px, busy.len());
+                }
                 if let Some(state) = &mut self.settings_ui {
                     // With custom decorations the title bar stays visible
                     // (it moves, resizes and closes the window).

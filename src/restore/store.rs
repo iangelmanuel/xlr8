@@ -97,6 +97,8 @@ pub struct BlockMeta {
     pub duration_ms: Option<u64>,
     pub exit_code: Option<i32>,
     pub state: CommandState,
+    /// Stopped with Ctrl+C by the safe close.
+    pub interrupted_on_close: bool,
     pub prompt: AbsLine,
     pub output: AbsLine,
     /// `None` while running: up to the end of the output.
@@ -766,6 +768,7 @@ fn tab_snapshot(tab: &TabMeta, written: Option<&WrittenOutput>) -> TabSnapshot {
                 duration_ms: block.duration_ms,
                 exit_code: block.exit_code,
                 state: block.state,
+                interrupted_on_close: block.interrupted_on_close,
                 prompt_line,
                 output_start,
                 end_line,
@@ -1026,6 +1029,7 @@ mod tests {
             duration_ms: None,
             exit_code: None,
             state,
+            interrupted_on_close: false,
             prompt: AbsLine(prompt),
             output: AbsLine(output),
             end: end.map(AbsLine),

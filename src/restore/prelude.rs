@@ -96,7 +96,11 @@ pub fn replay<T: EventListener>(
                 (CommandState::Interrupted, separator, Some(cause))
             } else {
                 let end = line(block.end_line).unwrap_or(separator);
-                (block.state, end, None)
+                // Stopped with Ctrl+C by the safe close.
+                let cause = block
+                    .interrupted_on_close
+                    .then_some(InterruptCause::ClosedByXlr8);
+                (block.state, end, cause)
             };
             CommandRecord {
                 id: 0,
@@ -172,6 +176,7 @@ mod tests {
             duration_ms: Some(1_500),
             exit_code: None,
             state,
+            interrupted_on_close: false,
             prompt_line: prompt,
             output_start: output,
             end_line: end,
@@ -245,6 +250,29 @@ mod tests {
         let all: Vec<String> = (-history..0).map(|l| text_of(&term, l)).collect();
         assert!(all.iter().any(|l| l == "$ ls"), "{all:?}");
         assert!(all.iter().any(|l| l == "building"), "{all:?}");
+    }
+
+    #[test]
+    fn blocks_stopped_by_the_close_get_its_label() {
+        let mut term = new_term(20, 4);
+        let mut counter = LineCounter::default();
+        let mut processor: Processor = Processor::new();
+        let mut stopped = block(0, 1, 2, CommandState::Interrupted);
+        stopped.interrupted_on_close = true;
+        let (records, _) = replay(
+            &prelude(vec![stopped], true),
+            "$ ping\r\nreply\r\n^C\r\n",
+            &mut term,
+            &mut counter,
+            &mut processor,
+        );
+        assert_eq!(records[0].state, CommandState::Interrupted);
+        assert_eq!(
+            records[0].origin,
+            RecordOrigin::Restored {
+                interrupted: Some(InterruptCause::ClosedByXlr8)
+            }
+        );
     }
 
     #[test]
