@@ -138,8 +138,6 @@ pub struct TabSnapshot {
 impl TabSnapshot {
     /// `dir/<key>.ansi`, or `None` when the key is not 16 hex digits (a
     /// hand-edited file must not point outside `dir`).
-    // Read by the reader thread's prelude (step 8).
-    #[allow(dead_code)]
     pub fn ansi_file(&self, dir: &Path) -> Option<PathBuf> {
         is_valid_key(&self.key).then(|| dir.join(format!("{}.ansi", self.key)))
     }

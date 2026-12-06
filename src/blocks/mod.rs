@@ -62,6 +62,14 @@ pub struct BlockId(pub u64);
 #[allow(dead_code)]
 impl BlockId {
     pub const BANNER: BlockId = BlockId(0);
+    /// The `Session restored · <date>` band between the restored blocks and
+    /// the live ones (SPEC 14).
+    pub const RESTORED_SEPARATOR: BlockId = BlockId(u64::MAX);
+
+    /// A command block (not the banner nor the separator).
+    pub fn is_command(self) -> bool {
+        self != BlockId::BANNER && self != BlockId::RESTORED_SEPARATOR
+    }
 }
 
 /// Per-block UI metadata not owned by the PTY reader thread.
@@ -162,6 +170,9 @@ pub struct BlockViewport {
     pub hidden_through: u64,
     /// Last record id seen by [`BlockViewport::rebuild`].
     last_id: u64,
+    /// The restored session's separator line (SPEC 14): the band goes
+    /// before the first live block. Set before [`BlockViewport::rebuild`].
+    pub restored_separator: Option<AbsLine>,
 }
 
 /// Whether a command line clears the screen: `clear`, `cls`, `Clear-Host`,
@@ -192,6 +203,7 @@ impl BlockViewport {
             clear_after: 0,
             hidden_through: 0,
             last_id: 0,
+            restored_separator: None,
         }
     }
 
@@ -244,7 +256,7 @@ impl BlockViewport {
         let command_ids: Vec<BlockId> = self
             .entries
             .iter()
-            .filter(|e| e.id != BlockId::BANNER)
+            .filter(|e| e.id.is_command())
             .map(|e| e.id)
             .collect();
         if command_ids.is_empty() {
@@ -269,7 +281,7 @@ impl BlockViewport {
         let command_ids: Vec<BlockId> = self
             .entries
             .iter()
-            .filter(|e| e.id != BlockId::BANNER)
+            .filter(|e| e.id.is_command())
             .map(|e| e.id)
             .collect();
         if command_ids.is_empty() {
@@ -402,8 +414,32 @@ impl BlockViewport {
             }
         }
 
-        // 2. Command blocks.
+        // 2. Command blocks, with the restored session's band before the
+        // first live one (SPEC 14).
+        let mut separator_due = self.restored_separator.is_some()
+            && records
+                .iter()
+                .filter(|r| r.origin.is_restored())
+                .all(|r| r.id > self.hidden_through);
+        let push_separator = |entries: &mut Vec<BlockLayoutEntry>, y: &mut f32| {
+            let h = metrics.truncation_banner_px;
+            entries.push(BlockLayoutEntry {
+                id: BlockId::RESTORED_SEPARATOR,
+                y_start: *y,
+                height: h,
+                header_height: 0.0,
+                first_visible_line: None,
+                visible_line_count: 0,
+                truncated: false,
+                output_lines: 0,
+            });
+            *y += h + metrics.block_gap_px;
+        };
         for rec in records {
+            if separator_due && !rec.origin.is_restored() {
+                push_separator(&mut self.entries, &mut y);
+                separator_due = false;
+            }
             if rec.id <= self.hidden_through || rec.command.as_deref().is_some_and(is_clear_command)
             {
                 continue;
@@ -460,6 +496,10 @@ impl BlockViewport {
             y += height + metrics.block_gap_px;
         }
 
+        if separator_due {
+            push_separator(&mut self.entries, &mut y);
+        }
+
         if last_clear > 0 && split.is_none() {
             split = Some((self.entries.len(), y));
         }
@@ -498,7 +538,10 @@ impl BlockViewport {
     pub fn block_at(&self, y: f32) -> Option<BlockId> {
         let v = self.scroll_y + y;
         let i = self.entries.partition_point(|e| e.y_end() <= v);
-        self.entries.get(i).filter(|e| e.y_start <= v).map(|e| e.id)
+        self.entries
+            .get(i)
+            .filter(|e| e.y_start <= v && e.id != BlockId::RESTORED_SEPARATOR)
+            .map(|e| e.id)
     }
 
     /// Returns the index of the block whose header should stick to the top of
@@ -507,7 +550,7 @@ impl BlockViewport {
         let range = self.visible_range(viewport_height);
         for idx in range {
             let entry = &self.entries[idx];
-            if entry.id == BlockId::BANNER || entry.header_height <= 0.0 {
+            if !entry.id.is_command() || entry.header_height <= 0.0 {
                 continue;
             }
             if entry.y_start < self.scroll_y && entry.y_end() > self.scroll_y + entry.header_height
@@ -731,6 +774,7 @@ mod tests {
             } else {
                 CommandState::Running
             },
+            origin: crate::shell::record::RecordOrigin::Live,
         }
     }
 

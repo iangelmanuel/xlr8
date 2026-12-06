@@ -15,14 +15,22 @@ use crate::restore::model::{
     self, ExpandedDirs, LayoutSnapshot, MAX_EXPANDED_PER_ROOT, SessionFile, ViewSnapshot,
     WindowSnapshot,
 };
+use crate::restore::prelude::Prelude;
 use crate::restore::store::{BlockMeta, SessionMeta, StoreLimits, StoreRequest, TabMeta};
 use crate::restore::window::{MonitorInfo, place};
 use crate::session::{Launch, TermSession};
 use crate::shell::detect::RealSystem;
 use crate::shell::profiles::{Profile, resolve_saved};
-use crate::shell::record::CommandRecord;
+use crate::shell::record::{AbsLine, CommandRecord};
 use crate::tabs::Tab;
 use crate::ui::viewer::TabView;
+
+/// The grid line of `abs` when `lines_to_history` lines entered the
+/// history (negative in the scrollback).
+pub(super) fn grid_line(abs: AbsLine, lines_to_history: u64) -> alacritty_terminal::index::Line {
+    let line = abs.0 as i64 - lines_to_history as i64;
+    alacritty_terminal::index::Line(line.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
 
 /// Most frequent metadata update: dragging the window or typing sends one
 /// every 250 ms at most.
@@ -130,6 +138,7 @@ impl App {
         file: &SessionFile,
         warnings: &mut Vec<String>,
     ) -> Vec<RestoreTab> {
+        let session_dir = self.data_dir.as_ref().map(|d| d.join("session"));
         let names: Vec<&str> = file.tabs.iter().map(|t| t.profile.as_str()).collect();
         let profiles = resolve_saved(&names, &self.settings.config);
         let mut missing = Vec::new();
@@ -145,6 +154,7 @@ impl App {
                     }
                     self.default_profile()
                 });
+                let mut note = None;
                 let start_dir = match &saved.cwd {
                     Some(cwd) if cwd.is_dir() => Some(cwd.clone()),
                     Some(cwd) => {
@@ -152,11 +162,29 @@ impl App {
                             "session: {} no longer exists; tab starts in the profile's folder",
                             cwd.display()
                         );
-                        profile.start_dir(&RealSystem)
+                        let dir = profile.start_dir(&RealSystem);
+                        note = Some(format!(
+                            "folder not found, started in {}",
+                            dir.as_deref().map_or_else(
+                                || "the home folder".to_owned(),
+                                |d| d.display().to_string()
+                            )
+                        ));
+                        dir
                     }
                     None => profile.start_dir(&RealSystem),
                 };
-                let launch = self.launch_in(&profile, start_dir);
+                let mut launch = self.launch_in(&profile, start_dir);
+                launch.prelude = Some(Prelude {
+                    ansi: session_dir
+                        .as_deref()
+                        .filter(|_| saved.output_lines > 0)
+                        .and_then(|dir| saved.ansi_file(dir)),
+                    blocks: saved.blocks.clone(),
+                    clean_shutdown: file.clean_shutdown,
+                    saved_at: file.saved_at,
+                    note,
+                });
                 let key = if model::is_valid_key(&saved.key) {
                     saved.key.to_ascii_lowercase()
                 } else {

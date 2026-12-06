@@ -38,6 +38,7 @@ use crate::config::{self as settings, CursorShapeConfig};
 use crate::event::{TabId, UserEvent};
 use crate::input::{KeyboardMode, KittyFlags};
 use crate::renderer::{CellMetrics, ViewportInsets};
+use crate::restore::prelude::{Prelude, replay};
 use crate::restore::store::{OutputSink, OutputSource};
 use crate::shell::SessionNotifier;
 use crate::shell::marks::{Mark, MarkScanner, local_hostname};
@@ -211,6 +212,9 @@ pub struct Launch {
     /// Where the reader reports new output for the saved session (SPEC 14);
     /// `None` when this instance does not own the session.
     pub save: Option<OutputSink>,
+    /// A restored tab's saved output and blocks, fed before the first PTY
+    /// read (SPEC 14).
+    pub prelude: Option<Prelude>,
 }
 
 impl Launch {
@@ -221,6 +225,7 @@ impl Launch {
             nonce: String::new(),
             cwd: None,
             save: None,
+            prelude: None,
         }
     }
 }
@@ -327,9 +332,12 @@ impl TermSession {
                 notifier: notifier.clone(),
             };
             let scanner = MarkScanner::new(launch.nonce, local_hostname());
+            let prelude = launch.prelude;
             thread::Builder::new()
                 .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &shared, scanner, counter, save))?;
+                .spawn(move || {
+                    read_loop(reader, &shared, scanner, counter, save, prelude.as_ref())
+                })?;
         }
         {
             let command_log = Arc::clone(&command_log);
@@ -614,6 +622,23 @@ impl ReadState {
         }
     }
 
+    /// Feeds a restored tab's saved output and adds its blocks (SPEC 14).
+    fn restore(&mut self, prelude: &Prelude, shared: &ReaderShared) {
+        let text = prelude.read_output();
+        let (records, output, history) = {
+            let mut term = shared.term.lock();
+            let mut counter = lock(&self.counter);
+            let (records, output) =
+                replay(prelude, &text, &mut term, &mut counter, &mut self.processor);
+            self.history_size = term.grid().history_size();
+            (records, output, counter.lines_to_history())
+        };
+        let mut log = lock(&shared.command_log);
+        log.set_history(history, self.history_size);
+        self.synced = (history, self.history_size);
+        log.restore(records, output);
+    }
+
     /// Feeds `bytes` to the emulator, stopping at each shell mark to take
     /// the cursor's absolute line. Returns whether the command log changed.
     fn process(&mut self, bytes: &[u8], shared: &ReaderShared) -> bool {
@@ -645,6 +670,15 @@ impl ReadState {
         if self.marks.is_empty() && history == self.synced {
             return false;
         }
+        if self
+            .marks
+            .iter()
+            .any(|(mark, _)| matches!(mark, Mark::CommandEnd(_)))
+        {
+            // A live command finished: a later `clear` may wipe the
+            // restored scrollback (SPEC 14).
+            lock(&self.counter).keep_history = false;
+        }
         let mut log = lock(&shared.command_log);
         log.set_history(history.0, history.1);
         self.synced = history;
@@ -664,8 +698,20 @@ fn read_loop(
     scanner: MarkScanner,
     counter: Arc<Mutex<LineCounter>>,
     mut save: Option<SaveReporter>,
+    prelude: Option<&Prelude>,
 ) {
     let mut state = ReadState::new(scanner, counter);
+    if let Some(prelude) = prelude {
+        state.restore(prelude, shared);
+        if !shared.log_pending.swap(true, Ordering::AcqRel) {
+            shared
+                .notifier
+                .notify(UserEvent::CommandLogChanged(shared.tab_id));
+        }
+        if !shared.output_pending.swap(true, Ordering::AcqRel) {
+            shared.notifier.notify(UserEvent::PtyOutput(shared.tab_id));
+        }
+    }
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     #[cfg(windows)]
     let mut win32_scanner = Win32ModeScanner::default();
@@ -1181,6 +1227,7 @@ mod tests {
             &shared,
             scanner,
             Arc::new(Mutex::new(LineCounter::default())),
+            None,
             None,
         );
         let log = lock(&shared.command_log);

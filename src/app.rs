@@ -746,6 +746,7 @@ impl App {
                 .session_store
                 .as_ref()
                 .map(crate::restore::store::SessionStore::sink),
+            prelude: None,
         }
     }
 
@@ -5494,11 +5495,12 @@ impl ApplicationHandler<UserEvent> for App {
                         .back()
                         .filter(|r| r.state == CommandState::Running)
                         .and_then(|r| r.command.clone());
+                    // Restored records (SPEC 14) finished in an earlier run.
                     let finished = log
                         .records()
                         .iter()
                         .rev()
-                        .find(|r| r.finished_at.is_some())
+                        .find(|r| r.finished_at.is_some() && !r.origin.is_restored())
                         .map(|r| (r.id, r.exit_code == Some(0)));
                     (running, running_cmd, finished, newly_finished)
                 };
@@ -6246,6 +6248,14 @@ impl ApplicationHandler<UserEvent> for App {
                         );
                         let banner =
                             detect_banner_lines(&term, log.first_prompt_line(), lines_to_history);
+                        let restored = log.restored().cloned();
+                        tab.blocks.restored_separator = restored.as_ref().map(|r| r.separator);
+                        let restored_label = restored.as_ref().map(|r| {
+                            crate::restore::prelude::separator_label(
+                                r,
+                                crate::localtime::cached_offset_secs(),
+                            )
+                        });
                         tab.blocks.rebuild(
                             log.records(),
                             cur_abs,
@@ -6315,8 +6325,12 @@ impl ApplicationHandler<UserEvent> for App {
                             matches,
                             current_match,
                             hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
+                            restored_before: restored
+                                .as_ref()
+                                .map(|r| session_ui::grid_line(r.separator, lines_to_history)),
                         };
                         let blocks_ctx = BlocksRenderContext {
+                            restored_label: restored_label.as_deref(),
                             area: block_area,
                             records: log.records(),
                             lines_to_history,
@@ -6518,11 +6532,25 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         _ => (Vec::new(), None),
                     };
+                    let (classic_lth, restored) = {
+                        let log = tab
+                            .session
+                            .command_log()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (log.lines_to_history(), log.restored().cloned())
+                    };
+                    let restored_line = restored
+                        .as_ref()
+                        .map(|r| session_ui::grid_line(r.separator, classic_lth));
                     let highlights = Highlights {
                         selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
                         matches,
                         current_match,
                         hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
+                        // On the alternate screen nothing is restored.
+                        restored_before: restored_line
+                            .filter(|_| !term.mode().contains(TermMode::ALT_SCREEN)),
                     };
                     renderer.update_grid(&mut term, &highlights);
                     let layout = renderer.layout();
@@ -6591,6 +6619,7 @@ impl ApplicationHandler<UserEvent> for App {
                         grid.screen_lines(),
                         grid.display_offset(),
                     );
+                    let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
                     drop(term);
                     let area = Rect::new(
                         insets.left,
@@ -6598,6 +6627,35 @@ impl ApplicationHandler<UserEvent> for App {
                         (viewport.w - insets.left).max(0.0),
                         (viewport.h - insets.top - insets.bottom).max(0.0),
                     );
+                    // The restored session's band over its blank line (SPEC 14).
+                    if let (Some(r), Some(line), false) = (&restored, restored_line, alt_screen) {
+                        let row = line.0 + display as i32;
+                        if (0..rows as i32).contains(&row) {
+                            let y =
+                                layout.origin[1] + row as f32 * cell_h + (frac * cell_h).round();
+                            let band = Rect::new(
+                                area.x + (crate::ui::design::SPACE[2] * ui_scale).round(),
+                                y,
+                                (area.w - 2.0 * (crate::ui::design::SPACE[2] * ui_scale).round())
+                                    .max(0.0),
+                                cell_h,
+                            );
+                            let label = crate::restore::prelude::separator_label(
+                                r,
+                                crate::localtime::cached_offset_secs(),
+                            );
+                            let mut p = Painter::new(
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &self.settings.theme,
+                                ui_scale,
+                            );
+                            crate::blocks::render::render_restored_separator(
+                                &mut p, band, area, &label,
+                            );
+                        }
+                    }
                     let metrics = ScrollMetrics {
                         content: (history + rows) as f32 * cell_h,
                         view: rows as f32 * cell_h,

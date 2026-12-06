@@ -39,6 +39,10 @@ pub struct LineCounter {
     /// last read: a resize in between resets the region and moves lines
     /// between the screen and the history.
     last: Option<((usize, usize), Option<i32>)>,
+    /// The scrollback holds a restored session (SPEC 14) and no live command
+    /// has finished yet: `CSI 3 J` (sent by `clear`/`cls`) is ignored so it
+    /// does not wipe it.
+    pub keep_history: bool,
 }
 
 impl LineCounter {
@@ -90,6 +94,11 @@ impl<'a, T: EventListener> LineTracker<'a, T> {
             }
         }
         Self { term, counter }
+    }
+
+    /// The terminal being fed.
+    pub fn term(&self) -> &Term<T> {
+        self.term
     }
 
     /// The cursor's absolute line.
@@ -363,6 +372,10 @@ impl<T: EventListener> Handler for LineTracker<'_, T> {
 
     #[inline]
     fn clear_screen(&mut self, mode: ClearMode) {
+        if matches!(mode, ClearMode::Saved) && self.counter.keep_history {
+            log::debug!("CSI 3 J ignored: the scrollback holds the restored session");
+            return;
+        }
         // `CSI 3 J` drops the history but not the count: those lines are
         // evicted, not forgotten.
         if matches!(mode, ClearMode::All) && self.primary() {

@@ -178,6 +178,12 @@ pub fn collect_finished<'a>(
     let mut last = after;
     let mut out = Vec::new();
     for r in records.into_iter().filter(|r| r.id > after) {
+        // Restored from the saved session (SPEC 14): already counted when
+        // they ran.
+        if r.origin.is_restored() {
+            last = r.id;
+            continue;
+        }
         if r.state == CommandState::Running {
             break;
         }
@@ -828,7 +834,24 @@ mod tests {
                 end: None,
             },
             state,
+            origin: crate::shell::record::RecordOrigin::Live,
         }
+    }
+
+    #[test]
+    fn collect_finished_skips_restored_records() {
+        use crate::shell::record::{InterruptCause, RecordOrigin};
+        let mut old = rec(1, "restored", CommandState::Succeeded);
+        old.origin = RecordOrigin::Restored { interrupted: None };
+        let mut cut = rec(2, "npm run dev", CommandState::Interrupted);
+        cut.origin = RecordOrigin::Restored {
+            interrupted: Some(InterruptCause::ClosedByXlr8),
+        };
+        let records = [old, cut, rec(3, "ls", CommandState::Succeeded)];
+        let (cmds, last) = collect_finished(&records, 0, None, None);
+        assert_eq!(last, 3);
+        let texts: Vec<_> = cmds.iter().filter_map(|c| c.command.as_deref()).collect();
+        assert_eq!(texts, ["ls"]);
     }
 
     #[test]

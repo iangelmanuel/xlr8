@@ -37,6 +37,54 @@ pub struct LineRange {
     pub end: Option<AbsLine>,
 }
 
+/// Where a record comes from (SPEC 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordOrigin {
+    /// Seen in this session.
+    #[default]
+    Live,
+    /// From `session.json`; `interrupted` says why it stopped running when
+    /// it was saved as running.
+    Restored { interrupted: Option<InterruptCause> },
+}
+
+impl RecordOrigin {
+    pub fn is_restored(self) -> bool {
+        matches!(self, RecordOrigin::Restored { .. })
+    }
+}
+
+/// Why a restored record that was running stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptCause {
+    /// xlr8 stopped it with Ctrl+C (or killed it) when it closed.
+    ClosedByXlr8,
+    /// xlr8 did not close cleanly (crash, kill, power off).
+    UncleanExit,
+}
+
+impl InterruptCause {
+    /// The label of the block's header.
+    pub fn label(self) -> &'static str {
+        match self {
+            InterruptCause::ClosedByXlr8 => "^C · interrupted when xlr8 closed",
+            InterruptCause::UncleanExit => "interrupted · xlr8 did not close cleanly",
+        }
+    }
+}
+
+/// The restored output of a session (SPEC 14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredOutput {
+    /// The blank line after the restored output, where the separator is
+    /// drawn; everything before it is restored.
+    pub separator: AbsLine,
+    /// When the session was saved.
+    pub saved_at: SystemTime,
+    /// `folder not found, started in <dir>` when the saved cwd was gone.
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandRecord {
     /// Increasing per session, from 1.
@@ -53,6 +101,7 @@ pub struct CommandRecord {
     pub exit_code: Option<i32>,
     pub lines: LineRange,
     pub state: CommandState,
+    pub origin: RecordOrigin,
 }
 
 /// Records kept per session; the oldest is dropped when full.
@@ -75,6 +124,8 @@ pub struct CommandLog {
     next_id: u64,
     /// When the running record started.
     running_since: Option<Instant>,
+    /// Output restored from the saved session (SPEC 14).
+    restored: Option<RestoredOutput>,
 }
 
 impl CommandLog {
@@ -91,7 +142,35 @@ impl CommandLog {
             first_prompt: None,
             next_id: 1,
             running_since: None,
+            restored: None,
         }
+    }
+
+    /// Adds the records of a restored session (SPEC 14), already mapped to
+    /// this grid's lines, before any live one: they get ids `1..=k` and the
+    /// live ones go on from `k + 1`. Their first prompt starts the blocks.
+    pub(crate) fn restore(&mut self, records: Vec<CommandRecord>, output: RestoredOutput) {
+        debug_assert!(self.records.is_empty(), "restore before any live record");
+        let mut restored: VecDeque<CommandRecord> = records
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut record)| {
+                record.id = i as u64 + 1;
+                record
+            })
+            .collect();
+        self.next_id = restored.len() as u64 + 1;
+        if let Some(first) = restored.front() {
+            self.first_prompt = Some(first.lines.prompt);
+        }
+        restored.extend(self.records.drain(..));
+        self.records = restored;
+        self.restored = Some(output);
+    }
+
+    /// The restored output, if this session has one.
+    pub fn restored(&self) -> Option<&RestoredOutput> {
+        self.restored.as_ref()
     }
 
     pub fn records(&self) -> &VecDeque<CommandRecord> {
@@ -261,6 +340,7 @@ impl CommandLog {
                 end: None,
             },
             state: CommandState::Running,
+            origin: RecordOrigin::Live,
         };
         self.next_id += 1;
         if self.records.len() == MAX_RECORDS {
@@ -353,6 +433,52 @@ mod tests {
         fn last(&self) -> &CommandRecord {
             self.log.records().back().expect("a record")
         }
+    }
+
+    fn restored_record(prompt: u64, state: CommandState) -> CommandRecord {
+        CommandRecord {
+            id: 99,
+            command: Some("make".to_owned()),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            finished_at: None,
+            duration: None,
+            exit_code: None,
+            lines: LineRange {
+                prompt: AbsLine(prompt),
+                input: None,
+                output: AbsLine(prompt + 1),
+                end: Some(AbsLine(prompt + 2)),
+            },
+            state,
+            origin: RecordOrigin::Restored { interrupted: None },
+        }
+    }
+
+    #[test]
+    fn live_ids_follow_the_restored_ones() {
+        let mut f = Feed::new();
+        f.log.restore(
+            vec![
+                restored_record(0, CommandState::Succeeded),
+                restored_record(3, CommandState::Interrupted),
+            ],
+            RestoredOutput {
+                separator: AbsLine(6),
+                saved_at: SystemTime::UNIX_EPOCH,
+                note: None,
+            },
+        );
+        let ids: Vec<u64> = f.log.records().iter().map(|r| r.id).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(f.log.first_prompt_line(), Some(AbsLine(0)));
+        assert_eq!(f.log.restored().map(|r| r.separator), Some(AbsLine(6)));
+        f.line = 10;
+        f.command("ls", 0);
+        let last = f.last();
+        assert_eq!(last.id, 3);
+        assert_eq!(last.origin, RecordOrigin::Live);
+        assert_eq!(f.log.first_prompt_line(), Some(AbsLine(0)));
     }
 
     #[test]

@@ -181,11 +181,32 @@ pub struct Highlights {
     pub current_match: Option<Match>,
     /// Link under the pointer with Ctrl/Cmd held: underlined.
     pub hover_link: Option<(Point, Point)>,
+    /// Lines above this one hold a restored session (SPEC 14): drawn at
+    /// [`RESTORED_ALPHA`] over the background.
+    pub restored_before: Option<Line>,
+}
+
+/// Opacity of restored output over the background (SPEC 14).
+pub const RESTORED_ALPHA: f32 = 0.6;
+
+/// `color` at [`RESTORED_ALPHA`] over `background`.
+fn faded(color: [u8; 4], background: [u8; 4]) -> [u8; 4] {
+    let mix = |c: u8, b: u8| {
+        (f32::from(b) + (f32::from(c) - f32::from(b)) * RESTORED_ALPHA).round() as u8
+    };
+    [
+        mix(color[0], background[0]),
+        mix(color[1], background[1]),
+        mix(color[2], background[2]),
+        color[3],
+    ]
 }
 
 /// Highlighted columns of one line, per kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RowSpans {
+    /// The line is restored output.
+    faded: bool,
     selection: Option<(usize, usize)>,
     hover: Option<(usize, usize)>,
     /// One span per match on the line; empty (no allocation) without a
@@ -197,6 +218,7 @@ struct RowSpans {
 impl Highlights {
     fn row_spans(&self, line: Line, cols: usize) -> RowSpans {
         RowSpans {
+            faded: self.restored_before.is_some_and(|end| line < end),
             selection: self
                 .selection
                 .as_ref()
@@ -396,6 +418,11 @@ impl GridInstances {
             } else {
                 (palette.resolve_bg(cell, colors), None)
             };
+            let bg = if spans.faded && bg != default_bg {
+                faded(bg, default_bg)
+            } else {
+                bg
+            };
             self.bg[slot] = if bg == default_bg {
                 BgInstance::zeroed()
             } else {
@@ -445,7 +472,10 @@ impl GridInstances {
             if entry.size[0] == 0 || entry.size[1] == 0 {
                 continue;
             }
-            let color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
+            let mut color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
+            if spans.faded {
+                color = faded(color, default_bg);
+            }
             *glyph_slot = glyph_instance(entry, col, row, layout, color);
         }
     }
@@ -731,6 +761,11 @@ pub fn emit_projected_rows<T: EventListener>(
             } else {
                 (palette.resolve_bg(cell, colors), None)
             };
+            let bg = if spans.faded && bg != default_bg {
+                faded(bg, default_bg)
+            } else {
+                bg
+            };
 
             if bg != default_bg {
                 let mut rect = RectInstance::solid(
@@ -795,7 +830,10 @@ pub fn emit_projected_rows<T: EventListener>(
             if entry.size[0] == 0 || entry.size[1] == 0 {
                 continue;
             }
-            let color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
+            let mut color = fg.unwrap_or_else(|| palette.resolve_fg(cell, colors));
+            if spans.faded {
+                color = faded(color, default_bg);
+            }
             let gx = (cell_x + f32::from(entry.offset[0])).round();
             let gy = (baseline - f32::from(entry.offset[1])).round();
             let gw = f32::from(entry.size[0]);
@@ -1131,6 +1169,7 @@ mod tests {
             hover_link: None,
             matches: Vec::new(),
             current_match: None,
+            restored_before: None,
         }
     }
 
@@ -1212,6 +1251,7 @@ mod tests {
                 Point::new(Line(1), Column(0)),
                 Point::new(Line(1), Column(3)),
             )),
+            restored_before: None,
         };
         grid.rebuild(&mut term, &hover, &mut FakeGlyphs, LAYOUT, false);
         // Row 1 (the link, also the cursor row).
@@ -1220,6 +1260,33 @@ mod tests {
         assert_eq!(underline(0).kind, DecoKind::Solid as u32);
         assert!(underline(3).rect[2] > 0.0);
         assert_eq!(underline(4).rect, [0.0; 4]);
+    }
+
+    #[test]
+    fn restored_lines_are_faded_over_the_background() {
+        let mut term = term_with(10, 3, b"old\r\nnew");
+        let mut grid = GridInstances::new();
+        grid.rebuild(
+            &mut term,
+            &Highlights::default(),
+            &mut FakeGlyphs,
+            LAYOUT,
+            false,
+        );
+        let plain = grid.glyphs[0].color;
+        assert_eq!(grid.glyphs[10].color, plain);
+        let restored = Highlights {
+            restored_before: Some(Line(1)),
+            ..Highlights::default()
+        };
+        grid.rebuild(&mut term, &restored, &mut FakeGlyphs, LAYOUT, false);
+        // The row whose fading changed is rebuilt (the cursor's is damaged
+        // anyway).
+        assert!(grid.damaged.contains(&0), "{:?}", grid.damaged);
+        let bg = Palette::default().background;
+        assert_eq!(grid.glyphs[0].color, faded(plain, opaque(bg)));
+        assert_ne!(grid.glyphs[0].color, plain);
+        assert_eq!(grid.glyphs[10].color, plain);
     }
 
     #[test]
@@ -1234,6 +1301,7 @@ mod tests {
             matches: vec![m(0, 1), m(3, 4), m(6, 7)],
             current_match: Some(m(3, 4)),
             hover_link: None,
+            restored_before: None,
         };
         grid.rebuild(&mut term, &highlights, &mut FakeGlyphs, LAYOUT, false);
         assert_eq!(grid.bg[0].color, Palette::default().match_bg);

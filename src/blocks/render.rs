@@ -15,7 +15,7 @@ use winit::window::CursorIcon;
 use crate::config::theme::Theme;
 use crate::localtime::local_time_string;
 use crate::renderer::{Highlights, ProjectedRow, Renderer};
-use crate::shell::record::{CommandRecord, CommandState};
+use crate::shell::record::{CommandRecord, CommandState, RecordOrigin};
 use crate::ui::design::{
     ACTION_BUTTON, CAPTION, Elevation, ICON_SM, LABEL, MONO, RADIUS_MD, RADIUS_SM, SPACE,
     StateAlpha, TypeStyle, WEIGHT_MEDIUM,
@@ -54,6 +54,8 @@ pub struct BlocksRenderContext<'a> {
     pub hovered_block: Option<BlockId>,
     /// Local UTC offset, for the header times.
     pub utc_offset_secs: i32,
+    /// `Session restored · <date>` (SPEC 14), for the separator band.
+    pub restored_label: Option<&'a str>,
 }
 
 /// Formats a command duration compactly (`12ms`, `1.4s`, `2m 05s`).
@@ -165,6 +167,12 @@ pub fn render_blocks<T: EventListener>(
             let entry = &viewport.entries[idx];
             let card_y = area.y + (entry.y_start - viewport.scroll_y);
             let card = Rect::new(card_x, card_y, card_w, entry.height);
+            if entry.id == BlockId::RESTORED_SEPARATOR {
+                if let Some(label) = ctx.restored_label {
+                    render_restored_separator(&mut p, card, area, label);
+                }
+                continue;
+            }
             let record = (entry.id != BlockId::BANNER)
                 .then(|| find_record(ctx.records, entry.id.0))
                 .flatten();
@@ -345,6 +353,16 @@ fn render_block_header(
     let shaped_time = p.styled(&time, caption_mono, None);
     right -= gap + shaped_time.width.ceil();
     p.emit_centered_y(&shaped_time, right, meta.y, meta.h, muted, clip);
+    // A restored block that was running when the session was saved (SPEC 14).
+    if let RecordOrigin::Restored {
+        interrupted: Some(cause),
+    } = rec.origin
+    {
+        let max = (right - gap - meta.x).max(0.0) * 0.5;
+        let shaped = p.styled(cause.label(), CAPTION, Some(max));
+        right -= gap + shaped.width.ceil();
+        p.emit_centered_y(&shaped, right, meta.y, meta.h, rgba(t.warning, 1.0), clip);
+    }
 
     // Left: abbreviated cwd, branch chip, and `N lines hidden` when
     // collapsed.
@@ -498,6 +516,37 @@ fn render_actions(
             });
         }
     }
+}
+
+/// The `Session restored · <date>` band (SPEC 14), drawn like the
+/// truncation banner: over the blocks, or over the blank line after the
+/// restored output in classic mode.
+pub fn render_restored_separator(p: &mut Painter, rect: Rect, clip: Rect, label: &str) {
+    if rect.is_empty() {
+        return;
+    }
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_SM);
+    p.rect(
+        rect,
+        rgba(t.text_muted, StateAlpha::HOVER),
+        None,
+        radius,
+        clip,
+    );
+    let pad = p.s(SPACE[3]);
+    let icon_px = p.s(ICON_SM);
+    let color = rgba(t.text_muted, 1.0);
+    p.icon(
+        Icon::RotateCcw,
+        Rect::new(rect.x + pad, rect.y, icon_px, rect.h),
+        icon_px,
+        color,
+        clip,
+    );
+    let x = rect.x + pad + icon_px + p.s(SPACE[2]);
+    let msg = p.styled(label, CAPTION, Some((rect.right() - x - pad).max(40.0)));
+    p.emit_centered_y(&msg, x, rect.y, rect.h, color, clip);
 }
 
 fn render_truncation_banner(p: &mut Painter, rect: Rect, area: Rect) {
