@@ -164,6 +164,11 @@ pub struct TopbarParams<'a> {
     pub files_tooltip: &'a str,
     /// The sidebar shows the Files section: the button is drawn active.
     pub files_active: bool,
+    /// Tooltip of the Browser button, with its shortcut (SPEC 14).
+    pub browser_tooltip: &'a str,
+    /// Local servers listening in the active tab: the button's badge
+    /// (none with 0).
+    pub browser_badge: usize,
 }
 
 /// State of the window buttons of a custom title bar.
@@ -280,15 +285,14 @@ pub fn render_topbar(
         });
     }
 
-    // Right-aligned action buttons (right-to-left order); Browser is a
-    // disabled placeholder until SPEC 14.
+    // Right-aligned action buttons (right-to-left order).
     let actions = [
         (TopbarAction::Settings, Icon::Settings, "Settings", true),
         (
             TopbarAction::Browser,
             Icon::Globe,
-            "Browser — coming soon",
-            false,
+            params.browser_tooltip,
+            true,
         ),
         (
             TopbarAction::Files,
@@ -353,6 +357,23 @@ pub fn render_topbar(
             tooltip: Some(tooltip.into()),
             enabled,
         });
+        if action == TopbarAction::Browser && params.browser_badge > 0 {
+            // The number of listening servers, top right of the icon.
+            let mut p = super::widgets::Painter::new(renderer, text_cache, out, theme, scale);
+            let t = *p.tokens();
+            let text = if params.browser_badge > 9 {
+                "9+".to_owned()
+            } else {
+                params.browser_badge.to_string()
+            };
+            let shaped = p.styled(&text, super::design::CAPTION, None);
+            let h = (slot.h * 0.5).round().max(1.0);
+            let w = (shaped.width + p.s(4.0)).max(h).ceil();
+            let badge = Rect::new(slot.right() - w + p.s(2.0), slot.y - p.s(1.0), w, h);
+            p.rect(badge, rgba(t.accent, 1.0), None, h * 0.5, bar);
+            let x = badge.x + (badge.w - shaped.width) * 0.5;
+            p.emit_centered_y(&shaped, x, badge.y, badge.h, rgba(t.on_accent, 1.0), bar);
+        }
     }
 
     if let Some(buttons) = params.window_buttons {

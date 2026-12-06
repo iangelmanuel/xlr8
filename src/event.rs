@@ -38,6 +38,8 @@ pub enum UserEvent {
         port: u16,
         listening: bool,
     },
+    /// The system browser could not open a URL (SPEC 14).
+    BrowserOpenFailed(String),
     /// The `session-store` thread finished the final save (SPEC 14).
     SessionSaved,
     /// The `session-store` thread deleted the saved session (SPEC 14).
@@ -193,6 +195,7 @@ impl fmt::Debug for UserEvent {
             Self::CommandLogChanged(id) => f.debug_tuple("CommandLogChanged").field(id).finish(),
             Self::BenchDone => f.write_str("BenchDone"),
             Self::SessionSaved => f.write_str("SessionSaved"),
+            Self::BrowserOpenFailed(msg) => f.debug_tuple("BrowserOpenFailed").field(msg).finish(),
             Self::PortDetected { tab, port, .. } => f
                 .debug_struct("PortDetected")
                 .field("tab", tab)

@@ -923,6 +923,13 @@ impl App {
             });
         }
         entries.push(PaletteEntry {
+            kind: PaletteKind::OpenPort,
+            category: "Action",
+            title: "Open Port in Browser…".to_owned(),
+            shortcut: None,
+            icon: Icon::Globe,
+        });
+        entries.push(PaletteEntry {
             kind: PaletteKind::ShowWelcome,
             category: "Action",
             title: "Show welcome".to_owned(),
@@ -1008,6 +1015,7 @@ impl App {
             PaletteKind::Files(FilesCommand::OpenFolderInEditor) => self.open_cwd_in_editor(),
             PaletteKind::Files(FilesCommand::RevealCurrentFolder) => self.reveal_cwd(),
             PaletteKind::Files(FilesCommand::ToggleDiffLayout) => self.toggle_diff_layout(),
+            PaletteKind::OpenPort => self.open_browser_menu(true),
         }
     }
 
@@ -3040,6 +3048,13 @@ impl App {
             menu.menu.select(usize::from(idx));
             self.schedule_redraw();
         }
+        if let Prompt::BrowserMenu(menu) = &mut self.prompt
+            && let Some(WidgetId::BrowserMenuItem(idx)) = self.ui_state.hovered
+            && menu.selected != usize::from(idx)
+        {
+            menu.selected = usize::from(idx);
+            self.schedule_redraw();
+        }
         if let Prompt::ProfileMenu(menu) = &mut self.prompt
             && let Some(WidgetId::ProfileMenuItem(idx)) = self.ui_state.hovered
             && idx < menu.profiles.len()
@@ -3490,6 +3505,10 @@ impl App {
             self.context_menu_press(pos, button == MouseButton::Left);
             return;
         }
+        if pressed && matches!(self.prompt, Prompt::BrowserMenu(_)) {
+            self.browser_menu_press(pos, button == MouseButton::Left);
+            return;
+        }
         // Right-click on a Files or Changes row opens its context menu.
         if pressed
             && button == MouseButton::Right
@@ -3684,6 +3703,7 @@ impl App {
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
+                            WidgetId::TopbarAction(TopbarAction::Browser) => self.browser_button(),
                             WidgetId::SidebarStats => {
                                 self.perform(Action::OpenStats, event_loop);
                             }
@@ -4265,6 +4285,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::ContextMenu(_)) {
             self.context_menu_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::BrowserMenu(_)) {
+            self.browser_menu_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::ProfileMenu(_)) {
@@ -4931,7 +4955,7 @@ impl App {
                 true
             }
             Action::OpenBrowser => {
-                self.push_toast(ToastKind::Info, "Browser preview — coming soon".to_owned());
+                self.browser_button();
                 true
             }
             Action::RenameTab => {
@@ -5222,6 +5246,8 @@ enum Prompt {
     ContextMenu(Box<files_ui::FileMenu>),
     /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
     CloseConfirm(crate::ui::close_dialog::CloseDialog),
+    /// The Browser menu (SPEC 14).
+    BrowserMenu(crate::ui::browser_menu::BrowserMenu),
 }
 
 /// What a key in the search bar asks for.
@@ -5905,6 +5931,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
+            UserEvent::BrowserOpenFailed(message) => self.push_toast(ToastKind::Error, message),
             UserEvent::PortDetected { tab, url, port } => self.on_port_detected(tab, url, port),
             UserEvent::PortProbed {
                 tab,
@@ -6211,6 +6238,15 @@ impl ApplicationHandler<UserEvent> for App {
                     Some(combo) => format!("Files ({combo})"),
                     None => "Files".to_owned(),
                 };
+                let browser_tooltip = match self
+                    .settings
+                    .keymap
+                    .combo_label(Action::OpenBrowser, Platform::current())
+                {
+                    Some(combo) => format!("Open in browser ({combo})"),
+                    None => "Open in browser".to_owned(),
+                };
+                let browser_badge = self.active_tab().map_or(0, |t| t.ports.live());
                 // The file viewer (SPEC 13), gathered before the renderer is
                 // borrowed.
                 let viewer_on = self.viewer_active();
@@ -6820,6 +6856,8 @@ impl ApplicationHandler<UserEvent> for App {
                     now,
                     window_buttons,
                     files_tooltip: &files_tooltip,
+                    browser_tooltip: &browser_tooltip,
+                    browser_badge,
                     files_active,
                 };
                 #[cfg(windows)]
@@ -6986,6 +7024,27 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                if let Prompt::BrowserMenu(menu) = &mut self.prompt {
+                    let urls = self
+                        .tabs
+                        .active()
+                        .map(|t| t.ports.urls.clone())
+                        .unwrap_or_default();
+                    let from = self.ui_draw.mark();
+                    crate::ui::browser_menu::render_browser_menu(
+                        menu,
+                        &urls,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                    overlay_drawn = Some((OverlayKind::ContextMenu, from, self.ui_draw.mark()));
+                }
                 if let Prompt::ContextMenu(menu) = &mut self.prompt {
                     let from = self.ui_draw.mark();
                     crate::ui::context_menu::render_context_menu(

@@ -34,6 +34,9 @@ pub enum PaletteKind {
     ShowWelcome,
     /// File explorer commands without a shortcut of their own (SPEC 13).
     Files(FilesCommand),
+    /// `Open Port in Browser…`: the Browser menu with its port field
+    /// (SPEC 14).
+    OpenPort,
 }
 
 /// Palette-only commands of the file explorer, viewer and diff (SPEC 13).

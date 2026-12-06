@@ -5,9 +5,15 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::App;
+use winit::event::{ElementState, KeyEvent};
+use winit::keyboard::{Key, NamedKey};
+
+use super::{App, Prompt};
 use crate::event::{TabId, UserEvent};
 use crate::ports::{PROBE_RETRIES, PROBE_RETRY_EVERY, PortProber, PortScanner, Probe};
+use crate::ui::browser_menu::{BrowserMenu, openable, port_url};
+use crate::ui::state::{TopbarAction, WidgetId};
+use crate::ui::toast::ToastKind;
 
 impl App {
     /// The detection for a new tab's reader; `None` with `--bench`.
@@ -101,6 +107,139 @@ impl App {
         }
         if let Some(prober) = &self.port_prober {
             prober.probe(probe);
+        }
+    }
+}
+
+impl App {
+    /// The top bar's Browser button and `open_browser`: with one server
+    /// listening it opens; with none or several, the menu.
+    pub(super) fn browser_button(&mut self) {
+        let listening: Vec<String> = self
+            .active_tab()
+            .map(|t| {
+                t.ports
+                    .urls
+                    .iter()
+                    .filter(|u| u.state == crate::ports::PortState::Listening)
+                    .map(|u| u.url.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let [url] = listening.as_slice() {
+            let url = url.clone();
+            self.open_in_browser(url);
+            return;
+        }
+        self.open_browser_menu(false);
+    }
+
+    /// Opens the Browser menu under its button (`field`: with the port
+    /// field selected) and checks its ports again.
+    pub(super) fn open_browser_menu(&mut self, field: bool) {
+        let anchor = self
+            .ui_state
+            .rect_of(WidgetId::TopbarAction(TopbarAction::Browser))
+            .unwrap_or_default();
+        let urls = self.active_tab().map_or(0, |t| t.ports.urls.len());
+        self.prompt = Prompt::BrowserMenu(BrowserMenu::new(anchor, urls, field));
+        if let Some(id) = self.tabs.active_id() {
+            self.recheck_ports(id);
+        }
+        self.schedule_redraw();
+    }
+
+    /// The active tab's URLs, most recent first (as the menu lists them).
+    fn menu_urls(&self) -> Vec<String> {
+        self.active_tab()
+            .map(|t| t.ports.urls.iter().rev().map(|u| u.url.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn browser_menu_key(&mut self, event: &KeyEvent) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        let urls = self.menu_urls();
+        let n = urls.len();
+        let Prompt::BrowserMenu(menu) = &mut self.prompt else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowUp) => menu.move_by(-1, n),
+            Key::Named(NamedKey::ArrowDown) => menu.move_by(1, n),
+            Key::Named(NamedKey::Escape) => self.prompt = Prompt::None,
+            Key::Named(NamedKey::Backspace) if menu.field_selected(n) => {
+                menu.port_text.pop();
+            }
+            Key::Named(NamedKey::Enter) => {
+                let target = if menu.field_selected(n) {
+                    menu.port().map(port_url)
+                } else {
+                    urls.get(menu.selected).cloned()
+                };
+                if let Some(url) = target {
+                    self.prompt = Prompt::None;
+                    self.open_in_browser(url);
+                }
+            }
+            _ => {
+                if let Some(text) = event.text.as_deref() {
+                    for c in text.chars() {
+                        menu.type_digit(c, n);
+                    }
+                }
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// A press while the menu is open: a URL opens, the field takes the
+    /// keyboard, anywhere else closes the menu.
+    pub(super) fn browser_menu_press(&mut self, pos: [f32; 2], left: bool) {
+        let urls = self.menu_urls();
+        let hit = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+        let Prompt::BrowserMenu(menu) = &mut self.prompt else {
+            return;
+        };
+        match hit {
+            Some(WidgetId::BrowserMenuItem(i)) if left => {
+                if let Some(url) = urls.get(usize::from(i)).cloned() {
+                    self.prompt = Prompt::None;
+                    self.open_in_browser(url);
+                }
+            }
+            Some(WidgetId::BrowserPortField) => menu.selected = urls.len(),
+            _ if !menu.rect.contains(pos[0], pos[1]) => self.prompt = Prompt::None,
+            _ => {}
+        }
+        self.schedule_redraw();
+    }
+
+    /// Opens `url` in the system browser on a short-lived thread; only
+    /// `http`/`https` URLs to this machine. A failure comes back as an
+    /// error toast.
+    pub(super) fn open_in_browser(&mut self, url: String) {
+        if !openable(&url) {
+            log::warn!("browser: not a local http(s) URL, not opened: {url}");
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("open-browser".into())
+            .spawn(move || {
+                if let Err(err) = open::that_detached(&url) {
+                    log::warn!("browser: cannot open {url}: {err}");
+                    let _ = proxy.send_event(UserEvent::BrowserOpenFailed(format!(
+                        "Could not open {url}: {err}"
+                    )));
+                }
+            });
+        if let Err(err) = spawned {
+            self.push_toast(
+                ToastKind::Error,
+                format!("Could not open the browser: {err}"),
+            );
         }
     }
 }

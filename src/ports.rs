@@ -328,8 +328,6 @@ impl TabPorts {
     }
 
     /// Ports that listen now.
-    // The Browser button's badge (step 15).
-    #[allow(dead_code)]
     pub fn live(&self) -> usize {
         self.urls
             .iter()

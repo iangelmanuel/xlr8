@@ -86,13 +86,11 @@ The command palette also has `Open Folder in Editor`, `Reveal Current Folder` an
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
+| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open the local server detected in the active tab in the system browser (like the top bar's Browser button). With one server listening it opens at once; with none or several, a menu lists them (`listening` / `checking…`) with `Open port…` below. Also in the palette: `Open Port in Browser…` opens the menu on the port field |
 | `clear_saved_session` | none | none | Delete the saved session (`session.json` and the saved output). The current tabs are saved again on the next change. Also in the palette (`Clear Saved Session`) |
 
-### Reserved actions (upcoming specs)
-
-| Action (`config.json`) | Windows / Linux | macOS | Target |
-| --- | --- | --- | --- |
-| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open detected `localhost` port in browser (SPEC 14) |
+In the Browser menu: `↑`/`↓` move, `Enter` opens the selected URL (or the typed
+port), digits go to `Open port…`, `Backspace` deletes one, `Esc` closes.
 
 ## Modal & mouse interactions
 

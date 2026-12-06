@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod brands;
+pub mod browser_menu;
 pub mod chrome;
 pub mod close_dialog;
 pub mod completion_popup;

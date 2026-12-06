@@ -716,9 +716,16 @@ fn close_interrupt_stops_ping() {
         });
         // Let ping install its Ctrl+C handling (see the test above).
         std::thread::sleep(Duration::from_millis(500));
+        // Like the close: a second Ctrl+C when the first one came too
+        // early (a loaded machine starts ping late).
         live.session.interrupt();
+        let second = Instant::now() + Duration::from_secs(1);
         live.wait("ping to stop", COMMAND_TIMEOUT, |live| {
-            live.with_log(|log| log.current().is_none())
+            let stopped = live.with_log(|log| log.current().is_none());
+            if !stopped && Instant::now() >= second {
+                live.session.interrupt();
+            }
+            stopped
         });
         let record = live.records().pop().expect("a record");
         assert_eq!(record.command.as_deref(), Some(command));
