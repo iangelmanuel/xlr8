@@ -33,7 +33,11 @@ pub fn render_page(
     clip: Rect,
 ) -> f32 {
     let mut y = area.y;
-    y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
+    if state.page == SettingsPage::Session {
+        y += render_session(p, ui, hits, state, area.x, y, area.w, clip);
+    } else {
+        y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
+    }
     if state.page == SettingsPage::History {
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
     }
@@ -82,6 +86,119 @@ fn render_fields(
             continue;
         }
         y += render_field(p, ui, hits, state, i as u16, field, x, y, w, clip) + gap;
+    }
+    y - y0
+}
+
+/// The Session page (SPEC 14): its fields in four sections, with
+/// `Clear saved session` under Restore. Returns the height used.
+#[allow(clippy::too_many_arguments)]
+fn render_session(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &mut SettingsState,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let gap = p.s(SPACE[5]);
+    let mut y = y0;
+    let sections: [(&str, Icon, &[&str]); 4] = [
+        (
+            "Restore",
+            Icon::History,
+            &[
+                "session.restore",
+                "session.max_lines_per_tab",
+                "session.max_save_delay_secs",
+            ],
+        ),
+        (
+            "Closing",
+            Icon::Close,
+            &["session.confirm_close", "session.close_timeout_ms"],
+        ),
+        ("Browser preview", Icon::Globe, &["browser.detect_ports"]),
+        (
+            "Notifications",
+            Icon::Bell,
+            &[
+                "notifications.enabled",
+                "notifications.osc",
+                "notifications.long_command_secs",
+            ],
+        ),
+    ];
+    for (n, (title, icon, paths)) in sections.into_iter().enumerate() {
+        if n > 0 {
+            y += p.s(SPACE[4]);
+        }
+        let heading = p.styled(title, TITLE, Some(w));
+        let icon_px = p.s(ICON_MD);
+        p.icon(
+            icon,
+            Rect::new(x, y, icon_px, heading.height),
+            icon_px,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        p.emit(&heading, x + icon_px + p.s(SPACE[2]), y, p.fg(1.0), clip);
+        y += heading.height + p.s(SPACE[4]);
+        for (i, field) in fields_of(SettingsPage::Session) {
+            if paths.contains(&field.path) {
+                y += render_field(p, ui, hits, state, i as u16, field, x, y, w, clip) + gap;
+            }
+        }
+        if title == "Restore" {
+            y += clear_session_button(p, ui, hits, state, x, y, w, clip) + gap;
+        }
+    }
+    y - y0
+}
+
+/// `Clear saved session` (two clicks) and what it does; the saved output
+/// is not encrypted, so the page says it.
+#[allow(clippy::too_many_arguments)]
+fn clear_session_button(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &SettingsState,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let mut y = y0;
+    let (label, style) = if state.confirm == Some(ConfirmTarget::ClearSession) {
+        ("Click again to clear", ButtonStyle::Danger)
+    } else {
+        ("Clear saved session", ButtonStyle::Normal)
+    };
+    let r = controls::draw_button(
+        p,
+        ui,
+        hits,
+        x,
+        y,
+        label,
+        None,
+        style,
+        WidgetId::SettingsButton(SettingsButton::ClearSavedSession),
+        clip,
+    );
+    y += r.h + p.s(SPACE[2]);
+    for text in [
+        "Forget the saved tabs and output. The current tabs are saved again on the next change.",
+        "The saved output is plain text in the data folder and may hold secrets printed in the terminal. Set Saved lines per tab to 0 to save none.",
+    ] {
+        let shaped = p.styled(text, CAPTION, Some(w));
+        p.emit(&shaped, x, y, rgba(t.text_muted, 1.0), clip);
+        y += shaped.height + p.s(SPACE[1]);
     }
     y - y0
 }

@@ -1,6 +1,6 @@
 # Lucide Icon Font Subset
 
-`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~14.4 KiB, family name `"lucide"`; glyphs from `lucide-static` 1.86.0).
+`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~15.2 KiB, family name `"lucide"`; glyphs from `lucide-static` 1.86.0).
 
 ## Included glyphs
 
@@ -49,6 +49,8 @@
 | External link | `external-link` | `U+E0B9` |
 | Folder search | `folder-search` | `U+E339` |
 | Eye | `eye` | `U+E0BA` |
+| Bell (notifications) | `bell` | `U+E059` |
+| History (session) | `history` | `U+E1F5` |
 
 ## Regenerating the subset
 
@@ -75,6 +77,8 @@ subsetter.populate(unicodes=[
     # SPEC 13: file explorer, viewer and diff.
     0xE0CC, 0xE36B, 0xE31C, 0xE30D, 0xE31E, 0xE316,
     0xE359, 0xE408, 0xE0B9, 0xE339, 0xE0BA,
+    # SPEC 14: sessions and notifications.
+    0xE059, 0xE1F5,
 ])
 subsetter.subset(font)
 font.save("assets/icons/lucide-subset.ttf")
@@ -101,7 +105,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ---
 
 Icons derived from the Feather project (`arrow-down`, `arrow-up`, `check`,
-`chevron-down`, `chevron-right`, `copy`, `external-link`, `eye`, `file`,
+`bell`, `chevron-down`, `chevron-right`, `copy`, `external-link`, `eye`, `file`,
 `file-text`, `folder`, `globe`, `info`, `plus`, `search`, `settings`, `terminal`,
 `x`, and related circle/alert variants)
 are additionally licensed under the MIT License:

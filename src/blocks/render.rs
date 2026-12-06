@@ -573,7 +573,7 @@ pub fn render_restored_separator(p: &mut Painter, rect: Rect, clip: Rect, label:
     let icon_px = p.s(ICON_SM);
     let color = rgba(t.text_muted, 1.0);
     p.icon(
-        Icon::RotateCcw,
+        Icon::History,
         Rect::new(rect.x + pad, rect.y, icon_px, rect.h),
         icon_px,
         color,

@@ -425,6 +425,9 @@ impl SettingsState {
             SettingsButton::ResetStats => {
                 self.two_step(ConfirmTarget::ResetStats, Action::ResetStats, out)
             }
+            SettingsButton::ClearSavedSession => {
+                self.two_step(ConfirmTarget::ClearSession, Action::ClearSavedSession, out)
+            }
             // Handled by the profile, keybinding and theme pages.
             SettingsButton::NewProfile
             | SettingsButton::Profile(..)
@@ -1078,6 +1081,19 @@ mod tests {
             }]
         );
         assert!(s.release().actions.is_empty());
+    }
+
+    #[test]
+    fn clear_saved_session_needs_two_clicks() {
+        let mut s = state();
+        let clear = WidgetId::SettingsButton(SettingsButton::ClearSavedSession);
+        assert!(press(&mut s, clear).actions.is_empty());
+        assert_eq!(s.confirm, Some(ConfirmTarget::ClearSession));
+        assert_eq!(
+            press(&mut s, clear).actions,
+            [SettingsAction::Perform(Action::ClearSavedSession)]
+        );
+        assert_eq!(s.confirm, None);
     }
 
     #[test]

@@ -23,9 +23,9 @@ its default removes the key) and applies at once through hot reload. If
   in the config.json page), hidden files, `.gitignore` and the diff view. Below, the
   editors found on this machine with their path, and `Rescan` to look again (after
   installing one). See [external editor](#external-editor).
-- **Session:** restoring the last session, closing with running commands, the
-  browser preview of local servers and desktop notifications (the `session`,
-  `browser` and `notifications` keys).
+- **Session:** four sections (Restore, Closing, Browser preview, Notifications)
+  with the `session`, `browser` and `notifications` keys, and `Clear saved session`
+  (two clicks) under Restore. See [sessions](sessions.md).
 - **Keybindings:** see [shortcuts](shortcuts.md#customizing-shortcuts).
 - **Themes:** gallery and editor, see [themes](themes.md).
 - **config.json:** the file itself, with highlighting, line numbers and validation

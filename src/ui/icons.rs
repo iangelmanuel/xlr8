@@ -58,6 +58,9 @@ pub enum Icon {
     ExternalLink,
     FolderSearch,
     Eye,
+    /// Sessions, notifications (SPEC 14).
+    Bell,
+    History,
 }
 
 impl Icon {
@@ -108,6 +111,8 @@ impl Icon {
             Self::ExternalLink => '\u{E0B9}',
             Self::FolderSearch => '\u{E339}',
             Self::Eye => '\u{E0BA}',
+            Self::Bell => '\u{E059}',
+            Self::History => '\u{E1F5}',
         }
     }
 
@@ -174,6 +179,8 @@ impl Icon {
             "external-link" => Some(Self::ExternalLink),
             "folder-search" => Some(Self::FolderSearch),
             "eye" => Some(Self::Eye),
+            "bell" => Some(Self::Bell),
+            "history" => Some(Self::History),
             _ => None,
         }
     }

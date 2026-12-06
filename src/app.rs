@@ -876,7 +876,7 @@ impl App {
                 Action::OpenBrowser => Icon::Globe,
                 Action::OpenInEditor => Icon::FileCode,
                 Action::OpenChanges => Icon::GitBranch,
-                Action::ClearSavedSession => Icon::RotateCcw,
+                Action::ClearSavedSession => Icon::History,
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
                 _ => Icon::Terminal,
             };

@@ -94,6 +94,8 @@ pub enum SettingsButton {
     JsonKeepMine,
     /// `Rescan` on the Files page (SPEC 13).
     RescanEditors,
+    /// `Clear saved session` on the Session page (SPEC 14).
+    ClearSavedSession,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -101,6 +103,8 @@ pub enum SettingsButton {
 pub enum ConfirmTarget {
     ClearHistory,
     ResetStats,
+    /// `Clear saved session` (SPEC 14).
+    ClearSession,
     /// Row of the profile list.
     DeleteProfile(u16),
     /// Card of the theme gallery.
@@ -114,6 +118,9 @@ impl ConfirmTarget {
         match self {
             ConfirmTarget::ClearHistory => WidgetId::SettingsButton(SettingsButton::ClearHistory),
             ConfirmTarget::ResetStats => WidgetId::SettingsButton(SettingsButton::ResetStats),
+            ConfirmTarget::ClearSession => {
+                WidgetId::SettingsButton(SettingsButton::ClearSavedSession)
+            }
             ConfirmTarget::DeleteProfile(row) => {
                 WidgetId::SettingsButton(SettingsButton::Profile(row, profiles::ProfileOp::Delete))
             }
