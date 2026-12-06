@@ -34,6 +34,9 @@ pub enum BenchKind {
     Typing,
     /// `--bench files` (SPEC 13): file tree, index, viewer and diff.
     Files,
+    /// `--bench session` (SPEC 14): restore, saves, snapshots and the port
+    /// scanner's cost.
+    Session,
 }
 
 impl BenchKind {
@@ -41,7 +44,8 @@ impl BenchKind {
     /// dumps no file).
     fn file_name(self) -> Option<&'static str> {
         match self {
-            Self::Throughput => Some("xlr8-bench-100mb.txt"),
+            // The session bench dumps the throughput file too.
+            Self::Throughput | Self::Session => Some("xlr8-bench-100mb.txt"),
             Self::Drawing => Some("xlr8-bench-drawing-100mb.txt"),
             Self::Typing | Self::Files => None,
         }
@@ -183,6 +187,9 @@ pub struct BenchReport {
     /// `--bench files` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<FilesBenchReport>,
+    /// `--bench session` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::bench_session::SessionBenchReport>,
 }
 
 impl BenchReport {
@@ -344,7 +351,7 @@ pub fn prepare_file(kind: BenchKind) -> io::Result<Option<PathBuf>> {
             log::info!("bench: generating {}", path.display());
             let mut out = BufWriter::with_capacity(1 << 20, File::create(&path)?);
             match kind {
-                BenchKind::Throughput => generate(&mut out, BENCH_BYTES)?,
+                BenchKind::Throughput | BenchKind::Session => generate(&mut out, BENCH_BYTES)?,
                 BenchKind::Drawing => generate_drawing(&mut out, BENCH_BYTES)?,
                 BenchKind::Typing | BenchKind::Files => return Ok(None),
             }
@@ -424,9 +431,14 @@ fn sentinel() -> Vec<u8> {
 }
 
 /// 64-bit LCG (Knuth's MMIX constants); output from the high bits.
-struct Lcg(u64);
+pub(crate) struct Lcg(u64);
 
 impl Lcg {
+    /// The bench sequence shifted by `salt` (`--bench session` tabs).
+    pub(crate) fn seeded(salt: u64) -> Self {
+        Self(SEED ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    }
+
     fn next(&mut self) -> u32 {
         self.0 = self
             .0
@@ -444,7 +456,7 @@ impl Lcg {
     }
 }
 
-fn push_line(rng: &mut Lcg, line: &mut Vec<u8>) {
+pub(crate) fn push_line(rng: &mut Lcg, line: &mut Vec<u8>) {
     for token in 0..TOKENS_PER_LINE {
         if token > 0 {
             line.push(b' ');

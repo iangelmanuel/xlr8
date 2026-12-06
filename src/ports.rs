@@ -57,7 +57,14 @@ pub struct PlainLineFilter {
     line: Vec<u8>,
     /// The current line passed [`MAX_LINE`]: dropped up to its `\n`.
     overflow: bool,
+    /// The last bytes of the previous read, to find a host split between
+    /// two reads.
+    carry: [u8; CARRY],
+    carry_len: usize,
 }
+
+/// Longest host in [`HOSTS`] minus one.
+const CARRY: usize = 8;
 
 impl Default for PlainLineFilter {
     fn default() -> Self {
@@ -65,14 +72,61 @@ impl Default for PlainLineFilter {
             state: Esc::Ground,
             line: Vec::with_capacity(256),
             overflow: false,
+            carry: [0; CARRY],
+            carry_len: 0,
         }
     }
 }
 
+/// Whether `bytes`, or `carry` joined to its start, holds a local host.
+fn has_host(carry: &[u8], bytes: &[u8]) -> bool {
+    let mut joint = [0u8; CARRY * 2];
+    let head = bytes.len().min(CARRY);
+    joint[..carry.len()].copy_from_slice(carry);
+    joint[carry.len()..carry.len() + head].copy_from_slice(&bytes[..head]);
+    let joint = &joint[..carry.len() + head];
+    HOSTS
+        .iter()
+        .any(|host| memmem::find(bytes, host).is_some() || memmem::find(joint, host).is_some())
+}
+
 impl PlainLineFilter {
     /// Feeds output bytes; `on_line` gets every finished line (without its
-    /// `\n` nor `\r`).
-    pub fn feed(&mut self, bytes: &[u8], mut on_line: impl FnMut(&[u8])) {
+    /// `\n` nor `\r`) that may hold a local host (the others may be
+    /// skipped).
+    ///
+    /// Fast path: when no host is in this read (nor split with the previous
+    /// one) nor in the open line, every line ending in this read is skipped
+    /// without filtering it; only the text after its last `\n` is kept.
+    /// That costs a few SIMD searches per read instead of a pass over every
+    /// byte. A host broken by an escape sequence in the middle of the word
+    /// (`local\e[1mhost`) is not seen there; servers color the port, not
+    /// the host.
+    pub fn feed(&mut self, bytes: &[u8], on_line: impl FnMut(&[u8])) {
+        let carry = &self.carry[..self.carry_len];
+        let skip =
+            !has_host(carry, bytes) && !HOSTS.iter().any(|h| memmem::find(&self.line, h).is_some());
+        let keep = bytes.len().min(CARRY);
+        let mut tail = [0u8; CARRY];
+        // The new carry: the end of `carry + bytes`.
+        let total = self.carry_len + bytes.len();
+        let from_carry = CARRY.saturating_sub(bytes.len()).min(self.carry_len);
+        tail[..from_carry]
+            .copy_from_slice(&self.carry[self.carry_len - from_carry..self.carry_len]);
+        tail[from_carry..from_carry + keep].copy_from_slice(&bytes[bytes.len() - keep..]);
+        self.carry = tail;
+        self.carry_len = (from_carry + keep).min(total);
+        if skip && let Some(last) = memchr::memrchr(b'\n', bytes) {
+            self.state = Esc::Ground;
+            self.line.clear();
+            self.overflow = false;
+            self.filter(&bytes[last + 1..], on_line);
+            return;
+        }
+        self.filter(bytes, on_line);
+    }
+
+    fn filter(&mut self, bytes: &[u8], mut on_line: impl FnMut(&[u8])) {
         let mut i = 0;
         while i < bytes.len() {
             if self.state == Esc::Ground {
@@ -446,8 +500,51 @@ mod tests {
     fn lines(bytes: &[u8]) -> Vec<String> {
         let mut filter = PlainLineFilter::default();
         let mut out = Vec::new();
-        filter.feed(bytes, |l| out.push(String::from_utf8_lossy(l).into_owned()));
+        // Every line (the slow path), to check the filtering itself.
+        filter.filter(bytes, |l| out.push(String::from_utf8_lossy(l).into_owned()));
         out
+    }
+
+    #[test]
+    fn fast_path_skips_lines_without_a_host_and_keeps_the_rest() {
+        let mut filter = PlainLineFilter::default();
+        let mut out = Vec::new();
+        // No host: nothing reaches the parser.
+        filter.feed(b"\x1b[31mbuild\x1b[0m ok\r\nmore\r\n", |l| {
+            out.push(String::from_utf8_lossy(l).into_owned())
+        });
+        assert!(out.is_empty());
+        // A host split between two reads.
+        for chunk in [&b"ready at http://loc"[..], b"alhost:3000/ now\n"] {
+            filter.feed(chunk, |l| out.push(String::from_utf8_lossy(l).into_owned()));
+        }
+        assert_eq!(out, ["ready at http://localhost:3000/ now"]);
+        // A line started (with its host) in a read without a host after it.
+        out.clear();
+        filter.feed(b"x\nListening on 127.0.0.1:", |l| {
+            out.push(String::from_utf8_lossy(l).into_owned())
+        });
+        filter.feed(b"8080\nplain\n", |l| {
+            out.push(String::from_utf8_lossy(l).into_owned())
+        });
+        // Reads with a host take the slow path: their other lines come too.
+        assert!(
+            out.iter().any(|l| l == "Listening on 127.0.0.1:8080"),
+            "{out:?}"
+        );
+        // A colored line without a host after the last newline is kept
+        // for the next read, which brings the host.
+        out.clear();
+        filter.feed(b"done\n\x1b[36m  Local: ", |l| {
+            out.push(String::from_utf8_lossy(l).into_owned())
+        });
+        filter.feed(b"http://localhost:5173/\x1b[39m\n", |l| {
+            out.push(String::from_utf8_lossy(l).into_owned())
+        });
+        assert!(
+            out.iter().any(|l| l == "  Local: http://localhost:5173/"),
+            "{out:?}"
+        );
     }
 
     fn urls(output: &[u8]) -> Vec<(String, u16)> {

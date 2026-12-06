@@ -157,7 +157,10 @@ impl App {
         file: &SessionFile,
         warnings: &mut Vec<String>,
     ) -> Vec<RestoreTab> {
-        let session_dir = self.data_dir.as_ref().map(|d| d.join("session"));
+        let session_dir = match self.bench.as_ref().and_then(|b| b.session.as_ref()) {
+            Some(bench) => Some(bench.session_dir()),
+            None => self.data_dir.as_ref().map(|d| d.join("session")),
+        };
         let names: Vec<&str> = file.tabs.iter().map(|t| t.profile.as_str()).collect();
         let profiles = resolve_saved(&names, &self.settings.config);
         let mut missing = Vec::new();

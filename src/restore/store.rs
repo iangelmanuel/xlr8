@@ -133,16 +133,18 @@ pub enum StoreEvent {
 
 /// The rows of a tab's main screen, read under its lock.
 pub trait TermOutput: Send + Sync {
-    /// Locks the grid, describes it, and appends to `rows` the rows from
-    /// `from` (or the oldest one still in the grid) up to `until` (or the
-    /// end of the history when `None`), at most `max` of them. Copies
-    /// nothing on the alternate screen.
+    /// Locks the grid, describes it, and appends to `rows` the cells of the
+    /// rows from `from` (or the oldest one still in the grid) up to `until`
+    /// (or the end of the history when `None`), at most `max` of them, one
+    /// row after another (`columns` cells each). Copies nothing on the
+    /// alternate screen. The buffer is reused between reads: no allocation
+    /// under the lock once it has grown.
     fn read(
         &self,
         from: AbsLine,
         until: Option<AbsLine>,
         max: usize,
-        rows: &mut Vec<Vec<Cell>>,
+        rows: &mut Vec<Cell>,
     ) -> GridInfo;
 }
 
@@ -174,7 +176,7 @@ impl<T: Send> TermOutput for OutputSource<T> {
         from: AbsLine,
         until: Option<AbsLine>,
         max: usize,
-        rows: &mut Vec<Vec<Cell>>,
+        rows: &mut Vec<Cell>,
     ) -> GridInfo {
         let term = self.term.lock();
         let lines_to_history = ORIGIN
@@ -207,7 +209,7 @@ impl<T: Send> TermOutput for OutputSource<T> {
         let columns = grid.columns();
         for abs in first.0..end.0 {
             let row = &grid[Line((abs as i64 - lines_to_history as i64) as i32)];
-            rows.push((0..columns).map(|c| row[Column(c)].clone()).collect());
+            rows.extend_from_slice(&row[..Column(columns)]);
         }
         info
     }
@@ -339,7 +341,7 @@ struct Store {
     /// After a clear or a limits change: rewrite every `.ansi`.
     rewrite_all: bool,
     /// Reused row buffer.
-    rows: Vec<Vec<Cell>>,
+    rows: Vec<Cell>,
 }
 
 impl Store {
@@ -584,7 +586,7 @@ impl Store {
 fn snapshot_output(
     output: &mut TabOutput,
     max_lines: usize,
-    rows: &mut Vec<Vec<Cell>>,
+    rows: &mut Vec<Cell>,
 ) -> Option<(String, WrittenOutput)> {
     // A resize between chunks restarts once; a second one gives up until
     // the next save.
@@ -600,7 +602,7 @@ fn snapshot_output(
 fn try_snapshot(
     output: &mut TabOutput,
     max_lines: usize,
-    rows: &mut Vec<Vec<Cell>>,
+    rows: &mut Vec<Cell>,
 ) -> Option<Option<(String, WrittenOutput)>> {
     let mut info = output.source.read(AbsLine(0), Some(AbsLine(0)), 0, rows);
     if info.alt_screen {
@@ -667,7 +669,7 @@ fn try_snapshot(
             break;
         }
         let mut abs = chunk.first;
-        for row in rows.iter() {
+        for row in rows.chunks(chunk.columns.max(1)) {
             abs = AbsLine(abs.0 + 1);
             if !push_row(&mut line, row) {
                 out.clear();
@@ -695,7 +697,7 @@ fn try_snapshot(
     let mut line_start = screen_info.first;
     let mut abs = screen_info.first;
     line.clear();
-    for row in rows.iter() {
+    for row in rows.chunks(screen_info.columns.max(1)) {
         abs = AbsLine(abs.0 + 1);
         if !push_row(&mut line, row) || abs == screen_info.bottom {
             let mut text = String::new();
@@ -722,6 +724,36 @@ fn try_snapshot(
         starts.push(start);
     }
     Some(Some((text, WrittenOutput { starts })))
+}
+
+/// `--bench session` (SPEC 14): one tab's snapshot, timed.
+pub struct BenchSnapshot {
+    output: TabOutput,
+    rows: Vec<Cell>,
+}
+
+impl BenchSnapshot {
+    pub fn new(source: Arc<dyn TermOutput>) -> Self {
+        Self {
+            output: TabOutput {
+                source,
+                cache: None,
+                dirty: true,
+                resized: false,
+                written: None,
+            },
+            rows: Vec::new(),
+        }
+    }
+
+    /// Converts the tab as a save would (incrementally after the first
+    /// call); returns the time and the lines it holds.
+    pub fn run(&mut self, max_lines: usize) -> (Duration, usize) {
+        let started = Instant::now();
+        let lines = snapshot_output(&mut self.output, max_lines, &mut self.rows)
+            .map_or(0, |(_, written)| written.starts.len());
+        (started.elapsed(), lines)
+    }
 }
 
 /// The last `max_lines` of `lines`, each followed by `\r\n`.

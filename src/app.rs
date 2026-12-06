@@ -346,6 +346,8 @@ pub struct BenchRun {
     typing: Option<TypingRun>,
     /// `Some` in `--bench files`.
     files: Option<bench_files::FilesRun>,
+    /// `Some` in `--bench session`: the synthetic session (SPEC 14).
+    session: Option<crate::bench_session::BenchSession>,
 }
 
 impl BenchRun {
@@ -356,7 +358,14 @@ impl BenchRun {
             started: None,
             typing: (kind == BenchKind::Typing).then(TypingRun::new),
             files: None,
+            session: None,
         }
+    }
+
+    /// `--bench session`: the synthetic session it restores.
+    pub fn with_session(mut self, session: crate::bench_session::BenchSession) -> Self {
+        self.session = Some(session);
+        self
     }
 
     /// `--bench files`: the synthetic repository to drive.
@@ -1839,6 +1848,20 @@ impl App {
                 .files
                 .as_ref()
                 .map(bench_files::FilesRun::finished_report),
+            session: run
+                .session
+                .as_ref()
+                .zip(run.file.as_deref())
+                .map(|(_, file)| {
+                    let mut session = crate::bench_session::SessionBenchReport {
+                        restore_first_frame_ms: self.first_frame.map_or(0.0, bench::ms),
+                        ui_frame_p99_during_save_ms: bench::ms(stats.p99()),
+                        ..Default::default()
+                    };
+                    log::info!("bench: snapshots and scanner throughput (no window)…");
+                    crate::bench_session::measure(file, &mut session);
+                    session
+                }),
         };
         match report.write() {
             Ok(path) => log::info!("bench report written to {}", path.display()),
@@ -5439,12 +5462,20 @@ impl ApplicationHandler<UserEvent> for App {
             self.bench.as_ref().and_then(|r| r.file.as_ref()),
             restored_first,
         ) {
-            (Some(file), _) => (
-                Launch::classic(bench::command(file)),
-                None,
-                Profile::detected(APP_NAME, PathBuf::from("bench")),
-                None,
-            ),
+            (Some(file), _) => {
+                let mut launch = Launch::classic(bench::command(file));
+                // `--bench session`: its output is saved too.
+                launch.save = self
+                    .session_store
+                    .as_ref()
+                    .map(crate::restore::store::SessionStore::sink);
+                (
+                    launch,
+                    None,
+                    Profile::detected(APP_NAME, PathBuf::from("bench")),
+                    None,
+                )
+            }
             (None, Some(first)) => (first.launch, None, first.profile, Some(first.pending)),
             // A normal run, or `--bench typing` (the real shell).
             (None, None) => {

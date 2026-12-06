@@ -13,6 +13,7 @@
 mod app;
 mod app_state;
 mod bench;
+mod bench_session;
 mod bindings;
 mod blocks;
 mod clipboard;
@@ -75,6 +76,7 @@ fn main() -> Result<(), winit::error::EventLoopError> {
             std::process::exit(1);
         }
     };
+    let bench_kind = bench;
     let bench = if let Some(kind) = bench {
         match bench::prepare_file(kind) {
             Ok(file) if kind == BenchKind::Files => match bench::prepare_files_repo() {
@@ -93,7 +95,23 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     } else {
         None
     };
-    let (paths, settings) = load_settings();
+    let (paths, mut settings) = load_settings();
+    // `--bench session` (SPEC 14): a synthetic session in a temp folder,
+    // restored at startup and saved every second; never the user's.
+    let bench_session = (bench_kind == Some(BenchKind::Session)).then(|| {
+        let profile =
+            shell::profiles::resolve_startup(None, &settings.config, &mut Vec::new()).name;
+        match bench_session::prepare(&profile) {
+            Ok(session) => session,
+            Err(err) => {
+                log::error!("bench: cannot write the synthetic session: {err}");
+                std::process::exit(1);
+            }
+        }
+    });
+    if bench_session.is_some() {
+        settings.config.session.max_save_delay_secs = 1;
+    }
     // First run (directories, schemas, minimal config.json) off the startup path.
     if let Some(paths) = &paths {
         config::init::spawn(paths.clone());
@@ -135,16 +153,34 @@ fn main() -> Result<(), winit::error::EventLoopError> {
         });
     // The session to restore (SPEC 14): read once (it is small), only by the
     // instance that owns it and with `session.restore`.
-    let startup_session = paths
-        .as_ref()
-        .filter(|_| session_lock.is_some() && settings.config.session.restore)
-        .map(|paths| restore::model::read_for_startup(&paths.session_file()))
-        .unwrap_or_default();
+    let startup_session = match &bench_session {
+        Some(session) => (Some(Box::new(session.file.clone())), None),
+        None => paths
+            .as_ref()
+            .filter(|_| session_lock.is_some() && settings.config.session.restore)
+            .map(|paths| restore::model::read_for_startup(&paths.session_file()))
+            .unwrap_or_default(),
+    };
     // The saved session (SPEC 14): only the instance that owns it.
-    let session_store = paths
-        .as_ref()
-        .filter(|_| session_lock.is_some())
-        .and_then(|paths| spawn_session_store(paths, event_loop.create_proxy()));
+    let store_config = match &bench_session {
+        Some(session) => Some(restore::store::StoreConfig {
+            session_file: session.session_file(),
+            session_dir: session.session_dir(),
+        }),
+        None => paths
+            .as_ref()
+            .filter(|_| session_lock.is_some())
+            .map(|paths| restore::store::StoreConfig {
+                session_file: paths.session_file(),
+                session_dir: paths.session_dir(),
+            }),
+    };
+    let session_store =
+        store_config.and_then(|config| spawn_session_store(config, event_loop.create_proxy()));
+    let bench = match bench_session {
+        Some(session) => bench.map(|run| run.with_session(session)),
+        None => bench,
+    };
     if let Some(paths) = paths {
         config::watcher::spawn(paths, event_loop.create_proxy());
     }
@@ -171,14 +207,10 @@ fn main() -> Result<(), winit::error::EventLoopError> {
 /// Starts the `session-store` thread (SPEC 14); its answers reach the UI
 /// thread as `UserEvent::SessionSaved` / `SessionCleared`.
 fn spawn_session_store(
-    paths: &Paths,
+    config: restore::store::StoreConfig,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
 ) -> Option<restore::store::SessionStore> {
-    use restore::store::{SessionStore, StoreConfig, StoreEvent};
-    let config = StoreConfig {
-        session_file: paths.session_file(),
-        session_dir: paths.session_dir(),
-    };
+    use restore::store::{SessionStore, StoreEvent};
     let store = SessionStore::spawn(config, move |event| {
         let _ = proxy.send_event(match event {
             StoreEvent::Saved => UserEvent::SessionSaved,
@@ -296,6 +328,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     Some("files") => {
                         args.next();
                         BenchKind::Files
+                    }
+                    Some("session") => {
+                        args.next();
+                        BenchKind::Session
                     }
                     _ => BenchKind::Throughput,
                 });
