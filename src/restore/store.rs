@@ -119,12 +119,8 @@ pub enum StoreRequest {
     /// The tab is gone; its `.ansi` is deleted at the next save.
     TabClosed { tab: TabId },
     /// Final save: every tab, `clean_shutdown: true`; answers `Saved`.
-    // Sent by the safe close (step 10 of SPEC 14).
-    #[allow(dead_code)]
     Final,
     /// Deletes the saved session; answers `Cleared`.
-    // Sent by "Clear Saved Session" (step 12 of SPEC 14).
-    #[allow(dead_code)]
     Clear,
 }
 

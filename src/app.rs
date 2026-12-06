@@ -859,6 +859,7 @@ impl App {
                 Action::OpenBrowser => Icon::Globe,
                 Action::OpenInEditor => Icon::FileCode,
                 Action::OpenChanges => Icon::GitBranch,
+                Action::ClearSavedSession => Icon::RotateCcw,
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
                 _ => Icon::Terminal,
             };
@@ -4907,6 +4908,10 @@ impl App {
                 self.open_changes();
                 true
             }
+            Action::ClearSavedSession => {
+                self.clear_saved_session();
+                true
+            }
             Action::OpenInEditor => {
                 match self.viewer_editor_request() {
                     Some(request) => self.open_in_editor(request),
@@ -5882,7 +5887,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
-            UserEvent::SessionCleared => log::debug!("session: saved session cleared"),
+            UserEvent::SessionCleared => self.push_toast(
+                ToastKind::Info,
+                "Saved session cleared. The current tabs are saved again on the next change."
+                    .to_owned(),
+            ),
             UserEvent::TabSpawnFailed {
                 id,
                 profile_name,

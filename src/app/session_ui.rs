@@ -85,6 +85,23 @@ impl App {
         None
     }
 
+    /// «Clear Saved Session» (SPEC 14): the `session-store` thread deletes
+    /// `session.json`, `session.corrupt.json` and `session/`, and answers
+    /// `SessionCleared`.
+    pub(super) fn clear_saved_session(&mut self) {
+        match &self.session_store {
+            Some(store) => {
+                store.send(StoreRequest::Clear);
+                // A change already pending would save it all again.
+                self.session_meta_dirty = false;
+            }
+            None => self.push_toast(
+                crate::ui::toast::ToastKind::Info,
+                "Another xlr8 window owns the saved session; clear it from there.".to_owned(),
+            ),
+        }
+    }
+
     /// Tells the store that `tab` is gone (its `.ansi` goes at the next save).
     pub(super) fn session_tab_closed(&mut self, tab: crate::event::TabId) {
         if let Some(store) = &self.session_store {

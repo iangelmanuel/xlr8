@@ -82,6 +82,12 @@ In the file tree: `↑`/`↓` move, `→` expands, `←` collapses or goes to th
 The command palette also has `Open Folder in Editor`, `Reveal Current Folder` and
 `Diff: Toggle Inline/Side by Side`.
 
+### Session
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `clear_saved_session` | none | none | Delete the saved session (`session.json` and the saved output). The current tabs are saved again on the next change. Also in the palette (`Clear Saved Session`) |
+
 ### Reserved actions (upcoming specs)
 
 | Action (`config.json`) | Windows / Linux | macOS | Target |

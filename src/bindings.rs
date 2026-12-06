@@ -82,11 +82,14 @@ pub enum Action {
     /// Opens the sidebar on its Changes section and the first file's diff
     /// (SPEC 13).
     OpenChanges,
+    /// Deletes the saved session (SPEC 14); palette and settings, no
+    /// default shortcut.
+    ClearSavedSession,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 42;
+    pub const COUNT: usize = 43;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -132,6 +135,7 @@ impl Action {
         Action::ClearScreen,
         Action::ClearBlocks,
         Action::OpenChanges,
+        Action::ClearSavedSession,
     ];
 
     /// Name in `config.json`.
@@ -179,6 +183,7 @@ impl Action {
             Action::ClearScreen => "clear_screen",
             Action::ClearBlocks => "clear_blocks",
             Action::OpenChanges => "open_changes",
+            Action::ClearSavedSession => "clear_saved_session",
         }
     }
 
@@ -228,6 +233,7 @@ impl Action {
             Action::ClearScreen => "Clear Screen",
             Action::ClearBlocks => "Clear Blocks",
             Action::OpenChanges => "Show Changes",
+            Action::ClearSavedSession => "Clear Saved Session",
         }
     }
 
@@ -559,6 +565,8 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some((ch('k'), primary)),
         // SPEC 13: open_changes.
         Some((ch('g'), secondary)),
+        // SPEC 14: clear_saved_session (palette and settings only).
+        None,
     ]
 }
 
@@ -1058,8 +1066,9 @@ mod tests {
                 "{platform:?} defaults had conflicts: {warnings:?}"
             );
             // SPEC 09: open_stats, pause_history, clear_history and
-            // reset_stats have no default shortcut.
-            let unbound = 4;
+            // reset_stats have no default shortcut; nor clear_saved_session
+            // (SPEC 14).
+            let unbound = 5;
             let expected = match platform {
                 Platform::Macos => Action::COUNT - unbound - 1, // copy_or_interrupt is None on macOS
                 Platform::Windows | Platform::Linux => Action::COUNT - unbound,
