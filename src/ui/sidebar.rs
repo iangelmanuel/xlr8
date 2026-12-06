@@ -108,15 +108,24 @@ pub struct SidebarState {
 impl SidebarState {
     /// The search text of the active section (each section keeps its own).
     pub fn active_filter_mut(&mut self) -> &mut String {
-        match self.section {
+        self.filter_mut_for(self.section)
+    }
+
+    pub fn active_filter(&self) -> &str {
+        self.filter_for(self.section)
+    }
+
+    /// The search text of `section`.
+    pub fn filter_mut_for(&mut self, section: SidebarSection) -> &mut String {
+        match section {
             SidebarSection::Files => &mut self.files.filter,
             SidebarSection::Changes => &mut self.changes_filter,
             SidebarSection::Sessions => &mut self.filter,
         }
     }
 
-    pub fn active_filter(&self) -> &str {
-        match self.section {
+    pub fn filter_for(&self, section: SidebarSection) -> &str {
+        match section {
             SidebarSection::Files => &self.files.filter,
             SidebarSection::Changes => &self.changes_filter,
             SidebarSection::Sessions => &self.filter,
@@ -209,6 +218,9 @@ pub struct SidebarParams<'a> {
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
     pub now: Instant,
+    /// The section drawn instead of `SidebarState::section`: Sessions while
+    /// Files and Changes float (SPEC 14).
+    pub section_override: Option<SidebarSection>,
 }
 
 /// `Statistics` row at the foot of the sidebar: chart icon and label.
@@ -322,6 +334,7 @@ pub fn render_sidebar(
     let pad_x = p.s(SPACE[3]);
     let content_w = (panel.w - border_w).max(0.0);
 
+    let section = params.section_override.unwrap_or(state.section);
     // Section switcher (SPEC 13), when there is more than one section.
     let mut header_top = panel.y + p.s(SPACE[3]);
     if params.sections.len() > 1 {
@@ -331,12 +344,13 @@ pub fn render_sidebar(
             (content_w - pad_x * 2.0).max(0.0),
             p.s(CONTROL_H),
         );
-        render_section_switcher(p, params, state.section, ui_state, bar, panel, hits);
+        render_section_switcher(p, params, section, ui_state, bar, panel, hits);
         header_top = bar.bottom() + p.s(SPACE[2]);
     }
-    let sessions = state.section == SidebarSection::Sessions;
+    let sessions = section == SidebarSection::Sessions;
 
-    // Header (SPEC 12): the search field, then (Sessions) the split `+` / `▾`.
+    // Header (SPEC 12): the search field, then (Sessions) the split `+` / `▾`;
+    // (Files, Changes) the float button (SPEC 14).
     let header_rect = Rect::new(panel.x, header_top, content_w, p.s(CONTROL_H));
     let header_inner = header_rect.inset(Padding::xy(pad_x, 0.0));
     let mut hrow = Row::new(header_inner, p.s(SPACE[2]), Align::Center);
@@ -348,8 +362,31 @@ pub fn render_sidebar(
     } else {
         (Rect::default(), Rect::default())
     };
+    if !sessions {
+        let detach = hrow.next_right(btn_h, btn_h);
+        let id = WidgetId::SidebarDetach;
+        let hover = ui_state.hover_t(id, now);
+        if hover > 0.001 {
+            let tint = p.fg(StateAlpha::PRESSED * hover);
+            p.rect(detach, tint, None, p.s(RADIUS_MD), panel);
+        }
+        let fg = if ui_state.hovered == Some(id) {
+            p.fg(1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        let px = p.s(ICON_SM);
+        p.icon(Icon::PictureInPicture, detach, px, fg, panel);
+        hits.push(HitRegion {
+            id,
+            rect: detach.intersect(panel),
+            cursor: CursorIcon::Pointer,
+            tooltip: Some("Float Files and Changes".to_owned()),
+            enabled: true,
+        });
+    }
     let search_rect = hrow.remaining_rect();
-    let filter = state.active_filter().to_owned();
+    let filter = state.filter_for(section).to_owned();
     if search_rect.w > p.s(SPACE[7]) {
         let edit = params.search_focused.then_some(EditView {
             text: &filter,
@@ -374,7 +411,7 @@ pub fn render_sidebar(
             (search_rect.w - icon_w).max(0.0),
             search_rect.h,
         );
-        let placeholder = match state.section {
+        let placeholder = match section {
             SidebarSection::Sessions => "Search",
             SidebarSection::Files => "Filter files",
             SidebarSection::Changes => "Filter changes",
@@ -468,7 +505,7 @@ pub fn render_sidebar(
     );
     render_stats_entry(p, footer, ui_state, hits);
 
-    match state.section {
+    match section {
         SidebarSection::Sessions => {
             render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
         }
@@ -517,6 +554,130 @@ pub fn render_sidebar(
         tooltip: None,
         enabled: true,
     });
+}
+
+/// Files and Changes floating over the terminal (SPEC 14): the frame of
+/// `ui::float`, the Files/Changes switcher, the search field and the
+/// section. `params.sections` is `[Files, Changes]`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_explorer_float(
+    params: &SidebarParams<'_>,
+    state: &mut SidebarState,
+    ui_state: &mut UiState,
+    theme: &Theme,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    clip: Rect,
+) {
+    use super::float::{self, PanelKind};
+    state.files.list_rect = Rect::default();
+    state.changes.list_rect = Rect::default();
+    let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
+    let p = &mut painter;
+    let t = *p.tokens();
+    let now = params.now;
+    let title = state.section.title();
+    let content = float::render_frame(
+        p,
+        ui_state,
+        hits,
+        PanelKind::Explorer,
+        rect,
+        state.section.icon(),
+        title,
+        "Dock in the sidebar",
+        clip,
+    );
+    let panel = content.intersect(clip);
+    let pad_x = p.s(SPACE[3]);
+    let bar = Rect::new(
+        content.x + pad_x,
+        content.y + p.s(SPACE[3]),
+        (content.w - pad_x * 2.0).max(0.0),
+        p.s(CONTROL_H),
+    );
+    render_section_switcher(p, params, state.section, ui_state, bar, panel, hits);
+    let search_rect = Rect::new(bar.x, bar.bottom() + p.s(SPACE[2]), bar.w, p.s(CONTROL_H));
+    let filter = state.active_filter().to_owned();
+    if search_rect.w > p.s(SPACE[7]) {
+        let edit = params.search_focused.then_some(EditView {
+            text: &filter,
+            cursor: filter.len(),
+            all_selected: false,
+        });
+        widgets::field_box(p, search_rect, params.search_focused, false, panel);
+        let icon_px = p.s(ICON_SM);
+        let icon_w = icon_px + p.s(SPACE[2]);
+        let icon_slot = Rect::new(
+            search_rect.x + p.s(SPACE[3]),
+            search_rect.y,
+            icon_px,
+            search_rect.h,
+        );
+        let muted = rgba(t.text_muted, 1.0);
+        p.icon(Icon::Search, icon_slot, icon_px, muted, panel);
+        let text_rect = Rect::new(
+            search_rect.x + icon_w,
+            search_rect.y,
+            (search_rect.w - icon_w).max(0.0),
+            search_rect.h,
+        );
+        let placeholder = if state.section == SidebarSection::Changes {
+            "Filter changes"
+        } else {
+            "Filter files"
+        };
+        widgets::field_text(
+            p,
+            text_rect,
+            &filter,
+            edit,
+            placeholder,
+            UiFont::Sans,
+            search_rect.intersect(panel),
+        );
+        hits.push(HitRegion {
+            id: WidgetId::FloatSearch,
+            rect: search_rect.intersect(panel),
+            cursor: CursorIcon::Text,
+            tooltip: None,
+            enabled: true,
+        });
+    }
+    let top = search_rect.bottom() + p.s(SPACE[3]);
+    let area = Rect::new(
+        content.x,
+        top,
+        content.w,
+        (content.bottom() - top - p.s(SPACE[2])).max(0.0),
+    );
+    if state.section == SidebarSection::Changes {
+        changes::render_changes(
+            p,
+            &mut state.changes,
+            params.changes,
+            &state.changes_filter,
+            ui_state,
+            area,
+            now,
+            hits,
+        );
+    } else {
+        panel::render_files(
+            p,
+            &mut state.files,
+            ui_state,
+            area,
+            params.files_focused,
+            now,
+            hits,
+        );
+    }
+    float::push_edges(p, hits, PanelKind::Explorer, rect);
 }
 
 /// The segmented section switcher: icon and name per section (the name

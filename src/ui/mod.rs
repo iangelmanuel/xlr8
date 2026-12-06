@@ -3,12 +3,14 @@
 pub mod anim;
 pub mod brands;
 pub mod browser_menu;
+pub mod browser_panel;
 pub mod chrome;
 pub mod close_dialog;
 pub mod completion_popup;
 pub mod context_menu;
 pub mod design;
 pub mod files;
+pub mod float;
 pub mod history_search;
 pub mod icons;
 pub mod layout;

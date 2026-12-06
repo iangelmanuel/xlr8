@@ -66,6 +66,14 @@ pub enum WidgetId {
     BrowserMenuItem(u16),
     /// `Open port…` of the Browser menu.
     BrowserPortField,
+    /// A control of the built-in browser panel (SPEC 14).
+    Browser(super::browser_panel::BrowserPart),
+    /// A part of a floating panel's frame (SPEC 14).
+    Float(super::float::PanelKind, super::float::FloatPart),
+    /// The search field of the floating explorer (SPEC 14).
+    FloatSearch,
+    /// «Float» in the sidebar header of Files and Changes (SPEC 14).
+    SidebarDetach,
     BlockToggleCollapse(u64),
     InputEditor,
     DirectCancel,

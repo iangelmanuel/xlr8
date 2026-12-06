@@ -34,9 +34,78 @@ pub enum PaletteKind {
     ShowWelcome,
     /// File explorer commands without a shortcut of their own (SPEC 13).
     Files(FilesCommand),
-    /// `Open Port in Browser…`: the Browser menu with its port field
+    /// `Open Port in Browser…`: the browser's address field (or the
+    /// Browser menu with its port field without the built-in browser)
     /// (SPEC 14).
     OpenPort,
+    /// Built-in browser and floating panel commands (SPEC 14).
+    Browser(BrowserCommand),
+}
+
+/// Palette-only commands of the built-in browser and the floating panels
+/// (SPEC 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserCommand {
+    ToggleFloat,
+    Reload,
+    DevTools,
+    NextViewport,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    CopyUrl,
+    OpenExternal,
+    ClearData,
+    /// Files and Changes leave the sidebar (or go back to it).
+    FloatExplorer,
+}
+
+impl BrowserCommand {
+    pub const ALL: [BrowserCommand; 11] = [
+        BrowserCommand::ToggleFloat,
+        BrowserCommand::Reload,
+        BrowserCommand::DevTools,
+        BrowserCommand::NextViewport,
+        BrowserCommand::ZoomIn,
+        BrowserCommand::ZoomOut,
+        BrowserCommand::ZoomReset,
+        BrowserCommand::CopyUrl,
+        BrowserCommand::OpenExternal,
+        BrowserCommand::ClearData,
+        BrowserCommand::FloatExplorer,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            BrowserCommand::ToggleFloat => "Browser: Float / Dock",
+            BrowserCommand::Reload => "Browser: Reload",
+            BrowserCommand::DevTools => "Browser: Open DevTools",
+            BrowserCommand::NextViewport => "Browser: Next Viewport (Mobile, Tablet, Responsive)",
+            BrowserCommand::ZoomIn => "Browser: Zoom In",
+            BrowserCommand::ZoomOut => "Browser: Zoom Out",
+            BrowserCommand::ZoomReset => "Browser: Reset Zoom",
+            BrowserCommand::CopyUrl => "Browser: Copy URL",
+            BrowserCommand::OpenExternal => "Browser: Open Page in System Browser",
+            BrowserCommand::ClearData => "Browser: Clear Data and Reload",
+            BrowserCommand::FloatExplorer => "Files: Float / Dock Files and Changes",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            BrowserCommand::ToggleFloat => Icon::PictureInPicture,
+            BrowserCommand::Reload => Icon::RotateCw,
+            BrowserCommand::DevTools => Icon::Bug,
+            BrowserCommand::NextViewport => Icon::Smartphone,
+            BrowserCommand::ZoomIn => Icon::Plus,
+            BrowserCommand::ZoomOut => Icon::Minus,
+            BrowserCommand::ZoomReset => Icon::RotateCcw,
+            BrowserCommand::CopyUrl => Icon::Copy,
+            BrowserCommand::OpenExternal => Icon::ExternalLink,
+            BrowserCommand::ClearData => Icon::Trash,
+            BrowserCommand::FloatExplorer => Icon::ListTree,
+        }
+    }
 }
 
 /// Palette-only commands of the file explorer, viewer and diff (SPEC 13).
