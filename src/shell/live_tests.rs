@@ -130,6 +130,7 @@ impl Live {
                 cwd: Some(start_dir.to_path_buf()),
                 save: None,
                 prelude: None,
+                ports: None,
             },
             TermSize {
                 cols: 120,

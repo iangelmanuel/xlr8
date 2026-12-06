@@ -215,6 +215,8 @@ pub struct Launch {
     /// A restored tab's saved output and blocks, fed before the first PTY
     /// read (SPEC 14).
     pub prelude: Option<Prelude>,
+    /// Local server URLs in the output (SPEC 14, `browser.detect_ports`).
+    pub ports: Option<crate::ports::PortScanner>,
 }
 
 impl Launch {
@@ -226,6 +228,7 @@ impl Launch {
             cwd: None,
             save: None,
             prelude: None,
+            ports: None,
         }
     }
 }
@@ -341,10 +344,19 @@ impl TermSession {
             };
             let scanner = MarkScanner::new(launch.nonce, local_hostname());
             let prelude = launch.prelude;
+            let ports = launch.ports;
             thread::Builder::new()
                 .name("pty-reader".into())
                 .spawn(move || {
-                    read_loop(reader, &shared, scanner, counter, save, prelude.as_ref())
+                    read_loop(
+                        reader,
+                        &shared,
+                        scanner,
+                        counter,
+                        save,
+                        prelude.as_ref(),
+                        ports,
+                    )
                 })?;
         }
         {
@@ -788,6 +800,7 @@ fn read_loop(
     counter: Arc<Mutex<LineCounter>>,
     mut save: Option<SaveReporter>,
     prelude: Option<&Prelude>,
+    mut ports: Option<crate::ports::PortScanner>,
 ) {
     let mut state = ReadState::new(scanner, counter);
     if let Some(prelude) = prelude {
@@ -828,6 +841,9 @@ fn read_loop(
             }
         }
         let log_changed = state.process(&buf[..n], shared);
+        if let Some(ports) = &mut ports {
+            ports.feed(&buf[..n]);
+        }
         if let Some(save) = &mut save {
             save.output(shared.tab_id);
         }
@@ -1316,6 +1332,7 @@ mod tests {
             &shared,
             scanner,
             Arc::new(Mutex::new(LineCounter::default())),
+            None,
             None,
             None,
         );

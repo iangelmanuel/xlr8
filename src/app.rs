@@ -767,6 +767,7 @@ impl App {
                 .as_ref()
                 .map(crate::restore::store::SessionStore::sink),
             prelude: None,
+            ports: None,
         }
     }
 
