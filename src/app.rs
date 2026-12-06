@@ -285,6 +285,8 @@ pub struct App {
     /// `(tab, record id)` running when the close began: saved with the
     /// «interrupted when xlr8 closed» label if they end interrupted.
     closing_records: std::collections::HashSet<(TabId, u64)>,
+    /// Sessions of tabs closed while busy, being stopped (SPEC 14).
+    background_close: crate::shutdown::BackgroundClose<TermSession>,
     /// Saved order of the restored tabs (to insert the late ones).
     restore_order: std::collections::HashMap<TabId, usize>,
     /// The `session-store` thread (SPEC 14); `None` when another instance
@@ -586,6 +588,7 @@ impl App {
             pending_restore: std::collections::HashMap::new(),
             shutdown: crate::shutdown::ShutdownState::Running,
             closing_records: std::collections::HashSet::new(),
+            background_close: crate::shutdown::BackgroundClose::default(),
             expanded_roots,
             pending_expand: Vec::new(),
             restore_order: std::collections::HashMap::new(),
@@ -1378,7 +1381,8 @@ impl App {
         let Some((mut tab, active_changed)) = self.tabs.close(id) else {
             return;
         };
-        tab.session.kill();
+        // Busy: stopped in the background, the tab is gone already (SPEC 14).
+        self.close_session(tab.session);
         self.session_tab_closed(id);
         if self.tabs.is_empty() {
             // The last shell exited: saved (with no tabs) before exiting.
@@ -2110,6 +2114,10 @@ impl App {
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         // Closing (SPEC 14): nothing goes to the shells any more.
         if !self.shutdown.is_running() {
+            return;
+        }
+        if matches!(self.prompt, Prompt::CloseConfirm(_)) {
+            self.close_dialog_key(event, event_loop);
             return;
         }
         if let Some(renderer) = &mut self.renderer {
@@ -3277,6 +3285,20 @@ impl App {
             self.settings_mouse(pressed, button, pos, event_loop);
             return;
         }
+        // The close dialog takes every click (SPEC 14).
+        if matches!(self.prompt, Prompt::CloseConfirm(_)) {
+            if pressed && button == MouseButton::Left {
+                let hit = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if let Some(WidgetId::CloseDialogButton(button)) = hit {
+                    self.close_dialog_button(button, event_loop);
+                }
+            }
+            return;
+        }
         // The welcome screen takes every click; `Get started` closes it.
         if matches!(self.prompt, Prompt::Welcome(_)) {
             if pressed && button == MouseButton::Left {
@@ -3445,7 +3467,7 @@ impl App {
                     | WidgetId::TabClose(id)
                     | WidgetId::SidebarTab(id)
                     | WidgetId::SidebarTabClose(id) => {
-                        self.close_tab(id, event_loop);
+                        self.request_close_tab(id, event_loop);
                         return;
                     }
                     _ => {}
@@ -3654,7 +3676,7 @@ impl App {
                                 self.perform(Action::OpenStats, event_loop);
                             }
                             WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
-                                self.close_tab(id, event_loop)
+                                self.request_close_tab(id, event_loop)
                             }
                             WidgetId::SidebarSearch => {
                                 self.prompt = Prompt::SidebarSearch;
@@ -3723,6 +3745,7 @@ impl App {
                                         Some((WidgetId::BlockCopyOut(id), Instant::now()));
                                 }
                             }
+                            WidgetId::BlockRerun(id) if self.rerun_restored(id) => {}
                             WidgetId::BlockRerun(id) => {
                                 let mode = self.sync_active_input_mode();
                                 if mode == InputMode::DirectCommand {
@@ -4840,7 +4863,7 @@ impl App {
             }
             Action::CloseTab => {
                 if let Some(id) = self.tabs.active_id() {
-                    self.close_tab(id, event_loop);
+                    self.request_close_tab(id, event_loop);
                 }
                 true
             }
@@ -5181,6 +5204,8 @@ enum Prompt {
     FilesTree,
     /// A context menu of a Files or Changes row (SPEC 13).
     ContextMenu(Box<files_ui::FileMenu>),
+    /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
+    CloseConfirm(crate::ui::close_dialog::CloseDialog),
 }
 
 /// What a key in the search bar asks for.
@@ -5954,6 +5979,7 @@ impl ApplicationHandler<UserEvent> for App {
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
         let shutdown_at = self.shutdown_tick(now, event_loop);
+        let background_at = self.background_close_tick(now);
         let scrollbar_at = self.scrollbars.next_hide(now);
         let next = [
             self.redraw_at,
@@ -5968,6 +5994,7 @@ impl ApplicationHandler<UserEvent> for App {
             typing_at,
             session_at,
             shutdown_at,
+            background_at,
         ]
         .into_iter()
         .flatten()
@@ -7098,6 +7125,23 @@ impl ApplicationHandler<UserEvent> for App {
                         &mut hits,
                     );
                     overlay_drawn = Some((OverlayKind::Welcome, from, self.ui_draw.mark()));
+                }
+                if let Prompt::CloseConfirm(dialog) = &self.prompt {
+                    self.ui_draw.finish_layer();
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    crate::ui::close_dialog::render(
+                        &mut p,
+                        &self.ui_state,
+                        &mut hits,
+                        viewport,
+                        dialog,
+                    );
                 }
                 self.overlay_motion.frame(
                     overlay_drawn,

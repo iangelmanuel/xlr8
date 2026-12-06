@@ -60,6 +60,8 @@ pub enum WidgetId {
     BlockCopyCmd(u64),
     BlockCopyOut(u64),
     BlockRerun(u64),
+    /// `Close`, `Cancel` or `Don't ask again` of the close dialog (SPEC 14).
+    CloseDialogButton(u8),
     BlockToggleCollapse(u64),
     InputEditor,
     DirectCancel,

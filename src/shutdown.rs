@@ -124,6 +124,79 @@ pub fn step(started: Instant, second_sent: bool, timeout: Duration, now: Instant
     Step::Wait(kill_at)
 }
 
+/// Sessions of tabs closed while busy (SPEC 14): the tab left the UI at
+/// once; its session gets the same Ctrl+C sequence here and is killed at
+/// the timeout, with nobody waiting.
+pub struct BackgroundClose<S> {
+    entries: Vec<Closing<S>>,
+}
+
+struct Closing<S> {
+    session: S,
+    started: Instant,
+    second_ctrl_c_sent: bool,
+}
+
+impl<S> Default for BackgroundClose<S> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<S> BackgroundClose<S> {
+    /// `session` already got its first Ctrl+C.
+    pub fn push(&mut self, session: S, now: Instant) {
+        self.entries.push(Closing {
+            session,
+            started: now,
+            second_ctrl_c_sent: false,
+        });
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Drops the sessions that stopped, sends the second Ctrl+C and kills
+    /// at the timeout; returns when to come back.
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        timeout: Duration,
+        mut stopped: impl FnMut(&S, bool) -> bool,
+        mut interrupt: impl FnMut(&S),
+        mut kill: impl FnMut(&mut S),
+    ) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        self.entries.retain_mut(|c| {
+            if stopped(&c.session, c.second_ctrl_c_sent) {
+                return false;
+            }
+            match step(c.started, c.second_ctrl_c_sent, timeout, now) {
+                Step::Kill => {
+                    kill(&mut c.session);
+                    return false;
+                }
+                Step::SecondCtrlC => {
+                    interrupt(&c.session);
+                    c.second_ctrl_c_sent = true;
+                    if stopped(&c.session, true) {
+                        return false;
+                    }
+                }
+                Step::Wait(_) => {}
+            }
+            if let Step::Wait(at) = step(c.started, c.second_ctrl_c_sent, timeout, now) {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+            true
+        });
+        next
+    }
+}
+
 /// `Stopping N processes…`.
 pub fn stopping_label(n: usize) -> String {
     if n == 1 {
@@ -232,6 +305,43 @@ mod tests {
         let short = Duration::from_millis(200);
         assert_eq!(step(t0, false, short, ms(10)), Step::Wait(ms(200)));
         assert_eq!(step(t0, false, short, ms(250)), Step::Kill);
+    }
+
+    #[test]
+    fn background_close_runs_the_sequence() {
+        use std::cell::RefCell;
+        #[derive(Default)]
+        struct Fake {
+            interrupts: RefCell<u32>,
+            killed: bool,
+            stops_after_second: bool,
+        }
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let timeout = Duration::from_millis(1_500);
+        let mut bg = BackgroundClose::default();
+        bg.push(Fake::default(), t0);
+        bg.push(
+            Fake {
+                stops_after_second: true,
+                ..Fake::default()
+            },
+            t0,
+        );
+        let stopped = |f: &Fake, second: bool| f.killed || (f.stops_after_second && second);
+        let interrupt = |f: &Fake| *f.interrupts.borrow_mut() += 1;
+        let next = bg.tick(ms(10), timeout, stopped, interrupt, |f| f.killed = true);
+        assert_eq!(next, Some(ms(300)));
+        assert_eq!(bg.len(), 2);
+        // The second Ctrl+C stops one of them.
+        let next = bg.tick(ms(300), timeout, stopped, interrupt, |f| f.killed = true);
+        assert_eq!(bg.len(), 1);
+        assert_eq!(next, Some(ms(1_500)));
+        assert_eq!(*bg.entries[0].session.interrupts.borrow(), 1);
+        // The other one is killed at the timeout.
+        let next = bg.tick(ms(1_500), timeout, stopped, interrupt, |f| f.killed = true);
+        assert_eq!(next, None);
+        assert_eq!(bg.len(), 0);
     }
 
     #[test]

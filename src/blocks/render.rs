@@ -362,6 +362,41 @@ fn render_block_header(
         let shaped = p.styled(cause.label(), CAPTION, Some(max));
         right -= gap + shaped.width.ceil();
         p.emit_centered_y(&shaped, right, meta.y, meta.h, rgba(t.warning, 1.0), clip);
+        // «Rerun»: the command goes to the input editor, not run.
+        if rec.command.is_some() {
+            let id = WidgetId::BlockRerun(rec.id);
+            let label = p.styled("Rerun", CAPTION, None);
+            let icon_px = p.s(ICON_SM);
+            let w = icon_px + p.s(SPACE[1]) + label.width.ceil();
+            right -= gap + w;
+            let hovered = ctx.hovered == Some(id);
+            let color = rgba(t.accent, if hovered { 1.0 } else { 0.85 });
+            p.icon(
+                Icon::RotateCcw,
+                Rect::new(right, meta.y, icon_px, meta.h),
+                icon_px,
+                color,
+                clip,
+            );
+            p.emit_centered_y(
+                &label,
+                right + icon_px + p.s(SPACE[1]),
+                meta.y,
+                meta.h,
+                color,
+                clip,
+            );
+            let rect = Rect::new(right, meta.y, w, meta.h).intersect(area);
+            if !rect.is_empty() {
+                hits.push(HitRegion {
+                    id,
+                    rect,
+                    cursor: CursorIcon::Pointer,
+                    tooltip: Some("Put the command in the editor".into()),
+                    enabled: true,
+                });
+            }
+        }
     }
 
     // Left: abbreviated cwd, branch chip, and `N lines hidden` when

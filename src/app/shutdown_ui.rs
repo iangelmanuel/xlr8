@@ -6,14 +6,22 @@
 use std::time::Instant;
 
 use alacritty_terminal::term::TermMode;
+use winit::event::{ElementState, KeyEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, NamedKey};
 
-use super::App;
+use super::{App, Prompt};
+use crate::blocks::InputMode;
+use crate::config::ConfirmClose;
+use crate::config::patch::ConfigPatch;
 use crate::event::TabId;
 use crate::restore::store::StoreRequest;
+use crate::session::TermSession;
 use crate::shutdown::{self, Busy, SAVE_WAIT, ShutdownState, Step, TabProbe};
 use crate::tabs::Tab;
+use crate::ui::close_dialog::{self, CloseDialog, CloseTarget};
 use crate::ui::layout::{Rect, rgba};
+use crate::ui::settings::worker::SettingsJob;
 use crate::ui::widgets::Painter;
 
 impl App {
@@ -22,7 +30,7 @@ impl App {
     pub(super) fn request_close(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         match &self.shutdown {
-            ShutdownState::Running => self.begin_shutdown(now, event_loop),
+            ShutdownState::Running => self.confirm_window_close(now, event_loop),
             ShutdownState::Stopping { busy, .. } => {
                 log::info!("close: second close, killing what is still running");
                 let busy = busy.clone();
@@ -196,10 +204,208 @@ impl App {
 
 /// What closing needs to know about `tab`.
 fn probe(tab: &Tab) -> TabProbe {
-    let mode = *tab.session.term().lock().mode();
+    probe_session(&tab.session)
+}
+
+/// The id of the record running in `tab`, if any.
+fn running_record(tab: &Tab) -> Option<u64> {
+    tab.session
+        .command_log()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .current()
+        .map(|r| r.id)
+}
+
+impl App {
+    /// The busy tabs, for the close dialog.
+    fn busy_tabs(&self) -> usize {
+        self.tabs
+            .tabs()
+            .iter()
+            .filter(|tab| shutdown::busy(&probe_session(&tab.session)) != Busy::No)
+            .count()
+    }
+
+    /// A closed tab's session: killed at once when idle, else stopped in the
+    /// background (Ctrl+C, a second one, kill at the timeout).
+    pub(super) fn close_session(&mut self, mut session: TermSession) {
+        if shutdown::busy(&probe_session(&session)) == Busy::No {
+            session.kill();
+            return;
+        }
+        session.interrupt();
+        self.background_close.push(session, Instant::now());
+    }
+
+    /// Advances the background closes; returns when to come back.
+    pub(super) fn background_close_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.background_close.len() == 0 {
+            return None;
+        }
+        let timeout =
+            std::time::Duration::from_millis(self.settings.config.session.close_timeout_ms.into());
+        self.background_close.tick(
+            now,
+            timeout,
+            |session, second| shutdown::stopped(&probe_session(session), second),
+            TermSession::interrupt,
+            TermSession::close_pty,
+        )
+    }
+
+    /// The close button of a tab, `close_tab` or `Ctrl+W`: asks first when
+    /// `session.confirm_close` says so and the tab is busy.
+    pub(super) fn request_close_tab(&mut self, id: TabId, event_loop: &ActiveEventLoop) {
+        let busy = self
+            .tabs
+            .get(id)
+            .is_some_and(|tab| shutdown::busy(&probe_session(&tab.session)) != Busy::No);
+        let ask = busy && self.settings.config.session.confirm_close != ConfirmClose::Never;
+        if ask {
+            self.prompt = Prompt::CloseConfirm(CloseDialog {
+                target: CloseTarget::Tab(id),
+                busy: 1,
+                dont_ask: false,
+            });
+            self.schedule_redraw();
+        } else {
+            self.close_tab(id, event_loop);
+        }
+    }
+
+    /// The window's close when nothing runs yet: the dialog first if
+    /// `session.confirm_close` asks for it.
+    fn confirm_window_close(&mut self, now: Instant, event_loop: &ActiveEventLoop) {
+        if matches!(
+            &self.prompt,
+            Prompt::CloseConfirm(CloseDialog {
+                target: CloseTarget::Window,
+                ..
+            })
+        ) {
+            // Closing again with the dialog up: close.
+            self.prompt = Prompt::None;
+            self.begin_shutdown(now, event_loop);
+            return;
+        }
+        let busy = self.busy_tabs();
+        let ask = match self.settings.config.session.confirm_close {
+            ConfirmClose::Never => false,
+            ConfirmClose::Running => busy > 0,
+            ConfirmClose::Always => true,
+        };
+        if ask {
+            self.prompt = Prompt::CloseConfirm(CloseDialog {
+                target: CloseTarget::Window,
+                busy,
+                dont_ask: false,
+            });
+            self.schedule_redraw();
+        } else {
+            self.begin_shutdown(now, event_loop);
+        }
+    }
+
+    pub(super) fn close_dialog_button(&mut self, button: u8, event_loop: &ActiveEventLoop) {
+        match button {
+            close_dialog::CLOSE => self.close_dialog_confirm(event_loop),
+            close_dialog::CANCEL => {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            close_dialog::DONT_ASK => {
+                if let Prompt::CloseConfirm(dialog) = &mut self.prompt {
+                    dialog.dont_ask = !dialog.dont_ask;
+                }
+                self.schedule_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    /// `Enter` closes, `Esc` cancels, `Space` toggles `Don't ask again`.
+    pub(super) fn close_dialog_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                self.close_dialog_button(close_dialog::CLOSE, event_loop)
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.close_dialog_button(close_dialog::CANCEL, event_loop)
+            }
+            Key::Named(NamedKey::Space) => {
+                self.close_dialog_button(close_dialog::DONT_ASK, event_loop)
+            }
+            _ => {}
+        }
+    }
+
+    fn close_dialog_confirm(&mut self, event_loop: &ActiveEventLoop) {
+        let Prompt::CloseConfirm(dialog) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+            return;
+        };
+        if dialog.dont_ask {
+            // Stays explicit in config.json.
+            let patch = ConfigPatch::Set {
+                path: crate::config::patch::parse_path("session.confirm_close"),
+                value: serde_json::Value::String("never".to_owned()),
+            };
+            match &self.settings_worker {
+                Some(worker) => worker.send(SettingsJob::Patch(patch)),
+                None => log::warn!("close: no config directory; `Don't ask again` not saved"),
+            }
+        }
+        match dialog.target {
+            CloseTarget::Window => self.begin_shutdown(Instant::now(), event_loop),
+            CloseTarget::Tab(id) => self.close_tab(id, event_loop),
+        }
+        self.schedule_redraw();
+    }
+
+    /// «Rerun» on a restored interrupted block: its command goes to the
+    /// input editor of the active tab, not run, with the focus. `false`
+    /// for any other block (they re-run as before).
+    pub(super) fn rerun_restored(&mut self, record: u64) -> bool {
+        let Some(tab) = self.tabs.active() else {
+            return false;
+        };
+        let command = {
+            let log = tab
+                .session
+                .command_log()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match log.records().iter().find(|r| r.id == record) {
+                Some(r) if r.origin.is_restored() => r.command.clone(),
+                _ => return false,
+            }
+        };
+        let Some(command) = command else {
+            return true;
+        };
+        let id = tab.id;
+        if !matches!(self.prompt, Prompt::None) {
+            self.prompt = Prompt::None;
+        }
+        if self.sync_active_input_mode() == InputMode::Editor {
+            self.set_editor_text(id, &command);
+        } else if let Some(tab) = self.tabs.get(id) {
+            // No input editor: the text on the shell's line, not run.
+            tab.session.write(command.as_bytes());
+        }
+        self.schedule_redraw();
+        true
+    }
+}
+
+/// What closing needs to know about a session.
+fn probe_session(session: &TermSession) -> TabProbe {
+    let mode = *session.term().lock().mode();
     let (integrated, running_record) = {
-        let log = tab
-            .session
+        let log = session
             .command_log()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -212,17 +418,7 @@ fn probe(tab: &Tab) -> TabProbe {
             TermMode::ALT_SCREEN | TermMode::MOUSE_MODE | TermMode::KITTY_KEYBOARD_PROTOCOL,
         ),
         alt_screen: mode.contains(TermMode::ALT_SCREEN),
-        foreground_busy: tab.session.foreground_busy(),
-        exited: tab.session.has_exited(),
+        foreground_busy: session.foreground_busy(),
+        exited: session.has_exited(),
     }
-}
-
-/// The id of the record running in `tab`, if any.
-fn running_record(tab: &Tab) -> Option<u64> {
-    tab.session
-        .command_log()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .current()
-        .map(|r| r.id)
 }
