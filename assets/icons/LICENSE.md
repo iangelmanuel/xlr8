@@ -1,6 +1,6 @@
 # Lucide Icon Font Subset
 
-`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~15.2 KiB, family name `"lucide"`; glyphs from `lucide-static` 1.86.0).
+`lucide-subset.ttf` is a subset of the official **Lucide** icon font (`lucide-static`, `font/lucide.ttf`), containing only the glyphs used by xlr8's UI toolkit (~18.2 KiB, family name `"lucide"`; glyphs from `lucide-static` 1.86.0).
 
 ## Included glyphs
 
@@ -51,6 +51,16 @@
 | Eye | `eye` | `U+E0BA` |
 | Bell (notifications) | `bell` | `U+E059` |
 | History (session) | `history` | `U+E1F5` |
+| Back (browser) | `arrow-left` | `U+E048` |
+| Forward (browser) | `arrow-right` | `U+E049` |
+| Reload (browser) | `rotate-cw` | `U+E149` |
+| Mobile viewport | `smartphone` | `U+E163` |
+| Tablet viewport | `tablet` | `U+E17E` |
+| Desktop viewport | `monitor` | `U+E11D` |
+| DevTools | `bug` | `U+E20C` |
+| Dock to the right | `panel-right` | `U+E431` |
+| Float panel | `picture-in-picture-2` | `U+E3AF` |
+| Start page | `house` | `U+E0F5` |
 
 ## Regenerating the subset
 

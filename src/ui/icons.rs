@@ -61,6 +61,17 @@ pub enum Icon {
     /// Sessions, notifications (SPEC 14).
     Bell,
     History,
+    /// Embedded browser and floating panels (SPEC 14).
+    ArrowLeft,
+    ArrowRight,
+    RotateCw,
+    Smartphone,
+    Tablet,
+    Monitor,
+    Bug,
+    PanelRight,
+    PictureInPicture,
+    House,
 }
 
 impl Icon {
@@ -113,6 +124,16 @@ impl Icon {
             Self::Eye => '\u{E0BA}',
             Self::Bell => '\u{E059}',
             Self::History => '\u{E1F5}',
+            Self::ArrowLeft => '\u{E048}',
+            Self::ArrowRight => '\u{E049}',
+            Self::RotateCw => '\u{E149}',
+            Self::Smartphone => '\u{E163}',
+            Self::Tablet => '\u{E17E}',
+            Self::Monitor => '\u{E11D}',
+            Self::Bug => '\u{E20C}',
+            Self::PanelRight => '\u{E431}',
+            Self::PictureInPicture => '\u{E3AF}',
+            Self::House => '\u{E0F5}',
         }
     }
 
@@ -181,6 +202,16 @@ impl Icon {
             "eye" => Some(Self::Eye),
             "bell" => Some(Self::Bell),
             "history" => Some(Self::History),
+            "arrow-left" => Some(Self::ArrowLeft),
+            "arrow-right" => Some(Self::ArrowRight),
+            "rotate-cw" | "reload" => Some(Self::RotateCw),
+            "smartphone" => Some(Self::Smartphone),
+            "tablet" => Some(Self::Tablet),
+            "monitor" => Some(Self::Monitor),
+            "bug" => Some(Self::Bug),
+            "panel-right" => Some(Self::PanelRight),
+            "picture-in-picture" | "picture-in-picture-2" => Some(Self::PictureInPicture),
+            "house" | "home" => Some(Self::House),
             _ => None,
         }
     }
