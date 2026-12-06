@@ -67,6 +67,9 @@ pub struct Tab<S = TermSession> {
     pub view: crate::ui::viewer::TabView,
     /// Local server URLs found in the output (SPEC 14); not saved.
     pub ports: crate::ports::TabPorts,
+    /// A notification arrived while the tab was not visible: its badge
+    /// shows until it is (SPEC 14).
+    pub attention: bool,
 }
 
 impl<S> Tab<S> {
@@ -95,6 +98,7 @@ impl<S> Tab<S> {
             running_command: None,
             view: crate::ui::viewer::TabView::Terminal,
             ports: crate::ports::TabPorts::default(),
+            attention: false,
         }
     }
 

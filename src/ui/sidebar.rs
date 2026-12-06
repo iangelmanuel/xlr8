@@ -183,6 +183,8 @@ pub struct SidebarTabItem<'a> {
     /// Logo of what runs in the session (SPEC 12); `None`: `icon`.
     pub brand: Option<Brand>,
     pub activity: TabActivity,
+    /// A notification is waiting (SPEC 14): an `accent` dot.
+    pub attention: bool,
     pub active: bool,
     pub renaming: Option<&'a str>,
 }
@@ -761,9 +763,14 @@ fn render_sessions(
             Some(brand) => p.brand(brand, avatar_rect, logo_px, mark, clip),
             None => p.icon(tab.icon, avatar_rect, logo_px, mark, clip),
         }
-        if !tab.active
-            && let Some(color) = activity_color(&t, tab.activity)
-        {
+        let dot_color = if tab.attention {
+            Some(t.accent)
+        } else if tab.active {
+            None
+        } else {
+            activity_color(&t, tab.activity)
+        };
+        if let Some(color) = dot_color {
             let dot = p.s(ACTIVITY_DOT).max(4.0);
             let ring = p.s(SPACE[1]);
             let outer = dot + ring * 2.0;

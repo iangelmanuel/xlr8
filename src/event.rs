@@ -38,6 +38,12 @@ pub enum UserEvent {
         port: u16,
         listening: bool,
     },
+    /// `OSC 9` / `OSC 777;notify` from a tab (SPEC 14).
+    Notify {
+        tab: TabId,
+        title: Option<String>,
+        body: String,
+    },
     /// The system browser could not open a URL (SPEC 14).
     BrowserOpenFailed(String),
     /// The `session-store` thread finished the final save (SPEC 14).
@@ -195,6 +201,11 @@ impl fmt::Debug for UserEvent {
             Self::CommandLogChanged(id) => f.debug_tuple("CommandLogChanged").field(id).finish(),
             Self::BenchDone => f.write_str("BenchDone"),
             Self::SessionSaved => f.write_str("SessionSaved"),
+            Self::Notify { tab, title, .. } => f
+                .debug_struct("Notify")
+                .field("tab", tab)
+                .field("title", title)
+                .finish_non_exhaustive(),
             Self::BrowserOpenFailed(msg) => f.debug_tuple("BrowserOpenFailed").field(msg).finish(),
             Self::PortDetected { tab, port, .. } => f
                 .debug_struct("PortDetected")

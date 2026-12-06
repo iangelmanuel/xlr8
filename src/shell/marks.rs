@@ -1,5 +1,6 @@
 //! Shell integration marks in PTY output: OSC 133 (prompt/command
-//! boundaries), OSC 633;E (command text, with nonce) and OSC 7 (cwd).
+//! boundaries), OSC 633;E (command text, with nonce) and OSC 7 (cwd); also
+//! the desktop notifications OSC 9 and OSC 777;notify (SPEC 14).
 //!
 //! [`MarkScanner`] runs on the `pty-reader` thread. It jumps between `ESC`
 //! bytes with `memchr` and never copies the read buffer: only the payload of
@@ -32,7 +33,14 @@ pub enum Mark {
     CommandEnd(Option<i32>),
     /// `OSC 7`: the cwd, from a local host.
     Cwd(PathBuf),
+    /// `OSC 9;<message>` or `OSC 777;notify;<title>;<body>`: a desktop
+    /// notification (SPEC 14). Text without control characters, at most
+    /// [`MAX_NOTIFY_CHARS`] characters each.
+    Notify { title: Option<String>, body: String },
 }
+
+/// Longest notification title or body kept, in characters.
+pub const MAX_NOTIFY_CHARS: usize = 200;
 
 /// The OSC numbers the scanner decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +48,17 @@ enum Kind {
     Osc133,
     Osc633,
     Osc7,
+    Osc9,
+    Osc777,
 }
 
 /// Payload prefixes that select a [`Kind`]; other OSCs are skipped.
-const PREFIXES: [(&[u8], Kind); 3] = [
+const PREFIXES: [(&[u8], Kind); 5] = [
     (b"133;", Kind::Osc133),
     (b"633;", Kind::Osc633),
     (b"7;", Kind::Osc7),
+    (b"9;", Kind::Osc9),
+    (b"777;", Kind::Osc777),
 ];
 
 /// Longest prefix in [`PREFIXES`].
@@ -245,6 +257,8 @@ impl MarkScanner {
             Kind::Osc133 => decode_133(payload),
             Kind::Osc633 => self.decode_633(payload),
             Kind::Osc7 => self.decode_7(payload),
+            Kind::Osc9 => decode_9(payload),
+            Kind::Osc777 => decode_777(payload),
         }
     }
 
@@ -282,6 +296,46 @@ impl MarkScanner {
         let path = String::from_utf8(percent_decode(path.as_bytes())?).ok()?;
         Some(Mark::Cwd(file_url_path(&path, cfg!(windows))))
     }
+}
+
+/// `OSC 9;<message>` (iTerm2, Windows Terminal). ConEmu's subcommands
+/// (digits then `;`, such as `9;4;1;50`, the progress bar) are not
+/// notifications.
+fn decode_9(payload: &[u8]) -> Option<Mark> {
+    let digits = payload.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && payload.get(digits) == Some(&b';') {
+        return None;
+    }
+    let body = notify_text(payload)?;
+    Some(Mark::Notify { title: None, body })
+}
+
+/// `OSC 777;notify;<title>;<body>` (urxvt); other 777 subcommands are
+/// ignored. The body may hold `;`.
+fn decode_777(payload: &[u8]) -> Option<Mark> {
+    let rest = payload.strip_prefix(b"notify;")?;
+    let (title, body) = match rest.iter().position(|&b| b == b';') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, &b""[..]),
+    };
+    let title = notify_text(title);
+    let body = notify_text(body).unwrap_or_default();
+    if title.is_none() && body.is_empty() {
+        return None;
+    }
+    Some(Mark::Notify { title, body })
+}
+
+/// Notification text: no control characters, at most
+/// [`MAX_NOTIFY_CHARS`]; `None` when nothing is left.
+pub fn notify_text(bytes: &[u8]) -> Option<String> {
+    let text: String = String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NOTIFY_CHARS)
+        .collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// `A`, `B`, `C`, `D[;exit]`; extra `;key=value` fields are ignored.
@@ -432,6 +486,71 @@ pub(crate) mod tests {
 
     fn scan_one(bytes: &[u8]) -> Vec<Mark> {
         scan(&mut scanner(), &[bytes])
+    }
+
+    fn notify(title: Option<&str>, body: &str) -> Mark {
+        Mark::Notify {
+            title: title.map(str::to_owned),
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn osc_9_and_777_notifications() {
+        assert_eq!(scan_one(b"\x1b]9;hola\x07"), [notify(None, "hola")]);
+        assert_eq!(
+            scan_one(b"\x1b]9;Build done; 3 warnings\x1b\\"),
+            [notify(None, "Build done; 3 warnings")]
+        );
+        // A message that starts with a number but no subcommand.
+        assert_eq!(
+            scan_one(b"\x1b]9;12 tests passed\x07"),
+            [notify(None, "12 tests passed")]
+        );
+        assert_eq!(
+            scan_one("\x1b]777;notify;Título;Cuerpo\x07".as_bytes()),
+            [notify(Some("Título"), "Cuerpo")]
+        );
+        assert_eq!(
+            scan_one(b"\x1b]777;notify;Claude;Needs input; continue?\x07"),
+            [notify(Some("Claude"), "Needs input; continue?")]
+        );
+        assert_eq!(
+            scan_one(b"\x1b]777;notify;Only title\x07"),
+            [notify(Some("Only title"), "")]
+        );
+    }
+
+    #[test]
+    fn notifications_that_are_not() {
+        for bytes in [
+            &b"\x1b]9;4;1;50\x07"[..], // ConEmu progress
+            b"\x1b]9;4;0\x07",         // progress off
+            b"\x1b]9;9;C:\\dev\x07",   // ConEmu cwd
+            b"\x1b]9;\x07",            // empty
+            b"\x1b]9;   \x07",         // blank
+            b"\x1b]777;preexec\x07",   // other 777 subcommand
+            b"\x1b]777;notify;;\x07",  // nothing in it
+            b"\x1b]99;i=1;hello\x07",  // kitty (not supported)
+        ] {
+            assert!(scan_one(bytes).is_empty(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn notification_text_is_clean_and_bounded() {
+        let long = "x".repeat(500);
+        let marks = scan_one(format!("\x1b]9;a\tb{long}\x07").as_bytes());
+        let [Mark::Notify { body, .. }] = marks.as_slice() else {
+            panic!("{marks:?}");
+        };
+        assert!(body.starts_with("abx"));
+        assert_eq!(body.chars().count(), MAX_NOTIFY_CHARS);
+        // OSC 7 still works next to OSC 777.
+        assert!(matches!(
+            scan_one(b"\x1b]7;file:///tmp\x07")[0],
+            Mark::Cwd(_)
+        ));
     }
 
     /// `OSC <payload>` with BEL or with ST.

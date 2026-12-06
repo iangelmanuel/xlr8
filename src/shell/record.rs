@@ -310,6 +310,8 @@ impl CommandLog {
                 self.cwd = Some(path);
                 true
             }
+            // Notifications go to the app, not to the log (SPEC 14).
+            Mark::Notify { .. } => false,
         }
     }
 

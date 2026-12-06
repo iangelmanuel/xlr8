@@ -703,6 +703,8 @@ struct ReadState {
     /// Marks found in the current read, applied after the `Term` lock is
     /// released. Reused between reads.
     marks: Vec<(Mark, AbsLine)>,
+    /// `OSC 9` / `OSC 777` notifications of the current read (SPEC 14).
+    notifications: Vec<(Option<String>, String)>,
     /// History size of the primary screen at the last read.
     history_size: usize,
     /// `(lines_to_history, history_size)` last copied to the command log.
@@ -717,6 +719,7 @@ impl ReadState {
             scanner,
             counter,
             marks: Vec::new(),
+            notifications: Vec::new(),
             history_size: 0,
             synced: (0, 0),
             kitty_mode: TermMode::empty(),
@@ -785,6 +788,10 @@ impl ReadState {
         self.synced = history;
         let mut changed = false;
         for (mark, at) in self.marks.drain(..) {
+            if let Mark::Notify { title, body } = mark {
+                self.notifications.push((title, body));
+                continue;
+            }
             changed |= log.apply(mark, at, (SystemTime::now(), Instant::now()));
         }
         changed
@@ -841,6 +848,13 @@ fn read_loop(
             }
         }
         let log_changed = state.process(&buf[..n], shared);
+        for (title, body) in state.notifications.drain(..) {
+            shared.notifier.notify(UserEvent::Notify {
+                tab: shared.tab_id,
+                title,
+                body,
+            });
+        }
         if let Some(ports) = &mut ports {
             ports.feed(&buf[..n]);
         }

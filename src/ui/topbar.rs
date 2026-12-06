@@ -74,6 +74,8 @@ pub struct TabItem<'a> {
     /// Logo of what runs in the session (SPEC 12); `None`: `icon`.
     pub brand: Option<super::brands::Brand>,
     pub activity: TabActivity,
+    /// A notification is waiting (SPEC 14): an `accent` dot.
+    pub attention: bool,
     pub active: bool,
     /// When `Some`, this tab is being renamed inline and displays this buffer.
     pub renaming: Option<&'a str>,
@@ -573,9 +575,14 @@ fn render_tab_strip(
             None => p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip),
         }
 
-        if !tab.active
-            && let Some(color) = activity_color(&t, tab.activity)
-        {
+        let dot_color = if tab.attention {
+            Some(t.accent)
+        } else if tab.active {
+            None
+        } else {
+            activity_color(&t, tab.activity)
+        };
+        if let Some(color) = dot_color {
             let dot = p.s(ACTIVITY_DOT).max(4.0);
             let slot = inner_row.next(dot, dot);
             p.rect(slot, rgba(color, alpha), None, dot * 0.5, clip);

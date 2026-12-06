@@ -87,6 +87,7 @@ use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 mod bench_files;
 mod diff_ui;
 mod files_ui;
+mod notify_ui;
 mod ports_ui;
 mod session_ui;
 mod shutdown_ui;
@@ -286,6 +287,10 @@ pub struct App {
     /// `(tab, record id)` running when the close began: saved with the
     /// «interrupted when xlr8 closed» label if they end interrupted.
     closing_records: std::collections::HashSet<(TabId, u64)>,
+    /// The `notify-worker` thread (SPEC 14), started with the first
+    /// desktop notification.
+    notify_worker: Option<crate::notifications::NotifyWorker>,
+    notify_limit: crate::notifications::RateLimit,
     /// The `port-probe` thread (SPEC 14), started with the first probe.
     port_prober: Option<crate::ports::PortProber>,
     /// `browser.detect_ports`, shared with every reader's detection.
@@ -596,6 +601,8 @@ impl App {
             closing_records: std::collections::HashSet::new(),
             background_close: crate::shutdown::BackgroundClose::default(),
             port_prober: None,
+            notify_worker: None,
+            notify_limit: crate::notifications::RateLimit::default(),
             ports_enabled: Arc::new(std::sync::atomic::AtomicBool::new(detect_ports)),
             expanded_roots,
             pending_expand: Vec::new(),
@@ -1366,6 +1373,7 @@ impl App {
 
     /// Updates renderer, overlay, title and git state after switching tabs.
     fn on_active_tab_changed(&mut self) {
+        self.clear_attention();
         self.hover_link = None;
         self.completion = None;
         if !matches!(self.prompt, Prompt::None) {
@@ -1403,6 +1411,7 @@ impl App {
         // Busy: stopped in the background, the tab is gone already (SPEC 14).
         self.close_session(tab.session);
         self.session_tab_closed(id);
+        self.notify_limit.forget(id);
         if self.tabs.is_empty() {
             // The last shell exited: saved (with no tabs) before exiting.
             if !matches!(self.shutdown, crate::shutdown::ShutdownState::Saving { .. }) {
@@ -1877,6 +1886,12 @@ impl App {
         let old_files = self.settings.config.files;
         self.settings = settings;
         self.sync_port_detection();
+        if !self.settings.config.notifications.enabled {
+            // `notifications.enabled: false` turns the badges off too.
+            for tab in self.tabs.tabs_mut() {
+                tab.attention = false;
+            }
+        }
         if self.settings.config.files != old_files {
             self.sync_files_root(true);
         }
@@ -5651,6 +5666,7 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     self.request_git_for(cwd, cmd_finished);
                 }
+                self.notify_long_commands(tab_id, &newly_finished);
                 self.record_finished(newly_finished);
                 if recheck {
                     self.recheck_ports(tab_id);
@@ -5932,6 +5948,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
             UserEvent::BrowserOpenFailed(message) => self.push_toast(ToastKind::Error, message),
+            UserEvent::Notify { tab, title, body } => self.on_osc_notify(tab, title, body),
             UserEvent::PortDetected { tab, url, port } => self.on_port_detected(tab, url, port),
             UserEvent::PortProbed {
                 tab,
@@ -6106,6 +6123,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
+                self.clear_attention();
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);
                 }
@@ -6835,6 +6853,7 @@ impl ApplicationHandler<UserEvent> for App {
                         icon: statusbar::profile_icon(Some(&t.profile)),
                         brand: t.brand(),
                         activity: t.activity,
+                        attention: t.attention,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
                     })
@@ -6907,6 +6926,7 @@ impl ApplicationHandler<UserEvent> for App {
                         icon: statusbar::profile_icon(Some(&t.profile)),
                         brand: t.brand(),
                         activity: t.activity,
+                        attention: t.attention,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
                     })
