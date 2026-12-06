@@ -86,11 +86,26 @@ The command palette also has `Open Folder in Editor`, `Reveal Current Folder` an
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
-| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Open the local server detected in the active tab in the system browser (like the top bar's Browser button). With one server listening it opens at once; with none or several, a menu lists them (`listening` / `checking…`) with `Open port…` below. Also in the palette: `Open Port in Browser…` opens the menu on the port field |
+| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Show or hide the built-in browser panel (like the top bar's Browser button); it opens on the active tab's local server, or with the address field ready. Works inside the page too. With `browser.embedded: false`: opens the detected server in the system browser, or a menu with `Open port…`. Palette: `Open Port or URL in Browser…` goes to the address field |
 | `clear_saved_session` | none | none | Delete the saved session (`session.json` and the saved output). The current tabs are saved again on the next change. Also in the palette (`Clear Saved Session`) |
 
-In the Browser menu: `↑`/`↓` move, `Enter` opens the selected URL (or the typed
-port), digits go to `Open port…`, `Backspace` deletes one, `Esc` closes.
+In the browser's address field: type a port (`3000`), a URL, a host or a
+search; `Enter` opens, `Esc` leaves, `←`/`→`/`Home`/`End` move,
+`Backspace`/`Delete` erase, `Ctrl+A` (`Cmd+A`) selects all, the paste shortcut
+pastes.
+
+Inside the page (it has the keyboard): `Ctrl+L` (`Cmd+L`) goes to the address
+field, `Ctrl+Shift+B` (`Cmd+Shift+B`) closes the panel, `F12` opens DevTools,
+`F5` or `Ctrl+R` (`Cmd+R`) reloads, `Ctrl+=`/`Ctrl+-` zoom. A click anywhere
+else in xlr8 gives the keyboard back to the terminal.
+
+The palette has the `Browser: …` commands (Float / Dock, Reload, Open
+DevTools, Next Viewport, Zoom In/Out/Reset, Copy URL, Open Page in System
+Browser, Clear Data and Reload) and `Files: Float / Dock Files and Changes`.
+
+With `browser.embedded: false`, in the Browser menu: `↑`/`↓` move, `Enter`
+opens the selected URL (or the typed port), digits go to `Open port…`,
+`Backspace` deletes one, `Esc` closes.
 
 ## Modal & mouse interactions
 

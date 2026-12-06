@@ -466,7 +466,8 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.14.0, CHANGELOG,
 
 - **Versión:** v0.15.0 · **Depende de:** 08, 09
 - **Por qué:** que cerrar xlr8 no pierda el trabajo, que lo que esté corriendo se cancele limpiamente, y que abrir el servidor local de un proyecto (o el que levantó una IA) sea un clic.
-- **Resumen:** guardar y restaurar pestañas y salida, cancelar procesos con ^C al cerrar y mostrarlo al volver, un botón de vista previa en el navegador para los puertos de localhost detectados, y notificaciones.
+- **Resumen:** guardar y restaurar pestañas y salida, cancelar procesos con ^C al cerrar y mostrarlo al volver, un navegador integrado (panel a la derecha o flotante, con los puertos de localhost detectados y ayudas de desarrollo), Files/Changes separables en un panel flotante, y notificaciones.
+- **Reestructurada (2026-12-06):** el usuario cambió la decisión «sin navegador embebido»: el navegador vive dentro de xlr8 (ver `specs/14-…`, sección «Reestructuración»).
 
 **Prompt:**
 
@@ -484,7 +485,7 @@ Alcance:
 - Vista previa en el navegador: detectar URLs de localhost/127.0.0.1/0.0.0.0/[::1] con puerto en la salida nueva (escaneo barato por línea en el hilo lector), y mostrar un botón en la barra superior con una insignia y la lista de puertos de la pestaña. Comprobar en segundo plano que el puerto escucha (TcpStream con timeout). Clic o atajo (Ctrl+Shift+B / Cmd+Shift+B) abre el navegador por defecto. Opción de abrir un puerto manual.
 - Notificaciones de escritorio (crate notify-rust o equivalente multiplataforma): OSC 9 y OSC 777 (las que usa Claude Code), y un comando largo que termina en una pestaña de fondo (umbral configurable), con insignia en la pestaña. Se respeta el foco: sin notificación si la pestaña está visible.
 
-Fuera de alcance: restaurar el estado interno de un proceso (imposible: se relanzan los shells) y un navegador embebido.
+Fuera de alcance: restaurar el estado interno de un proceso (imposible: se relanzan los shells). (Reestructurada el 2026-12-06: el navegador pasa a ser un panel embebido dentro de xlr8, acoplado a la derecha o flotante, y Files/Changes también pueden flotar.)
 
 Criterios: cerrar con ping -t o Claude Code corriendo cancela, guarda y cierra en menos de 2 s; al reabrir se ven las pestañas, el cwd y la salida, con la marca de interrupción; un crash pierde como mucho los últimos segundos; npm run dev / cargo run de un servidor muestran el botón con el puerto correcto.
 

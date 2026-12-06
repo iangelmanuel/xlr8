@@ -508,6 +508,15 @@ by CI's release build, not here.
 The final release build of SPEC 14 (step 18, everything wired):
 13,528,576 bytes, **+455,680 (+445 KiB)** over v0.14.0.
 
+The restructured SPEC 14 adds the built-in browser: `wry` 0.57 (WebView2
+through `webview2-com` on Windows; the web engine is the system's, nothing of
+it is linked in), the browser panel and the floating panels:
+13,850,624 bytes, **+322,048 (+314.5 KiB)** over step 18, and
+**+777,728 (+760 KiB)** over v0.14.0. With the panel closed (or never opened)
+nothing of it runs: the webview is created with the first page shown, and on
+Linux GTK's loop only runs while a webview exists (every 16 ms with the page
+visible, every 480 ms hidden).
+
 ## Results for SPEC 14 (v0.15.0, Windows)
 
 Measured on 2026-12-05/06 on the reference machine, release builds, Mailbox

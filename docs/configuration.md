@@ -23,7 +23,7 @@ its default removes the key) and applies at once through hot reload. If
   in the config.json page), hidden files, `.gitignore` and the diff view. Below, the
   editors found on this machine with their path, and `Rescan` to look again (after
   installing one). See [external editor](#external-editor).
-- **Session:** four sections (Restore, Closing, Browser preview, Notifications)
+- **Session:** four sections (Restore, Closing, Browser, Notifications)
   with the `session`, `browser` and `notifications` keys, and `Clear saved session`
   (two clicks) under Restore. See [sessions](sessions.md).
 - **Keybindings:** see [shortcuts](shortcuts.md#customizing-shortcuts).
@@ -131,7 +131,12 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `session.max_save_delay_secs` | integer | `10` | 2–60 | The session is saved 2 s after the last change, and at most this many seconds apart while output keeps coming. It is also the most a crash can lose. |
 | `session.confirm_close` | string | `"never"` | `"never"`, `"running"`, `"always"` | Ask before closing the window or a tab. `"running"` asks only when a command is running; `"always"` asks every time. Running commands are stopped with `Ctrl+C` either way. |
 | `session.close_timeout_ms` | integer | `1500` | 500–10000 | On close, a running command gets `Ctrl+C`, a second one after 300 ms, and is killed after this many milliseconds. |
-| `browser.detect_ports` | boolean | `true` | | Detect local server URLs (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`) in the output and list them in the Browser button of the top bar. `false` leaves only `Open port…`. |
+| `browser.embedded` | boolean | `true` | | Open pages in xlr8's browser panel, docked on the right or floating ([built-in browser](sessions.md#built-in-browser)). `false` uses the system browser (the Browser button then opens the detected server or a menu with `Open port…`). |
+| `browser.detect_ports` | boolean | `true` | | Detect local server URLs (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`) in the output: the Browser button's badge, the panel's server chips and start page. |
+| `browser.open_on_detect` | boolean | `false` | | Open the browser panel by itself when a server of the active tab starts listening and the panel shows nothing. |
+| `browser.reload_on_restart` | boolean | `true` | | Reload the page when its local server prints its URL again and answers (a restart under `nodemon`, `cargo watch`, `--watch`). |
+| `browser.capture_console` | boolean | `true` | | Count the page's console errors and warnings (and uncaught errors) in the browser toolbar. |
+| `browser.search_url` | string | `"https://duckduckgo.com/?q=%s"` | an `http(s)` URL with `%s` | Where the address field searches text that is not an address or a port. |
 | `notifications.enabled` | boolean | `true` | | Desktop notifications, taskbar/Dock attention and the tab badge for events of tabs you are not looking at. `false` turns all of them off. |
 | `notifications.osc` | boolean | `true` | | Accept notifications sent by programs with `OSC 9` and `OSC 777;notify`. `false` keeps only the long command notification. |
 | `notifications.long_command_secs` | integer | `10` | 0–3600 | Notify when a command that ran at least this many seconds finishes. `0` turns it off. |
