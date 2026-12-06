@@ -6,7 +6,8 @@
 //! `xlr8 --bench` runs the throughput bench; `xlr8 --bench drawing` the
 //! drawing characters bench (SPEC 11); `xlr8 --bench typing` the
 //! key-to-present latency bench (SPEC 12); `xlr8 --bench files` the file
-//! explorer, viewer and diff bench (SPEC 13).
+//! explorer, viewer and diff bench (SPEC 13); `xlr8 --bench session` the
+//! saved session bench (SPEC 14).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

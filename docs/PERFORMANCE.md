@@ -107,6 +107,43 @@ bench gives up after 180 s and reports what it has.
 .\target\release\xlr8.exe --bench files
 ```
 
+### Saved session (`xlr8 --bench session`)
+
+Added in SPEC 14. Before the window opens it writes a synthetic session to the
+temp directory (`xlr8-bench-session-<pid>`, never the user's data folder):
+10 tabs of the default profile, each with 5,000 lines like the 100 MB file's
+(colors, attributes, CJK). Then, with the window:
+
+1. xlr8 starts restoring those 10 tabs. Their shells and their saved output
+   start right after the first frame (`restore_first_frame_ms` is that
+   frame).
+2. The active tab dumps the 100 MB bench file. The `session-store` thread
+   saves the session every second meanwhile (`session.max_save_delay_secs`
+   is set to 1 for the run; the default is 10). Every frame is timed
+   (`ui_frame_p99_during_save_ms`).
+
+When the dump ends, without the window, it measures on 10 real `Term`s with
+the same 5,000 lines each:
+
+3. The full snapshot of the 10 tabs and the incremental one after 100 new
+   lines in one tab, timing every `Term` lock they take (`lock_max_ms`).
+4. The reader's work on the 100 MB file (VT parsing through the line
+   tracker, in 64 KB reads) with and without the port scanner of the
+   browser preview; best of two alternating runs each.
+
+| Field (`session` object) | Meaning | Target |
+| ----- | ------- | ------ |
+| `snapshot_10x5k_ms` | Step 3, on the `session-store` thread. | — |
+| `snapshot_incremental_ms` | Step 3, 100 new lines. | < 5 ms |
+| `lock_max_ms` | Longest `Term` lock of a snapshot. | < 2 ms |
+| `restore_first_frame_ms` | Step 1. | ≤ `first_frame_ms` of `--bench` + 30 ms |
+| `ui_frame_p99_during_save_ms` | Step 2. | < 8 ms |
+| `throughput_with_scanner_mb_s`, `throughput_without_scanner_mb_s` | Step 4. | with ≥ 97 % of without |
+
+```powershell
+.\target\release\xlr8.exe --bench session
+```
+
 ## How to run it
 
 ```powershell
@@ -466,5 +503,54 @@ builds (`lto = true`, `strip = true`):
 
 On Windows the notification goes through the WinRT bindings, which are
 small. The Linux build adds `zbus` and its async runtime; it is measured
-by CI's release build, not here. The final size is measured again at the
-end of the spec.
+by CI's release build, not here.
+
+The final release build of SPEC 14 (step 18, everything wired):
+13,528,576 bytes, **+455,680 (+445 KiB)** over v0.14.0.
+
+## Results for SPEC 14 (v0.15.0, Windows)
+
+Measured on 2026-12-05/06 on the reference machine, release builds, Mailbox
+present mode, default settings (xlr8 Dark, PowerShell, blocks on). The
+machine was slow during the session (v0.14.0 itself dumped the 100 MB file
+at 0.33 MB/s, against 0.56–0.68 in the v0.13.0 results above), so the
+comparisons below are between builds run in the same session.
+
+`xlr8 --bench session` (final build):
+
+| Measure | Target | Result |
+| ------- | ------ | ------ |
+| `snapshot_10x5k_ms` | — | 239.8 ms (off the UI thread) |
+| `snapshot_incremental_ms` | < 5 ms | **2.53 ms** |
+| `lock_max_ms` | < 2 ms | **1.81 ms** |
+| `ui_frame_p99_during_save_ms` | < 8 ms | **2.55 ms** (34,601 frames, saving every second) |
+| `throughput_with_scanner_mb_s` / `without` | ≥ 97 % | **46.6 / 43.3 MB/s** (107 %: the scanner costs less than the run-to-run noise) |
+
+First frame with and without the restore, 6 launches of the same build,
+alternating (`first frame after N ms` debug log, the process stopped right
+after it): `--bench` median **2,785 ms**, `--bench session` median
+**2,590 ms**; the mean difference of the pairs is **−26 ms**, inside the
+noise and the +30 ms budget. The 10 restored shells and their saved output
+start after the first frame, so it does not wait for them.
+
+v0.14.0 against v0.15.0, `--bench` first frame, 6 launches alternating:
+median 2,268 ms (v0.14.0) and 1,750 ms (v0.15.0); single `--bench` runs:
+0.33 MB/s and p99 2.70 ms (v0.14.0), 0.55 MB/s and p99 2.44 ms (v0.15.0).
+No regression; the throughput difference is ConPTY noise.
+
+What changed while measuring (step 18):
+
+- **Lock.** 1,000 rows of 160 columns took 3.1–3.8 ms under the lock
+  (cloning a cell costs ~20 ns). The snapshot now copies into one reused
+  buffer (no allocation under the lock) and takes at most 64,000 cells per
+  lock (1,000 rows up to 64 columns, 400 rows at 160): 1.81 ms.
+- **Scanner.** Filtering every byte cost 14 % of the reader's VT parsing.
+  Now a read with no local host in it (four `memmem` searches with
+  prebuilt finders per 64 KB) skips its finished lines without filtering
+  them: the cost went under the noise.
+- **First frame.** Spawning the 10 restored shells before the first frame
+  delayed it by ~108 ms; they now start right after it.
+
+Idle CPU with a saved session and detected ports was not measured here
+(there is no periodic work: the store and the probes sleep on their
+channels); see the manual checks of SPEC 14.

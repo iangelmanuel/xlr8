@@ -85,9 +85,26 @@ fn has_host(carry: &[u8], bytes: &[u8]) -> bool {
     joint[..carry.len()].copy_from_slice(carry);
     joint[carry.len()..carry.len() + head].copy_from_slice(&bytes[..head]);
     let joint = &joint[..carry.len() + head];
-    HOSTS
-        .iter()
-        .any(|host| memmem::find(bytes, host).is_some() || memmem::find(joint, host).is_some())
+    any_host(bytes) || any_host(joint)
+}
+
+/// Searchers for the hosts' distinctive parts, built once: `[::` stands for
+/// both `[::1]` and `[::]`.
+fn host_finders() -> &'static [memmem::Finder<'static>; 4] {
+    static FINDERS: std::sync::OnceLock<[memmem::Finder<'static>; 4]> = std::sync::OnceLock::new();
+    FINDERS.get_or_init(|| {
+        [
+            memmem::Finder::new(b"localhost"),
+            memmem::Finder::new(b"127.0.0.1"),
+            memmem::Finder::new(b"0.0.0.0"),
+            memmem::Finder::new(b"[::"),
+        ]
+    })
+}
+
+/// Whether `bytes` may hold a local host.
+fn any_host(bytes: &[u8]) -> bool {
+    host_finders().iter().any(|f| f.find(bytes).is_some())
 }
 
 impl PlainLineFilter {
@@ -104,8 +121,7 @@ impl PlainLineFilter {
     /// the host.
     pub fn feed(&mut self, bytes: &[u8], on_line: impl FnMut(&[u8])) {
         let carry = &self.carry[..self.carry_len];
-        let skip =
-            !has_host(carry, bytes) && !HOSTS.iter().any(|h| memmem::find(&self.line, h).is_some());
+        let skip = !has_host(carry, bytes) && !any_host(&self.line);
         let keep = bytes.len().min(CARRY);
         let mut tail = [0u8; CARRY];
         // The new carry: the end of `carry + bytes`.

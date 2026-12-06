@@ -274,6 +274,8 @@ pub struct App {
     restored_session: Option<Box<crate::restore::model::SessionFile>>,
     /// Warning about the saved session to show once the window is up.
     restore_notice: Option<String>,
+    /// Restored tabs that start after the first frame.
+    deferred_restore: Vec<session_ui::RestoreTab>,
     /// Restored tabs still spawning.
     pending_restore: std::collections::HashMap<TabId, session_ui::PendingRestore>,
     /// Expanded folders of the roots shown before, most recent first
@@ -605,6 +607,7 @@ impl App {
             history_store,
             restored_session,
             restore_notice,
+            deferred_restore: Vec::new(),
             pending_restore: std::collections::HashMap::new(),
             shutdown: crate::shutdown::ShutdownState::Running,
             closing_records: std::collections::HashSet::new(),
@@ -1692,6 +1695,9 @@ impl App {
             let first = bench::since_process_start();
             log::debug!("first frame after {:.1} ms", bench::ms(first));
             self.first_frame = Some(first);
+            for restore in std::mem::take(&mut self.deferred_restore) {
+                self.spawn_restored(restore);
+            }
         }
         let frame = self.last_frame.map(|t| now.saturating_duration_since(t));
         self.bench_files_frame(frame, event_loop);
@@ -5529,10 +5535,10 @@ impl ApplicationHandler<UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         self.request_git_refresh();
+        // The other restored tabs start right after the first frame: their
+        // shells and their saved output never delay it (SPEC 14).
         if let Some((plan, _)) = plan {
-            for restore in plan {
-                self.spawn_restored(restore);
-            }
+            self.deferred_restore = plan;
         }
         self.mark_session_dirty();
         for text in notice

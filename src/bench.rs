@@ -6,7 +6,9 @@
 //! classic mode, and measures from each key event to the `present` of the
 //! frame that shows it. `xlr8 --bench files` (SPEC 13) builds a synthetic
 //! repository and measures the file tree, its index, the viewer and a
-//! large diff.
+//! large diff. `xlr8 --bench session` (SPEC 14, `crate::bench_session`)
+//! restores a synthetic session while dumping the file and measures the
+//! snapshots and the port scanner.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};

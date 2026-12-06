@@ -42,6 +42,9 @@ use crate::shell::tracker::LineCounter;
 
 /// Rows copied per `Term` lock.
 pub const CHUNK_ROWS: usize = 1_000;
+/// Most cells copied per `Term` lock: a wide grid gets fewer rows per
+/// chunk, so the lock stays under 2 ms (cloning a cell takes ~20 ns).
+pub const CHUNK_CELLS: usize = 64_000;
 
 /// Added to every absolute line inside the store. Narrowing the window
 /// reflows the scrollback into more rows while the cursor keeps its
@@ -653,9 +656,12 @@ fn try_snapshot(
     let mut out = String::new();
     while next < info.screen {
         rows.clear();
-        let chunk = output
-            .source
-            .read(next, Some(info.screen), CHUNK_ROWS, rows);
+        let chunk = output.source.read(
+            next,
+            Some(info.screen),
+            CHUNK_ROWS.min(CHUNK_CELLS / info.columns.max(1)).max(1),
+            rows,
+        );
         if chunk.columns != cache.columns || chunk.alt_screen {
             output.resized = true;
             return None;
