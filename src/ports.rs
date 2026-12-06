@@ -8,11 +8,23 @@
 //! text by runs (`memchr`); a finished line is only parsed when it has a
 //! `:` and one of the local hosts (`memmem`).
 
-use std::sync::mpsc::Sender;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use memchr::memmem;
 
 use crate::event::TabId;
+
+/// Live URLs kept per tab (the oldest goes).
+pub const MAX_URLS_PER_TAB: usize = 16;
+/// One connection attempt.
+pub const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+/// Attempts after the first one for a URL printed before its server listens.
+pub const PROBE_RETRIES: u8 = 3;
+pub const PROBE_RETRY_EVERY: Duration = Duration::from_millis(500);
 
 /// Longest line kept; the rest of a longer line is dropped up to its `\n`.
 pub const MAX_LINE: usize = 4 * 1024;
@@ -217,40 +229,216 @@ fn parse_at(line: &[u8], at: usize, host: &[u8]) -> Option<(String, u16)> {
     Some((format!("{scheme}://{host}:{port}{path}"), port))
 }
 
-/// What the reader sends to the `port-probe` thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProbeRequest {
-    /// A local server URL appeared in the output of `tab`.
-    Detected { tab: TabId, url: String, port: u16 },
-}
+/// Where a detected URL goes (the app wakes the event loop with it).
+pub type OnUrl = Box<dyn Fn(TabId, String, u16) + Send>;
 
 /// The reader's side of the detection: the filter and where URLs go.
 pub struct PortScanner {
     filter: PlainLineFilter,
     tab: TabId,
-    tx: Sender<ProbeRequest>,
+    on_url: OnUrl,
+    /// `browser.detect_ports`, applied while running.
+    enabled: Arc<AtomicBool>,
 }
 
 impl PortScanner {
-    // Created by the app once the `port-probe` thread runs (step 14).
-    #[allow(dead_code)]
-    pub fn new(tab: TabId, tx: Sender<ProbeRequest>) -> Self {
+    pub fn new(tab: TabId, enabled: Arc<AtomicBool>, on_url: OnUrl) -> Self {
         Self {
             filter: PlainLineFilter::default(),
             tab,
-            tx,
+            on_url,
+            enabled,
         }
     }
 
     /// Feeds new output (after the shell marks were applied).
     pub fn feed(&mut self, bytes: &[u8]) {
-        let (tab, tx) = (self.tab, &self.tx);
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let (tab, on_url) = (self.tab, &self.on_url);
         self.filter.feed(bytes, |line| {
             for (url, port) in scan_line(line) {
-                let _ = tx.send(ProbeRequest::Detected { tab, url, port });
+                on_url(tab, url, port);
             }
         });
     }
+}
+
+/// A detected URL of a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedUrl {
+    /// Normalized, ready to open.
+    pub url: String,
+    pub port: u16,
+    pub seen: Instant,
+    pub state: PortState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortState {
+    Checking { attempts: u8 },
+    Listening,
+}
+
+/// The detected URLs of a tab, oldest first; not saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabPorts {
+    pub urls: Vec<DetectedUrl>,
+}
+
+impl TabPorts {
+    /// `url` was printed: a new port is checked; a known one takes the new
+    /// URL and becomes the most recent. Returns whether it must be probed.
+    pub fn detected(&mut self, url: String, port: u16, now: Instant) -> bool {
+        if let Some(i) = self.urls.iter().position(|u| u.port == port) {
+            let mut known = self.urls.remove(i);
+            known.url = url;
+            known.seen = now;
+            let probe = known.state != PortState::Listening;
+            self.urls.push(known);
+            return probe;
+        }
+        self.urls.push(DetectedUrl {
+            url,
+            port,
+            seen: now,
+            state: PortState::Checking { attempts: 0 },
+        });
+        if self.urls.len() > MAX_URLS_PER_TAB {
+            self.urls.remove(0);
+        }
+        true
+    }
+
+    /// The probe of `port` answered: a port that does not listen goes.
+    /// Returns whether anything changed.
+    pub fn probed(&mut self, port: u16, listening: bool) -> bool {
+        let Some(i) = self.urls.iter().position(|u| u.port == port) else {
+            return false;
+        };
+        if listening {
+            let changed = self.urls[i].state != PortState::Listening;
+            self.urls[i].state = PortState::Listening;
+            changed
+        } else {
+            self.urls.remove(i);
+            true
+        }
+    }
+
+    /// Ports that listen now.
+    // The Browser button's badge (step 15).
+    #[allow(dead_code)]
+    pub fn live(&self) -> usize {
+        self.urls
+            .iter()
+            .filter(|u| u.state == PortState::Listening)
+            .count()
+    }
+
+    /// Every port, to check again.
+    pub fn ports(&self) -> Vec<(u16, bool)> {
+        self.urls
+            .iter()
+            .map(|u| (u.port, ipv6_fallback(&u.url)))
+            .collect()
+    }
+}
+
+/// `localhost` and IPv6 hosts are also tried on `[::1]`.
+pub fn ipv6_fallback(url: &str) -> bool {
+    url.contains("://localhost:") || url.contains("://[")
+}
+
+/// One probe for the `port-probe` thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe {
+    pub tab: TabId,
+    pub port: u16,
+    /// Also try `[::1]` when `127.0.0.1` refuses.
+    pub ipv6: bool,
+    /// Attempts left after this one (a URL printed before its server
+    /// listens).
+    pub retries: u8,
+}
+
+/// Handle to the `port-probe` thread: probes run there, never on the UI
+/// thread; without work it sleeps on its channel (no periodic polling).
+pub struct PortProber {
+    tx: Sender<Probe>,
+}
+
+impl PortProber {
+    /// `on_result(tab, port, listening)` runs on the thread.
+    pub fn spawn(
+        retry_every: Duration,
+        on_result: impl Fn(TabId, u16, bool) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Probe>();
+        std::thread::Builder::new()
+            .name("port-probe".into())
+            .spawn(move || {
+                let mut waiting: Vec<(Instant, Probe)> = Vec::new();
+                loop {
+                    let next = waiting.iter().map(|(at, _)| *at).min();
+                    let received = match next {
+                        Some(at) => {
+                            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                                Ok(probe) => Some(probe),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
+                        None => match rx.recv() {
+                            Ok(probe) => Some(probe),
+                            Err(_) => return,
+                        },
+                    };
+                    let now = Instant::now();
+                    let mut due: Vec<Probe> = received.into_iter().collect();
+                    waiting.retain(|(at, probe)| {
+                        if *at <= now {
+                            due.push(*probe);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for probe in due {
+                        if listens(probe.port, probe.ipv6) {
+                            on_result(probe.tab, probe.port, true);
+                        } else if probe.retries > 0 {
+                            let retry = Probe {
+                                retries: probe.retries - 1,
+                                ..probe
+                            };
+                            waiting.push((Instant::now() + retry_every, retry));
+                        } else {
+                            on_result(probe.tab, probe.port, false);
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { tx })
+    }
+
+    pub fn probe(&self, probe: Probe) {
+        let _ = self.tx.send(probe);
+    }
+}
+
+/// Something accepts connections on `port` of this machine.
+fn listens(port: u16, ipv6: bool) -> bool {
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if TcpStream::connect_timeout(&v4, PROBE_TIMEOUT).is_ok() {
+        return true;
+    }
+    ipv6 && TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        PROBE_TIMEOUT,
+    )
+    .is_ok()
 }
 
 #[cfg(test)]
@@ -273,6 +461,101 @@ mod tests {
 
     fn url(s: &str, port: u16) -> (String, u16) {
         (s.to_owned(), port)
+    }
+
+    #[test]
+    fn tab_ports_keep_the_most_recent_and_drop_dead_ones() {
+        let now = Instant::now();
+        let mut ports = TabPorts::default();
+        assert!(ports.detected("http://localhost:3000".into(), 3000, now));
+        assert!(ports.detected("http://localhost:5173/".into(), 5173, now));
+        assert!(!ports.probed(9999, true));
+        assert!(ports.probed(3000, true));
+        assert_eq!(ports.live(), 1);
+        // The same port again: new URL, most recent, no probe while it
+        // listens.
+        assert!(!ports.detected("http://127.0.0.1:3000/api".into(), 3000, now));
+        assert_eq!(
+            ports.urls.last().map(|u| u.url.as_str()),
+            Some("http://127.0.0.1:3000/api")
+        );
+        assert!(ports.probed(5173, false));
+        assert_eq!(ports.urls.len(), 1);
+        for port in 1..=20 {
+            ports.detected(format!("http://localhost:{port}"), port, now);
+        }
+        assert_eq!(ports.urls.len(), MAX_URLS_PER_TAB);
+        assert_eq!(ports.urls[0].port, 5);
+        assert_eq!(
+            ports.ports()[0],
+            (5, true),
+            "localhost is also tried on [::1]"
+        );
+        assert!(!ipv6_fallback("http://127.0.0.1:80"));
+    }
+
+    #[test]
+    fn prober_finds_a_listening_port_and_gives_up_on_a_closed_one() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let open = listener.local_addr().expect("addr").port();
+        // A port that was free a moment ago.
+        let closed = {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            l.local_addr().expect("addr").port()
+        };
+        let (tx, rx) = mpsc::channel();
+        let prober = PortProber::spawn(Duration::from_millis(50), move |tab, port, listening| {
+            let _ = tx.send((tab, port, listening));
+        })
+        .expect("spawn");
+        let probe = |port, retries| Probe {
+            tab: TabId(7),
+            port,
+            ipv6: false,
+            retries,
+        };
+        prober.probe(probe(open, 0));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).expect("answer"),
+            (TabId(7), open, true)
+        );
+        let started = Instant::now();
+        prober.probe(probe(closed, PROBE_RETRIES));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).expect("answer"),
+            (TabId(7), closed, false)
+        );
+        // It retried three times before giving up.
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        drop(listener);
+    }
+
+    #[test]
+    fn prober_sees_a_server_that_starts_late() {
+        use std::net::TcpListener;
+        let port = {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            l.local_addr().expect("addr").port()
+        };
+        let (tx, rx) = mpsc::channel();
+        let prober = PortProber::spawn(Duration::from_millis(200), move |_, port, listening| {
+            let _ = tx.send((port, listening));
+        })
+        .expect("spawn");
+        prober.probe(Probe {
+            tab: TabId(1),
+            port,
+            ipv6: false,
+            retries: PROBE_RETRIES,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind late");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).expect("answer"),
+            (port, true)
+        );
+        drop(listener);
     }
 
     #[test]

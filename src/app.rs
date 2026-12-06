@@ -87,6 +87,7 @@ use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 mod bench_files;
 mod diff_ui;
 mod files_ui;
+mod ports_ui;
 mod session_ui;
 mod shutdown_ui;
 mod viewer_ui;
@@ -285,6 +286,10 @@ pub struct App {
     /// `(tab, record id)` running when the close began: saved with the
     /// «interrupted when xlr8 closed» label if they end interrupted.
     closing_records: std::collections::HashSet<(TabId, u64)>,
+    /// The `port-probe` thread (SPEC 14), started with the first probe.
+    port_prober: Option<crate::ports::PortProber>,
+    /// `browser.detect_ports`, shared with every reader's detection.
+    ports_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// Sessions of tabs closed while busy, being stopped (SPEC 14).
     background_close: crate::shutdown::BackgroundClose<TermSession>,
     /// Saved order of the restored tabs (to insert the late ones).
@@ -438,6 +443,7 @@ impl App {
         ),
     ) -> Self {
         let (restored_session, restore_notice) = startup_session;
+        let detect_ports = settings.config.browser.detect_ports;
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
         // Listings, project files and project roots for suggestions, off the
@@ -589,6 +595,8 @@ impl App {
             shutdown: crate::shutdown::ShutdownState::Running,
             closing_records: std::collections::HashSet::new(),
             background_close: crate::shutdown::BackgroundClose::default(),
+            port_prober: None,
+            ports_enabled: Arc::new(std::sync::atomic::AtomicBool::new(detect_ports)),
             expanded_roots,
             pending_expand: Vec::new(),
             restore_order: std::collections::HashMap::new(),
@@ -776,7 +784,8 @@ impl App {
     fn spawn_tab(&mut self, profile: Profile) {
         let id = self.tabs.allocate_id();
         let inherited_cwd = self.active_tab().and_then(|t| t.cwd.clone());
-        let launch = self.build_launch(&profile, inherited_cwd.as_ref());
+        let mut launch = self.build_launch(&profile, inherited_cwd.as_ref());
+        launch.ports = self.port_scanner(id);
         let size = self.current_term_size();
         TermSession::spawn_async(
             id,
@@ -1859,6 +1868,7 @@ impl App {
         let old_decorations = self.settings.config.window.decorations;
         let old_files = self.settings.config.files;
         self.settings = settings;
+        self.sync_port_detection();
         if self.settings.config.files != old_files {
             self.sync_files_root(true);
         }
@@ -5403,6 +5413,8 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let initial_cwd = launch.cwd.clone();
         let tab_id = self.tabs.allocate_id();
+        let mut launch = launch;
+        launch.ports = self.port_scanner(tab_id);
         match TermSession::spawn(
             tab_id,
             launch,
@@ -5591,6 +5603,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if cmd_finished {
                     tab.last_finished_cmd_id = finished_id;
                 }
+                // A stopped server leaves the Browser list (SPEC 14).
+                let recheck = cmd_finished && !tab.ports.urls.is_empty();
                 let mut chrome_changed = is_active || cwd_changed || title_changed;
                 if title_changed && is_active {
                     self.sync_window_title();
@@ -5612,6 +5626,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_git_for(cwd, cmd_finished);
                 }
                 self.record_finished(newly_finished);
+                if recheck {
+                    self.recheck_ports(tab_id);
+                }
                 if is_active && cwd_changed {
                     self.sync_files_root(false);
                 }
@@ -5888,6 +5905,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
+            UserEvent::PortDetected { tab, url, port } => self.on_port_detected(tab, url, port),
+            UserEvent::PortProbed {
+                tab,
+                port,
+                listening,
+            } => self.on_port_probed(tab, port, listening),
             UserEvent::SessionCleared => self.push_toast(
                 ToastKind::Info,
                 "Saved session cleared. The current tabs are saved again on the next change."

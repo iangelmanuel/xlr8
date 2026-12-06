@@ -235,10 +235,12 @@ impl App {
     pub(super) fn spawn_restored(&mut self, restore: RestoreTab) {
         let id = self.tabs.allocate_id();
         self.pending_restore.insert(id, restore.pending);
+        let mut launch = restore.launch;
+        launch.ports = self.port_scanner(id);
         TermSession::spawn_async(
             id,
             restore.profile,
-            restore.launch,
+            launch,
             self.current_term_size(),
             self.proxy.clone(),
             self.settings.config.clone(),

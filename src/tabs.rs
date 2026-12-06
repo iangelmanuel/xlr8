@@ -65,6 +65,8 @@ pub struct Tab<S = TermSession> {
     /// What the terminal area shows: the grid, or a file view that
     /// replaces it (SPEC 13).
     pub view: crate::ui::viewer::TabView,
+    /// Local server URLs found in the output (SPEC 14); not saved.
+    pub ports: crate::ports::TabPorts,
 }
 
 impl<S> Tab<S> {
@@ -92,6 +94,7 @@ impl<S> Tab<S> {
             history_nav: Vec::new(),
             running_command: None,
             view: crate::ui::viewer::TabView::Terminal,
+            ports: crate::ports::TabPorts::default(),
         }
     }
 

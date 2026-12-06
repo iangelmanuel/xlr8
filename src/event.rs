@@ -30,6 +30,14 @@ pub enum UserEvent {
     CommandLogChanged(TabId),
     /// The child printed the bench end sentinel title (`xlr8 --bench`).
     BenchDone,
+    /// A reader found a local server URL in its tab's output (SPEC 14).
+    PortDetected { tab: TabId, url: String, port: u16 },
+    /// The `port-probe` thread checked a port (SPEC 14).
+    PortProbed {
+        tab: TabId,
+        port: u16,
+        listening: bool,
+    },
     /// The `session-store` thread finished the final save (SPEC 14).
     SessionSaved,
     /// The `session-store` thread deleted the saved session (SPEC 14).
@@ -185,6 +193,21 @@ impl fmt::Debug for UserEvent {
             Self::CommandLogChanged(id) => f.debug_tuple("CommandLogChanged").field(id).finish(),
             Self::BenchDone => f.write_str("BenchDone"),
             Self::SessionSaved => f.write_str("SessionSaved"),
+            Self::PortDetected { tab, port, .. } => f
+                .debug_struct("PortDetected")
+                .field("tab", tab)
+                .field("port", port)
+                .finish(),
+            Self::PortProbed {
+                tab,
+                port,
+                listening,
+            } => f
+                .debug_struct("PortProbed")
+                .field("tab", tab)
+                .field("port", port)
+                .field("listening", listening)
+                .finish(),
             Self::SessionCleared => f.write_str("SessionCleared"),
             Self::Title(id, title) => f.debug_tuple("Title").field(id).field(title).finish(),
             Self::ResetTitle(id) => f.debug_tuple("ResetTitle").field(id).finish(),
