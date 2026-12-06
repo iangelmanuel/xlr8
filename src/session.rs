@@ -81,7 +81,10 @@ impl TermSize {
             }
         };
         Self {
-            cols: fit(width as f32 - insets.left - 2.0 * padding, cell.width),
+            cols: fit(
+                width as f32 - insets.left - insets.right - 2.0 * padding,
+                cell.width,
+            ),
             rows: fit(
                 height as f32 - insets.top - insets.bottom - 2.0 * padding,
                 cell.height,
@@ -1503,6 +1506,7 @@ mod tests {
             left: 240.0,
             top: 34.0,
             bottom: 26.0,
+            right: 0.0,
         };
         // 1024 - 240 - 8 = 776 / 9 → 86 cols; 640 - 60 - 8 = 572 / 18 → 31 rows.
         assert_eq!(

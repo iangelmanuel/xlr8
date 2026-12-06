@@ -130,6 +130,8 @@ pub struct ViewportInsets {
     pub left: f32,
     pub top: f32,
     pub bottom: f32,
+    /// The docked browser panel (SPEC 14).
+    pub right: f32,
 }
 
 /// Where the grid sits on the surface, in physical pixels.

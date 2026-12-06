@@ -951,7 +951,8 @@ impl Renderer {
                     let top = (self.insets.top.round().max(0.0) as u32).min(h);
                     let left = (self.insets.left.round().max(0.0) as u32).min(w);
                     let bottom = (self.insets.bottom.round().max(0.0) as u32).min(h - top);
-                    pass.set_scissor_rect(left, top, w - left, h - top - bottom);
+                    let right = (self.insets.right.round().max(0.0) as u32).min(w - left);
+                    pass.set_scissor_rect(left, top, w - left - right, h - top - bottom);
                 }
                 let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
                 pass.set_pipeline(&self.pipelines.bg);

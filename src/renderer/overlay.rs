@@ -113,7 +113,7 @@ impl Overlay {
         // `Vec::new` does not allocate: frames without overlay cost nothing.
         let mut out = Vec::new();
         if self.bell {
-            let w = (width_px - insets.left).max(0.0);
+            let w = (width_px - insets.left - insets.right).max(0.0);
             let h = (height_px - insets.top - insets.bottom).max(0.0);
             out.push(DecoInstance {
                 rect: [insets.left, insets.top, w, h],
@@ -145,6 +145,7 @@ mod tests {
                 left: 240.0,
                 top: 34.0,
                 bottom: 26.0,
+                right: 0.0,
             },
             &Palette::default(),
         );
