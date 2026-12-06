@@ -85,8 +85,10 @@ use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, Side
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
 mod bench_files;
+mod browser_ui;
 mod diff_ui;
 mod files_ui;
+mod float_ui;
 mod notify_ui;
 mod ports_ui;
 mod session_ui;
@@ -318,6 +320,29 @@ pub struct App {
     preload_records: Vec<FinishedCommand>,
     /// Focused-time accounting for the statistics.
     active_timer: ActiveTimer,
+    /// The built-in browser panel (SPEC 14).
+    browser: crate::browser::BrowserPanel,
+    /// Its native webview, created with the first page shown.
+    web: Option<crate::browser::view::WebPane>,
+    /// Where the panel and its page were drawn last frame.
+    browser_layout: crate::ui::browser_panel::BrowserLayout,
+    /// The docked panel's left edge is being dragged.
+    browser_resizing: bool,
+    /// Logical width the docked browser takes from the terminal (0: none).
+    dock_right_logical: f32,
+    /// Next run of GTK's loop (Linux, while a webview exists).
+    browser_pump_at: Option<Instant>,
+    /// Files and Changes: in the sidebar or floating (SPEC 14).
+    explorer_mode: crate::ui::float::PanelMode,
+    /// The floating explorer's rectangle (logical) and whether it shows.
+    explorer_float: Option<crate::ui::float::FloatRect>,
+    explorer_float_open: bool,
+    /// Where the floating explorer was drawn last frame (physical).
+    explorer_float_rect: Rect,
+    /// A floating panel being moved or resized.
+    float_drag: Option<crate::ui::float::FloatDrag>,
+    /// The floating panel drawn on top.
+    float_front: crate::ui::float::PanelKind,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -491,6 +516,32 @@ impl App {
             });
         let sidebar_section = saved_layout.map(|l| l.sidebar_section).unwrap_or_default();
         let expanded_roots = saved_layout.map(|l| l.expanded.clone()).unwrap_or_default();
+        // The browser panel and the floating explorer (SPEC 14).
+        let mut browser = crate::browser::BrowserPanel::default();
+        let mut explorer = (crate::ui::float::PanelMode::Docked, None, false);
+        if let Some(l) = saved_layout
+            && bench.is_none()
+        {
+            let b = &l.browser;
+            browser.open = b.open && settings.config.browser.embedded;
+            browser.mode = b.mode;
+            browser.dock_width = b.dock_width.clamp(
+                crate::browser::DOCK_WIDTH_RANGE.0,
+                crate::browser::DOCK_WIDTH_RANGE.1,
+            );
+            browser.float_rect = b.float_rect;
+            browser.page.url = b.url.clone();
+            browser.device = b.device;
+            browser.zoom = b
+                .zoom
+                .clamp(crate::browser::ZOOM_RANGE.0, crate::browser::ZOOM_RANGE.1);
+            explorer = (l.explorer_mode, l.explorer_float, l.explorer_float_open);
+        }
+        let dock_right_logical = if browser.docked() {
+            browser.dock_width
+        } else {
+            0.0
+        };
         let mut ui_state = UiState::new();
         ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
@@ -613,6 +664,18 @@ impl App {
             closing_records: std::collections::HashSet::new(),
             background_close: crate::shutdown::BackgroundClose::default(),
             port_prober: None,
+            browser,
+            web: None,
+            browser_layout: Default::default(),
+            browser_resizing: false,
+            dock_right_logical,
+            browser_pump_at: None,
+            explorer_mode: explorer.0,
+            explorer_float: explorer.1,
+            explorer_float_open: explorer.2,
+            explorer_float_rect: Rect::default(),
+            float_drag: None,
+            float_front: crate::ui::float::PanelKind::Browser,
             notify_worker: None,
             notify_limit: crate::notifications::RateLimit::default(),
             ports_enabled: Arc::new(std::sync::atomic::AtomicBool::new(detect_ports)),
@@ -944,10 +1007,19 @@ impl App {
         entries.push(PaletteEntry {
             kind: PaletteKind::OpenPort,
             category: "Action",
-            title: "Open Port in Browser…".to_owned(),
+            title: "Open Port or URL in Browser…".to_owned(),
             shortcut: None,
             icon: Icon::Globe,
         });
+        for command in crate::ui::palette::BrowserCommand::ALL {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Browser(command),
+                category: "Action",
+                title: command.title().to_owned(),
+                shortcut: None,
+                icon: command.icon(),
+            });
+        }
         entries.push(PaletteEntry {
             kind: PaletteKind::ShowWelcome,
             category: "Action",
@@ -1034,7 +1106,14 @@ impl App {
             PaletteKind::Files(FilesCommand::OpenFolderInEditor) => self.open_cwd_in_editor(),
             PaletteKind::Files(FilesCommand::RevealCurrentFolder) => self.reveal_cwd(),
             PaletteKind::Files(FilesCommand::ToggleDiffLayout) => self.toggle_diff_layout(),
-            PaletteKind::OpenPort => self.open_browser_menu(true),
+            PaletteKind::OpenPort => {
+                if self.browser_embedded() {
+                    self.browser_focus_url();
+                } else {
+                    self.open_browser_menu(true);
+                }
+            }
+            PaletteKind::Browser(command) => self.browser_command(command),
         }
     }
 
@@ -1472,6 +1551,7 @@ impl App {
         surface_h: u32,
         sidebar_width_px: f32,
         editor_height_px: f32,
+        dock_right_logical: f32,
     ) -> ViewportInsets {
         let eff = ui_scale * window_scale;
         let top = topbar::height_px(eff);
@@ -1481,10 +1561,23 @@ impl App {
         let bottom_clamped = bottom.min((max_h - top_clamped).max(0.0));
         let max_w = (surface_w as f32 - 1.0).max(0.0);
         let left_clamped = sidebar_width_px.clamp(0.0, max_w);
+        // The docked browser (SPEC 14): clamped so the terminal keeps its
+        // minimum width.
+        let right = if dock_right_logical > 0.0 && eff > 0.0 {
+            let logical = crate::browser::clamp_dock_width(
+                dock_right_logical,
+                (surface_w as f32 - left_clamped) / eff,
+            );
+            (logical * eff).round()
+        } else {
+            0.0
+        };
+        let right_clamped = right.clamp(0.0, (max_w - left_clamped).max(0.0));
         ViewportInsets {
             left: left_clamped,
             top: top_clamped,
             bottom: bottom_clamped,
+            right: right_clamped,
         }
     }
 
@@ -1558,7 +1651,7 @@ impl App {
         Rect::new(
             insets.left,
             insets.top,
-            (w as f32 - insets.left).max(0.0),
+            (w as f32 - insets.left - insets.right).max(0.0),
             (h as f32 - insets.top - insets.bottom).max(0.0),
         )
     }
@@ -1570,8 +1663,11 @@ impl App {
             return false;
         };
         let insets = renderer.insets();
-        let h = renderer.surface_size()[1] as f32;
-        x < insets.left || y < insets.top || (insets.bottom > 0.0 && y >= h - insets.bottom)
+        let [w, h] = renderer.surface_size();
+        x < insets.left
+            || y < insets.top
+            || (insets.bottom > 0.0 && y >= h as f32 - insets.bottom)
+            || (insets.right > 0.0 && x >= w as f32 - insets.right)
     }
 
     /// Whether xlr8 draws the window's title bar: Windows and Linux with
@@ -1690,6 +1786,8 @@ impl App {
     /// Runs after every `present`: records the first frame and drives
     /// `--bench typing`.
     fn after_present(&mut self, event_loop: &ActiveEventLoop) {
+        // The browser's native view follows the panel drawn (SPEC 14).
+        self.sync_webview();
         let now = Instant::now();
         if self.first_frame.is_none() {
             let first = bench::since_process_start();
@@ -1915,6 +2013,10 @@ impl App {
         let old_files = self.settings.config.files;
         self.settings = settings;
         self.sync_port_detection();
+        // `browser.embedded: false` closes the built-in browser (SPEC 14).
+        if !self.settings.config.browser.embedded && self.browser.open {
+            self.close_browser_panel();
+        }
         if !self.settings.config.notifications.enabled {
             // `notifications.enabled: false` turns the badges off too.
             for tab in self.tabs.tabs_mut() {
@@ -1974,8 +2076,15 @@ impl App {
                     }
                     InputMode::DirectTui | InputMode::Classic => 0.0,
                 };
-                let insets =
-                    Self::chrome_insets(config.ui_scale, renderer.scale(), w, h, sb_w, ed_h);
+                let insets = Self::chrome_insets(
+                    config.ui_scale,
+                    renderer.scale(),
+                    w,
+                    h,
+                    sb_w,
+                    ed_h,
+                    self.dock_right_logical,
+                );
                 resized |= renderer.set_insets(insets);
                 self.text_cache.clear();
             }
@@ -2988,6 +3097,17 @@ impl App {
             }
             return;
         }
+        // The docked browser's edge and the floating panels (SPEC 14).
+        if self.browser_resizing {
+            self.browser_resize_to(px);
+            if let Some(window) = &self.window {
+                window.set_cursor(CursorIcon::ColResize);
+            }
+            return;
+        }
+        if self.float_drag_to([px, py]) {
+            return;
+        }
         if self.sidebar_resizing {
             let eff_scale = self.effective_ui_scale();
             let (surface_w, surface_h, win_scale) =
@@ -3014,6 +3134,7 @@ impl App {
                     surface_h,
                     sb_w_px,
                     ed_h,
+                    self.dock_right_logical,
                 );
                 renderer.set_insets(insets);
             }
@@ -3387,6 +3508,35 @@ impl App {
         if pressed && matches!(self.prompt, Prompt::RenameTab { .. }) {
             self.commit_rename_tab();
         }
+        // A press in xlr8's own surface takes the keyboard back from the
+        // browser's page (SPEC 14); one outside the address field or the
+        // floating explorer's search leaves them.
+        if pressed {
+            self.browser_focus_back();
+            // A press on a floating panel brings it to the front.
+            if self.explorer_floating() && self.explorer_float_rect.contains(pos[0], pos[1]) {
+                self.float_front = crate::ui::float::PanelKind::Explorer;
+            } else if self.browser.mode == crate::ui::float::PanelMode::Floating
+                && self.browser_layout.panel.contains(pos[0], pos[1])
+            {
+                self.float_front = crate::ui::float::PanelKind::Browser;
+            }
+            let hit = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+            if matches!(self.prompt, Prompt::BrowserUrl)
+                && hit
+                    != Some(WidgetId::Browser(
+                        crate::ui::browser_panel::BrowserPart::Url,
+                    ))
+            {
+                self.prompt = Prompt::None;
+                self.browser.field = None;
+                self.schedule_redraw();
+            }
+            if matches!(self.prompt, Prompt::FloatSearch) && hit != Some(WidgetId::FloatSearch) {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+        }
         // A press outside the sidebar's search field leaves it (the filter
         // stays).
         if pressed
@@ -3605,6 +3755,13 @@ impl App {
                         Some(WidgetId::SidebarResizeHandle) => {
                             self.sidebar_resizing = true;
                         }
+                        Some(WidgetId::Browser(crate::ui::browser_panel::BrowserPart::Resize)) => {
+                            self.browser_resizing = true;
+                        }
+                        Some(WidgetId::Browser(_)) => {
+                            self.float_front = crate::ui::float::PanelKind::Browser;
+                        }
+                        Some(WidgetId::Float(kind, part)) => self.float_press(kind, part, pos),
                         Some(WidgetId::Tab(id)) => {
                             let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
                                 last_id == id
@@ -3705,6 +3862,15 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
+                if self.browser_resizing || self.float_release() {
+                    self.browser_resizing = false;
+                    self.ui_state.pressed = None;
+                    if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                        self.resize_session(size);
+                    }
+                    self.schedule_redraw();
+                    return;
+                }
                 if self.sidebar_resizing {
                     self.sidebar_resizing = false;
                     self.ui_state.pressed = None;
@@ -3747,7 +3913,16 @@ impl App {
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
-                            WidgetId::TopbarAction(TopbarAction::Browser) => self.browser_button(),
+                            WidgetId::TopbarAction(TopbarAction::Browser) => {
+                                self.toggle_browser_panel();
+                            }
+                            WidgetId::Browser(part) => self.browser_click(part),
+                            WidgetId::Float(kind, part) => self.float_click(kind, part),
+                            WidgetId::FloatSearch => {
+                                self.prompt = Prompt::FloatSearch;
+                                self.schedule_redraw();
+                            }
+                            WidgetId::SidebarDetach => self.toggle_explorer_float(),
                             WidgetId::SidebarStats => {
                                 self.perform(Action::OpenStats, event_loop);
                             }
@@ -3881,7 +4056,13 @@ impl App {
         // reported to the app and does not select.
         if pressed && button == MouseButton::Left {
             if let Some(link) = &self.hover_link {
-                open_link(&link.uri);
+                // Local servers open in the built-in browser (SPEC 14).
+                let uri = link.uri.clone();
+                if self.browser_embedded() && crate::browser::local_port(&uri).is_some() {
+                    self.open_url_in_panel(uri);
+                } else {
+                    open_link(&uri);
+                }
                 return;
             }
         }
@@ -4048,6 +4229,26 @@ impl App {
                 if rows != 0 && palette.scroll_by(rows) {
                     self.schedule_redraw();
                 }
+            }
+            return;
+        }
+        // A floating panel (SPEC 14) keeps the wheel: its list scrolls,
+        // nothing below it does.
+        if self.over_float([px, py]) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            let moved = if self.sidebar.files.list_rect.contains(px, py) {
+                self.sidebar.files.scroll_by(shift_px)
+            } else if self.sidebar.changes.list_rect.contains(px, py) {
+                self.sidebar.changes.scroll_by(shift_px)
+            } else {
+                false
+            };
+            if moved {
+                self.schedule_redraw();
             }
             return;
         }
@@ -4298,8 +4499,12 @@ impl App {
             self.rename_key(event);
             return;
         }
-        if matches!(self.prompt, Prompt::SidebarSearch) {
+        if matches!(self.prompt, Prompt::SidebarSearch | Prompt::FloatSearch) {
             self.sidebar_search_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::BrowserUrl) {
+            self.browser_url_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::FilesTree) {
@@ -4575,21 +4780,22 @@ impl App {
     /// Keys in the sidebar's search field: text filters the sessions,
     /// `Enter` opens the first match, `Esc` clears the field and leaves it.
     fn sidebar_search_key(&mut self, event: &KeyEvent) {
+        let section = self.search_section();
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
         match &event.logical_key {
-            Key::Named(NamedKey::Enter) if self.sidebar.section == SidebarSection::Files => {
+            Key::Named(NamedKey::Enter) if section == SidebarSection::Files => {
                 // The selected (or first) result opens.
                 if let Some(i) = self.sidebar.files.hit_cursor {
                     self.files_hit_click(i);
                 }
             }
-            Key::Named(NamedKey::ArrowDown) if self.sidebar.section == SidebarSection::Files => {
+            Key::Named(NamedKey::ArrowDown) if section == SidebarSection::Files => {
                 // `↓` moves the keyboard to the tree or the results.
                 self.prompt = Prompt::FilesTree;
                 self.schedule_redraw();
             }
-            Key::Named(NamedKey::Enter) if self.sidebar.section == SidebarSection::Changes => {
+            Key::Named(NamedKey::Enter) if section == SidebarSection::Changes => {
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
             }
@@ -4622,13 +4828,13 @@ impl App {
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Escape) => {
-                self.sidebar.active_filter_mut().clear();
+                self.sidebar.filter_mut_for(section).clear();
                 self.prompt = Prompt::None;
                 self.files_filter_changed();
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Backspace) => {
-                self.sidebar.active_filter_mut().pop();
+                self.sidebar.filter_mut_for(section).pop();
                 self.files_filter_changed();
                 self.schedule_redraw();
             }
@@ -4644,11 +4850,24 @@ impl App {
                 if let Some(s) = input
                     && (!mods.ctrl() || mods.alt())
                 {
-                    self.sidebar.active_filter_mut().push_str(s);
+                    self.sidebar.filter_mut_for(section).push_str(s);
                     self.files_filter_changed();
                     self.schedule_redraw();
                 }
             }
+        }
+    }
+
+    /// The section the focused search field filters (SPEC 14): the
+    /// floating explorer's, or Sessions in the sidebar while Files and
+    /// Changes float.
+    fn search_section(&self) -> SidebarSection {
+        match self.prompt {
+            Prompt::FloatSearch => self.sidebar.section,
+            _ if self.explorer_mode == crate::ui::float::PanelMode::Floating => {
+                SidebarSection::Sessions
+            }
+            _ => self.sidebar.section,
         }
     }
 
@@ -4999,7 +5218,7 @@ impl App {
                 true
             }
             Action::OpenBrowser => {
-                self.browser_button();
+                self.toggle_browser_panel();
                 true
             }
             Action::RenameTab => {
@@ -5292,6 +5511,10 @@ enum Prompt {
     CloseConfirm(crate::ui::close_dialog::CloseDialog),
     /// The Browser menu (SPEC 14).
     BrowserMenu(crate::ui::browser_menu::BrowserMenu),
+    /// The built-in browser's address field (SPEC 14).
+    BrowserUrl,
+    /// The floating explorer's search field (SPEC 14).
+    FloatSearch,
 }
 
 /// What a key in the search bar asks for.
@@ -5437,6 +5660,7 @@ impl ApplicationHandler<UserEvent> for App {
             px.height,
             sb_w,
             0.0,
+            self.dock_right_logical,
         );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
@@ -5789,10 +6013,15 @@ impl ApplicationHandler<UserEvent> for App {
                         buf.push_str(first_line);
                         self.schedule_redraw();
                     }
-                    Prompt::SidebarSearch => {
-                        self.sidebar.active_filter_mut().push_str(first_line);
+                    Prompt::SidebarSearch | Prompt::FloatSearch => {
+                        let section = self.search_section();
+                        self.sidebar.filter_mut_for(section).push_str(first_line);
                         self.files_filter_changed();
                         self.schedule_redraw();
+                    }
+                    Prompt::BrowserUrl => {
+                        let line = first_line.to_owned();
+                        self.browser_url_paste(&line);
                     }
                     Prompt::Palette(p) => {
                         p.query.push_str(first_line);
@@ -5985,6 +6214,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
             UserEvent::BrowserOpenFailed(message) => self.push_toast(ToastKind::Error, message),
+            UserEvent::Browser(event) => self.on_browser_event(event),
             UserEvent::Notify { tab, title, body } => self.on_osc_notify(tab, title, body),
             UserEvent::PortDetected { tab, url, port } => self.on_port_detected(tab, url, port),
             UserEvent::PortProbed {
@@ -6053,6 +6283,7 @@ impl ApplicationHandler<UserEvent> for App {
                     h,
                     sb_w,
                     ed_h,
+                    self.dock_right_logical,
                 );
                 renderer.set_insets(insets);
             }
@@ -6113,16 +6344,26 @@ impl ApplicationHandler<UserEvent> for App {
         .into_iter()
         .flatten()
         .min();
+        // GTK's loop for the browser's webview (Linux): a wakeup without a
+        // frame.
+        let pump_at = match self.browser_pump_at {
+            Some(at) if now >= at => self.browser_pump(now),
+            other => other,
+        };
+        let wait = |at: Option<Instant>| match at {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        };
         match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
+                event_loop.set_control_flow(wait(pump_at));
             }
-            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
+            Some(at) => event_loop.set_control_flow(wait(Some(pump_at.map_or(at, |p| p.min(at))))),
+            None => event_loop.set_control_flow(wait(pump_at)),
         }
     }
 
@@ -6206,6 +6447,7 @@ impl ApplicationHandler<UserEvent> for App {
                         size.height,
                         sb_w,
                         ed_h,
+                        self.dock_right_logical,
                     );
                     renderer.set_insets(insets);
                 }
@@ -6231,7 +6473,15 @@ impl ApplicationHandler<UserEvent> for App {
                     )
                 });
                 if let Some(renderer) = &mut self.renderer {
-                    let insets = Self::chrome_insets(ui_scale, win_scale, w, h, sb_w, ed_h);
+                    let insets = Self::chrome_insets(
+                        ui_scale,
+                        win_scale,
+                        w,
+                        h,
+                        sb_w,
+                        ed_h,
+                        self.dock_right_logical,
+                    );
                     renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.
@@ -6278,6 +6528,7 @@ impl ApplicationHandler<UserEvent> for App {
                     surface_h,
                     sb_w_px,
                     editor_h_px,
+                    self.dock_right_logical,
                 );
                 let insets_changed = self.renderer.as_mut().is_some_and(|r| r.set_insets(insets));
                 if insets_changed && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
@@ -6298,8 +6549,8 @@ impl ApplicationHandler<UserEvent> for App {
                     .keymap
                     .combo_label(Action::OpenBrowser, Platform::current())
                 {
-                    Some(combo) => format!("Open in browser ({combo})"),
-                    None => "Open in browser".to_owned(),
+                    Some(combo) => format!("Browser ({combo})"),
+                    None => "Browser".to_owned(),
                 };
                 let browser_badge = self.active_tab().map_or(0, |t| t.ports.live());
                 // The file viewer (SPEC 13), gathered before the renderer is
@@ -6321,6 +6572,26 @@ impl ApplicationHandler<UserEvent> for App {
                     * win_scale)
                     .round()
                     .max(8.0);
+                // The browser panel and the floating explorer (SPEC 14).
+                let browser_shown = self.browser.open && self.browser_embedded();
+                let browser_servers = if browser_shown {
+                    self.browser_servers()
+                } else {
+                    Vec::new()
+                };
+                let browser_float_px = if browser_shown
+                    && self.browser.mode == crate::ui::float::PanelMode::Floating
+                {
+                    self.float_rect_px(crate::ui::float::PanelKind::Browser)
+                } else {
+                    None
+                };
+                let explorer_float_px = if self.explorer_floating() {
+                    self.float_rect_px(crate::ui::float::PanelKind::Explorer)
+                } else {
+                    None
+                };
+                let explorer_floats = self.explorer_mode == crate::ui::float::PanelMode::Floating;
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
@@ -6343,7 +6614,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let area = Rect::new(
                         insets.left,
                         insets.top,
-                        (viewport.w - insets.left).max(0.0),
+                        (viewport.w - insets.left - insets.right).max(0.0),
                         (viewport.h - insets.top - statusbar_h_px).max(0.0),
                     );
                     if let Some(tab) = self.tabs.active_mut() {
@@ -6412,7 +6683,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let block_area = Rect::new(
                         insets.left,
                         insets.top,
-                        (viewport.w - insets.left).max(0.0),
+                        (viewport.w - insets.left - insets.right).max(0.0),
                         (viewport.h - insets.top - insets.bottom).max(0.0),
                     );
                     let metrics = BlockMetrics::scaled(cell_metrics.height, ui_scale);
@@ -6579,7 +6850,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let editor_rect = Rect::new(
                             insets.left,
                             (viewport.h - statusbar_h_px - editor_h_px).max(insets.top),
-                            (viewport.w - insets.left).max(0.0),
+                            (viewport.w - insets.left - insets.right).max(0.0),
                             editor_h_px,
                         );
                         let ed_font_px = ((self.settings.config.font.size + self.font_zoom)
@@ -6639,7 +6910,7 @@ impl ApplicationHandler<UserEvent> for App {
                             let bounds = Rect::new(
                                 insets.left,
                                 insets.top,
-                                (viewport.w - insets.left).max(0.0),
+                                (viewport.w - insets.left - insets.right).max(0.0),
                                 (viewport.h - insets.top - statusbar_h_px).max(0.0),
                             );
                             let from = self.ui_draw.mark();
@@ -6751,7 +7022,7 @@ impl ApplicationHandler<UserEvent> for App {
                             let clip = Rect::new(
                                 insets.left,
                                 insets.top,
-                                (viewport.w - insets.left).max(0.0),
+                                (viewport.w - insets.left - insets.right).max(0.0),
                                 (viewport.h - insets.top - insets.bottom).max(0.0),
                             );
                             let row = ProjectedRow {
@@ -6808,7 +7079,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let area = Rect::new(
                         insets.left,
                         insets.top,
-                        (viewport.w - insets.left).max(0.0),
+                        (viewport.w - insets.left - insets.right).max(0.0),
                         (viewport.h - insets.top - insets.bottom).max(0.0),
                     );
                     // The restored session's band over its blank line (SPEC 14).
@@ -6990,6 +7261,7 @@ impl ApplicationHandler<UserEvent> for App {
                     },
                     changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                     now,
+                    section_override: explorer_floats.then_some(SidebarSection::Sessions),
                 };
                 sidebar::render_sidebar(
                     &sidebar_params,
@@ -7017,6 +7289,106 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_draw,
                     &mut hits,
                 );
+                // The browser panel (docked under the floats) and the
+                // floating panels, the front one last (SPEC 14).
+                self.browser_layout = Default::default();
+                self.explorer_float_rect = Rect::default();
+                let browser_docked =
+                    browser_shown && self.browser.mode == crate::ui::float::PanelMode::Docked;
+                let order = if self.float_front == crate::ui::float::PanelKind::Browser {
+                    [
+                        crate::ui::float::PanelKind::Explorer,
+                        crate::ui::float::PanelKind::Browser,
+                    ]
+                } else {
+                    [
+                        crate::ui::float::PanelKind::Browser,
+                        crate::ui::float::PanelKind::Explorer,
+                    ]
+                };
+                let draw_order: Vec<(crate::ui::float::PanelKind, Option<Rect>)> =
+                    std::iter::once((
+                        crate::ui::float::PanelKind::Browser,
+                        browser_docked.then(|| {
+                            Rect::new(
+                                viewport.w - insets.right,
+                                insets.top,
+                                insets.right,
+                                (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                            )
+                        }),
+                    ))
+                    .chain(order.into_iter().map(|kind| match kind {
+                        crate::ui::float::PanelKind::Browser => (kind, browser_float_px),
+                        crate::ui::float::PanelKind::Explorer => (kind, explorer_float_px),
+                    }))
+                    .collect();
+                for (kind, rect) in draw_order {
+                    let Some(rect) = rect else {
+                        continue;
+                    };
+                    self.ui_draw.finish_layer();
+                    match kind {
+                        crate::ui::float::PanelKind::Browser => {
+                            let mut p = Painter::new(
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &self.settings.theme,
+                                ui_scale,
+                            );
+                            let params = crate::ui::browser_panel::BrowserParams {
+                                state: &self.browser,
+                                servers: &browser_servers,
+                                area: rect,
+                                resizing: self.browser_resizing,
+                            };
+                            self.browser_layout = crate::ui::browser_panel::render_browser(
+                                &mut p,
+                                &params,
+                                &self.ui_state,
+                                &mut hits,
+                                viewport,
+                            );
+                        }
+                        crate::ui::float::PanelKind::Explorer => {
+                            let params = SidebarParams {
+                                tabs: &[],
+                                width_px: 0.0,
+                                top_y: 0.0,
+                                bottom_y: 0.0,
+                                resizing: false,
+                                dragging_tab: None,
+                                search_focused: matches!(self.prompt, Prompt::FloatSearch),
+                                sections: &[SidebarSection::Files, SidebarSection::Changes],
+                                files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                changes: match (&self.changes, self.changes_answered) {
+                                    (_, false) => ChangesView::Unknown,
+                                    (None, true) => ChangesView::NotRepo,
+                                    (Some(changes), true) => ChangesView::Repo(changes),
+                                },
+                                changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
+                                now,
+                                section_override: None,
+                            };
+                            sidebar::render_explorer_float(
+                                &params,
+                                &mut self.sidebar,
+                                &mut self.ui_state,
+                                &self.settings.theme,
+                                ui_scale,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                                rect,
+                                viewport,
+                            );
+                            self.explorer_float_rect = rect;
+                        }
+                    }
+                    self.ui_draw.finish_layer();
+                }
                 if let crate::shutdown::ShutdownState::Stopping { busy, .. } = &self.shutdown {
                     let mut p = Painter::new(
                         renderer,
@@ -7072,7 +7444,7 @@ impl ApplicationHandler<UserEvent> for App {
                     &self.toasts,
                     &self.ui_state,
                     &self.settings.theme,
-                    viewport,
+                    Rect::new(0.0, 0.0, (viewport.w - insets.right).max(1.0), viewport.h),
                     insets.bottom,
                     ui_scale,
                     now,
@@ -7137,7 +7509,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let bounds = Rect::new(
                         insets.left,
                         insets.top,
-                        (viewport.w - insets.left).max(0.0),
+                        (viewport.w - insets.left - insets.right).max(0.0),
                         (self.editor_area.y - insets.top).max(0.0),
                     );
                     render_history_search(

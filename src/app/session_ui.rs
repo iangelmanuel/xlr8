@@ -499,6 +499,18 @@ impl App {
             sidebar_width: self.sidebar_width_logical,
             sidebar_section: self.sidebar.section,
             expanded,
+            explorer_mode: self.explorer_mode,
+            explorer_float: self.explorer_float,
+            explorer_float_open: self.explorer_float_open,
+            browser: crate::restore::model::BrowserSnapshot {
+                open: self.browser.open,
+                mode: self.browser.mode,
+                dock_width: self.browser.dock_width,
+                float_rect: self.browser.float_rect,
+                url: self.browser.page.url.clone(),
+                device: self.browser.device,
+                zoom: self.browser.zoom,
+            },
         }
     }
 }

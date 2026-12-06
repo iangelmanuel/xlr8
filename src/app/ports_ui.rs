@@ -54,6 +54,19 @@ impl App {
                 ipv6,
                 retries: PROBE_RETRIES,
             });
+        } else {
+            // Printed again while it listened: a restart (`--watch`,
+            // nodemon, `cargo watch`). The built-in browser reloads once it
+            // answers (SPEC 14).
+            self.browser_server_restarted(port);
+            if self.browser.reload_pending == Some(port) {
+                self.probe(Probe {
+                    tab,
+                    port,
+                    ipv6,
+                    retries: PROBE_RETRIES,
+                });
+            }
         }
         if self.tabs.active_id() == Some(tab) {
             self.schedule_redraw();
@@ -66,6 +79,9 @@ impl App {
             .tabs
             .get_mut(tab)
             .is_some_and(|t| t.ports.probed(port, listening));
+        if listening {
+            self.browser_port_listening(tab, port);
+        }
         if changed && self.tabs.active_id() == Some(tab) {
             self.schedule_redraw();
         }

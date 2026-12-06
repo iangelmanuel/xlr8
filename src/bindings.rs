@@ -63,7 +63,7 @@ pub enum Action {
     OpenSettings,
     /// Shows/hides the sidebar on its Files section (SPEC 13).
     ToggleFiles,
-    /// Reserved for SPEC 14 (browser).
+    /// The built-in browser panel (SPEC 14).
     OpenBrowser,
     /// Opens the viewed file, or the active tab's folder, in the external
     /// editor (SPEC 13).
@@ -225,7 +225,7 @@ impl Action {
             Action::ResetStats => "Reset statistics",
             Action::OpenSettings => "Settings",
             Action::ToggleFiles => "Toggle Files",
-            Action::OpenBrowser => "Open in Browser",
+            Action::OpenBrowser => "Toggle Browser",
             Action::OpenInEditor => "Open in Editor",
             Action::ZoomIn => "Zoom In",
             Action::ZoomOut => "Zoom Out",

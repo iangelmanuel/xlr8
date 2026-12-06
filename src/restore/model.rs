@@ -11,8 +11,10 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::browser::Device;
 use crate::files::diff::DiffMode;
 use crate::shell::record::CommandState;
+use crate::ui::float::{FloatRect, PanelMode};
 use crate::ui::sidebar::SidebarSection;
 
 /// Format version of `session.json`. A file with a larger one is left alone
@@ -91,6 +93,13 @@ pub struct LayoutSnapshot {
     /// At most [`MAX_EXPANDED_ROOTS`] roots, [`MAX_EXPANDED_PER_ROOT`]
     /// folders each.
     pub expanded: Vec<ExpandedDirs>,
+    /// Files and Changes in the sidebar or floating (SPEC 14).
+    pub explorer_mode: PanelMode,
+    /// The floating explorer (logical pixels) and whether it showed.
+    pub explorer_float: Option<FloatRect>,
+    pub explorer_float_open: bool,
+    /// The built-in browser panel.
+    pub browser: BrowserSnapshot,
 }
 
 impl Default for LayoutSnapshot {
@@ -100,6 +109,41 @@ impl Default for LayoutSnapshot {
             sidebar_width: 240.0,
             sidebar_section: SidebarSection::default(),
             expanded: Vec::new(),
+            explorer_mode: PanelMode::Docked,
+            explorer_float: None,
+            explorer_float_open: false,
+            browser: BrowserSnapshot::default(),
+        }
+    }
+}
+
+/// The built-in browser panel in `session.json` (SPEC 14): where it was and
+/// the page it showed (reloaded on restore; local servers usually restart
+/// with the shells).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSnapshot {
+    pub open: bool,
+    pub mode: PanelMode,
+    /// Logical pixels.
+    pub dock_width: f32,
+    pub float_rect: Option<FloatRect>,
+    /// Empty: the start page.
+    pub url: String,
+    pub device: Device,
+    pub zoom: f64,
+}
+
+impl Default for BrowserSnapshot {
+    fn default() -> Self {
+        Self {
+            open: false,
+            mode: PanelMode::Docked,
+            dock_width: crate::browser::DEFAULT_DOCK_WIDTH,
+            float_rect: None,
+            url: String::new(),
+            device: Device::Responsive,
+            zoom: 1.0,
         }
     }
 }
@@ -356,6 +400,23 @@ mod tests {
                     root: PathBuf::from("C:/dev/app"),
                     dirs: vec!["src".to_owned(), "src/ui".to_owned()],
                 }],
+                explorer_mode: PanelMode::Floating,
+                explorer_float: Some(FloatRect {
+                    x: 20.0,
+                    y: 60.0,
+                    w: 340.0,
+                    h: 500.0,
+                }),
+                explorer_float_open: true,
+                browser: BrowserSnapshot {
+                    open: true,
+                    mode: PanelMode::Docked,
+                    dock_width: 600.0,
+                    float_rect: None,
+                    url: "http://localhost:5173/".to_owned(),
+                    device: Device::Mobile,
+                    zoom: 1.25,
+                },
             },
             active_tab: 1,
             tabs: vec![
