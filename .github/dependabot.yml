@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Espera una semana antes de proponer una versión recién publicada
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    groups:
+      astro:
+        patterns: ["astro", "@astrojs/*", "tailwindcss", "@tailwindcss/*"]
+      tooling:
+        patterns:
+          ["eslint*", "@eslint/*", "prettier*", "@trivago/*", "typescript*"]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope

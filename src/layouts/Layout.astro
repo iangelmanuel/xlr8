@@ -1,0 +1,45 @@
+---
+import BaseHead from "@/components/seo/BaseHead.astro"
+import JsonLd from "@/components/seo/JsonLd.astro"
+import { SITE } from "@/config/site"
+import { organizationLd, webSiteLd } from "@/libs/seo"
+import "@/styles/global.css"
+
+interface Props {
+  title?: string
+  description?: string
+  image?: string
+  canonical?: string
+  keywords?: readonly string[]
+  ogType?: "website" | "article"
+  noindex?: boolean
+}
+
+const { title, description, image, canonical, keywords, ogType, noindex } =
+  Astro.props
+---
+
+<html lang={SITE.seo.locale}>
+  <head>
+    <BaseHead
+      title={title}
+      description={description}
+      image={image}
+      canonical={canonical}
+      keywords={keywords}
+      ogType={ogType}
+      noindex={noindex}
+    />
+    <JsonLd
+      id="ld-organization"
+      data={organizationLd()}
+    />
+    <JsonLd
+      id="ld-website"
+      data={webSiteLd()}
+    />
+  </head>
+  <body class="bg-black text-white antialiased">
+    <slot />
+  </body>
+</html>

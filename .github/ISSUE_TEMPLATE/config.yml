@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar una vulnerabilidad
+    url: https://github.com/iangelmanuel/xlr8-website/security/advisories/new
+    about: Reporta problemas de seguridad de forma privada.
+  - name: Problemas de la terminal xlr8
+    url: https://github.com/iangelmanuel/xlr8/issues
+    about: Si el error es de la aplicación de escritorio xlr8, repórtalo en su repositorio.
+  - name: Preguntas e ideas
+    url: https://github.com/iangelmanuel/xlr8-website/discussions
+    about: Para dudas generales o sugerencias abiertas, usa GitHub Discussions.
