@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-06
+
+### Added
+
+- SPEC 14 — saved sessions, safe close, built-in browser, floating panels and desktop notifications ([`docs/sessions.md`](docs/sessions.md)):
+  - **Saved session:** reopening xlr8 restores the window (position, size, monitor, maximized, full screen; centered on the main monitor if its monitor is gone), the sidebar (open, width, section, and the tree's expanded folders per root) and every tab in its order with the active one: profile, folder, titles, the open file or diff at its line, and its output with colors, attributes and links. The output is dimmed (60 %) above a `Session restored · <date>` band and its command blocks come back with their original time. Shells are started again in their folder (the profile's when it is gone, as the band says; the default profile, with a notice, when the profile is gone).
+  - The session is saved by a `session-store` thread to `session.json` and one `session/<key>.ansi` file per tab (the last `session.max_lines_per_tab` lines of the main screen as text with SGR and OSC 8), atomically, 2 s after the last change and at most every `session.max_save_delay_secs` (10 s), and once more on close. Only the tabs whose output changed are written, and only their new lines are converted: the scrollback is cached per absolute line and read in chunks under the `Term` lock. The UI thread only sends small metadata.
+  - Restored output is fed to the new `Term` by its reader thread before the shell's first byte and pushed into the scrollback, so ConPTY's first repaint or a `clear`/`cls` keeps it (`CSI 3 J` is ignored until the first live command ends). Restored commands are not counted again in the history or the statistics.
+  - A command that was running when the session was saved comes back as `^C · interrupted when xlr8 closed` or `interrupted · xlr8 did not close cleanly` (crash, kill, power off), with `Rerun`, which puts the command in the input editor without running it.
+  - One instance owns the session (`session.lock`); others start clean and never touch it. An unreadable `session.json` is renamed to `session.corrupt.json` with a notice; one from a newer xlr8 is left alone. `--profile` restores the session and adds that tab.
+  - **Clear Saved Session** (palette, `clear_saved_session` without a default shortcut, and Settings → Session with two clicks) deletes the saved session.
+  - **Safe close:** closing the window sends `Ctrl+C` to each busy tab (a running command or a full-screen program; on Linux and macOS also a tab without integration whose foreground process is not the shell), a second one 300 ms later (Claude Code needs two) and kills what is left at `session.close_timeout_ms` (1.5 s), without blocking the UI. The window shows `Stopping N processes…` meanwhile; closing it again ends at once. Then the session is saved with `clean_shutdown` and xlr8 exits. Closing a busy tab does the same in the background and the tab disappears at once. `session.confirm_close` (`"never"`, `"running"`, `"always"`) asks first in a dialog with `Don't ask again`.
+  - **Local server detection:** the reader thread finds local server URLs in the output (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`, with or without scheme, even with the port colored as Vite does) with its own escape filter and `memmem`; a `port-probe` thread checks that the port listens (300 ms, three retries every 500 ms), again when a command ends. The top bar's Browser button shows how many the active tab has. `browser.detect_ports` turns the detection off.
+  - **Built-in browser:** a browser panel inside xlr8 (`wry`: WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux under X11), docked on the right of the terminal (resizable by its left edge, the terminal keeps at least 320 px) or floating over it. xlr8 draws its toolbar: back, forward, reload/stop, an address field that takes a port (`3000`, `:5173`, `8080/api`), a local host, a URL, a host or a search (`browser.search_url`), the viewport (Responsive, Mobile 390 × 844, Tablet 820 × 1180), a console badge, DevTools, open in the system browser, float/dock and close; a strip of the listening local servers of every tab (the active tab's first) and a start page listing them. The Browser button and `open_browser` (`Ctrl+Shift+B` / `Cmd+Shift+B`) show and hide it, opening on the active tab's server or with the address field ready.
+  - **Development helpers:** the page reloads when its server prints its URL again and answers (`browser.reload_on_restart`), the panel can open by itself on a new server (`browser.open_on_detect`), console errors, warnings, uncaught errors and rejected promises are counted in the toolbar (`browser.capture_console`; the tooltip shows the last one, a click opens DevTools), `Ctrl+click` on a local URL in the terminal opens it in the panel, `target="_blank"` links open in the panel and other schemes go to the system. Inside the page `Ctrl+L` goes to the address field, `Ctrl+Shift+B` closes the panel, `F12` opens DevTools and `F5`/`Ctrl+R` reload. The palette has `Open Port or URL in Browser…` and `Browser: …` commands (Float / Dock, Reload, DevTools, Next Viewport, Zoom In/Out/Reset, Copy URL, Open Page in System Browser, Clear Data and Reload). Browser data lives in `webview/` in the data folder.
+  - **Floating panels:** Files and Changes can leave the sidebar into a floating panel (the float button next to their search field, or `Files: Float / Dock Files and Changes`) with its own switcher and search; the sidebar keeps Sessions. The browser and the explorer move by their header, resize by their edges and corners, stay inside the window, come to the front on click and dock back from their header.
+  - Without the panel (`browser.embedded: false`, no WebView2 runtime, Wayland on Linux, or a build without the `browser` feature) the Browser button opens the system browser as before: with one server it opens it, with none or several a menu lists them with `Open port…`.
+  - The browser (open, docked width or floating rectangle, viewport, zoom, page) and the floating explorer are saved with the session.
+  - **Desktop notifications** (`notify-rust`, on a `notify-worker` thread): `OSC 9 ; <message>` (ConEmu's numbered subcommands, such as the `9;4` progress bar, ignored), `OSC 777 ; notify ; <title> ; <body>`, and commands that ran at least `notifications.long_command_secs` (10 s: `✓ <command>` or `✗ <command> · exit N` with the duration). Only for a tab you are not looking at (another tab or an unfocused window): the notification (one per tab every 2 s), a taskbar/Dock attention request and an `accent` dot on the tab and its sidebar row until you look at it. `notifications.enabled` and `notifications.osc` turn them off.
+  - `config.json`: `session` (`restore`, `max_lines_per_tab`, `max_save_delay_secs`, `confirm_close`, `close_timeout_ms`), `browser` (`embedded`, `detect_ports`, `open_on_detect`, `reload_on_restart`, `capture_console`, `search_url`) and `notifications` (`enabled`, `osc`, `long_command_secs`), in the JSON Schema and in a new Settings page, **Session**, with Restore, Closing, Browser and Notifications sections; applied at once.
+  - Lucide icons `bell`, `history`, `arrow-left`, `arrow-right`, `rotate-cw`, `smartphone`, `tablet`, `monitor`, `bug`, `panel-right`, `picture-in-picture-2` and `house`.
+  - Cargo feature `browser` (default) for the built-in browser; Linux builds need `libwebkit2gtk-4.1-dev` (CI installs it).
+  - `xlr8 --bench session`: restores a synthetic 10 × 5,000-line session while dumping the bench file and saving every second, then measures the snapshots, the longest `Term` lock and the reader's throughput with and without the port scanner (results in `docs/PERFORMANCE.md`).
+
+### Changed
+
+- Closing the window or a tab no longer kills the shells at once (see the safe close above).
+- `open_browser` (`Ctrl+Shift+B` / `Cmd+Shift+B`, now «Toggle Browser») and the Browser button are no longer «coming soon»: they show the built-in browser.
+- The terminal gets narrower while the browser is docked on its right; toasts stay out of the page.
+
+### Performance
+
+- The restored tabs other than the active one start right after the first frame: restoring 10 tabs does not delay it (−26 ms mean against no session, within noise).
+- A snapshot holds the `Term` lock for at most 64,000 cells (1.81 ms at 160 columns), and the incremental one takes 2.5 ms; UI frames stay at 2.55 ms p99 while saving every second.
+- The port scanner skips reads without a local host after a few SIMD searches: its cost is below the run-to-run noise of the reader's parsing.
+- Release binary 13,850,624 bytes (+760 KiB: `notify-rust` and `wry`; the web engine is the system's). The built-in browser costs nothing until its first page: the webview is created then, and closing the panel only hides it.
+
 ## [0.14.0] - 2026-12-05
 
 ### Added
@@ -433,7 +470,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/iangelmanuel/xlr8/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/iangelmanuel/xlr8/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/iangelmanuel/xlr8/compare/v0.12.0...v0.13.0

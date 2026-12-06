@@ -19,7 +19,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 11 | Caracteres de dibujo propios (box drawing, bloques, sextantes, octantes, Braille, Powerline) sin huecos para los logos de TUIs; corrección de cobertura del texto; UI alineada a píxel físico | v0.12.0 | Implementado |
 | 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Implementado |
 | 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Implementado |
-| 14 | Sesiones persistentes, cierre seguro con ^C, vista previa en el navegador, notificaciones | v0.15.0 | Pendiente |
+| 14 | Sesiones persistentes, cierre seguro con ^C, navegador integrado (acoplado o flotante), Files/Changes flotantes, notificaciones | v0.15.0 | Implementado |
 | 15 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
@@ -29,7 +29,10 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 | Bloque para una línea que es solo un subshell en bash 3.2 (macOS) | `(exit 7)` no crea registro: bash no dispara el trap DEBUG para `( … )` y el respaldo por `HISTCMD` de `__xlr8_precmd` no detecta la línea en el runner de macOS. Diagnosticar `HISTCMD`/`HISTSIZE` allí; el test usa `sh -c 'exit 7'` en macOS mientras tanto (v0.11.2). |
-| Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s"), `live_git_repo_tracks_commits_edits_untracked_and_branches` y `pty_ctrl_c_interrupts_the_command` (espera fija de 500 ms antes de `Ctrl+C`) fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11 y 12). Revisar sus tiempos de espera. |
+| Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s"), `live_git_repo_tracks_commits_edits_untracked_and_branches`, `pty_ctrl_c_interrupts_the_command` (espera fija de 500 ms antes de `Ctrl+C`) y `pty_close_leaves_no_orphans` fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11, 12 y 14). `close_interrupt_stops_ping` (SPEC 14) ya repite el `Ctrl+C` como el cierre real. Revisar sus tiempos de espera. |
+| Cmd+Q en macOS sin cierre seguro | El menú por defecto de winit sale sin `CloseRequested`, así que Cmd+Q se salta el cierre seguro de SPEC 14 (el botón rojo sí lo usa). Interceptar `applicationShouldTerminate`. |
+| Capturas de SPEC 14 | `docs/images/spec-14/` (sesión restaurada con separador y bloque interrumpido, navegador integrado acoplado y flotante con un servidor de Vite, Files flotante, franja de cierre, página Session; xlr8 Dark y Light) pendientes de tomar a mano. |
+| Probar el navegador integrado en Linux (X11) y macOS | Implementado y compilado en Windows; la parte Linux (GTK y su bucle) y macOS solo se comprueba en CI (SPEC 14). |
 
 ## Después de 1.0
 
@@ -50,6 +53,21 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Plegado de código y minimapa en el visor | Fuera de SPEC 13. |
 | Logos de marca por lenguaje en el árbol | SPEC 13 usa iconos Lucide genéricos coloreados. |
 | Resultados de `--bench files` | Pendientes de ejecutar en la máquina de referencia (SPEC 13, `docs/PERFORMANCE.md`). |
+| Restaurar el estado de los procesos o relanzar comandos | Fuera de SPEC 14: los shells se relanzan y `Rerun` solo pone el comando en el editor. |
+| MCP o skills para el navegador | Fuera de SPEC 14. |
+| Sacar el navegador o Files/Changes a una ventana propia del SO | SPEC 14 los hace flotar dentro de la ventana de xlr8; una ventana aparte exige un segundo renderer/superficie. |
+| Navegador embebido en Wayland | `wry` solo admite la vista hija sobre X11 en Linux; bajo Wayland se usa el navegador del sistema (SPEC 14). |
+| Pestañas e historial propio en el navegador integrado | Fuera de SPEC 14: una sola página por ventana. |
+| Panel de consola dentro del navegador integrado | SPEC 14 cuenta errores y avisos y abre DevTools; mostrar los mensajes en un panel propio queda fuera. |
+| Tooltips y menús de xlr8 por encima de la página | La vista web es nativa y se dibuja sobre la superficie de wgpu; SPEC 14 la oculta mientras la cubre un overlay, pero los tooltips de la barra del navegador quedan debajo de la página. |
+| Guardar la pantalla alternativa de las TUIs | Fuera de SPEC 14. |
+| Cifrar `session.json` y los `.ansi` | Fuera de SPEC 14: sin un llavero del SO no protege de nada; `docs/sessions.md` explica la privacidad. |
+| Varias ventanas o fusionar sesiones de varias instancias | Fuera de SPEC 14: la primera instancia es dueña de la sesión. |
+| Clic en una notificación que enfoca xlr8 y la pestaña | No es fiable en los tres SO con `notify-rust` (SPEC 14). |
+| Notificaciones `OSC 99` (kitty), sonido o acciones | Fuera de SPEC 14. |
+| Detectar puertos sin host (`Listening on port 3000`) o por los sockets del SO | Fuera de SPEC 14; `Open port…` cubre el caso. |
+| Guardado final al apagar o cerrar sesión del SO | Fuera de SPEC 14 (`WM_ENDSESSION`, `NSApplicationWillTerminate`); lo cubre el guardado periódico. |
+| Nombre e icono de xlr8 en las notificaciones | AppUserModelID en Windows y bundle en macOS, con el empaquetado de SPEC 15. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
 | Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 12; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |

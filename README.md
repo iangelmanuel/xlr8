@@ -4,20 +4,22 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.14.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.15.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
 - **Speed first.** GPU rendering (`wgpu`), minimal keypress-to-pixel latency, zero CPU at rest. When a feature and performance conflict, performance wins.
 - **Everything a terminal should do**, with a modern UI: command blocks, its own input editor, tabs and a sidebar, a search bar.
-- **Built for daily dev and AI work.** Runs Claude Code, Codex CLI and any TUI natively. Shows git status, has a file explorer, a code and diff viewer, and opens your localhost in the browser with one click.
+- **Built for daily dev and AI work.** Runs Claude Code, Codex CLI and any TUI natively. Shows git status, has a file explorer, a code and diff viewer, and a built-in browser for your localhost, docked or floating.
 - **Fully customizable.** `config.json` for preferences, `theme.json` files for themes, both hot-reloaded and easy to share.
 - **Cross-platform:** Windows (ConPTY), Linux and macOS.
 
 ## Status
 
-`v0.14.0`: a terminal with a file explorer, a code viewer, git diffs and
-«Open in editor», its own design system and window decorations, a
+`v0.15.0`: a terminal that remembers its tabs and their output, closes
+safely with `Ctrl+C`, previews your local servers in its own browser panel
+(docked or floating) and notifies you, with a floating-capable file explorer, a code viewer, git diffs and «Open in editor»,
+its own design system and window decorations, a
 multi-session terminal with navigable command blocks, a built-in
 multiline input editor (that steps aside for running commands and TUIs) with
 history-based suggestions, `Tab` completion and usage statistics, a settings
@@ -28,6 +30,23 @@ own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
 
+- **Sessions, safe close, built-in browser & notifications (v0.15):** reopening
+  xlr8 brings back the window, the sidebar and every tab — profile, folder,
+  title, open file or diff and its output with colors, dimmed under a
+  `Session restored` band, with its command blocks
+  ([`docs/sessions.md`](docs/sessions.md)). Saved off the UI thread at most
+  every 10 s, one file per tab, only the new lines converted; a crash loses
+  at most 10 s. Closing the window or a tab stops what runs with `Ctrl+C`
+  (twice, then kills at 1.5 s) instead of killing it, and the blocks it
+  stopped say so when restored, with `Rerun`. A **built-in browser**
+  (`Ctrl+Shift+B`) docks on the right of the terminal or floats over it:
+  type a port (`3000`) or a URL, pick one of the local servers xlr8 detected
+  in your tabs (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`), and get
+  development helpers — reload when the server restarts, a console error
+  badge, DevTools (`F12`), Mobile/Tablet viewports, zoom, `Ctrl+click` on a
+  local URL to open it there. **Files** and **Changes** can float too. `OSC 9` / `OSC 777` and commands over 10 s notify on the
+  desktop, flash the taskbar and mark the tab when you are not looking at
+  it. A new Settings page, **Session**, holds it all.
 - **Files, viewer & diff (v0.14):** the sidebar switches between Sessions,
   **Files** and **Changes** (`Ctrl+Shift+E` / `Cmd+Shift+E`). Files is a lazy
   tree of the tab's folder that respects `.gitignore`, with git badges, a
@@ -198,6 +217,7 @@ Configuration and profiles:
 
 See [`docs/configuration.md`](docs/configuration.md),
 [`docs/shortcuts.md`](docs/shortcuts.md),
+[`docs/sessions.md`](docs/sessions.md),
 [`docs/shell-integration.md`](docs/shell-integration.md) and
 [`docs/themes.md`](docs/themes.md).
 
@@ -260,6 +280,7 @@ plan and [`CHANGELOG.md`](CHANGELOG.md) for what each version shipped.
 | File dialogs        | [`rfd`](https://crates.io/crates/rfd)                               |
 | Config directories  | [`dirs`](https://crates.io/crates/dirs)                             |
 | Mark scanning       | [`memchr`](https://crates.io/crates/memchr)                         |
+| Built-in browser    | [`wry`](https://crates.io/crates/wry)                               |
 
 ## Build
 
@@ -274,7 +295,10 @@ xlr8 --export-settings s.json    # write all settings to a file, no window
 xlr8 --import-settings s.json    # import them (backups as .bak), no window
 ```
 
-On Linux you need the usual windowing dev packages (`libxkbcommon-dev`, `libwayland-dev`, X11 libs).
+On Linux you need the usual windowing dev packages (`libxkbcommon-dev`, `libwayland-dev`, X11 libs)
+and, for the built-in browser, WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+`libsoup-3.0-dev`). `cargo build --no-default-features` leaves the browser out
+(the Browser button then opens the system browser).
 
 ## Development workflow (spec-driven)
 
