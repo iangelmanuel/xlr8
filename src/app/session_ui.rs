@@ -12,8 +12,8 @@ use winit::window::{Fullscreen, WindowAttributes};
 use super::App;
 use crate::event::TabId;
 use crate::restore::model::{
-    self, ExpandedDirs, LayoutSnapshot, MAX_EXPANDED_PER_ROOT, SessionFile, ViewSnapshot,
-    WindowSnapshot,
+    self, ExpandedDirs, LayoutSnapshot, MAX_EXPANDED_PER_ROOT, MAX_EXPANDED_ROOTS, SessionFile,
+    ViewSnapshot, WindowSnapshot,
 };
 use crate::restore::prelude::Prelude;
 use crate::restore::store::{BlockMeta, SessionMeta, StoreLimits, StoreRequest, TabMeta};
@@ -23,7 +23,7 @@ use crate::shell::detect::RealSystem;
 use crate::shell::profiles::{Profile, resolve_saved};
 use crate::shell::record::{AbsLine, CommandRecord};
 use crate::tabs::Tab;
-use crate::ui::viewer::TabView;
+use crate::ui::viewer::{DiffView, FileView, TabView};
 
 /// The grid line of `abs` when `lines_to_history` lines entered the
 /// history (negative in the scrollback).
@@ -44,6 +44,8 @@ pub(super) struct PendingRestore {
     pub key: String,
     pub custom_title: Option<String>,
     pub osc_title: Option<String>,
+    /// The file or diff it had open.
+    pub view: Option<ViewSnapshot>,
 }
 
 /// A saved tab ready to spawn.
@@ -198,6 +200,7 @@ impl App {
                         key,
                         custom_title: saved.custom_title.clone(),
                         osc_title: saved.osc_title.clone(),
+                        view: saved.view.clone(),
                     },
                 }
             })
@@ -252,8 +255,159 @@ impl App {
                     .is_some_and(|&order| order < pending.order)
             })
             .count();
+        let id = tab.id;
         self.tabs.insert_at(index, tab);
+        if let Some(view) = &pending.view {
+            self.restore_view(id, view);
+        }
         self.mark_session_dirty();
+    }
+
+    /// Reopens the saved file or diff of tab `id` at its saved line. A file
+    /// that no longer exists leaves the tab on its terminal (logged only).
+    pub(super) fn restore_view(&mut self, id: TabId, view: &ViewSnapshot) {
+        let path = match view {
+            ViewSnapshot::File { path, .. } | ViewSnapshot::Diff { path, .. } => path,
+        };
+        if !path.is_file() {
+            log::info!(
+                "session: {} no longer exists; its view was not reopened",
+                path.display()
+            );
+            return;
+        }
+        let restored = match view {
+            ViewSnapshot::File { path, top_line } => {
+                let relative = self.viewer_relative(path);
+                let request = self.request_file(path.clone(), false);
+                let mut file = FileView::new(path.clone(), relative, request);
+                file.scroll_line = *top_line as f32;
+                TabView::File(Box::new(file))
+            }
+            ViewSnapshot::Diff {
+                path,
+                mode,
+                top_row,
+            } => {
+                let Some(root) = path
+                    .ancestors()
+                    .skip(1)
+                    .find(|dir| dir.join(".git").exists())
+                else {
+                    log::info!(
+                        "session: {} is no longer in a git repository; its diff was not reopened",
+                        path.display()
+                    );
+                    return;
+                };
+                let rel = crate::files::tree::relative_parts(path, root)
+                    .unwrap_or_default()
+                    .join("/");
+                let mut diff = DiffView::new(path.clone(), root.to_path_buf(), rel, None, *mode, 0);
+                diff.scroll_row = *top_row as f32;
+                TabView::Diff(Box::new(diff))
+            }
+        };
+        let is_diff = matches!(restored, TabView::Diff(_));
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        tab.view = restored;
+        if is_diff && let Some(i) = self.tabs.index_of(id) {
+            self.request_diff_at(i);
+        }
+        self.sync_watch();
+        self.schedule_redraw();
+    }
+
+    /// The tree's folders are about to be replaced (a new root): they are
+    /// remembered for the next time that root shows, and saved.
+    pub(super) fn remember_expanded(&mut self) {
+        let Some(mut current) = self.current_expanded() else {
+            return;
+        };
+        // Folders still waiting for their parent's listing count too.
+        for rel in self.pending_expand.drain(..) {
+            if !current.dirs.contains(&rel) {
+                current.dirs.push(rel);
+            }
+        }
+        self.expanded_roots.retain(|e| e.root != current.root);
+        if !current.dirs.is_empty() {
+            self.expanded_roots.insert(0, current);
+            self.expanded_roots.truncate(MAX_EXPANDED_ROOTS);
+        }
+    }
+
+    /// A new root shows: its remembered folders expand as their parents
+    /// get listed.
+    pub(super) fn start_pending_expand(&mut self) {
+        let root = self.sidebar.files.tree.as_ref().map(|t| t.root.clone());
+        self.pending_expand = root
+            .and_then(|root| self.expanded_roots.iter().find(|e| e.root == root))
+            .map(|e| e.dirs.clone())
+            .unwrap_or_default();
+    }
+
+    /// A folder was listed: expands the remembered folders that are in
+    /// the tree now (each expansion lists its folder in turn).
+    pub(super) fn expand_pending(&mut self) {
+        if self.pending_expand.is_empty() {
+            return;
+        }
+        loop {
+            let Some(tree) = self.sidebar.files.tree.as_ref() else {
+                return;
+            };
+            let root = tree.root.clone();
+            let mut found = Vec::new();
+            self.pending_expand.retain(|rel| {
+                let path = rel.split('/').fold(root.clone(), |p, part| p.join(part));
+                match tree.find(&path) {
+                    Some(node) => {
+                        found.push(node);
+                        false
+                    }
+                    None => true,
+                }
+            });
+            if found.is_empty() {
+                break;
+            }
+            for node in found {
+                let command = self.sidebar.files.expand(node);
+                self.run_tree_command(command);
+            }
+        }
+        self.sync_watch();
+        self.schedule_redraw();
+    }
+
+    /// The expanded folders of the tree showing now, oldest first.
+    fn current_expanded(&self) -> Option<ExpandedDirs> {
+        let files = &self.sidebar.files;
+        let tree = files.tree.as_ref()?;
+        let mut dirs: Vec<String> = files
+            .expand_order
+            .iter()
+            .filter(|id| files.expanded.contains(id))
+            .filter_map(|&id| {
+                let path = tree.path(id);
+                let rel = path.strip_prefix(&tree.root).ok()?;
+                let parts: Vec<_> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect();
+                (!parts.is_empty()).then(|| parts.join("/"))
+            })
+            .collect();
+        // The most recently expanded are kept.
+        let skip = dirs.len().saturating_sub(MAX_EXPANDED_PER_ROOT);
+        dirs.drain(..skip);
+        Some(ExpandedDirs {
+            root: tree.root.clone(),
+            dirs,
+        })
     }
 
     /// A restored tab could not start.
@@ -290,35 +444,26 @@ impl App {
     }
 
     fn layout_snapshot(&self) -> LayoutSnapshot {
-        let files = &self.sidebar.files;
-        let expanded = files
-            .tree
-            .as_ref()
-            .map(|tree| {
-                let mut dirs: Vec<String> = files
-                    .expand_order
-                    .iter()
-                    .filter(|id| files.expanded.contains(id))
-                    .filter_map(|&id| {
-                        let path = tree.path(id);
-                        let rel = path.strip_prefix(&tree.root).ok()?;
-                        let parts: Vec<_> = rel
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy())
-                            .collect();
-                        (!parts.is_empty()).then(|| parts.join("/"))
-                    })
-                    .collect();
-                // The most recently expanded are kept.
-                let skip = dirs.len().saturating_sub(MAX_EXPANDED_PER_ROOT);
-                dirs.drain(..skip);
-                ExpandedDirs {
-                    root: tree.root.clone(),
-                    dirs,
+        // The tree showing now first, then the other remembered roots.
+        let current = self.current_expanded().map(|mut e| {
+            for rel in &self.pending_expand {
+                if !e.dirs.contains(rel) {
+                    e.dirs.push(rel.clone());
                 }
-            })
-            .filter(|e| !e.dirs.is_empty())
+            }
+            e
+        });
+        let current_root = current.as_ref().map(|e| e.root.clone());
+        let expanded = current
             .into_iter()
+            .filter(|e| !e.dirs.is_empty())
+            .chain(
+                self.expanded_roots
+                    .iter()
+                    .filter(|e| Some(&e.root) != current_root.as_ref())
+                    .cloned(),
+            )
+            .take(MAX_EXPANDED_ROOTS)
             .collect();
         LayoutSnapshot {
             sidebar_open: self.sidebar_open,

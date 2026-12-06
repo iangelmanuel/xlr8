@@ -66,7 +66,7 @@ impl App {
 
     /// The header's path: relative to the tree's root (or the cwd) when
     /// inside it, else absolute.
-    fn viewer_relative(&self, path: &std::path::Path) -> String {
+    pub(super) fn viewer_relative(&self, path: &std::path::Path) -> String {
         let bases = [
             self.sidebar.files.tree.as_ref().map(|t| t.root.clone()),
             self.active_tab().and_then(|t| t.cwd.clone()),
@@ -80,7 +80,7 @@ impl App {
     }
 
     /// Asks `fs-worker` to read `path`; returns the request id.
-    fn request_file(&mut self, path: PathBuf, force_plain: bool) -> u64 {
+    pub(super) fn request_file(&mut self, path: PathBuf, force_plain: bool) -> u64 {
         self.viewer_request += 1;
         let request = self.viewer_request;
         let proxy = &self.proxy;

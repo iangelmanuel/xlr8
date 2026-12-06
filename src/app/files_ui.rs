@@ -243,6 +243,8 @@ impl App {
             if let Some(worker) = &self.files_worker {
                 worker.cancel_index();
             }
+            // Its expanded folders are remembered (SPEC 14).
+            self.remember_expanded();
         }
         let panel = &mut self.sidebar.files;
         if !force && current == root {
@@ -265,6 +267,7 @@ impl App {
             Some(root) => {
                 self.files_generation += 1;
                 panel.set_tree(Some(FileTree::new(root, repo, self.files_generation)));
+                self.start_pending_expand();
                 self.request_dir(ROOT);
                 self.request_changes();
             }
@@ -566,6 +569,7 @@ impl App {
         }
         tree.apply_listing(node, entries, truncated);
         panel.refresh_rows();
+        self.expand_pending();
         if self.files_visible() {
             self.schedule_redraw();
         }
@@ -596,7 +600,7 @@ impl App {
         self.schedule_redraw();
     }
 
-    fn run_tree_command(&mut self, command: TreeCommand) {
+    pub(super) fn run_tree_command(&mut self, command: TreeCommand) {
         match command {
             TreeCommand::None => {}
             TreeCommand::Load(node) => self.request_dir(node),

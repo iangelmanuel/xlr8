@@ -273,6 +273,12 @@ pub struct App {
     restore_notice: Option<String>,
     /// Restored tabs still spawning.
     pending_restore: std::collections::HashMap<TabId, session_ui::PendingRestore>,
+    /// Expanded folders of the roots shown before, most recent first
+    /// (SPEC 14): restored when their root shows again, and saved.
+    expanded_roots: Vec<crate::restore::model::ExpandedDirs>,
+    /// Remembered folders of the tree's root still waiting for their
+    /// parent's listing.
+    pending_expand: Vec<String>,
     /// Saved order of the restored tabs (to insert the late ones).
     restore_order: std::collections::HashMap<TabId, usize>,
     /// The `session-store` thread (SPEC 14); `None` when another instance
@@ -454,6 +460,7 @@ impl App {
                 )
             });
         let sidebar_section = saved_layout.map(|l| l.sidebar_section).unwrap_or_default();
+        let expanded_roots = saved_layout.map(|l| l.expanded.clone()).unwrap_or_default();
         let mut ui_state = UiState::new();
         ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
@@ -571,6 +578,8 @@ impl App {
             restored_session,
             restore_notice,
             pending_restore: std::collections::HashMap::new(),
+            expanded_roots,
+            pending_expand: Vec::new(),
             restore_order: std::collections::HashMap::new(),
             session_store,
             session_meta_dirty: false,
@@ -5352,6 +5361,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.apply_restore(&mut tab, pending);
                 }
                 self.tabs.push_and_activate(tab);
+                if let Some(view) = first_pending.as_ref().and_then(|p| p.view.as_ref()) {
+                    self.restore_view(tab_id, view);
+                }
             }
             Err(err) => {
                 log::error!("failed to start shell session: {err}");

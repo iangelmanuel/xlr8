@@ -27,8 +27,6 @@ pub const CORRUPT_FILE_NAME: &str = "session.corrupt.json";
 pub const TAB_KEY_LEN: usize = 16;
 
 /// Most roots with expanded folders saved.
-// Used when the tree's folders are remembered per root (step 9).
-#[allow(dead_code)]
 pub const MAX_EXPANDED_ROOTS: usize = 50;
 /// Most expanded folders saved per root.
 pub const MAX_EXPANDED_PER_ROOT: usize = 500;
