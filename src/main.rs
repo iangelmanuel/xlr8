@@ -17,6 +17,7 @@ mod bench;
 mod bench_session;
 mod bindings;
 mod blocks;
+mod browser;
 mod clipboard;
 mod config;
 mod editor;
