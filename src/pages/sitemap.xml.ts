@@ -16,17 +16,27 @@ export const GET: APIRoute = async () => {
 
   const routes: SitemapEntry[] = [
     { path: "/", changeFrequency: "monthly", priority: "1.0" },
+    { path: "/es", changeFrequency: "monthly", priority: "0.9" },
     { path: "/blog", changeFrequency: "weekly", priority: "0.8" },
-    ...docs.map((entry) => ({
-      path: entry.id === "docs" ? "/docs" : `/${entry.id}`,
-      changeFrequency: "weekly" as const,
-      priority: entry.id === "docs" ? "0.9" : "0.8"
-    })),
-    ...blogPosts.map((post) => ({
-      path: `/blog/${post.id}`,
-      changeFrequency: "monthly" as const,
-      priority: "0.7"
-    }))
+    { path: "/es/blog", changeFrequency: "weekly", priority: "0.8" },
+    ...docs.map((entry) => {
+      const normalized = entry.id.replace(/\/index$/, "")
+      return {
+        path: `/${normalized}`,
+        changeFrequency: "weekly" as const,
+        priority:
+          normalized === "docs" || normalized === "es/docs" ? "0.9" : "0.8"
+      }
+    }),
+    ...blogPosts.map((post) => {
+      const isEs = post.id.startsWith("es/")
+      const slug = post.id.replace(/^(en|es)\//, "")
+      return {
+        path: isEs ? `/es/blog/${slug}` : `/blog/${slug}`,
+        changeFrequency: "monthly" as const,
+        priority: "0.7"
+      }
+    })
   ]
 
   const urls = routes

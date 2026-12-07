@@ -1,0 +1,155 @@
+---
+title: Installation and building
+description: System requirements, per-platform dependencies, and how to build and run xlr8 on Windows, Linux, and macOS.
+---
+
+import {
+  Aside,
+  FileTree,
+  Steps,
+  TabItem,
+  Tabs
+} from "@astrojs/starlight/components"
+
+xlr8 is currently distributed as Rust source code (**2024** edition, MSRV **Rust 1.85+**) and compiles into a single native binary for **Windows**, **Linux**, and **macOS**.
+
+## Prerequisites
+
+- **Rust 1.85 or later** (installed via [rustup](https://rustup.rs)).
+- **Git** (optional for cloning the repository, and required at runtime if you want to view Git status and diffs inside xlr8).
+- A GPU supporting Vulkan, DirectX 12, or Metal (most modern integrated and dedicated GPUs).
+
+### Platform dependencies
+
+<Tabs>
+  <TabItem label="Windows">
+    - **Windows 10 (up to date) or Windows 11** with native **ConPTY** support.
+    - **Visual Studio Build Tools** (*Desktop development with C++* workload) to build Rust projects with the MSVC toolchain.
+    - **WebView2 Runtime** for the built-in browser (preinstalled on Windows 11 and recent versions of Windows 10).
+    - No additional external libraries are required: the release executable embeds its icon and metadata via `build.rs` and `winresource`.
+  </TabItem>
+  <TabItem label="Linux">
+    You need the windowing and keyboard development packages. To include the built-in browser (`feature = "browser"`, enabled by default), you also need WebKitGTK 4.1 and GTK 3:
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt update
+    sudo apt install -y \
+      build-essential pkg-config \
+      libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+      libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+    ```
+
+    <Aside type="note" title="Built-in browser on Wayland">
+      On Linux, the embedded browser panel requires **X11** and **WebKitGTK 4.1** (`libwebkit2gtk-4.1`) at runtime. Under Wayland, xlr8 notifies you once and opens local servers directly in your system browser.
+    </Aside>
+
+    If you want to build **without** the built-in browser (and without depending on GTK/WebKitGTK):
+
+    ```bash
+    cargo build --release --no-default-features
+    ```
+
+  </TabItem>
+  <TabItem label="macOS">
+    - **Xcode Command Line Tools** (`xcode-select --install`).
+    - **WKWebView** is built into the operating system, so the embedded browser works with no extra dependencies.
+  </TabItem>
+</Tabs>
+
+## Building from source
+
+<Steps>
+
+1. Clone the official xlr8 repository:
+
+   ```bash
+   git clone https://github.com/iangelmanuel/xlr8.git
+   cd xlr8
+   ```
+
+2. Build in optimized mode (_release_, with `lto = true`, `codegen-units = 1`, `strip = true`, and `panic = "abort"`):
+
+   ```bash
+   cargo build --release
+   ```
+
+3. Run the resulting binary:
+
+   - **Windows:** `.\target\release\xlr8.exe`
+   - **Linux / macOS:** `./target/release/xlr8`
+
+4. (Optional) Copy the binary to a directory on your `PATH` (for example `~/.local/bin/xlr8` on Linux/macOS or `%LOCALAPPDATA%\Programs\xlr8\xlr8.exe` on Windows) so you can launch `xlr8` from any terminal.
+
+</Steps>
+
+### Development and debugging builds
+
+```bash
+# Debug mode with console logs
+cargo run
+
+# Detailed logs for configuration, rendering, and sessions
+RUST_LOG=xlr8=debug cargo run
+
+# Check formatting, linting, and tests
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Cargo features
+
+| Feature   | Default                       | Description                                                                                                                                                      |
+| --------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser` | Yes (`default = ["browser"]`) | Enables the embedded browser panel (`wry` + `gtk` on Linux). Disable it with `--no-default-features` so the **Browser** button always opens your system browser. |
+
+## What happens on first launch
+
+When you open xlr8 for the first time, it initializes your configuration directories in the background (without blocking the first frame) and creates the offline JSON Schemas:
+
+<FileTree>
+  - config_dir/ - config.json minimal file with $schema and version 1 -
+  config.schema.json JSON Schema Draft-07 for autocompletion - theme.schema.json
+  JSON Schema Draft-07 for themes - themes/ folder for your custom themes
+</FileTree>
+
+The initial `config.json` file contains only:
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1
+}
+```
+
+Only keys you change are saved; any omitted key inherits the default value of the xlr8 version you are running. The `*.schema.json` files are updated automatically whenever a new version of xlr8 adds options.
+
+### File locations by operating system
+
+| Operating system | Configuration (`config.json`, `themes/`, schemas) | Data (`history.json`, `stats.json`, `ai_usage.json`, `session.json`, `state.json`, scripts) |
+| ---------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **Windows**      | `%APPDATA%\xlr8`                                  | `%LOCALAPPDATA%\xlr8`                                                                       |
+| **Linux**        | `$XDG_CONFIG_HOME/xlr8` or `~/.config/xlr8`       | `$XDG_DATA_HOME/xlr8` or `~/.local/share/xlr8`                                              |
+| **macOS**        | `$XDG_CONFIG_HOME/xlr8` or `~/.config/xlr8`       | `~/Library/Application Support/xlr8`                                                        |
+
+<Aside
+  type="note"
+  title="Why macOS uses ~/.config/xlr8"
+>
+  xlr8 stores your configuration in `~/.config/xlr8` on macOS so you can easily
+  sync it with your dotfiles alongside Linux, while machine-local data follows
+  Apple's convention in `~/Library/Application Support/xlr8`.
+</Aside>
+
+## Check detected profiles
+
+Even before opening a window, you can inspect which shells xlr8 detected on your system:
+
+```powershell
+# Windows (PowerShell) — use Out-Default to see output from the GUI binary
+xlr8 --list-profiles | Out-Default
+
+# Linux / macOS
+xlr8 --list-profiles
+```

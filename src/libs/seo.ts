@@ -1,4 +1,5 @@
-import { FAQ_ITEMS, SERVICES, SITE } from "@/config/site"
+import { FAQ_ITEMS, SERVICES, SITE, getSiteLocaleMeta } from "@/config/site"
+import type { Locale } from "@/libs/i18n"
 
 const SITE_URL = SITE.seo.url
 const LOGO_URL = new URL(SITE.seo.logo, SITE_URL).href
@@ -7,7 +8,8 @@ const OG_URL = new URL(SITE.seo.image, SITE_URL).href
 const areaServed = () =>
   (SITE.seo.areaServed ?? []).map((a) => ({ "@type": a.type, name: a.name }))
 
-export function organizationLd() {
+export function organizationLd(locale: Locale = "en") {
+  const meta = getSiteLocaleMeta(locale)
   const sameAs = Object.values(SITE.social).filter(
     (url): url is string => typeof url === "string" && url.length > 0
   )
@@ -21,8 +23,8 @@ export function organizationLd() {
     url: SITE_URL,
     logo: LOGO_URL,
     image: OG_URL,
-    description: SITE.seo.description,
-    slogan: SITE.info.slogan,
+    description: meta.description,
+    slogan: meta.slogan,
     ...(SITE.info.founded ? { foundingDate: String(SITE.info.founded) } : {}),
     founder: SITE.info.founders.map((f) => ({
       "@type": "Person",
@@ -34,15 +36,16 @@ export function organizationLd() {
   } as const
 }
 
-export function webSiteLd() {
+export function webSiteLd(locale: Locale = "en") {
+  const meta = getSiteLocaleMeta(locale)
   return {
     "@context": "https://schema.org",
     "@type": "WebSite",
     "@id": `${SITE_URL}#website`,
     url: SITE_URL,
     name: SITE.info.name,
-    description: SITE.seo.description,
-    inLanguage: SITE.seo.locale,
+    description: meta.description,
+    inLanguage: meta.locale,
     publisher: { "@id": `${SITE_URL}#organization` }
   } as const
 }

@@ -1,3 +1,20 @@
+import type { Locale } from "@/libs/i18n"
+
+const MONTHS_EN = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec"
+] as const
+
 const MONTHS_ES = [
   "ene",
   "feb",
@@ -13,15 +30,21 @@ const MONTHS_ES = [
   "dic"
 ] as const
 
-export function formatReleaseDate(isoDate: string): string {
+export function formatReleaseDate(
+  isoDate: string,
+  locale: Locale = "en"
+): string {
   const parts = isoDate.split("-").map(Number)
   if (parts.length !== 3 || parts.some(Number.isNaN)) {
     return isoDate
   }
   const [year, month, day] = parts
-  const monthName = MONTHS_ES[month - 1]
+  const months = locale === "es" ? MONTHS_ES : MONTHS_EN
+  const monthName = months[month - 1]
   if (!monthName) return isoDate
-  return `${day} ${monthName} ${year}`
+  return locale === "es"
+    ? `${day} ${monthName} ${year}`
+    : `${monthName} ${day}, ${year}`
 }
 
 export function estimateReadingMinutes(markdownBody?: string): number {
@@ -33,4 +56,8 @@ export function estimateReadingMinutes(markdownBody?: string): number {
     .trim()
   const words = plain ? plain.split(/\s+/).length : 0
   return Math.max(1, Math.ceil(words / 210))
+}
+
+export function getBlogSlug(id: string): string {
+  return id.replace(/^(en|es)\//, "")
 }

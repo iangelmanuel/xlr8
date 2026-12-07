@@ -1,9 +1,36 @@
 ---
 import { SITE } from "@/config/site"
+import { localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
 
 const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const docsHref = localizePath("/docs", locale)
 const installCmd =
   "git clone https://github.com/iangelmanuel/xlr8.git && cd xlr8 && cargo run --release"
+
+const copy =
+  locale === "es"
+    ? {
+        headline: "Compílala hoy y hazla tuya.",
+        body: "Open source bajo licencia MIT. Sin cuentas, sin telemetría y lista para tu flujo diario.",
+        starCta: "Dar estrella en GitHub",
+        docsCta: "Leer documentación",
+        copyLabel: "Copiar",
+        copiedLabel: "Copiado ✓"
+      }
+    : {
+        headline: "Build it today and make it yours.",
+        body: "Open source under the MIT license. No accounts, no telemetry, and ready for your daily workflow.",
+        starCta: "Star on GitHub",
+        docsCta: "Read documentation",
+        copyLabel: "Copy",
+        copiedLabel: "Copied ✓"
+      }
 ---
 
 <section class="border-t border-xlr8-border/60 bg-black py-28 sm:py-36">
@@ -12,12 +39,9 @@ const installCmd =
     class="mx-auto max-w-3xl px-4 text-center sm:px-6"
   >
     <h2 class="font-pixel text-4xl leading-[1.06] tracking-tight text-balance text-xlr8-blue sm:text-5xl lg:text-6xl">
-      Compílala hoy y hazla tuya.
+      {copy.headline}
     </h2>
-    <p class="mx-auto mt-5 max-w-md text-base text-xlr8-muted">
-      Open source bajo licencia MIT. Sin cuentas, sin telemetría y lista para tu
-      flujo diario.
-    </p>
+    <p class="mx-auto mt-5 max-w-md text-base text-xlr8-muted">{copy.body}</p>
 
     <div class="mt-9 flex flex-wrap items-center justify-center gap-3">
       <a
@@ -39,14 +63,14 @@ const installCmd =
         >
           <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
         </svg>
-        <span>Dar estrella en GitHub</span>
+        <span>{copy.starCta}</span>
       </a>
 
       <a
-        href="/docs"
+        href={docsHref}
         class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-6 py-3 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
       >
-        <span>Leer documentación</span>
+        <span>{copy.docsCta}</span>
         <span aria-hidden="true">→</span>
       </a>
     </div>
@@ -56,6 +80,8 @@ const installCmd =
         id="closing-copy-build"
         type="button"
         data-copy={installCmd}
+        data-copy-label={copy.copyLabel}
+        data-copied-label={copy.copiedLabel}
         class="inline-flex max-w-full items-center gap-3 rounded-full border border-xlr8-border/80 bg-[#0a0a0a] px-4 py-2 font-mono text-xs text-xlr8-muted transition-colors hover:border-xlr8-blue hover:text-white"
       >
         <span class="truncate">
@@ -65,7 +91,7 @@ const installCmd =
           id="closing-copy-label"
           class="shrink-0 text-xlr8-blue"
         >
-          Copiar
+          {copy.copyLabel}
         </span>
       </button>
     </div>
@@ -84,9 +110,11 @@ const installCmd =
       if (!text) return
       const ok = await copyToClipboard(text)
       if (!ok) return
-      label.textContent = "Copiado ✓"
+      const defaultLabel = btn.dataset.copyLabel ?? "Copy"
+      const copiedLabel = btn.dataset.copiedLabel ?? "Copied ✓"
+      label.textContent = copiedLabel
       window.setTimeout(() => {
-        label.textContent = "Copiar"
+        label.textContent = defaultLabel
       }, 1500)
     })
   }

@@ -1,9 +1,29 @@
 ---
 import ExportFlowDemo from "@/features/landingpage/components/ExportFlowDemo"
+import type { Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
+
+const copy =
+  locale === "es"
+    ? {
+        sectionId: "portabilidad",
+        headline: "Tu terminal, en cualquier equipo.",
+        body: "Sin cuentas ni sincronización en la nube. Exporta tus temas, perfiles y atajos en un archivo y abre exactamente la misma terminal donde quieras."
+      }
+    : {
+        sectionId: "portability",
+        headline: "Your terminal, on any machine.",
+        body: "No accounts and no cloud sync. Export your themes, profiles, and keybindings into a single file and open the exact same terminal anywhere."
+      }
 ---
 
 <section
-  id="portabilidad"
+  id={copy.sectionId}
   class="border-t border-xlr8-border/60 bg-black py-24 sm:py-32"
 >
   <div
@@ -12,14 +32,16 @@ import ExportFlowDemo from "@/features/landingpage/components/ExportFlowDemo"
   >
     <div class="mb-14 max-w-2xl">
       <h2 class="font-pixel text-3xl leading-[1.08] tracking-tight text-balance text-xlr8-blue sm:text-5xl">
-        Tu terminal, en cualquier equipo.
+        {copy.headline}
       </h2>
       <p class="mt-4 max-w-lg text-base leading-relaxed text-xlr8-muted sm:text-lg">
-        Sin cuentas ni sincronización en la nube. Exporta tus temas, perfiles y
-        atajos en un archivo y abre exactamente la misma terminal donde quieras.
+        {copy.body}
       </p>
     </div>
 
-    <ExportFlowDemo client:visible />
+    <ExportFlowDemo
+      locale={locale}
+      client:visible
+    />
   </div>
 </section>

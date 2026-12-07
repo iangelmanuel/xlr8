@@ -1,9 +1,31 @@
 ---
 import { getCollection } from "astro:content"
+import { getBlogSlug } from "@/features/blog/utils/format"
+import { localizePath, type Locale } from "@/libs/i18n"
 
-const entries = (await getCollection("blog")).sort(
-  (a, b) => b.data.order - a.data.order
-)
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
+
+const prefix = `${locale}/`
+const entries = (await getCollection("blog"))
+  .filter((entry) => entry.id.startsWith(prefix))
+  .sort((a, b) => b.data.order - a.data.order)
+
+const copy =
+  locale === "es"
+    ? {
+        subtitle: "Cada actualización de xlr8, documentada versión a versión.",
+        latest: "Última",
+        readRelease: "Leer release"
+      }
+    : {
+        subtitle: "Every xlr8 update, documented version by version.",
+        latest: "Latest",
+        readRelease: "Read release"
+      }
 ---
 
 <section class="bg-black py-20 sm:py-28">
@@ -12,15 +34,13 @@ const entries = (await getCollection("blog")).sort(
       <h1 class="font-pixel text-4xl leading-tight tracking-tight text-xlr8-blue sm:text-5xl">
         Blog &amp; Releases
       </h1>
-      <p class="mt-3 text-base text-xlr8-muted">
-        Cada actualización de xlr8, documentada versión a versión.
-      </p>
+      <p class="mt-3 text-base text-xlr8-muted">{copy.subtitle}</p>
     </header>
 
     <div class="mt-12 space-y-4">
       {entries.map((entry, index) => (
         <a
-          href={`/blog/${entry.id}`}
+          href={localizePath(`/blog/${getBlogSlug(entry.id)}`, locale)}
           class="group block rounded-[14px] border border-xlr8-border bg-black p-6 transition-all duration-200 hover:border-xlr8-blue/70 sm:p-7"
         >
           <div class="grid gap-5 sm:grid-cols-12 sm:items-start sm:gap-6">
@@ -35,7 +55,7 @@ const entries = (await getCollection("blog")).sort(
                 <time datetime={entry.data.date}>{entry.data.date}</time>
                 {index === 0 && (
                   <span class="rounded-full bg-xlr8-blue/15 px-2 py-0.5 text-[10px] font-medium text-xlr8-blue">
-                    Última
+                    {copy.latest}
                   </span>
                 )}
               </div>
@@ -61,7 +81,7 @@ const entries = (await getCollection("blog")).sort(
                 </div>
 
                 <span class="inline-flex items-center gap-1.5 font-mono text-xs text-xlr8-fg transition-colors group-hover:text-xlr8-blue">
-                  <span>Leer release</span>
+                  <span>{copy.readRelease}</span>
                   <span
                     class="transition-transform duration-200 group-hover:translate-x-0.5"
                     aria-hidden="true"

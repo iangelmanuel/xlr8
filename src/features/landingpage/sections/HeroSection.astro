@@ -2,9 +2,37 @@
 import { SITE } from "@/config/site"
 import HeroLogoMosaic from "@/features/landingpage/components/HeroLogoMosaic.astro"
 import TerminalDemo from "@/features/landingpage/components/TerminalDemo"
+import type { Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
 
 const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
 const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
+
+const copy =
+  locale === "es"
+    ? {
+        headline: "Tu terminal, a toda velocidad.",
+        subheadline:
+          "Hecha en Rust, rápida por defecto y personalizable a tu espacio. Bloques, archivos, diffs, localhost y agentes de IA en una sola ventana.",
+        downloadCta: "Descargar en GitHub",
+        copyLabel: "Copiar",
+        copiedLabel: "Copiado ✓",
+        hint: "Prueba cambiar de sesión (Claude Code, Next.js, Codex, xlr8) o arrastra el borde del panel lateral."
+      }
+    : {
+        headline: "Your terminal, at full speed.",
+        subheadline:
+          "Built in Rust, fast by default, and tailored to your workspace. Command blocks, files, diffs, localhost, and AI agents in a single window.",
+        downloadCta: "Download on GitHub",
+        copyLabel: "Copy",
+        copiedLabel: "Copied ✓",
+        hint: "Try switching sessions (Claude Code, Next.js, Codex, xlr8) or drag the side panel edge."
+      }
 ---
 
 <section
@@ -20,15 +48,14 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
         data-gsap="hero"
         class="font-pixel text-4xl leading-[1.04] tracking-tight text-balance text-xlr8-blue sm:text-6xl lg:text-[4.25rem]"
       >
-        Tu terminal, a toda velocidad.
+        {copy.headline}
       </h1>
 
       <p
         data-gsap="hero"
         class="mx-auto mt-5 max-w-xl text-base leading-relaxed text-xlr8-muted sm:text-lg"
       >
-        Hecha en Rust, rápida por defecto y personalizable a tu espacio.
-        Bloques, archivos, diffs, localhost y agentes de IA en una sola ventana.
+        {copy.subheadline}
       </p>
 
       <div
@@ -54,13 +81,15 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
           >
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
           </svg>
-          <span>Descargar en GitHub</span>
+          <span>{copy.downloadCta}</span>
         </a>
 
         <button
           id="hero-copy-clone"
           type="button"
           data-copy={cloneCmd}
+          data-copy-label={copy.copyLabel}
+          data-copied-label={copy.copiedLabel}
           class="inline-flex items-center gap-2.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-4 py-2.5 font-mono text-xs text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
         >
           <span class="text-xlr8-blue">$</span>
@@ -69,7 +98,7 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
             id="hero-copy-label"
             class="text-[11px] text-xlr8-dim"
           >
-            Copiar
+            {copy.copyLabel}
           </span>
         </button>
       </div>
@@ -80,12 +109,12 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
       data-gsap="terminal"
       class="mt-14 sm:mt-16"
     >
-      <TerminalDemo client:load />
+      <TerminalDemo
+        locale={locale}
+        client:load
+      />
       <div class="mt-4 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-xlr8-dim">
-        <span>
-          Prueba cambiar de sesión (Claude Code, Next.js, Codex, xlr8) o
-          arrastra el borde del panel lateral.
-        </span>
+        <span>{copy.hint}</span>
         <span>Windows · Linux · macOS · MIT</span>
       </div>
     </div>
@@ -107,9 +136,11 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
       if (!value) return
       const ok = await copyToClipboard(value)
       if (!ok) return
-      copyLabel.textContent = "Copiado ✓"
+      const defaultLabel = copyBtn.dataset.copyLabel ?? "Copy"
+      const copiedLabel = copyBtn.dataset.copiedLabel ?? "Copied ✓"
+      copyLabel.textContent = copiedLabel
       window.setTimeout(() => {
-        copyLabel.textContent = "Copiar"
+        copyLabel.textContent = defaultLabel
       }, 1400)
     })
   }

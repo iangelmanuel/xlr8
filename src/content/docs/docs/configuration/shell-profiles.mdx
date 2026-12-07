@@ -1,0 +1,112 @@
+---
+title: Shell profiles
+description: Automatic shell detection on Windows, Linux, and macOS, custom profile creation, overrides, hiding profiles, and environment variables.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 automatically detects shells installed on your machine and merges them with the list defined in `config.json` → `profiles`. You can launch a specific profile from the **`+`** button, with `Ctrl+Shift+N` (`Cmd+Shift+N`), from the command palette, or via `xlr8 --profile "<name>"`.
+
+## Auto-detected profiles
+
+### Windows
+
+| Profile name         | Where xlr8 looks                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `PowerShell`         | `pwsh.exe` in `PATH`, or `%ProgramFiles%\PowerShell\7\pwsh.exe`.                                                          |
+| `Windows PowerShell` | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`.                                                            |
+| `Command Prompt`     | `%SystemRoot%\System32\cmd.exe`.                                                                                          |
+| `Git Bash`           | `%ProgramFiles%\Git\bin\bash.exe`, or `bin\bash.exe` next to `git.exe` in `PATH`.                                         |
+| `WSL: <distro>`      | One entry per distribution reported by `wsl.exe -l -q` (excluding `docker-desktop*`), launched via `wsl.exe -d <distro>`. |
+
+WSL distribution detection runs on a background thread with a **2-second** timeout, so xlr8 startup never blocks waiting for `wsl.exe`.
+
+### Linux and macOS
+
+xlr8 searches for `bash`, `zsh`, `fish`, and `nu` in `$SHELL`, `/etc/shells`, and `PATH`. If `$SHELL` points to another shell (for example `tcsh`), it adds a profile named after its executable. On **macOS**, integrated shells start as login shells.
+
+## Startup resolution order
+
+When xlr8 opens, it picks the initial profile in this strict order:
+
+1. The **`--profile <name>`** command-line argument.
+2. The **`default_profile`** key in `config.json` (case-insensitive).
+3. The platform default:
+   - **Windows:** `PowerShell` → `Windows PowerShell` → `Command Prompt`.
+   - **Linux / macOS:** `$SHELL` → `/bin/sh`.
+
+On Windows, requesting `WSL: <distro>` launches `wsl.exe -d <distro>` directly without calling `wsl.exe -l -q`. If a requested profile does not exist or is hidden, xlr8 logs a warning, shows a 5 s toast, and opens the system default profile.
+
+## Profile fields (`ProfileConfig`)
+
+Profiles are matched by `name` **case-insensitively**. An object in `profiles` with the same `name` as an auto-detected profile **completely replaces** it; if you only want to hide it, `"hidden": true` is all you need.
+
+| Key           | Type              | Default      | Description                                                                                                                                               |
+| ------------- | ----------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | `string`          | _(required)_ | Unique profile name (length ≥ 1, case-insensitive).                                                                                                       |
+| `command`     | `string \| null`  | `null`       | Executable looked up in `PATH` or absolute path. Required unless hiding a detected profile (`"hidden": true`).                                            |
+| `args`        | `string[]`        | `[]`         | Arguments passed to the executable. **Important:** setting a non-empty `args` array disables automatic shell integration injection (starts classic mode). |
+| `env`         | `object`          | `{}`         | Environment variable map: `"KEY": "value"` sets it; `"KEY": null` **removes** an inherited system variable.                                               |
+| `cwd`         | `string \| null`  | `null`       | Initial working directory; `null` uses your home directory. Supports `~`, `~/…`, and `~\…` expansion. Falls back to home with a warning if missing.       |
+| `icon`        | `string \| null`  | `null`       | Icon name associated with the profile.                                                                                                                    |
+| `integration` | `"auto" \| "off"` | `"auto"`     | `"auto"` injects shell integration into `pwsh`, `powershell`, `bash`, `zsh`, and `fish` (when `args` is empty); `"off"` launches the shell as-is.         |
+| `hidden`      | `boolean`         | `false`      | Hides the profile from menus, `--list-profiles`, and startup selection without deleting it.                                                               |
+
+## Practical examples
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "default_profile": "Dev pwsh",
+  "profiles": [
+    {
+      "name": "Command Prompt",
+      "hidden": true
+    },
+    {
+      "name": "Dev pwsh",
+      "command": "pwsh.exe",
+      "cwd": "~/dev",
+      "env": {
+        "RUST_LOG": "info",
+        "NO_COLOR": null
+      },
+      "integration": "auto"
+    },
+    {
+      "name": "Ubuntu zsh",
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "--", "zsh"],
+      "integration": "off"
+    },
+    {
+      "name": "PowerShell without integration",
+      "command": "pwsh.exe",
+      "integration": "off"
+    }
+  ]
+}
+```
+
+## Inspecting profiles via CLI
+
+```bash
+# List all visible profiles, their integration status, and which one is (default)
+xlr8 --list-profiles
+
+# Check which profile would launch when passing --profile
+xlr8 --profile "Git Bash" --list-profiles
+
+# Launch xlr8 directly with a specific profile
+xlr8 --profile "Dev pwsh"
+```
+
+<Aside
+  type="note"
+  title="Hot-reload behavior"
+>
+  Modifying `profiles` or `default_profile` in `config.json` or in *Settings →
+  Profiles* never restarts already-open sessions; changes apply immediately to
+  any new tabs you open.
+</Aside>

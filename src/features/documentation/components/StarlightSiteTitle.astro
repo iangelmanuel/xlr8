@@ -1,14 +1,33 @@
 ---
+import { getLocaleFromUrl, localizePath } from "@/libs/i18n"
+
+const locale = getLocaleFromUrl(Astro.url)
+const docsHref = localizePath("/docs", locale)
+const homeHref = localizePath("/", locale)
+const blogHref = localizePath("/blog", locale)
+
+const copy =
+  locale === "es"
+    ? {
+        logoAlt: "Logo de xlr8",
+        siteLinks: "Enlaces del sitio",
+        home: "Inicio"
+      }
+    : {
+        logoAlt: "xlr8 logo",
+        siteLinks: "Site links",
+        home: "Home"
+      }
 ---
 
 <div class="xlr8-sl-brand">
   <a
-    href="/docs"
+    href={docsHref}
     class="xlr8-sl-title"
   >
     <img
       src="/icon.svg"
-      alt="Logo de xlr8"
+      alt={copy.logoAlt}
       width="24"
       height="24"
       class="xlr8-sl-logo"
@@ -18,11 +37,11 @@
   </a>
 
   <nav
-    aria-label="Enlaces del sitio"
+    aria-label={copy.siteLinks}
     class="xlr8-sl-links"
   >
-    <a href="/">Inicio</a>
-    <a href="/blog">Blog</a>
+    <a href={homeHref}>{copy.home}</a>
+    <a href={blogHref}>Blog</a>
   </nav>
 </div>
 

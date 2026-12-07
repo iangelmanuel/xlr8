@@ -2,21 +2,60 @@
 import { render, type CollectionEntry } from "astro:content"
 import {
   estimateReadingMinutes,
-  formatReleaseDate
+  formatReleaseDate,
+  getBlogSlug
 } from "@/features/blog/utils/format"
+import { localizePath, type Locale } from "@/libs/i18n"
 
 interface Props {
+  locale?: Locale
   entry: CollectionEntry<"blog">
   prevEntry?: CollectionEntry<"blog"> | null
   nextEntry?: CollectionEntry<"blog"> | null
 }
 
-const { entry, prevEntry = null, nextEntry = null } = Astro.props
+const { locale = "en", entry, prevEntry = null, nextEntry = null } = Astro.props
 const { Content, headings } = await render(entry)
 
 const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3)
-const formattedDate = formatReleaseDate(entry.data.date)
+const formattedDate = formatReleaseDate(entry.data.date, locale)
 const readMinutes = estimateReadingMinutes(entry.body)
+const blogIndexHref = localizePath("/blog", locale)
+
+const copy =
+  locale === "es"
+    ? {
+        allReleases: "Todas las releases",
+        diffOnGitHub: "Diff en GitHub",
+        readSuffix: "min de lectura",
+        reviewCommits: "Revisar commits en GitHub",
+        releaseNavAria: "Navegación entre releases",
+        prevRelease: "← Release anterior",
+        nextRelease: "Release siguiente →",
+        outlineAria: "Índice de la release",
+        inThisVersion: "En esta versión",
+        sectionsAria: "Secciones del artículo",
+        versionLabel: "Versión",
+        dateLabel: "Fecha",
+        areaLabel: "Área",
+        readingLabel: "Lectura"
+      }
+    : {
+        allReleases: "All releases",
+        diffOnGitHub: "Diff on GitHub",
+        readSuffix: "min read",
+        reviewCommits: "Review commits on GitHub",
+        releaseNavAria: "Release navigation",
+        prevRelease: "← Previous release",
+        nextRelease: "Next release →",
+        outlineAria: "Release outline",
+        inThisVersion: "In this release",
+        sectionsAria: "Article sections",
+        versionLabel: "Version",
+        dateLabel: "Date",
+        areaLabel: "Area",
+        readingLabel: "Reading"
+      }
 ---
 
 {/* Subtle 1px Reading Progress Hairline */}
@@ -38,7 +77,7 @@ const readMinutes = estimateReadingMinutes(entry.body)
     {/* Top Navigation Bar */}
     <div class="flex flex-wrap items-center justify-between gap-3">
       <a
-        href="/blog"
+        href={blogIndexHref}
         class="group inline-flex items-center gap-2 font-mono text-xs text-xlr8-muted transition-colors duration-150 hover:text-white"
       >
         <span
@@ -47,7 +86,7 @@ const readMinutes = estimateReadingMinutes(entry.body)
         >
           ←
         </span>
-        <span>Todas las releases</span>
+        <span>{copy.allReleases}</span>
       </a>
 
       <a
@@ -56,7 +95,7 @@ const readMinutes = estimateReadingMinutes(entry.body)
         rel="noopener noreferrer"
         class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-black px-3 py-1 font-mono text-[11px] text-xlr8-muted transition-colors duration-150 hover:border-xlr8-blue/80 hover:text-white"
       >
-        <span>Diff en GitHub</span>
+        <span>{copy.diffOnGitHub}</span>
         <span aria-hidden="true">↗</span>
       </a>
     </div>
@@ -76,7 +115,9 @@ const readMinutes = estimateReadingMinutes(entry.body)
         <span aria-hidden="true">·</span>
         <span class="text-xlr8-muted">{entry.data.category}</span>
         <span aria-hidden="true">·</span>
-        <span class="tabular-nums">{readMinutes} min de lectura</span>
+        <span class="tabular-nums">
+          {readMinutes} {copy.readSuffix}
+        </span>
       </div>
 
       <h1 class="mt-5 font-pixel text-3xl leading-[1.12] tracking-[-0.02em] text-balance text-xlr8-blue sm:text-[2.65rem]">
@@ -118,24 +159,27 @@ const readMinutes = estimateReadingMinutes(entry.body)
             rel="noopener noreferrer"
             class="inline-flex items-center gap-1.5 font-mono text-xs text-xlr8-blue transition-opacity hover:opacity-80"
           >
-            <span>Revisar commits en GitHub</span>
+            <span>{copy.reviewCommits}</span>
             <span aria-hidden="true">↗</span>
           </a>
         </div>
 
         {/* Previous / Next Release Navigation */}
         <nav
-          aria-label="Navegación entre releases"
+          aria-label={copy.releaseNavAria}
           class="mt-6 grid gap-3.5 sm:grid-cols-2"
         >
           <div>
             {prevEntry && (
               <a
-                href={`/blog/${prevEntry.id}`}
+                href={localizePath(
+                  `/blog/${getBlogSlug(prevEntry.id)}`,
+                  locale
+                )}
                 class="group flex h-full flex-col justify-between rounded-[12px] border border-xlr8-border bg-black p-4 transition-colors duration-150 hover:border-xlr8-blue/80 sm:p-5"
               >
                 <span class="font-mono text-[11px] text-xlr8-dim">
-                  ← Release anterior
+                  {copy.prevRelease}
                 </span>
                 <div class="mt-2.5">
                   <div class="font-pixel text-sm text-xlr8-blue tabular-nums">
@@ -152,11 +196,14 @@ const readMinutes = estimateReadingMinutes(entry.body)
           <div>
             {nextEntry && (
               <a
-                href={`/blog/${nextEntry.id}`}
+                href={localizePath(
+                  `/blog/${getBlogSlug(nextEntry.id)}`,
+                  locale
+                )}
                 class="group flex h-full flex-col justify-between rounded-[12px] border border-xlr8-border bg-black p-4 transition-colors duration-150 hover:border-xlr8-blue/80 sm:p-5 sm:text-right"
               >
                 <span class="font-mono text-[11px] text-xlr8-dim">
-                  Release siguiente →
+                  {copy.nextRelease}
                 </span>
                 <div class="mt-2.5">
                   <div class="font-pixel text-sm text-xlr8-blue tabular-nums">
@@ -174,17 +221,17 @@ const readMinutes = estimateReadingMinutes(entry.body)
 
       {/* Desktop Sticky Outline & Release Specs */}
       <aside
-        aria-label="Índice de la release"
+        aria-label={copy.outlineAria}
         class="sticky top-24 hidden lg:block"
       >
         {tocHeadings.length > 0 && (
           <div class="rounded-[12px] border border-xlr8-border bg-black p-4">
             <div class="font-mono text-[11px] tracking-wide text-xlr8-dim">
-              En esta versión
+              {copy.inThisVersion}
             </div>
             <nav
               id="blog-toc"
-              aria-label="Secciones del artículo"
+              aria-label={copy.sectionsAria}
               class="mt-3 flex flex-col gap-2 border-l border-xlr8-border/80 pl-3"
             >
               {tocHeadings.map((heading) => (
@@ -206,19 +253,19 @@ const readMinutes = estimateReadingMinutes(entry.body)
 
         <div class="mt-3.5 rounded-[12px] border border-xlr8-border bg-black p-4 font-mono text-[11px]">
           <div class="flex items-center justify-between gap-2 py-1">
-            <span class="text-xlr8-dim">Versión</span>
+            <span class="text-xlr8-dim">{copy.versionLabel}</span>
             <span class="text-xlr8-blue tabular-nums">{entry.data.tag}</span>
           </div>
           <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 py-1.5">
-            <span class="text-xlr8-dim">Fecha</span>
+            <span class="text-xlr8-dim">{copy.dateLabel}</span>
             <span class="text-xlr8-fg tabular-nums">{formattedDate}</span>
           </div>
           <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 py-1.5">
-            <span class="text-xlr8-dim">Área</span>
+            <span class="text-xlr8-dim">{copy.areaLabel}</span>
             <span class="text-xlr8-fg">{entry.data.category}</span>
           </div>
           <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 pt-1.5">
-            <span class="text-xlr8-dim">Lectura</span>
+            <span class="text-xlr8-dim">{copy.readingLabel}</span>
             <span class="text-xlr8-fg tabular-nums">{readMinutes} min</span>
           </div>
         </div>

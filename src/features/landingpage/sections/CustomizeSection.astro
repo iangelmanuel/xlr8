@@ -1,9 +1,33 @@
 ---
 import ThemePlayground from "@/features/landingpage/components/ThemePlayground"
+import type { Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
+
+const copy =
+  locale === "es"
+    ? {
+        sectionId: "personalizacion",
+        headline: "Personalizable a tu espacio.",
+        beforeCode:
+          "Crea tus propios temas, cambia el layout de los paneles y ajusta cada detalle en ",
+        afterCode: " con recarga en vivo."
+      }
+    : {
+        sectionId: "customization",
+        headline: "Tailored to your workspace.",
+        beforeCode:
+          "Create your own themes, switch panel layouts, and tune every detail in ",
+        afterCode: " with live hot-reload."
+      }
 ---
 
 <section
-  id="personalizacion"
+  id={copy.sectionId}
   class="border-t border-xlr8-border/60 bg-black py-24 sm:py-32"
 >
   <div
@@ -12,15 +36,18 @@ import ThemePlayground from "@/features/landingpage/components/ThemePlayground"
   >
     <div class="mb-12 max-w-2xl">
       <h2 class="font-pixel text-3xl leading-[1.08] tracking-tight text-balance text-xlr8-blue sm:text-5xl">
-        Personalizable a tu espacio.
+        {copy.headline}
       </h2>
       <p class="mt-4 max-w-lg text-base leading-relaxed text-xlr8-muted sm:text-lg">
-        Crea tus propios temas, cambia el layout de los paneles y ajusta cada
-        detalle en <span class="font-mono text-white">config.json</span> con
-        recarga en vivo.
+        {copy.beforeCode}
+        <span class="font-mono text-white">config.json</span>
+        {copy.afterCode}
       </p>
     </div>
 
-    <ThemePlayground client:visible />
+    <ThemePlayground
+      locale={locale}
+      client:visible
+    />
   </div>
 </section>

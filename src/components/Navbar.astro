@@ -1,9 +1,37 @@
 ---
 import { SITE } from "@/config/site"
+import { getLocaleFromUrl, localizePath, type Locale } from "@/libs/i18n"
 
-const navItems = SITE.navigation.main ?? []
+interface Props {
+  locale?: Locale
+}
+
+const { locale = getLocaleFromUrl(Astro.url) } = Astro.props
+
+const homeHref = localizePath("/", locale)
+const navItems = (SITE.navigation.main ?? []).map((item) => ({
+  name: item.name,
+  href: localizePath(item.href, locale)
+}))
 const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
 const currentPath = Astro.url.pathname
+
+const copy =
+  locale === "es"
+    ? {
+        logoAlt: "Logo de xlr8",
+        mainNav: "Navegación principal",
+        mobileNav: "Navegación móvil",
+        starAria: "Dar una estrella a xlr8 en GitHub",
+        menuAria: "Abrir menú de navegación"
+      }
+    : {
+        logoAlt: "xlr8 logo",
+        mainNav: "Main navigation",
+        mobileNav: "Mobile navigation",
+        starAria: "Star xlr8 on GitHub",
+        menuAria: "Open navigation menu"
+      }
 ---
 
 <header class="sticky top-0 z-40 bg-black/80 backdrop-blur-xl">
@@ -11,12 +39,12 @@ const currentPath = Astro.url.pathname
     {/* Brand + Minimal Nav */}
     <div class="flex items-center gap-8">
       <a
-        href="/"
+        href={homeHref}
         class="group flex items-center gap-2.5 transition-opacity hover:opacity-90"
       >
         <img
           src="/icon.svg"
-          alt="Logo de xlr8"
+          alt={copy.logoAlt}
           width="24"
           height="24"
           class="rounded-[5px]"
@@ -27,13 +55,15 @@ const currentPath = Astro.url.pathname
       </a>
 
       <nav
-        aria-label="Navegación principal"
+        aria-label={copy.mainNav}
         class="hidden items-center gap-1 md:flex"
       >
         {navItems.map((item) => {
           const active =
             currentPath === item.href ||
-            (item.href !== "/" && currentPath.startsWith(item.href))
+            (item.href !== "/" &&
+              item.href !== "/es" &&
+              currentPath.startsWith(item.href))
           return (
             <a
               href={item.href}
@@ -58,7 +88,7 @@ const currentPath = Astro.url.pathname
         target="_blank"
         rel="noopener noreferrer"
         class="group inline-flex items-center gap-2 rounded-full border border-xlr8-border bg-[#0a0a0a] px-3.5 py-1.5 text-xs font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
-        aria-label="Dar una estrella a xlr8 en GitHub"
+        aria-label={copy.starAria}
       >
         <svg
           width="13"
@@ -88,7 +118,7 @@ const currentPath = Astro.url.pathname
         type="button"
         aria-expanded="false"
         aria-controls="nav-mobile-menu"
-        aria-label="Abrir menú de navegación"
+        aria-label={copy.menuAria}
         class="inline-flex h-8 w-8 items-center justify-center rounded-full border border-xlr8-border bg-[#0a0a0a] text-xlr8-muted transition-colors hover:border-xlr8-blue hover:text-white md:hidden"
       >
         <svg
@@ -126,7 +156,7 @@ const currentPath = Astro.url.pathname
     class="border-t border-xlr8-border bg-black px-4 py-3 md:hidden"
   >
     <nav
-      aria-label="Navegación móvil"
+      aria-label={copy.mobileNav}
       class="flex flex-col gap-1"
     >
       {navItems.map((item) => (
@@ -193,7 +223,7 @@ const currentPath = Astro.url.pathname
         )
       }
     } catch {
-      // Mantiene ★ si no hay red
+      // Keeps ★ when offline
     }
   }
 

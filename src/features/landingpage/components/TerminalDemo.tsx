@@ -7,6 +7,7 @@ import {
   KNOWN_COMMANDS
 } from "@/features/landingpage/data/landing"
 import { copyToClipboard } from "@/libs/clipboard"
+import type { Locale } from "@/libs/i18n"
 
 type SidePanel = "sessions" | "files" | "changes" | null
 type MainView = "terminal" | "stats" | "file" | "diff" | "settings"
@@ -173,54 +174,60 @@ const INITIAL_BLOCKS_BY_TAB: Record<string, CommandBlock[]> = {
   ]
 }
 
-const INITIAL_CLAUDE_TURNS: ClaudeTurn[] = [
-  {
-    id: "ct-1",
-    prompt:
-      "Evita el re-shaping en el atlas de glifos cuando hago scroll rápido.",
-    tools: [
-      {
-        name: "Read",
-        target: "src/renderer/atlas.rs",
-        result: "Read 142 lines (ctrl+o to expand)"
-      },
-      {
-        name: "Update",
-        target: "src/renderer/atlas.rs",
-        result: "Updated src/renderer/atlas.rs with 2 additions and 1 removal",
-        diff: [
-          {
-            line: 83,
-            type: "ctx",
-            text: "pub fn shape_visible_row(&mut self, row_idx: usize) {"
-          },
-          {
-            line: 84,
-            type: "del",
-            text: "    let glyph = self.shaper.shape_row(row_idx, self.font_size);"
-          },
-          {
-            line: 84,
-            type: "add",
-            text: "    let key = self.row_hash(row_idx, self.font_size);"
-          },
-          {
-            line: 85,
-            type: "add",
-            text: "    let glyph = self.cache.get_or_insert_with(key, || self.shaper.shape_row(row_idx));"
-          }
-        ]
-      },
-      {
-        name: "Bash",
-        target: "cargo test --release",
-        result: "test result: ok. 148 passed; 0 failed; finished in 1.41s"
-      }
-    ],
-    reply:
-      "Cacheé el shaping por hash de fila en GlyphAtlas. En el benchmark de 100 MB el p99 bajó de 2.41 ms a 1.84 ms sin alojar memoria por frame."
-  }
-]
+function getInitialClaudeTurns(locale: Locale): ClaudeTurn[] {
+  const es = locale === "es"
+  return [
+    {
+      id: "ct-1",
+      prompt: es
+        ? "Evita el re-shaping en el atlas de glifos cuando hago scroll rápido."
+        : "Avoid re-shaping in the glyph atlas during fast scrolling.",
+      tools: [
+        {
+          name: "Read",
+          target: "src/renderer/atlas.rs",
+          result: "Read 142 lines (ctrl+o to expand)"
+        },
+        {
+          name: "Update",
+          target: "src/renderer/atlas.rs",
+          result:
+            "Updated src/renderer/atlas.rs with 2 additions and 1 removal",
+          diff: [
+            {
+              line: 83,
+              type: "ctx",
+              text: "pub fn shape_visible_row(&mut self, row_idx: usize) {"
+            },
+            {
+              line: 84,
+              type: "del",
+              text: "    let glyph = self.shaper.shape_row(row_idx, self.font_size);"
+            },
+            {
+              line: 84,
+              type: "add",
+              text: "    let key = self.row_hash(row_idx, self.font_size);"
+            },
+            {
+              line: 85,
+              type: "add",
+              text: "    let glyph = self.cache.get_or_insert_with(key, || self.shaper.shape_row(row_idx));"
+            }
+          ]
+        },
+        {
+          name: "Bash",
+          target: "cargo test --release",
+          result: "test result: ok. 148 passed; 0 failed; finished in 1.41s"
+        }
+      ],
+      reply: es
+        ? "Cacheé el shaping por hash de fila en GlyphAtlas. En el benchmark de 100 MB el p99 bajó de 2.41 ms a 1.84 ms sin alojar memoria por frame."
+        : "Cached row shaping by row hash in GlyphAtlas. On the 100 MB benchmark, p99 dropped from 2.41 ms to 1.84 ms with zero per-frame allocations."
+    }
+  ]
+}
 
 const INITIAL_NEXT_LOGS: NextLogLine[] = [
   { id: "nx-1", kind: "compile", text: "Compiling / ..." },
@@ -249,20 +256,26 @@ const INITIAL_NEXT_LOGS: NextLogLine[] = [
   }
 ]
 
-const INITIAL_CODEX_TURNS: CodexTurn[] = [
-  {
-    id: "cx-1",
-    prompt: "Audita el lock de Term durante el snapshot incremental.",
-    explored: "Explored 1 file, 2 searches",
-    ran: {
-      cmd: "xlr8 --bench session",
-      output:
-        "snapshot_100_lines: 2.53ms  ·  max_term_lock: 1.81ms  ·  p99: 2.55ms"
-    },
-    reply:
-      "El búfer reutilizado en src/session/store.rs mantiene el lock de Term en 1.81 ms (< 2 ms meta) guardando 10 pestañas con 5,000 líneas cada una."
-  }
-]
+function getInitialCodexTurns(locale: Locale): CodexTurn[] {
+  const es = locale === "es"
+  return [
+    {
+      id: "cx-1",
+      prompt: es
+        ? "Audita el lock de Term durante el snapshot incremental."
+        : "Audit the Term lock during incremental snapshots.",
+      explored: "Explored 1 file, 2 searches",
+      ran: {
+        cmd: "xlr8 --bench session",
+        output:
+          "snapshot_100_lines: 2.53ms  ·  max_term_lock: 1.81ms  ·  p99: 2.55ms"
+      },
+      reply: es
+        ? "El búfer reutilizado en src/session/store.rs mantiene el lock de Term en 1.81 ms (< 2 ms meta) guardando 10 pestañas con 5,000 líneas cada una."
+        : "The reused buffer in src/session/store.rs keeps the Term lock at 1.81 ms (< 2 ms target) while saving 10 tabs with 5,000 lines each."
+    }
+  ]
+}
 
 const HEATMAP_WEEKS = [
   [0, 1, 2, 1, 3, 2, 0],
@@ -728,7 +741,8 @@ function ToolBrandIcon({
 function runDemoCommand(
   raw: string,
   cwd: string,
-  branch: string
+  branch: string,
+  locale: Locale
 ): {
   clear?: boolean
   openStats?: boolean
@@ -760,6 +774,7 @@ function runDemoCommand(
   if (lower === "codex") return { switchToMode: "codex" }
 
   if (lower === "help") {
+    const es = locale === "es"
     return {
       block: {
         ...base,
@@ -767,27 +782,39 @@ function runDemoCommand(
         exitCode: 0,
         lines: [
           {
-            text: "xlr8 --bench          Renderizado GPU, p99 y CPU en reposo",
+            text: es
+              ? "xlr8 --bench          Renderizado GPU, p99 y CPU en reposo"
+              : "xlr8 --bench          GPU rendering, p99 & idle CPU",
             tone: "blue"
           },
           {
-            text: "xlr8 --bench typing   Latencia tecla-a-píxel del editor",
+            text: es
+              ? "xlr8 --bench typing   Latencia tecla-a-píxel del editor"
+              : "xlr8 --bench typing   Editor key-to-pixel latency",
             tone: "blue"
           },
           {
-            text: "git status / git diff Estado git y visor de diffs",
+            text: es
+              ? "git status / git diff Estado git y visor de diffs"
+              : "git status / git diff Git status and diff viewer",
             tone: "blue"
           },
           {
-            text: "cat config.json / ls  Abre el visor con resaltado",
+            text: es
+              ? "cat config.json / ls  Abre el visor con resaltado"
+              : "cat config.json / ls  Open syntax-highlighted viewer",
             tone: "blue"
           },
           {
-            text: "claude / codex / pnpm dev  Abre cada sesión interactiva",
+            text: es
+              ? "claude / codex / pnpm dev  Abre cada sesión interactiva"
+              : "claude / codex / pnpm dev  Open each interactive session",
             tone: "cyan"
           },
           {
-            text: "stats / browser       Abre Stats o el navegador localhost",
+            text: es
+              ? "stats / browser       Abre Stats o el navegador localhost"
+              : "stats / browser       Open Stats or localhost browser",
             tone: "muted"
           }
         ]
@@ -820,6 +847,7 @@ function runDemoCommand(
   }
 
   if (lower === "xlr8 --bench typing") {
+    const es = locale === "es"
     return {
       block: {
         ...base,
@@ -827,11 +855,15 @@ function runDemoCommand(
         exitCode: 0,
         lines: [
           {
-            text: "editor integrado   mean 1.99 ms  ·  p99 4.01 ms",
+            text: es
+              ? "editor integrado   mean 1.99 ms  ·  p99 4.01 ms"
+              : "integrated editor  mean 1.99 ms  ·  p99 4.01 ms",
             tone: "green"
           },
           {
-            text: "modo clásico PTY   mean 10.93 ms ·  p99 12.94 ms (ConPTY)",
+            text: es
+              ? "modo clásico PTY   mean 10.93 ms ·  p99 12.94 ms (ConPTY)"
+              : "classic PTY mode   mean 10.93 ms ·  p99 12.94 ms (ConPTY)",
             tone: "muted"
           },
           {
@@ -894,15 +926,23 @@ function runDemoCommand(
     }
   }
 
+  const es = locale === "es"
   return {
     block: {
       ...base,
       duration: "2 ms",
       exitCode: 127,
       lines: [
-        { text: `demo: comando no reconocido '${cmd}'`, tone: "red" },
         {
-          text: "Prueba: help, xlr8 --bench, git status, claude, codex, pnpm dev",
+          text: es
+            ? `demo: comando no reconocido '${cmd}'`
+            : `demo: unrecognized command '${cmd}'`,
+          tone: "red"
+        },
+        {
+          text: es
+            ? "Prueba: help, xlr8 --bench, git status, claude, codex, pnpm dev"
+            : "Try: help, xlr8 --bench, git status, claude, codex, pnpm dev",
           tone: "muted"
         }
       ]
@@ -910,7 +950,8 @@ function runDemoCommand(
   }
 }
 
-export default function TerminalDemo() {
+export default function TerminalDemo({ locale = "en" }: { locale?: Locale }) {
+  const es = locale === "es"
   /* Window chrome states */
   const [windowClosed, setWindowClosed] = useState<boolean>(false)
   const [windowMinimized, setWindowMinimized] = useState<boolean>(false)
@@ -938,11 +979,14 @@ export default function TerminalDemo() {
   const [blocksByTab, setBlocksByTab] = useState<
     Record<string, CommandBlock[]>
   >(INITIAL_BLOCKS_BY_TAB)
-  const [claudeTurns, setClaudeTurns] =
-    useState<ClaudeTurn[]>(INITIAL_CLAUDE_TURNS)
+  const [claudeTurns, setClaudeTurns] = useState<ClaudeTurn[]>(() =>
+    getInitialClaudeTurns(locale)
+  )
   const [claudePermMode, setClaudePermMode] =
     useState<ClaudePermissionMode>("accept edits on")
-  const [codexTurns, setCodexTurns] = useState<CodexTurn[]>(INITIAL_CODEX_TURNS)
+  const [codexTurns, setCodexTurns] = useState<CodexTurn[]>(() =>
+    getInitialCodexTurns(locale)
+  )
   const [nextLogs, setNextLogs] = useState<NextLogLine[]>(INITIAL_NEXT_LOGS)
   const [nextRunning, setNextRunning] = useState<boolean>(true)
   const [claudeInput, setClaudeInput] = useState<string>("")
@@ -1082,7 +1126,12 @@ export default function TerminalDemo() {
     setHistoryIdx(-1)
     setInput("")
 
-    const result = runDemoCommand(clean, activeTab.cwd, activeTab.branch)
+    const result = runDemoCommand(
+      clean,
+      activeTab.cwd,
+      activeTab.branch,
+      locale
+    )
     if (result.switchToMode) {
       const target = tabs.find((t) => t.mode === result.switchToMode)
       if (target) {
@@ -1149,8 +1198,9 @@ export default function TerminalDemo() {
             result: "Finished `dev` profile [unoptimized + debuginfo] in 0.62s"
           }
         ],
-        reply:
-          "Listo. Los tokens y el layout pasan cargo check y mantienen 0.0 ms de CPU en reposo."
+        reply: es
+          ? "Listo. Los tokens y el layout pasan cargo check y mantienen 0.0 ms de CPU en reposo."
+          : "Done. Tokens and layout pass cargo check and keep idle CPU at 0.0 ms."
       }
     ])
   }
@@ -1169,8 +1219,9 @@ export default function TerminalDemo() {
           cmd: "xlr8 --bench typing",
           output: "editor_mean: 1.99ms  ·  editor_p99: 4.01ms  ·  165Hz OK"
         },
-        reply:
-          "Confirmado en perfil release: la latencia tecla-a-píxel se mantiene dentro de un único frame a 165 Hz."
+        reply: es
+          ? "Confirmado en perfil release: la latencia tecla-a-píxel se mantiene dentro de un único frame a 165 Hz."
+          : "Confirmed in release profile: key-to-pixel latency stays within a single 165 Hz frame."
       }
     ])
   }
@@ -1293,10 +1344,12 @@ export default function TerminalDemo() {
           />
         </div>
         <div class="mt-4 font-pixel text-lg text-xlr8-blue">
-          Sesión guardada en 2.53 ms
+          {es ? "Sesión guardada en 2.53 ms" : "Session saved in 2.53 ms"}
         </div>
         <p class="mt-1.5 font-mono text-xs text-xlr8-muted">
-          Tus {tabs.length} pestañas y bloques quedaron persistidos en disco.
+          {es
+            ? `Tus ${tabs.length} pestañas y bloques quedaron persistidos en disco.`
+            : `Your ${tabs.length} tabs and blocks were persisted to disk.`}
         </p>
         <button
           type="button"
@@ -1306,7 +1359,7 @@ export default function TerminalDemo() {
           }}
           class="mt-5 inline-flex items-center gap-2 rounded-[6px] bg-xlr8-blue px-4 py-2 text-xs font-semibold text-black transition-colors hover:bg-xlr8-accent-hover"
         >
-          Reabrir xlr8
+          {es ? "Reabrir xlr8" : "Reopen xlr8"}
         </button>
       </div>
     )
@@ -1330,7 +1383,7 @@ export default function TerminalDemo() {
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="Redimensionar panel lateral"
+      aria-label={es ? "Redimensionar panel lateral" : "Resize side panel"}
       onPointerDown={(e) => {
         e.preventDefault()
         dragStartX.current = e.clientX
@@ -1347,7 +1400,7 @@ export default function TerminalDemo() {
     <>
       {sidePosition === "right" && sideResizeHandle}
       <aside
-        aria-label="Panel lateral de xlr8"
+        aria-label={es ? "Panel lateral de xlr8" : "xlr8 side panel"}
         style={{ "--side-w": `${sideWidth}px` } as Record<string, string>}
         class={`flex w-full shrink-0 flex-col sm:w-[var(--side-w)] ${bgWin} ${
           sidePosition === "left"
@@ -1623,8 +1676,8 @@ export default function TerminalDemo() {
             <button
               type="button"
               onClick={() => setWindowClosed(true)}
-              title="Cerrar ventana"
-              aria-label="Cerrar ventana"
+              title={es ? "Cerrar ventana" : "Close window"}
+              aria-label={es ? "Cerrar ventana" : "Close window"}
               class="flex h-3 w-3 items-center justify-center rounded-full bg-[#ff5f57] text-[9px] leading-none font-bold text-black/0 ring-1 ring-black/20 transition-colors ring-inset group-hover/lights:text-black/75"
             >
               ×
@@ -1632,8 +1685,24 @@ export default function TerminalDemo() {
             <button
               type="button"
               onClick={() => setWindowMinimized((m) => !m)}
-              title={windowMinimized ? "Restaurar ventana" : "Minimizar"}
-              aria-label={windowMinimized ? "Restaurar ventana" : "Minimizar"}
+              title={
+                windowMinimized
+                  ? es
+                    ? "Restaurar ventana"
+                    : "Restore window"
+                  : es
+                    ? "Minimizar"
+                    : "Minimize"
+              }
+              aria-label={
+                windowMinimized
+                  ? es
+                    ? "Restaurar ventana"
+                    : "Restore window"
+                  : es
+                    ? "Minimizar"
+                    : "Minimize"
+              }
               class="flex h-3 w-3 items-center justify-center rounded-full bg-[#febc2e] text-[9px] leading-none font-bold text-black/0 ring-1 ring-black/20 transition-colors ring-inset group-hover/lights:text-black/75"
             >
               −
@@ -1644,8 +1713,24 @@ export default function TerminalDemo() {
                 setWindowMinimized(false)
                 setWindowExpanded((ex) => !ex)
               }}
-              title={windowExpanded ? "Tamaño normal" : "Expandir ventana"}
-              aria-label={windowExpanded ? "Tamaño normal" : "Expandir ventana"}
+              title={
+                windowExpanded
+                  ? es
+                    ? "Tamaño normal"
+                    : "Normal size"
+                  : es
+                    ? "Expandir ventana"
+                    : "Expand window"
+              }
+              aria-label={
+                windowExpanded
+                  ? es
+                    ? "Tamaño normal"
+                    : "Normal size"
+                  : es
+                    ? "Expandir ventana"
+                    : "Expand window"
+              }
               class="flex h-3 w-3 items-center justify-center rounded-full bg-[#28c840] text-[9px] leading-none font-bold text-black/0 ring-1 ring-black/20 transition-colors ring-inset group-hover/lights:text-black/75"
             >
               +
@@ -1674,7 +1759,9 @@ export default function TerminalDemo() {
                 </span>
               </div>
             ) : (
-              <span class={`text-xs ${mutedCls}`}>Sin sesiones abiertas</span>
+              <span class={`text-xs ${mutedCls}`}>
+                {es ? "Sin sesiones abiertas" : "No open sessions"}
+              </span>
             )
           ) : (
             <div class="flex items-center gap-1 overflow-x-auto">
@@ -1704,7 +1791,9 @@ export default function TerminalDemo() {
                     <button
                       type="button"
                       onClick={() => closeTab(tab.id)}
-                      aria-label={`Cerrar ${tab.title}`}
+                      aria-label={
+                        es ? `Cerrar ${tab.title}` : `Close ${tab.title}`
+                      }
                       class="flex h-4 w-4 items-center justify-center rounded opacity-60 transition-opacity hover:bg-[#262626] hover:text-white hover:opacity-100"
                     >
                       <LucideIcon
@@ -1884,7 +1973,9 @@ export default function TerminalDemo() {
             {mainView === "terminal" && !activeTab && (
               <div class="flex flex-1 flex-col items-center justify-center p-6 text-center">
                 <p class={`font-mono text-xs ${mutedCls}`}>
-                  Todas las sesiones fueron cerradas.
+                  {es
+                    ? "Todas las sesiones fueron cerradas."
+                    : "All sessions were closed."}
                 </p>
                 <div class="mt-4 flex flex-wrap justify-center gap-2">
                   <button
@@ -1892,7 +1983,7 @@ export default function TerminalDemo() {
                     onClick={addNewTab}
                     class="rounded-[6px] bg-[#519afd] px-3.5 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-[#6aa9fe]"
                   >
-                    + Nueva pestaña
+                    {es ? "+ Nueva pestaña" : "+ New tab"}
                   </button>
                   <button
                     type="button"
@@ -1902,7 +1993,7 @@ export default function TerminalDemo() {
                     }}
                     class={`rounded-[6px] border px-3.5 py-1.5 text-xs transition-colors hover:border-[#519afd] hover:text-[#519afd] ${borderCls} ${mutedCls}`}
                   >
-                    Restaurar sesiones demo
+                    {es ? "Restaurar sesiones demo" : "Restore demo sessions"}
                   </button>
                 </div>
               </div>
@@ -2303,10 +2394,13 @@ export default function TerminalDemo() {
                   {activeBlocks.length === 0 ? (
                     <div class="flex h-full items-center justify-center">
                       <p class={`font-mono text-xs ${mutedCls}`}>
-                        Sesión lista · escribe{" "}
-                        <span class="text-[#519afd]">help</span> o{" "}
-                        <span class="text-[#519afd]">xlr8 --bench</span> y pulsa
-                        Enter.
+                        {es
+                          ? "Sesión lista · escribe "
+                          : "Session ready · type "}
+                        <span class="text-[#519afd]">help</span>{" "}
+                        {es ? "o " : "or "}
+                        <span class="text-[#519afd]">xlr8 --bench</span>{" "}
+                        {es ? "y pulsa Enter." : "and press Enter."}
                       </p>
                     </div>
                   ) : (
@@ -2347,15 +2441,19 @@ export default function TerminalDemo() {
                               onClick={() =>
                                 handleCopy(block.id, block.command)
                               }
-                              title="Copiar comando"
+                              title={es ? "Copiar comando" : "Copy command"}
                               class={`rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:text-[#519afd] ${mutedCls}`}
                             >
-                              {copiedId === block.id ? "✓" : "Copiar"}
+                              {copiedId === block.id
+                                ? "✓"
+                                : es
+                                  ? "Copiar"
+                                  : "Copy"}
                             </button>
                             <button
                               type="button"
                               onClick={() => executeCommand(block.command)}
-                              title="Re-ejecutar"
+                              title={es ? "Re-ejecutar" : "Re-run"}
                               class={`rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:text-[#519afd] ${mutedCls}`}
                             >
                               ↻
@@ -2374,7 +2472,15 @@ export default function TerminalDemo() {
                                   )
                                 }))
                               }
-                              title={block.collapsed ? "Expandir" : "Colapsar"}
+                              title={
+                                block.collapsed
+                                  ? es
+                                    ? "Expandir"
+                                    : "Expand"
+                                  : es
+                                    ? "Colapsar"
+                                    : "Collapse"
+                              }
                               class={`rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:text-[#519afd] ${mutedCls}`}
                             >
                               {block.collapsed ? "+" : "−"}
@@ -2473,8 +2579,16 @@ export default function TerminalDemo() {
                             )
                           }
                           onKeyDown={handleKeyDown}
-                          placeholder="Escribe un comando y pulsa Enter..."
-                          aria-label="Editor de comandos de xlr8"
+                          placeholder={
+                            es
+                              ? "Escribe un comando y pulsa Enter..."
+                              : "Type a command and press Enter..."
+                          }
+                          aria-label={
+                            es
+                              ? "Editor de comandos de xlr8"
+                              : "xlr8 command editor"
+                          }
                           class="w-full resize-none bg-transparent outline-none placeholder:text-[#737373]"
                         />
                       </div>
@@ -2502,7 +2616,7 @@ export default function TerminalDemo() {
                     onClick={() => setMainView("terminal")}
                     class={`text-xs transition-colors hover:text-[#519afd] ${mutedCls}`}
                   >
-                    Esc · Volver
+                    {es ? "Esc · Volver" : "Esc · Back"}
                   </button>
                 </div>
                 <div class="flex-1 overflow-y-auto p-5 font-mono text-xs leading-relaxed">
@@ -2552,7 +2666,7 @@ export default function TerminalDemo() {
                     onClick={() => setMainView("terminal")}
                     class={`text-xs transition-colors hover:text-[#519afd] ${mutedCls}`}
                   >
-                    Esc · Volver
+                    {es ? "Esc · Volver" : "Esc · Back"}
                   </button>
                 </div>
                 <div class="flex-1 overflow-y-auto p-5 font-mono text-xs leading-relaxed">
@@ -2598,10 +2712,14 @@ export default function TerminalDemo() {
                 >
                   <div>
                     <h3 class="text-sm font-semibold">
-                      Stats · Uso local e IA
+                      {es
+                        ? "Stats · Uso local e IA"
+                        : "Stats · Local & AI Usage"}
                     </h3>
                     <p class={`text-xs ${mutedCls}`}>
-                      Datos ilustrativos · Leídos de logs locales
+                      {es
+                        ? "Datos ilustrativos · Leídos de logs locales"
+                        : "Sample data · Read from local logs"}
                     </p>
                   </div>
                   <button
@@ -2609,16 +2727,16 @@ export default function TerminalDemo() {
                     onClick={() => setMainView("terminal")}
                     class={`rounded-[6px] border px-2.5 py-1 text-xs transition-colors hover:border-[#519afd] hover:text-[#519afd] ${borderCls} ${mutedCls}`}
                   >
-                    Volver
+                    {es ? "Volver" : "Back"}
                   </button>
                 </div>
 
                 <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {[
-                    { label: "Comandos", value: "4,218" },
-                    { label: "Éxito", value: "96.4 %" },
-                    { label: "Tokens IA", value: "1.82 M" },
-                    { label: "Costo est.", value: "$14.60" }
+                    { label: es ? "Comandos" : "Commands", value: "4,218" },
+                    { label: es ? "Éxito" : "Success", value: "96.4 %" },
+                    { label: es ? "Tokens IA" : "AI Tokens", value: "1.82 M" },
+                    { label: es ? "Costo est." : "Est. Cost", value: "$14.60" }
                   ].map((stat) => (
                     <div
                       key={stat.label}
@@ -2638,9 +2756,14 @@ export default function TerminalDemo() {
                   class={`mt-4 rounded-[6px] border p-4 ${bgWin} ${borderCls}`}
                 >
                   <div class="mb-3 flex items-center justify-between text-xs">
-                    <span class="font-medium">Actividad (demo)</span>
+                    <span class="font-medium">
+                      {es ? "Actividad (demo)" : "Activity (demo)"}
+                    </span>
                     <span class="font-mono text-[11px] text-[#519afd]">
-                      {hoveredHeat ?? "Pasa el cursor sobre un día"}
+                      {hoveredHeat ??
+                        (es
+                          ? "Pasa el cursor sobre un día"
+                          : "Hover over a day")}
                     </span>
                   </div>
                   <div class="flex gap-1.5 overflow-x-auto pb-1">
@@ -2668,10 +2791,16 @@ export default function TerminalDemo() {
                               type="button"
                               onMouseEnter={() =>
                                 setHoveredHeat(
-                                  `Semana ${wi + 1} · Día ${di + 1}: ${level * 18} cmd`
+                                  es
+                                    ? `Semana ${wi + 1} · Día ${di + 1}: ${level * 18} cmd`
+                                    : `Week ${wi + 1} · Day ${di + 1}: ${level * 18} cmd`
                                 )
                               }
-                              aria-label={`Semana ${wi + 1}, día ${di + 1}`}
+                              aria-label={
+                                es
+                                  ? `Semana ${wi + 1}, día ${di + 1}`
+                                  : `Week ${wi + 1}, day ${di + 1}`
+                              }
                               class={`h-3.5 w-3.5 rounded-[2px] ${tone}`}
                             />
                           )
@@ -2689,9 +2818,13 @@ export default function TerminalDemo() {
                   class={`flex items-center justify-between border-b pb-3 ${borderCls}`}
                 >
                   <div>
-                    <h3 class="text-sm font-semibold">Settings · Apariencia</h3>
+                    <h3 class="text-sm font-semibold">
+                      {es ? "Settings · Apariencia" : "Settings · Appearance"}
+                    </h3>
                     <p class={`text-xs ${mutedCls}`}>
-                      Hot-reload en vivo (config.json)
+                      {es
+                        ? "Hot-reload en vivo (config.json)"
+                        : "Live hot-reload (config.json)"}
                     </p>
                   </div>
                   <button
@@ -2699,7 +2832,7 @@ export default function TerminalDemo() {
                     onClick={() => setMainView("terminal")}
                     class={`rounded-[6px] border px-2.5 py-1 text-xs transition-colors hover:border-[#519afd] hover:text-[#519afd] ${borderCls} ${mutedCls}`}
                   >
-                    Volver
+                    {es ? "Volver" : "Back"}
                   </button>
                 </div>
 
@@ -2708,9 +2841,13 @@ export default function TerminalDemo() {
                     class={`flex items-center justify-between rounded-[6px] border p-4 ${bgWin} ${borderCls}`}
                   >
                     <div>
-                      <div class="text-xs font-medium">Tema activo</div>
+                      <div class="text-xs font-medium">
+                        {es ? "Tema activo" : "Active theme"}
+                      </div>
                       <div class={`text-[11px] ${mutedCls}`}>
-                        Prueba xlr8 Dark o xlr8 Light al instante
+                        {es
+                          ? "Prueba xlr8 Dark o xlr8 Light al instante"
+                          : "Try xlr8 Dark or xlr8 Light instantly"}
                       </div>
                     </div>
                     <div class="flex gap-1.5">
@@ -2850,7 +2987,7 @@ export default function TerminalDemo() {
                     <button
                       type="button"
                       onClick={() => setBrowserOpen(false)}
-                      aria-label="Cerrar navegador"
+                      aria-label={es ? "Cerrar navegador" : "Close browser"}
                       class={`px-1 hover:text-[#519afd] ${mutedCls}`}
                     >
                       <LucideIcon
@@ -2876,7 +3013,9 @@ export default function TerminalDemo() {
                       Next.js 15
                     </div>
                     <p class={`mt-1 text-[11px] leading-relaxed ${mutedCls}`}>
-                      Turbopack activo en localhost:3000.
+                      {es
+                        ? "Turbopack activo en localhost:3000."
+                        : "Turbopack running on localhost:3000."}
                     </p>
                   </div>
                 </div>

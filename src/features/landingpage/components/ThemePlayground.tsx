@@ -1,5 +1,6 @@
 import { useMemo, useState } from "preact/hooks"
 import { copyToClipboard } from "@/libs/clipboard"
+import type { Locale } from "@/libs/i18n"
 
 interface ThemePreset {
   id: string
@@ -82,23 +83,66 @@ const PRESETS: ThemePreset[] = [
   }
 ]
 
-const ACCENT_SWATCHES = [
-  { label: "Azul", hex: "#519afd" },
-  { label: "Violeta", hex: "#bc8cff" },
-  { label: "Esmeralda", hex: "#3fb950" },
-  { label: "Ámbar", hex: "#f69220" },
-  { label: "Coral", hex: "#ff5f57" },
-  { label: "Cian", hex: "#39c5cf" }
-]
+const ACCENT_SWATCHES = {
+  en: [
+    { label: "Blue", hex: "#519afd" },
+    { label: "Violet", hex: "#bc8cff" },
+    { label: "Emerald", hex: "#3fb950" },
+    { label: "Amber", hex: "#f69220" },
+    { label: "Coral", hex: "#ff5f57" },
+    { label: "Cyan", hex: "#39c5cf" }
+  ],
+  es: [
+    { label: "Azul", hex: "#519afd" },
+    { label: "Violeta", hex: "#bc8cff" },
+    { label: "Esmeralda", hex: "#3fb950" },
+    { label: "Ámbar", hex: "#f69220" },
+    { label: "Coral", hex: "#ff5f57" },
+    { label: "Cian", hex: "#39c5cf" }
+  ]
+} as const
 
 type SidebarPos = "left" | "right" | "hidden"
 
-export default function ThemePlayground() {
+interface Props {
+  locale?: Locale
+}
+
+export default function ThemePlayground({ locale = "en" }: Props) {
   const [presetId, setPresetId] = useState<string>("xlr8-dark")
   const [customAccent, setCustomAccent] = useState<string | null>(null)
   const [sidebarPos, setSidebarPos] = useState<SidebarPos>("left")
   const [fontSize, setFontSize] = useState<number>(15)
   const [copied, setCopied] = useState<boolean>(false)
+
+  const copy =
+    locale === "es"
+      ? {
+          accentGroup: "Color de acento",
+          accentPrefix: "Acento",
+          positions: [
+            { id: "left" as const, label: "Izq" },
+            { id: "right" as const, label: "Der" },
+            { id: "hidden" as const, label: "Oculto" }
+          ],
+          copyLabel: "Copiar",
+          copiedLabel: "Copiado ✓",
+          note: "Guardas el archivo y la terminal aplica tu tema al instante."
+        }
+      : {
+          accentGroup: "Accent color",
+          accentPrefix: "Accent",
+          positions: [
+            { id: "left" as const, label: "Left" },
+            { id: "right" as const, label: "Right" },
+            { id: "hidden" as const, label: "Hidden" }
+          ],
+          copyLabel: "Copy",
+          copiedLabel: "Copied ✓",
+          note: "Save the file and the terminal applies your theme instantly."
+        }
+
+  const swatches = ACCENT_SWATCHES[locale] ?? ACCENT_SWATCHES.en
 
   const preset = useMemo(
     () => PRESETS.find((p) => p.id === presetId) ?? PRESETS[0],
@@ -172,16 +216,16 @@ export default function ThemePlayground() {
           <div
             class="flex items-center gap-2"
             role="group"
-            aria-label="Color de acento"
+            aria-label={copy.accentGroup}
           >
-            {ACCENT_SWATCHES.map((sw) => {
+            {swatches.map((sw) => {
               const selected = activeAccent.toLowerCase() === sw.hex
               return (
                 <button
                   key={sw.hex}
                   type="button"
                   title={sw.label}
-                  aria-label={`Acento ${sw.label}`}
+                  aria-label={`${copy.accentPrefix} ${sw.label}`}
                   onClick={() => setCustomAccent(sw.hex)}
                   class={`h-4 w-4 rounded-full transition-transform hover:scale-125 ${
                     selected
@@ -200,13 +244,7 @@ export default function ThemePlayground() {
           />
 
           <div class="flex items-center gap-1 font-mono text-[11px]">
-            {(
-              [
-                { id: "left", label: "Izq" },
-                { id: "right", label: "Der" },
-                { id: "hidden", label: "Oculto" }
-              ] as const
-            ).map((opt) => (
+            {copy.positions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
@@ -407,16 +445,14 @@ export default function ThemePlayground() {
                 onClick={handleCopy}
                 class="text-xlr8-blue transition-opacity hover:opacity-80"
               >
-                {copied ? "Copiado ✓" : "Copiar"}
+                {copied ? copy.copiedLabel : copy.copyLabel}
               </button>
             </div>
             <pre class="mt-4 overflow-x-auto font-mono text-xs leading-relaxed text-xlr8-muted">
               <code>{configJson}</code>
             </pre>
           </div>
-          <p class="mt-6 font-mono text-[11px] text-xlr8-dim">
-            Guardas el archivo y la terminal aplica tu tema al instante.
-          </p>
+          <p class="mt-6 font-mono text-[11px] text-xlr8-dim">{copy.note}</p>
         </div>
       </div>
     </div>

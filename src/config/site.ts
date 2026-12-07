@@ -1,4 +1,6 @@
-/** Configuración de identidad y SEO global del sitio. */
+import type { Locale } from "@/libs/i18n"
+
+/** Global site identity and SEO configuration. */
 
 export interface Service {
   id: string
@@ -18,24 +20,64 @@ const SITE_URL = (import.meta.env.SITE ?? "http://localhost:4321").replace(
   ""
 )
 
-const DESCRIPTION =
+const DESCRIPTION_EN =
+  "xlr8 is an all-in-one, GPU-accelerated terminal built in Rust: command blocks, multiline editor, git diffs, file explorer, integrated browser, and AI agent stats in a single local app."
+
+const DESCRIPTION_ES =
   "xlr8 es una terminal todo en uno, acelerada por GPU y escrita en Rust: bloques de comandos, editor multilínea, git, explorador de archivos, navegador integrado y estadísticas de IA en una sola app local."
 
+export const SITE_I18N: Record<
+  Locale,
+  {
+    lang: string
+    locale: string
+    ogLocale: string
+    title: string
+    description: string
+    slogan: string
+    imageAlt: string
+  }
+> = {
+  en: {
+    lang: "en",
+    locale: "en-US",
+    ogLocale: "en_US",
+    title: "xlr8 — The all-in-one GPU-accelerated terminal",
+    description: DESCRIPTION_EN,
+    slogan:
+      "accelerate, shortened. The all-in-one terminal for daily development and AI agents.",
+    imageAlt:
+      "xlr8 — all-in-one GPU-accelerated terminal for daily development and AI agents"
+  },
+  es: {
+    lang: "es",
+    locale: "es-ES",
+    ogLocale: "es_ES",
+    title: "xlr8 — La terminal todo en uno acelerada por GPU",
+    description: DESCRIPTION_ES,
+    slogan:
+      "accelerate, shortened. La terminal todo en uno para desarrollo diario y agentes de IA.",
+    imageAlt:
+      "xlr8 — terminal todo en uno acelerada por GPU para desarrollo diario y agentes de IA"
+  }
+}
+
+export function getSiteLocaleMeta(locale: Locale) {
+  return SITE_I18N[locale] ?? SITE_I18N.en
+}
+
 /**
- * Fuente única para los datos que describen al sitio.
- * Los campos sin aplicación se mantienen explícitos como null para que la
- * estructura pueda crecer sin inventar información.
+ * Single source of truth for site identity metadata.
  */
 export const SITE = {
   name: "xlr8",
-  description: DESCRIPTION,
-  locale: "es",
+  description: DESCRIPTION_EN,
+  locale: "en",
   info: {
     name: "xlr8",
     legalName: "xlr8",
-    description: DESCRIPTION,
-    slogan:
-      "accelerate, shortened. La terminal todo en uno para desarrollo diario y agentes de IA.",
+    description: DESCRIPTION_EN,
+    slogan: SITE_I18N.en.slogan,
     founded: null as number | null,
     founders: [{ name: "iangelmanuel", role: null as string | null }],
     teams: null as Array<{ name: string; lead: string }> | null,
@@ -43,9 +85,9 @@ export const SITE = {
   },
   site: {
     url: SITE_URL,
-    locale: "es-CO",
-    lang: "es",
-    timezone: "America/Bogota",
+    locale: "en-US",
+    lang: "en",
+    timezone: "UTC",
     currency: null as string | null
   },
   location: {
@@ -55,7 +97,7 @@ export const SITE = {
     country: null as string | null,
     countryCode: null as string | null,
     postalCode: null as string | null,
-    timezone: "America/Bogota",
+    timezone: "UTC",
     display: null as string | null
   },
   contact: {
@@ -105,8 +147,8 @@ export const SITE = {
     sublabel: string
   }> | null,
   seo: {
-    title: "xlr8 — La terminal todo en uno acelerada por GPU",
-    description: DESCRIPTION,
+    title: SITE_I18N.en.title,
+    description: DESCRIPTION_EN,
     keywords: [
       "xlr8",
       "terminal",
@@ -127,20 +169,22 @@ export const SITE = {
     creator: "iangelmanuel",
     publisher: "xlr8",
     url: SITE_URL,
-    locale: "es-CO",
-    lang: "es",
+    locale: "en-US",
+    lang: "en",
     currency: null as string | null,
     contactRegion: null as string | null,
-    languages: ["Spanish", "English"],
-    locales: [{ hreflang: "es-CO", default: true }] as const,
+    languages: ["English", "Spanish"],
+    locales: [
+      { hreflang: "en", default: true },
+      { hreflang: "es", default: false }
+    ] as const,
     geo: {
       region: null as string | null,
       latitude: null as number | null,
       longitude: null as number | null
     },
     image: "/opengraph-image.png",
-    imageAlt:
-      "xlr8 — terminal todo en uno acelerada por GPU para desarrollo diario y agentes de IA",
+    imageAlt: SITE_I18N.en.imageAlt,
     imageWidth: 1200,
     imageHeight: 630,
     logo: "/icon.svg",
@@ -149,7 +193,7 @@ export const SITE = {
     twitterHandle: null as string | null,
     twitterCard: "summary_large_image" as
       "summary" | "summary_large_image" | "app" | "player",
-    /** El fallback local no debe indexarse; el deploy define SITE explícitamente. */
+    /** Local fallback must not be indexed; deployment defines SITE explicitly. */
     noindex: SITE_URL === "http://localhost:4321",
     category: "technology",
     classification: "Developer Tools",

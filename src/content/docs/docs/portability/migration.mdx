@@ -1,0 +1,99 @@
+---
+title: Migration and Sync Guide
+description: How to migrate your xlr8 setup across Windows, Linux, and macOS, upgrade from older versions, sync with Git dotfiles, and migrate from other terminals.
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Thanks to its clean JSON configuration, local schemas, and OS-scoped keybindings, migrating or syncing xlr8 across machines is straightforward and predictable.
+
+## 1. Migrating Your xlr8 Setup to Another Machine
+
+<Steps>
+
+1. **On your source machine**, export a full bundle:
+
+   ```bash
+   xlr8 --export-settings xlr8-backup.json
+   ```
+
+   _(Or use **Settings → Advanced → Export settings…** if you don't want to include history or statistics.)_
+
+2. **Transfer** `xlr8-backup.json` to the destination machine (USB drive, encrypted cloud storage, `scp`, etc.).
+
+3. **On your destination machine**, import the bundle:
+
+   ```bash
+   xlr8 --import-settings xlr8-backup.json
+   ```
+
+4. **Verify local fonts and profiles:**
+   - If your `font.family` is not installed on the new machine, xlr8 will notify you in a toast and fall back to the OS monospace font until you install it.
+   - Run `xlr8 --list-profiles` to check the shells detected on the new machine and update `default_profile` if you switched operating systems (for example, from `PowerShell` on Windows to `zsh` on macOS).
+
+</Steps>
+
+## 2. Keeping a Single `config.json` for Windows, Linux, and macOS (Git Dotfiles)
+
+If you work across multiple operating systems, you can version `<config_dir>` directly in your dotfiles repository.
+
+### What to Track in Git and What to Ignore
+
+- **Track:** `config.json` and `themes/*.json`.
+- **Add to `.gitignore`:**
+  - `*.bak` (import backup files)
+  - `config.schema.json` and `theme.schema.json` (xlr8 regenerates these automatically on startup)
+  - Never commit `<data_dir>` (`history.json`, `session.json`, `session/*.ansi`, `webview/`, `state.json`).
+
+### Tips for a Cross-Platform `config.json`
+
+- **OS-specific keybindings:** define shared shortcuts at the root of `keybindings` and use the `windows`, `linux`, and `macos` subsections for `Ctrl` vs `Cmd` differences.
+- **Per-platform profiles:** leave `default_profile` as `null` so each OS uses its native shell (`PowerShell` on Windows, `$SHELL` on Linux/macOS), or define custom profiles with `~`-relative paths.
+- **External editor:** leave `external_editor.preferred` as `"auto"` (or use a cross-platform ID like `"vscode"`, `"cursor"`, `"zed"`, `"nvim"`) instead of a single-OS absolute path.
+- **Font:** install the same monospace font (such as `Geist Mono` or `JetBrains Mono`) across all your machines.
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "theme": "xlr8 Dark",
+  "font": { "family": "JetBrains Mono", "size": 14 },
+  "external_editor": { "preferred": "auto" },
+  "keybindings": {
+    "open_stats": "ctrl+shift+s",
+    "macos": { "open_stats": "cmd+shift+s" }
+  }
+}
+```
+
+## 3. Upgrading from Older Versions of xlr8
+
+xlr8 maintains backward compatibility across its on-disk formats and migrates automatically when a file evolves:
+
+- **`config.json` (version 1):** any new keys added in recent releases (such as `session`, `browser`, `notifications`, `files`, `diff`, `external_editor`, `ui`, `window`) take their default values without requiring you to edit your file. The `*.schema.json` files are rewritten automatically when the new version starts.
+- **Themes (`themes/*.json`):** the 10 optional tokens from v0.13 (`ui.surface_overlay`, `ui.chip_*`, `ui.chrome`, etc.) and the diff/syntax tokens from v0.14 are derived automatically from your theme's existing colors without breaking older themes.
+- **Settings bundles (`xlr8-settings.json`):** format 2 adds `history`, `stats`, and `ai_usage`; format 1 bundles still import without changes.
+- **`ai_usage.json` (v1 → v2 in v0.16.0):** on upgrading to v0.16.0, xlr8 detects a v1 file, rescans local agent logs to compute the new `tasks` field, and preserves days and models whose older logs have already been deleted.
+- **`session.json` (v0.15 → v0.16):** `session.json` adds `layout.dock` to remember the side and width of each independent panel; saved sessions from v0.15 are loaded while preserving the previous sidebar state.
+
+## 4. Migrating to xlr8 from Another Terminal
+
+If you are coming from a traditional or modern terminal, here are the key settings to feel right at home in minutes:
+
+1. **Font and line height:** bring your font family, size, and `line_height` over to `font` in `config.json`. Keep `"builtin_box_drawing": true` so TUI borders and Powerline glyphs render with zero gaps.
+2. **Color scheme:** check the 10 built-in themes first (xlr8 Dark/Light/Mono, Catppuccin Mocha/Latte, Dracula, Nord, Gruvbox Dark, Tokyo Night). If you used a custom theme, duplicate the closest match in **Settings → Themes** and adjust your hex colors.
+3. **Custom prompts (Starship, oh-my-posh, Powerlevel10k):**
+   - To take advantage of **blocks and the multiline input editor**, leave `"blocks": { "enabled": true }` (xlr8 renders a minimal prompt in output and surfaces your `cwd` and Git branch as clean chips).
+   - If you prefer to keep your existing prompt exactly as-is, set `"blocks": { "enabled": false }`: you still get tabs, panels, Git, files, diff, browser, sessions, and statistics.
+4. **Option key on macOS:** if you used `Option` as `Alt`/`Meta` for word movement or in Emacs/Neovim, set `"behavior": { "option_as_meta": "left" }` or `"both"`.
+5. **Copy on select and word separators:** enable `"behavior": { "copy_on_select": true }` if you are used to that workflow, and customize `"behavior": { "word_separators": "..." }` if you want double-click to select full paths or URLs.
+6. **Legacy shortcuts:** map your favorite shortcuts in `keybindings` or disable any combination that conflicts with your workflow by setting it to `null`.
+
+<Aside
+  type="tip"
+  title="Shortcuts that conflict with tmux or vim"
+>
+  `Ctrl+B` (`toggle_sidebar`) and `Ctrl+R` (`history_search`) automatically pass
+  through inside full-screen applications (such as `tmux` or `vim`), so you
+  normally do not need to disable them.
+</Aside>

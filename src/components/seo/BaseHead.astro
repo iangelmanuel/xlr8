@@ -1,7 +1,9 @@
 ---
-import { SITE } from "@/config/site"
+import { getSiteLocaleMeta, SITE } from "@/config/site"
+import { getAlternateUrls, type Locale } from "@/libs/i18n"
 
 interface Props {
+  locale?: Locale
   title?: string
   description?: string
   image?: string
@@ -12,8 +14,9 @@ interface Props {
 }
 
 const {
+  locale = "en",
   title,
-  description = SITE.seo.description,
+  description,
   image = SITE.seo.image,
   canonical = new URL(Astro.url.pathname, SITE.seo.url).href,
   keywords = SITE.seo.keywords,
@@ -21,9 +24,12 @@ const {
   noindex = SITE.seo.noindex
 } = Astro.props
 
-const pageTitle = title ? `${title} — ${SITE.info.name}` : SITE.seo.title
+const meta = getSiteLocaleMeta(locale)
+const pageDescription = description ?? meta.description
+const pageTitle = title ? `${title} — ${SITE.info.name}` : meta.title
 const ogImage = new URL(image, SITE.seo.url).href
-const ogLocale = SITE.seo.locale.replace("-", "_")
+const ogLocale = meta.ogLocale
+const alternates = getAlternateUrls(Astro.url.pathname, SITE.seo.url)
 const robots = noindex ? "noindex, nofollow" : "index, follow"
 const googlebot = noindex
   ? robots
@@ -39,24 +45,27 @@ const googlebot = noindex
 
 <meta
   name="description"
-  content={description}
+  content={pageDescription}
 />
 
 <link
   rel="canonical"
   href={canonical}
 />
-{SITE.seo.locales.map((locale) => (
-  <link
-    rel="alternate"
-    hreflang={locale.hreflang}
-    href={canonical}
-  />
-))}
+<link
+  rel="alternate"
+  hreflang="en"
+  href={alternates.en}
+/>
+<link
+  rel="alternate"
+  hreflang="es"
+  href={alternates.es}
+/>
 <link
   rel="alternate"
   hreflang="x-default"
-  href={canonical}
+  href={alternates.xDefault}
 />
 
 <meta
@@ -82,7 +91,7 @@ const googlebot = noindex
 />
 <meta
   property="og:description"
-  content={description}
+  content={pageDescription}
 />
 <meta
   property="og:url"
@@ -91,6 +100,10 @@ const googlebot = noindex
 <meta
   property="og:locale"
   content={ogLocale}
+/>
+<meta
+  property="og:locale:alternate"
+  content={locale === "es" ? "en_US" : "es_ES"}
 />
 <meta
   property="og:image"
@@ -106,7 +119,7 @@ const googlebot = noindex
 />
 <meta
   property="og:image:alt"
-  content={SITE.seo.imageAlt}
+  content={meta.imageAlt}
 />
 
 <meta
@@ -131,7 +144,7 @@ const googlebot = noindex
 />
 <meta
   name="twitter:description"
-  content={description}
+  content={pageDescription}
 />
 <meta
   name="twitter:image"

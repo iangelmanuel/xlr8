@@ -1,0 +1,65 @@
+---
+title: Performance, GPU Rendering, and Benchmarks
+description: Architecture of xlr8's wgpu graphics engine, native box-drawing characters, presentation modes, and how to run the 5 built-in benchmarks.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+In xlr8, whenever a feature and performance conflict, **performance wins**. Zero blocking work runs on the event-loop thread: PTY reads, Git status, file search, syntax highlighting, diffs, history, AI stats, session saves, and port scanning all run on dedicated background threads.
+
+## GPU Rendering Architecture
+
+- **Instanced `wgpu` pipeline:** rendering uses instanced passes backed by custom WGSL shaders (`bg.wgsl`, `deco.wgsl`, `glyph.wgsl`, `ui_rect.wgsl`, `ui_glyph.wgsl`) sharing a single glyph atlas packed with `etagere`.
+- **Dirty-line redrawing (_damage tracking_):** only rows that actually changed are rebuilt. At an idle prompt, CPU usage measured over 10 s is **0.0 ms**.
+- **Full color and typography:** Truecolor (24-bit), 256-color, and 16-color; bold, italic, dim, inverse, hidden, strikethrough, five underline styles (including `SGR 58` underline colors), wide CJK characters, combining marks, font fallback (including Nerd Font symbols when installed), monochrome emoji, and color-aware gamma weight correction.
+- **Gap-free drawing characters (`font.builtin_box_drawing`):** box drawing (`U+2500–257F`), block elements (`U+2580–259F`), sextants and legacy mosaics (`U+1FB00–1FB8B`), octants (`U+1CD00–1CDE5`), Braille (`U+2800–28FF`), and Powerline (`U+E0B0–E0BF`) are rasterized procedurally to the exact physical cell size, guaranteeing crisp edges even at 125% or 150% display scaling.
+- **Configurable present mode:** override the swapchain presentation mode with `XLR8_PRESENT_MODE=mailbox`, `fifo`, or `immediate`.
+
+## The 5 Built-In Benchmarks
+
+xlr8 ships with its own reproducible real-world benchmark suite that writes an `xlr8-bench-<unix_secs>.json` report in the current working directory:
+
+```bash
+# 1. PTY throughput (100 MB with ASCII, SGR 16/256/truecolor, attributes, and CJK)
+xlr8 --bench
+
+# 2. Throughput focused on drawing characters (box, blocks, Braille, Powerline)
+xlr8 --bench drawing
+
+# 3. Key-to-present latency (2,000 keystrokes in the input editor and classic mode)
+xlr8 --bench typing
+
+# 4. File tree, 50,000-file indexing, 10,000-line viewer, scrolling, and diff
+xlr8 --bench files
+
+# 5. Restore and every-second save of 10 tabs × 5,000 lines + port scanner
+xlr8 --bench session
+```
+
+<Aside
+  type="note"
+  title="Benchmark isolation"
+>
+  The `--bench files` and `--bench session` benchmarks create synthetic
+  repositories and sessions in the system temp directory (`%TEMP%` / `$TMPDIR`)
+  and remove them on exit. They never touch your real session or history.
+</Aside>
+
+## Budgets and Reference Metrics
+
+Measured on a _release_ build (`lto = true`, `codegen-units = 1`, `strip = true`) on the reference machine (AMD Ryzen 7 7435HS, NVIDIA RTX 4050 Laptop, Vulkan, 165 Hz, Windows 11):
+
+| Metric                                              | Budget / Target                | Measured Result                                                     |
+| --------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------- |
+| Idle CPU (10 s)                                     | 0 ms                           | **0.0 ms**                                                          |
+| Initial config load                                 | `< 5 ms`                       | **0.41 – 0.54 ms**                                                  |
+| `config.json` hot reload (including 25 ms debounce) | `< 100 ms`                     | **31 – 43 ms**                                                      |
+| p99 frame time during 100 MB dump (`--bench`)       | `< 8 ms`                       | **1.74 – 2.44 ms**                                                  |
+| Key → screen latency in editor (`--bench typing`)   | `< 5 ms`                       | **1.99 – 2.27 ms** (mean) / **4.01 – 4.52 ms** (p99)                |
+| Shell integration overhead per prompt               | `< 5 ms`                       | **+1.2 to +2.7 ms** (PowerShell / Git Bash)                         |
+| Incremental session snapshot (100 new lines)        | `< 5 ms`                       | **2.53 ms**                                                         |
+| Max `Term` lock duration during snapshot            | `< 2 ms`                       | **1.81 ms**                                                         |
+| p99 frame time saving session every 1 s             | `< 8 ms`                       | **2.55 ms**                                                         |
+| Literal search across 10,000 lines of scrollback    | `< 50 ms`                      | **~17 ms**                                                          |
+| Port scanner impact on PTY reads                    | `≥ 97%` of baseline throughput | **Below noise floor** (SIMD `memmem` skips lines without localhost) |
+| Release binary size (Windows, v0.15/v0.16)          | —                              | **~13.8 MB** (includes ~200 `two-face` grammars, logos, and `wry`)  |

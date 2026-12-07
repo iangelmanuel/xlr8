@@ -18,7 +18,7 @@ $env:RUST_LOG="xlr8=debug"; cargo run
 ## `config.json` no aplica mis cambios
 
 - **Error de sintaxis JSON:** JSON estándar **no admite comentarios (`//`, `/* */`) ni comas finales** (_trailing commas_). Si hay un error de sintaxis, xlr8 rechaza el archivo completo, muestra un toast con línea y columna y mantiene la configuración previa. Ábrelo en **Settings → config.json** para ver el error subrayado en la línea exacta.
-- **Claves desconocidas o valores fuera de rango:** xlr8 ignora claves desconocidas y recorta (_clamp_) números fuera de rango mostrando una advertencia. Comprueba la ortografía exacta en la [Referencia de config.json](/docs/configuracion/config-json).
+- **Claves desconocidas o valores fuera de rango:** xlr8 ignora claves desconocidas y recorta (_clamp_) números fuera de rango mostrando una advertencia. Comprueba la ortografía exacta en la [Referencia de config.json](/es/docs/configuration/config-json).
 - **Cambios en `profiles` o `default_profile`:** no reinician pestañas ya abiertas; abre una pestaña nueva para verlos aplicados.
 
 ## Mi fuente no aparece o no se aplica
@@ -33,7 +33,7 @@ Comprueba estas cuatro causas habituales:
 
 1. **`blocks.enabled` está en `false`:** pon `"blocks": { "enabled": true }`.
 2. **El shell no tiene integración automática:** `cmd.exe`, WSL, `nu` y binarios personalizados arrancan en modo clásico.
-3. **El perfil tiene `"args"` no vacío o `"integration": "off"`:** en xlr8, añadir cualquier elemento a `"args"` desactiva la inyección automática para evitar conflictos de flags. Usa `"env"` y `"cwd"` en su lugar, o carga el script manualmente (ver [Integración de shell](/docs/configuracion/integracion-de-shell#integración-manual)).
+3. **El perfil tiene `"args"` no vacío o `"integration": "off"`:** en xlr8, añadir cualquier elemento a `"args"` desactiva la inyección automática para evitar conflictos de flags. Usa `"env"` y `"cwd"` en su lugar, o carga el script manualmente (ver [Integración de shell](/es/docs/configuration/shell-integration#integración-manual)).
 4. **Un plugin de tu shell sobrescribió los hooks:** si una herramienta cargada después del inicio reemplaza por completo `function:prompt`, `PROMPT_COMMAND` o el trap `DEBUG` sin encadenarse, los hooks de xlr8 pueden perderse. Encadena el valor previo o vuelve a cargar el script de xlr8 al final.
 
 ## El navegador integrado no se abre dentro de xlr8

@@ -1,100 +1,99 @@
 ---
-title: Introducción a xlr8
-description: Documentación oficial completa de xlr8 v0.16.0 — la terminal todo en uno, acelerada por GPU y escrita en Rust para desarrollo diario y agentes de IA.
+title: Introduction to xlr8
+description: Complete official documentation for xlr8 v0.16.0 — the all-in-one, GPU-accelerated terminal written in Rust for daily development and AI agents.
 ---
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components"
 
-**xlr8** (_accelerate_, abreviado) es una terminal de escritorio nativa, acelerada por GPU y escrita en **Rust** para **Windows, Linux y macOS**. Combina el rendimiento y la latencia mínima de una terminal tradicional con las herramientas que usas todos los días junto a tu editor y agentes de IA: bloques de comandos, editor de entrada multilínea, explorador de archivos, visor de código con resaltado de sintaxis, visor de diffs de Git, navegador integrado para servidores locales y estadísticas detalladas de comandos y uso de IA.
+**xlr8** (_accelerate_, abbreviated) is a native, GPU-accelerated desktop terminal written in **Rust** for **Windows, Linux, and macOS**. It combines the performance and minimal latency of a traditional terminal with the tools you use every day alongside your editor and AI agents: command blocks, a multiline input editor, a file explorer, a syntax-highlighted code viewer, a Git diff viewer, a built-in browser for local servers, and detailed command and AI usage statistics.
 
 <Aside
   type="tip"
-  title="100 % local, sin cuenta y sin telemetría"
+  title="100% local, no account, no telemetry"
 >
-  xlr8 no depende de ningún servicio en la nube ni requiere cuenta. Toda tu
-  configuración, temas, historial, sesiones y estadísticas viven en archivos
-  JSON legibles dentro de tu equipo.
+  xlr8 does not depend on any cloud service or require an account. All of your
+  configuration, themes, history, sessions, and statistics live in readable JSON
+  files on your machine.
 </Aside>
 
-## Principios de diseño
+## Design principles
 
-1. **Velocidad primero:** renderizado en GPU mediante `wgpu`, atlas de glifos con `cosmic-text`, `swash` y `etagere`, latencia mínima de tecla a píxel y **0 % de CPU en reposo** (nada se anima cuando estás quieto).
-2. **El contenido es el protagonista:** la interfaz en negro puro (`#000000`) y grises neutros enmarca tu salida de terminal, código y TUIs sin competir visualmente con ellos.
-3. **Muestra lo que está corriendo:** cada sesión muestra el logo oficial en color de la herramienta o agente que ejecuta (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Amp, Qwen, pnpm, Node, Bun, Python, Rust, Go, Docker, PowerShell, Bash y más).
-4. **Todo en una sola app nativa:** sin Electron, sin DOM ni runtime web para la interfaz. Un único binario de Rust compilado con `lto = true`.
+1. **Speed first:** GPU rendering via `wgpu`, glyph atlas powered by `cosmic-text`, `swash`, and `etagere`, minimal key-to-pixel latency, and **0% idle CPU** (nothing animates when you're idle).
+2. **Content takes center stage:** a pure black (`#000000`) and neutral gray interface frames your terminal output, code, and TUIs without visually competing with them.
+3. **Show what's running:** each session displays the official color logo of the tool or agent running inside it (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Amp, Qwen, pnpm, Node, Bun, Python, Rust, Go, Docker, PowerShell, Bash, and more).
+4. **Everything in one native app:** no Electron, no DOM, and no web runtime for the UI. A single Rust binary compiled with `lto = true`.
 
-## Qué incluye xlr8 v0.16.0
+## What's included in xlr8 v0.16.0
 
 <CardGrid>
   <Card
-    title="Interfaz y paneles acoplables"
+    title="Interface and dockable panels"
     icon="laptop"
   >
-    Paneles laterales independientes (**Sessions**, **Files**, **Changes**) que
-    puedes abrir juntos, mover a izquierda o derecha, redimensionar o hacer
-    flotantes.
+    Independent side panels (**Sessions**, **Files**, **Changes**) that you can
+    open side by side, move to the left or right, resize, or undock into
+    floating panels.
   </Card>
   <Card
-    title="Bloques y editor multilínea"
+    title="Blocks and multiline editor"
     icon="pencil"
   >
-    Cada comando se agrupa en una tarjeta navegable con duración, rama Git y
-    código de salida; el editor multilínea se oculta automáticamente en TUIs
-    como `vim` o Claude Code.
+    Each command is grouped into a navigable card with duration, Git branch, and
+    exit code; the multiline editor automatically hides in TUIs like `vim` or
+    Claude Code.
   </Card>
   <Card
-    title="Explorador, visor y diff"
+    title="Explorer, viewer, and diff"
     icon="open-book"
   >
-    Árbol de archivos hasta 50 000 rutas que respeta `.gitignore`, visor con
-    ~200 gramáticas y diff inline o lado a lado con botón **Abrir en editor**.
+    File tree supporting up to 50,000 paths while respecting `.gitignore`, code
+    viewer with ~200 grammars, and inline or side-by-side diffs with an **Open
+    in editor** button.
   </Card>
   <Card
-    title="Navegador integrado"
+    title="Built-in browser"
     icon="rocket"
   >
-    Panel web nativo (WebView2, WKWebView, WebKitGTK) acoplado o flotante con
-    detección automática de puertos locales, recarga al reiniciar, consola y
-    DevTools.
+    Native web panel (WebView2, WKWebView, WebKitGTK), docked or floating, with
+    automatic local port detection, reload on restart, console, and DevTools.
   </Card>
   <Card
-    title="Estadísticas y agentes de IA"
+    title="Statistics and AI agents"
     icon="bars"
   >
-    Vista dedicada con 5 páginas (`Overview`, `Commands`, `AI usage`, `Models`,
-    `Tasks`) que mide tokens, costo estimado, tiempo activo y prompts de Claude
-    Code, Codex CLI, Gemini CLI y OpenCode.
+    Dedicated view with 5 pages (`Overview`, `Commands`, `AI usage`, `Models`,
+    `Tasks`) tracking tokens, estimated cost, active time, and prompts for
+    Claude Code, Codex CLI, Gemini CLI, and OpenCode.
   </Card>
   <Card
-    title="Configuración JSON y portabilidad"
+    title="JSON configuration and portability"
     icon="setting"
   >
-    Centro de configuración visual (`Ctrl+,`), recarga en caliente en menos de
-    100 ms, 10 temas incluidos, JSON Schema offline y exportación/importación en
-    un solo archivo.
+    Visual settings center (`Ctrl+,`), hot reload in under 100 ms, 10 built-in
+    themes, offline JSON Schema, and single-file export/import.
   </Card>
 </CardGrid>
 
-## Mapa de la documentación
+## Documentation map
 
-| Sección                           | Qué encontrarás                                                                                                                                                    |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Primeros pasos**                | Requisitos del sistema, compilación desde fuente y recorrido guiado de 5 minutos.                                                                                  |
-| **Uso diario y funciones**        | Guías detalladas de cada módulo: paneles, bloques, editor, historial, autocompletado, archivos, diff, navegador, estadísticas de IA, sesiones y notificaciones.    |
-| **Configuración**                 | Centro visual de ajustes, referencia exhaustiva de todos los parámetros de `config.json`, perfiles de shell, integración OSC, temas y todos los atajos de teclado. |
-| **Portabilidad, migración y CLI** | Cómo exportar e importar toda tu configuración, migrar entre sistemas operativos o desde otras terminales, flags de línea de comandos y variables de entorno.      |
-| **Guías avanzadas**               | Buenas prácticas de seguridad y productividad, arquitectura de renderizado GPU, benchmarks integrados y solución de problemas.                                     |
+| Section                          | What you'll find                                                                                                                                     |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Getting started**              | System requirements, building from source, and a 5-minute guided walkthrough.                                                                        |
+| **Daily use & features**         | In-depth guides for every module: panels, blocks, editor, history, autocomplete, files, diff, browser, AI statistics, sessions, and notifications.   |
+| **Configuration**                | Visual settings center, exhaustive reference for every `config.json` parameter, shell profiles, OSC integration, themes, and all keyboard shortcuts. |
+| **Portability, migration & CLI** | How to export and import your full setup, migrate across operating systems or from other terminals, CLI flags, and environment variables.            |
+| **Advanced guides**              | Security and productivity best practices, GPU rendering architecture, built-in benchmarks, and troubleshooting.                                      |
 
-## Stack técnico
+## Tech stack
 
-| Área                      | Crate / tecnología                                                   |
-| ------------------------- | -------------------------------------------------------------------- |
-| Ventana y entrada         | `winit` (0.30)                                                       |
-| Renderizado GPU           | `wgpu` (25) con shaders WGSL propios                                 |
-| Tipografía y atlas        | `cosmic-text`, `swash`, `etagere`                                    |
-| Emulación VT y grilla     | `alacritty_terminal` (0.26)                                          |
-| PTY multiplataforma       | `portable-pty` (ConPTY en Windows, PTY Unix en Linux/macOS)          |
-| Portapapeles y enlaces    | `arboard`, `open`                                                    |
-| Resaltado y diffs         | `syntect`, `two-face`, `similar`, `ignore`                           |
-| Navegador embebido        | `wry` (WebView2 / WKWebView / WebKitGTK, feature opcional `browser`) |
-| Notificaciones y diálogos | `notify-rust`, `rfd`, `notify`, `schemars`                           |
+| Area                        | Crate / technology                                                   |
+| --------------------------- | -------------------------------------------------------------------- |
+| Windowing & input           | `winit` (0.30)                                                       |
+| GPU rendering               | `wgpu` (25) with custom WGSL shaders                                 |
+| Typography & glyph atlas    | `cosmic-text`, `swash`, `etagere`                                    |
+| VT emulation & grid         | `alacritty_terminal` (0.26)                                          |
+| Cross-platform PTY          | `portable-pty` (ConPTY on Windows, Unix PTY on Linux/macOS)          |
+| Clipboard & links           | `arboard`, `open`                                                    |
+| Syntax highlighting & diffs | `syntect`, `two-face`, `similar`, `ignore`                           |
+| Embedded browser            | `wry` (WebView2 / WKWebView / WebKitGTK, optional `browser` feature) |
+| Notifications & dialogs     | `notify-rust`, `rfd`, `notify`, `schemars`                           |

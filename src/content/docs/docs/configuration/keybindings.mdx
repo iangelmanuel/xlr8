@@ -1,0 +1,117 @@
+---
+title: Keybindings and Command Palette
+description: Complete reference of all 44 configurable keybinding actions, fixed shortcuts in the viewer/diff/browser/editor, syntax, and conflict resolution.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+All primary shortcuts in xlr8 have platform-specific defaults designed to avoid collisions with shells and TUIs, and can be rebound or disabled (`null`) in `config.json` → `keybindings` or from **Settings → Keybindings**.
+
+## The 44 Configurable Actions (`keybindings`)
+
+### Clipboard, Search, and Scrolling
+
+| Action in `config.json` | Windows / Linux  | macOS            | Description                                                                                             |
+| ----------------------- | ---------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `copy`                  | `ctrl+shift+c`   | `cmd+c`          | Copy selection to the clipboard.                                                                        |
+| `paste`                 | `ctrl+shift+v`   | `cmd+v`          | Paste from the clipboard.                                                                               |
+| `copy_or_interrupt`     | `ctrl+c`         | _(disabled)_     | Copies if there is a selection; otherwise sends `^C` to the PTY.                                        |
+| `paste_or_literal`      | `ctrl+v`         | _(disabled)_     | Pastes text from the clipboard; if it contains an image (no text), sends a literal `^V` to the program. |
+| `open_search`           | `ctrl+shift+f`   | `cmd+f`          | Open incremental search across the screen and scrollback.                                               |
+| `scroll_page_up`        | `shift+pageup`   | `shift+pageup`   | Scroll up one page (outside the alternate screen).                                                      |
+| `scroll_page_down`      | `shift+pagedown` | `shift+pagedown` | Scroll down one page (outside the alternate screen).                                                    |
+| `scroll_top`            | `shift+home`     | `shift+home`     | Jump to the top of the scrollback.                                                                      |
+| `scroll_bottom`         | `shift+end`      | `shift+end`      | Jump to the bottom of the scrollback.                                                                   |
+
+### Tabs, Panels, and Navigation
+
+| Action in `config.json`          | Windows / Linux      | macOS              | Description                                                                                  |
+| -------------------------------- | -------------------- | ------------------ | -------------------------------------------------------------------------------------------- |
+| `new_tab`                        | `ctrl+shift+t`       | `cmd+t`            | Open a new tab with the default profile in the active `cwd`.                                 |
+| `new_tab_with_profile`           | `ctrl+shift+n`       | `cmd+shift+n`      | Open the profile picker menu.                                                                |
+| `close_tab`                      | `ctrl+shift+w`       | `cmd+w`            | Close the active tab (or the window if it is the last one).                                  |
+| `next_tab`                       | `ctrl+tab`           | `ctrl+tab`         | Switch to the next tab (wraps around).                                                       |
+| `prev_tab`                       | `ctrl+shift+tab`     | `ctrl+shift+tab`   | Switch to the previous tab (wraps around).                                                   |
+| `select_tab_1` .. `select_tab_8` | `ctrl+1` .. `ctrl+8` | `cmd+1` .. `cmd+8` | Jump directly to tab 1–8.                                                                    |
+| `select_tab_9`                   | `ctrl+9`             | `cmd+9`            | Jump to the last tab.                                                                        |
+| `rename_tab`                     | `f2`                 | `cmd+shift+r`      | Rename the active tab inline.                                                                |
+| `toggle_sidebar`                 | `ctrl+b`             | `cmd+b`            | Show/hide the **Sessions** panel (in full-screen TUIs like `tmux` or `vim`, passes through). |
+| `open_palette`                   | `ctrl+shift+p`       | `cmd+shift+p`      | Open the fuzzy command palette.                                                              |
+| `open_settings`                  | `ctrl+,`             | `cmd+,`            | Open the Settings center.                                                                    |
+| `zoom_in`                        | `ctrl+=`             | `cmd+=`            | Increase font size for this session.                                                         |
+| `zoom_out`                       | `ctrl+-`             | `cmd+-`            | Decrease font size for this session.                                                         |
+| `zoom_reset`                     | `ctrl+0`             | `cmd+0`            | Reset to `font.size`.                                                                        |
+
+### Blocks, History, and Statistics
+
+| Action in `config.json` | Windows / Linux | macOS       | Description                                                                  |
+| ----------------------- | --------------- | ----------- | ---------------------------------------------------------------------------- |
+| `prev_block`            | `ctrl+up`       | `cmd+up`    | Select and scroll to the previous block.                                     |
+| `next_block`            | `ctrl+down`     | `cmd+down`  | Select and scroll to the next block.                                         |
+| `clear_screen`          | `ctrl+l`        | `ctrl+l`    | Scroll blocks out of view (outside block view, passes through to the shell). |
+| `clear_blocks`          | `ctrl+shift+k`  | `cmd+k`     | Permanently clear blocks from the view.                                      |
+| `history_search`        | `ctrl+r`        | `ctrl+r`    | Fuzzy history search (input editor only).                                    |
+| `open_stats`            | _(unbound)_     | _(unbound)_ | Open the **Stats** view.                                                     |
+| `pause_history`         | _(unbound)_     | _(unbound)_ | Pause or resume history and statistics recording for this session.           |
+| `clear_history`         | _(unbound)_     | _(unbound)_ | Clear `history.json` (two-step confirmation).                                |
+| `reset_stats`           | _(unbound)_     | _(unbound)_ | Reset statistics (two-step confirmation).                                    |
+
+### Files, Browser, and Session
+
+| Action in `config.json` | Windows / Linux | macOS         | Description                                                                           |
+| ----------------------- | --------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `toggle_files`          | `ctrl+shift+e`  | `cmd+shift+e` | Show/hide the **Files** panel and focus the file tree.                                |
+| `open_changes`          | `ctrl+shift+g`  | `cmd+shift+g` | Open the **Changes** panel and load the diff of the first modified file.              |
+| `open_in_editor`        | `ctrl+shift+o`  | `cmd+shift+o` | Open the visible file (at its current line) or active folder in your external editor. |
+| `open_browser`          | `ctrl+shift+b`  | `cmd+shift+b` | Show/hide the embedded browser panel (also works while focused inside the page).      |
+| `clear_saved_session`   | _(unbound)_     | _(unbound)_   | Delete `session.json` and saved `.ansi` files.                                        |
+
+## Customizing Shortcuts in `config.json`
+
+You only need to specify the bindings you want to change. Use `null` to disable a shortcut and the `windows`, `linux`, or `macos` sections for OS-specific overrides within a single portable file:
+
+```json
+{
+  "keybindings": {
+    "open_search": "ctrl+f",
+    "copy_or_interrupt": null,
+    "open_stats": "ctrl+shift+s",
+    "macos": {
+      "open_search": "cmd+f",
+      "open_stats": "cmd+shift+s"
+    }
+  }
+}
+```
+
+### Shortcut Syntax (Case-Insensitive)
+
+- **Modifiers:** `ctrl` (alias `control`), `shift`, `alt` (alias `option`), `cmd` (alias `super`).
+- **Keys:** `a`–`z`, `0`–`9`, `f1`–`f24`, `pageup`, `pagedown`, `home`, `end`, `insert`, `delete`, `up`, `down`, `left`, `right`, `enter`, `tab`, `escape`, `space`, `backspace`, `plus`, `minus`, and single punctuation characters (`,`, `.`, `/`, `=`, etc.).
+
+### Important Rules
+
+1. **Exact modifier matching:** `ctrl+c` does not fire on `Ctrl+Alt+C`, avoiding conflicts with `AltGr`.
+2. **Keyboard-layout independent:** keys are evaluated without modifiers (`key_without_modifiers`). On a US keyboard, `+` is `Shift+=`, so use `ctrl+shift+=` for that combination.
+3. **Conflict priority:** if two actions are assigned the same combination, the first one in xlr8's internal order wins and a warning is shown for the second.
+4. **Modifiers required in Settings:** the visual key recorder in _Settings → Keybindings_ requires at least one modifier, except for function keys `F1`–`F24`.
+
+## Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`)
+
+The command palette lets you trigger actions without memorizing shortcuts:
+
+- Fuzzy-filters across **actions** (displaying their current shortcut), **open tabs**, **visible profiles**, and **themes** (which switch live).
+- Includes exclusive commands that have no default shortcut: `Show welcome`, `Open Folder in Editor`, `Reveal Current Folder`, `Diff: Toggle Inline/Side by Side`, `Open Port or URL in Browser…`, `Browser: Float / Dock`, `Browser: Reload`, `Browser: Open DevTools`, `Browser: Next Viewport`, `Browser: Zoom In/Out/Reset`, `Browser: Copy URL`, `Browser: Open Page in System Browser`, `Browser: Clear Data and Reload`, and `Files: Float / Dock Files and Changes`.
+
+<Aside
+  type="tip"
+  title="Essential mouse shortcuts"
+>
+  - **Right-click in the terminal:** copies if there is a selection; pastes if
+  there is no selection. - **Middle-click on Linux:** pastes the `PRIMARY`
+  selection. - **Middle-click on a tab:** closes the tab. - **Double-click /
+  triple-click / `Alt+drag`:** selects word / line / rectangular block. -
+  **`Shift+click` / `Shift+drag`:** extends selection / selects locally when a
+  TUI captures the mouse. - **`Ctrl+click` (`Cmd+click`):** opens URLs (local
+  URLs in the embedded browser, external URLs in the system browser).
+</Aside>

@@ -1,0 +1,61 @@
+---
+title: Visual settings center
+description: Use the Settings screen (Ctrl+,) to change any option, edit themes, capture keybindings, edit config.json live, and export/import settings.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Everything that can be configured in `config.json` and `themes/*.json` can also be managed from xlr8's built-in **Settings Center**.
+
+## Opening and navigating
+
+- **Open:** press `Ctrl+,` (`Cmd+,` on macOS), click **Settings** in the top bar, or search for `Settings` in the command palette (`Ctrl+Shift+P`).
+- **Switch categories:** click in the left column or press `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+- **Search any setting:** press `Ctrl+F` (`Cmd+F` on macOS) to focus the top search bar. It searches labels, help text, JSON keys, keybinding actions, and themes, grouping immediately editable results.
+- **Scroll and close:** use the mouse wheel or `↑`/`↓`/`PgUp`/`PgDn`/`Home`/`End`. Press `Esc` or `×` to close (if a dropdown, inline edit, or confirmation is open, the first `Esc` dismisses that first).
+
+## How it writes to `config.json`
+
+Each control shows its label, description, **exact JSON key**, and a **`↺`** button to reset to the default value when modified:
+
+- When you change an option, xlr8 writes **only that key** to `config.json` (preserving your other keys and original ordering via `serde_json` with `preserve_order`), on a `settings-worker` thread without blocking the UI.
+- When you reset an option to its default value, the key is **removed** from `config.json` to keep the file clean.
+- Changes take effect immediately via **hot reload** (~30–100 ms).
+- If your `config.json` currently has a **JSON syntax error**, visual controls will not overwrite the file until you fix the syntax (for example, in the `config.json` page).
+
+## Settings Center pages
+
+| Page            | What you can configure                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Appearance**  | Font (picker filtered to installed monospace fonts + `System default`), size, line height, normal/bold weights, `builtin_box_drawing`, `ui_scale`, `padding`, cursor shape/blink, animations (`ui.animations`, `smooth_scroll`, `smooth_cursor`), and title bar (`window.decorations`).                                                                |
+| **Terminal**    | `scrollback_lines`, clipboard and paste behavior (`copy_on_select`, `paste_warn_multiline`, `option_as_meta`, `word_separators`), blocks (`blocks.enabled`), and multiline input editor (`editor.submit_on_enter`, `editor.max_height_lines`).                                                                                                         |
+| **Layout**      | `layout.mode` (`both`, `tabs`, `sidebar`), initial width `layout.sidebar_width`, and `layout.sidebar_open`.                                                                                                                                                                                                                                            |
+| **History**     | `history.enabled` and `history.max_entries`.                                                                                                                                                                                                                                                                                                           |
+| **Profiles**    | List of auto-detected and custom profiles: create, duplicate, hide, set as default, delete, and edit all fields (`command`, `args`, `env`, `cwd`, `icon`, `integration`). Editing a detected profile saves an override with the same name.                                                                                                             |
+| **Files**       | Preferred external editor (`Auto`, any detected editor, or `Custom`), list of detected editors with their resolved path and **Rescan** button, `files.show_hidden`, `files.respect_gitignore`, and `diff.default_view`.                                                                                                                                |
+| **Session**     | Four sections: **Restore** (`restore`, `max_lines_per_tab`, `max_save_delay_secs`, two-click `Clear saved session` button), **Closing** (`confirm_close`, `close_timeout_ms`), **Browser** (all `browser.*` options), and **Notifications** (`enabled`, `osc`, `long_command_secs`).                                                                   |
+| **Keybindings** | Complete list of actions with their effective shortcut on your OS. Capture a new combination (`Redefine`), unbind (`Backspace`), resolve conflicts (`Reassign` / `Cancel`), and choose whether to apply only to your OS or all platforms.                                                                                                              |
+| **Themes**      | Visual gallery with previews of the 10 built-in themes and your custom themes; **Duplicate** to customize a built-in theme, **Edit** (visual hex + H/S/V sliders), **Rename**, **Delete** (two clicks), **Export…**, and **Import theme…**.                                                                                                            |
+| **config.json** | Direct file editor with syntax highlighting, line numbers, and live validation as you type (errors and warnings marked on their line). `Ctrl+S` (`Cmd+S`) saves; saving is blocked if there is a syntax error. Prompts before leaving with unsaved changes (`Save` / `Discard` / `Cancel`) or if the file changed externally (`Reload` / `Keep mine`). |
+| **Advanced**    | **Export settings…** (with optional `Include history` and `Include statistics` checkboxes), **Import settings…** (with a preview before writing), **Open config folder**, and **Reset all settings** (backs up `config.json.bak` and writes `{ "version": 1 }`, leaving themes, history, and statistics intact).                                       |
+
+## Hot reload
+
+xlr8 watches `config_dir` and `themes/` in the background using `notify`:
+
+- Saving `config.json` or a theme from any external editor (VS Code, Neovim, etc.) applies changes in under **100 ms** without restarting the terminal.
+- Saving with no effective changes triggers no redraw.
+- **Exceptions that do not restart already-running sessions:**
+  - Installing a new OS font while xlr8 is open requires restarting xlr8 to detect it.
+  - Editing `profiles` or `default_profile` applies to new tabs or sessions without restarting already-open shells.
+
+<Aside
+  type="tip"
+  title="Fault-tolerant parsing"
+>
+  JSON syntax is strict (no comments or trailing commas): a syntax error rejects
+  the file and keeps your previous settings. With valid syntax, however, each
+  field is validated independently: an invalid type falls back to its default,
+  an out-of-range number is clamped to the valid bound, and an unknown key is
+  ignored with an informational toast for 5 seconds.
+</Aside>

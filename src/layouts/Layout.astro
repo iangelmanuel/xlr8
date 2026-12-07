@@ -3,11 +3,17 @@ import Footer from "@/components/Footer.astro"
 import Navbar from "@/components/Navbar.astro"
 import BaseHead from "@/components/seo/BaseHead.astro"
 import JsonLd from "@/components/seo/JsonLd.astro"
-import { SITE } from "@/config/site"
+import { getSiteLocaleMeta } from "@/config/site"
+import {
+  AUTO_LOCALE_REDIRECT_SCRIPT,
+  getLocaleFromUrl,
+  type Locale
+} from "@/libs/i18n"
 import { organizationLd, webSiteLd } from "@/libs/seo"
 import "@/styles/global.css"
 
 interface Props {
+  locale?: Locale
   title?: string
   description?: string
   image?: string
@@ -17,16 +23,32 @@ interface Props {
   noindex?: boolean
 }
 
-const { title, description, image, canonical, keywords, ogType, noindex } =
-  Astro.props
+const {
+  locale = getLocaleFromUrl(Astro.url),
+  title,
+  description,
+  image,
+  canonical,
+  keywords,
+  ogType,
+  noindex
+} = Astro.props
+
+const meta = getSiteLocaleMeta(locale)
+const skipLabel = locale === "es" ? "Saltar al contenido" : "Skip to content"
 ---
 
 <html
-  lang={SITE.seo.locale}
+  lang={meta.lang}
   class="dark"
 >
   <head>
+    <script
+      is:inline
+      set:html={AUTO_LOCALE_REDIRECT_SCRIPT}
+    />
     <BaseHead
+      locale={locale}
       title={title}
       description={description}
       image={image}
@@ -51,24 +73,24 @@ const { title, description, image, canonical, keywords, ogType, noindex } =
     />
     <JsonLd
       id="ld-organization"
-      data={organizationLd()}
+      data={organizationLd(locale)}
     />
     <JsonLd
       id="ld-website"
-      data={webSiteLd()}
+      data={webSiteLd(locale)}
     />
   </head>
   <body class="min-h-screen bg-black text-xlr8-fg antialiased">
     <a
-      href="#contenido"
+      href="#content"
       class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-xlr8-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
     >
-      Saltar al contenido
+      {skipLabel}
     </a>
-    <Navbar />
-    <div id="contenido">
+    <Navbar locale={locale} />
+    <div id="content">
       <slot />
     </div>
-    <Footer />
+    <Footer locale={locale} />
   </body>
 </html>

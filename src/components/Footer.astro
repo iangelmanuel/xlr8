@@ -1,8 +1,33 @@
 ---
 import { SITE } from "@/config/site"
+import { getLocaleFromUrl, localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = getLocaleFromUrl(Astro.url) } = Astro.props
 
 const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
 const year = new Date().getFullYear()
+const homeHref = localizePath("/", locale)
+const docsHref = localizePath("/docs", locale)
+const blogHref = localizePath("/blog", locale)
+
+const copy =
+  locale === "es"
+    ? {
+        logoAlt: "Logo de xlr8",
+        tagline:
+          "Terminal hecha en Rust. Rápida por defecto, personalizable y 100 % local.",
+        footerNav: "Enlaces del pie de página"
+      }
+    : {
+        logoAlt: "xlr8 logo",
+        tagline:
+          "Built in Rust. Fast by default, customizable, and 100% local.",
+        footerNav: "Footer links"
+      }
 ---
 
 <footer class="border-t border-xlr8-border/70 bg-black">
@@ -10,12 +35,12 @@ const year = new Date().getFullYear()
     <div class="flex flex-col justify-between gap-10 sm:flex-row sm:items-end">
       <div>
         <a
-          href="/"
+          href={homeHref}
           class="inline-flex items-center gap-2.5"
         >
           <img
             src="/icon.svg"
-            alt="Logo de xlr8"
+            alt={copy.logoAlt}
             width="24"
             height="24"
             class="rounded-[5px]"
@@ -24,24 +49,21 @@ const year = new Date().getFullYear()
             xlr8
           </span>
         </a>
-        <p class="mt-3 max-w-xs text-sm text-xlr8-dim">
-          Terminal hecha en Rust. Rápida por defecto, personalizable y 100 %
-          local.
-        </p>
+        <p class="mt-3 max-w-xs text-sm text-xlr8-dim">{copy.tagline}</p>
       </div>
 
       <nav
-        aria-label="Enlaces del pie de página"
+        aria-label={copy.footerNav}
         class="flex flex-wrap items-center gap-x-7 gap-y-2 text-sm text-xlr8-muted"
       >
         <a
-          href="/docs"
+          href={docsHref}
           class="transition-colors hover:text-white"
         >
           Docs
         </a>
         <a
-          href="/blog"
+          href={blogHref}
           class="transition-colors hover:text-white"
         >
           Blog

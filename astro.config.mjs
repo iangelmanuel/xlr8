@@ -4,6 +4,8 @@ import preact from "@astrojs/preact"
 import starlight from "@astrojs/starlight"
 import tailwindcss from "@tailwindcss/vite"
 
+const AUTO_LOCALE_REDIRECT_SCRIPT = `(function(){try{var K="xlr8_i18n_init",p=window.location.pathname||"/",isEs=p==="/es"||p.indexOf("/es/")===0;if(isEs){sessionStorage.setItem(K,"1");return}if(sessionStorage.getItem(K)==="1")return;sessionStorage.setItem(K,"1");var ls=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language||""],esLang=false;for(var i=0;i<ls.length;i++){if(String(ls[i]).toLowerCase().indexOf("es")===0){esLang=true;break}}var tz="";try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||""}catch(e){}var esTz=/^(Europe\\/Madrid|Atlantic\\/Canary|Africa\\/Ceuta|America\\/(Mexico_City|Cancun|Merida|Monterrey|Matamoros|Chihuahua|Ciudad_Juarez|Ojinaga|Mazatlan|Bahia_Banderas|Hermosillo|Tijuana|Bogota|Lima|Santiago|Punta_Arenas|Easter|Argentina\\/|Buenos_Aires|Caracas|La_Paz|Asuncion|Montevideo|Guayaquil|Galapagos|Guatemala|Tegucigalpa|El_Salvador|Managua|Costa_Rica|Panama|Havana|Santo_Domingo|Puerto_Rico))/;if(!esLang&&!esTz.test(tz))return;window.location.replace("/es"+(p==="/"?"":p)+window.location.search+window.location.hash)}catch(e){}})();`
+
 export default defineConfig({
   site: "https://xlr8-website.vercel.app",
   output: "static",
@@ -14,15 +16,25 @@ export default defineConfig({
     starlight({
       title: "xlr8 Docs",
       description:
-        "Documentación oficial completa de xlr8 — la terminal todo en uno, acelerada por GPU y escrita en Rust.",
+        "Complete official documentation for xlr8 — the all-in-one, GPU-accelerated terminal built in Rust.",
       favicon: "/favicon.svg",
       defaultLocale: "root",
       locales: {
         root: {
+          label: "English",
+          lang: "en"
+        },
+        es: {
           label: "Español",
           lang: "es"
         }
       },
+      head: [
+        {
+          tag: "script",
+          content: AUTO_LOCALE_REDIRECT_SCRIPT
+        }
+      ],
       logo: {
         src: "./src/assets/xlr8-logo.svg",
         alt: "xlr8"
@@ -36,6 +48,8 @@ export default defineConfig({
       ],
       customCss: ["./src/styles/starlight.css"],
       components: {
+        LanguageSelect:
+          "./src/features/documentation/components/StarlightLanguageSelect.astro",
         SiteTitle:
           "./src/features/documentation/components/StarlightSiteTitle.astro",
         ThemeProvider:
@@ -45,112 +59,142 @@ export default defineConfig({
       },
       sidebar: [
         {
-          label: "Primeros pasos",
+          label: "Getting Started",
+          translations: { es: "Primeros pasos" },
           items: [
-            { label: "Introducción a xlr8", slug: "docs" },
             {
-              label: "Instalación y compilación",
-              slug: "docs/primeros-pasos/instalacion"
+              label: "Introduction to xlr8",
+              translations: { es: "Introducción a xlr8" },
+              slug: "docs"
             },
             {
-              label: "Inicio rápido",
-              slug: "docs/primeros-pasos/inicio-rapido"
+              label: "Installation & Building",
+              translations: { es: "Instalación y compilación" },
+              slug: "docs/getting-started/installation"
+            },
+            {
+              label: "Quick Start",
+              translations: { es: "Inicio rápido" },
+              slug: "docs/getting-started/quick-start"
             }
           ]
         },
         {
-          label: "Uso diario y funciones",
+          label: "Daily Use & Features",
+          translations: { es: "Uso diario y funciones" },
           items: [
             {
-              label: "Interfaz, pestañas y paneles",
-              slug: "docs/uso-diario/interfaz-y-paneles"
+              label: "Interface, Tabs & Panels",
+              translations: { es: "Interfaz, pestañas y paneles" },
+              slug: "docs/daily-use/interface-and-panels"
             },
             {
-              label: "Bloques y editor multilínea",
-              slug: "docs/uso-diario/bloques-y-editor"
+              label: "Blocks & Multiline Editor",
+              translations: { es: "Bloques y editor multilínea" },
+              slug: "docs/daily-use/blocks-and-editor"
             },
             {
-              label: "Historial y autocompletado",
-              slug: "docs/uso-diario/historial-y-autocompletado"
+              label: "History & Autocomplete",
+              translations: { es: "Historial y autocompletado" },
+              slug: "docs/daily-use/history-and-autocomplete"
             },
             {
-              label: "Explorador, visor y diff",
-              slug: "docs/uso-diario/explorador-visor-y-diff"
+              label: "Explorer, Viewer & Diff",
+              translations: { es: "Explorador, visor y diff" },
+              slug: "docs/daily-use/explorer-viewer-and-diff"
             },
             {
-              label: "Navegador integrado y puertos",
-              slug: "docs/uso-diario/navegador-integrado"
+              label: "Integrated Browser & Ports",
+              translations: { es: "Navegador integrado y puertos" },
+              slug: "docs/daily-use/integrated-browser"
             },
             {
-              label: "Estadísticas y agentes de IA",
-              slug: "docs/uso-diario/estadisticas-y-agentes-ia"
+              label: "Stats & AI Agents",
+              translations: { es: "Estadísticas y agentes de IA" },
+              slug: "docs/daily-use/stats-and-ai-agents"
             },
             {
-              label: "Sesiones, cierre seguro y notificaciones",
-              slug: "docs/uso-diario/sesiones-cierre-y-notificaciones"
+              label: "Sessions, Safe Shutdown & Notifications",
+              translations: { es: "Sesiones, cierre seguro y notificaciones" },
+              slug: "docs/daily-use/sessions-shutdown-and-notifications"
             }
           ]
         },
         {
-          label: "Configuración",
+          label: "Configuration",
+          translations: { es: "Configuración" },
           items: [
             {
-              label: "Centro de configuración visual",
-              slug: "docs/configuracion/centro-de-configuracion"
+              label: "Visual Settings Center",
+              translations: { es: "Centro de configuración visual" },
+              slug: "docs/configuration/settings-center"
             },
             {
-              label: "Referencia de config.json",
-              slug: "docs/configuracion/config-json"
+              label: "config.json Reference",
+              translations: { es: "Referencia de config.json" },
+              slug: "docs/configuration/config-json"
             },
             {
-              label: "Perfiles de shell",
-              slug: "docs/configuracion/perfiles-de-shell"
+              label: "Shell Profiles",
+              translations: { es: "Perfiles de shell" },
+              slug: "docs/configuration/shell-profiles"
             },
             {
-              label: "Integración de shell (OSC)",
-              slug: "docs/configuracion/integracion-de-shell"
+              label: "Shell Integration (OSC)",
+              translations: { es: "Integración de shell (OSC)" },
+              slug: "docs/configuration/shell-integration"
             },
             {
-              label: "Temas y tokens visuales",
-              slug: "docs/configuracion/temas"
+              label: "Themes & Visual Tokens",
+              translations: { es: "Temas y tokens visuales" },
+              slug: "docs/configuration/themes"
             },
             {
-              label: "Atajos de teclado y paleta",
-              slug: "docs/configuracion/atajos-de-teclado"
+              label: "Keybindings & Command Palette",
+              translations: { es: "Atajos de teclado y paleta" },
+              slug: "docs/configuration/keybindings"
             }
           ]
         },
         {
-          label: "Portabilidad, migración y CLI",
+          label: "Portability, Migration & CLI",
+          translations: { es: "Portabilidad, migración y CLI" },
           items: [
             {
-              label: "Exportar e importar",
-              slug: "docs/portabilidad/exportar-e-importar"
+              label: "Export & Import",
+              translations: { es: "Exportar e importar" },
+              slug: "docs/portability/export-and-import"
             },
             {
-              label: "Guía de migración",
-              slug: "docs/portabilidad/migracion"
+              label: "Migration Guide",
+              translations: { es: "Guía de migración" },
+              slug: "docs/portability/migration"
             },
             {
-              label: "CLI, variables y archivos",
-              slug: "docs/portabilidad/cli-y-variables"
+              label: "CLI, Environment & Files",
+              translations: { es: "CLI, variables y archivos" },
+              slug: "docs/portability/cli-and-variables"
             }
           ]
         },
         {
-          label: "Guías avanzadas",
+          label: "Advanced Guides",
+          translations: { es: "Guías avanzadas" },
           items: [
             {
-              label: "Buenas prácticas",
-              slug: "docs/avanzado/buenas-practicas"
+              label: "Best Practices",
+              translations: { es: "Buenas prácticas" },
+              slug: "docs/advanced/best-practices"
             },
             {
-              label: "Rendimiento y benchmarks",
-              slug: "docs/avanzado/rendimiento-y-benchmarks"
+              label: "Performance & Benchmarks",
+              translations: { es: "Rendimiento y benchmarks" },
+              slug: "docs/advanced/performance-and-benchmarks"
             },
             {
-              label: "Solución de problemas",
-              slug: "docs/avanzado/solucion-de-problemas"
+              label: "Troubleshooting",
+              translations: { es: "Solución de problemas" },
+              slug: "docs/advanced/troubleshooting"
             }
           ]
         }
