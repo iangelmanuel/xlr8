@@ -4,6 +4,8 @@
 
 ### Landing page y documentación oficial de xlr8 — la terminal todo en uno, acelerada por GPU y escrita en Rust
 
+<img src="public/preview.webp" alt="Vista previa del sitio oficial de xlr8" width="100%" />
+
 [![CI](https://github.com/iangelmanuel/xlr8-website/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iangelmanuel/xlr8-website/actions/workflows/ci.yml)
 [![Astro](https://img.shields.io/badge/Astro-7-BC52EE?logo=astro&logoColor=white)](https://astro.build/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-38B2AC?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
@@ -14,6 +16,8 @@
 [**Repositorio de xlr8**](https://github.com/iangelmanuel/xlr8) &nbsp;•&nbsp;
 [**Changelog**](CHANGELOG.md) &nbsp;•&nbsp;
 [**Guía de contribución**](CONTRIBUTING.md)
+
+<br />
 
 </div>
 
