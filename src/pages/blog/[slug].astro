@@ -1,0 +1,42 @@
+---
+import { getCollection, type CollectionEntry } from "astro:content"
+import BlogPostSection from "@/features/blog/sections/BlogPostSection.astro"
+import Layout from "@/layouts/Layout.astro"
+
+export async function getStaticPaths() {
+  const entries = (await getCollection("blog")).sort(
+    (a, b) => b.data.order - a.data.order
+  )
+
+  return entries.map((entry, index) => ({
+    params: { slug: entry.id },
+    props: {
+      entry,
+      nextEntry: index > 0 ? entries[index - 1] : null,
+      prevEntry: index < entries.length - 1 ? entries[index + 1] : null
+    }
+  }))
+}
+
+interface Props {
+  entry: CollectionEntry<"blog">
+  prevEntry: CollectionEntry<"blog"> | null
+  nextEntry: CollectionEntry<"blog"> | null
+}
+
+const { entry, prevEntry, nextEntry } = Astro.props
+---
+
+<Layout
+  title={`${entry.data.tag} — ${entry.data.title}`}
+  description={entry.data.summary}
+  ogType="article"
+>
+  <main>
+    <BlogPostSection
+      entry={entry}
+      prevEntry={prevEntry}
+      nextEntry={nextEntry}
+    />
+  </main>
+</Layout>

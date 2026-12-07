@@ -90,8 +90,14 @@ export const SITE = {
     updatedAt: string
   }> | null,
   navigation: {
-    main: null as Array<{ name: string; href: string }> | null,
-    cta: null as { label: string; href: string } | null
+    main: [
+      { name: "Docs", href: "/docs" },
+      { name: "Blog", href: "/blog" }
+    ] as Array<{ name: string; href: string }>,
+    cta: {
+      label: "GitHub",
+      href: "https://github.com/iangelmanuel/xlr8"
+    } as { label: string; href: string }
   },
   stats: null as Array<{
     value: string

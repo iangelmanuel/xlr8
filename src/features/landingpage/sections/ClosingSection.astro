@@ -1,0 +1,93 @@
+---
+import { SITE } from "@/config/site"
+
+const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const installCmd =
+  "git clone https://github.com/iangelmanuel/xlr8.git && cd xlr8 && cargo run --release"
+---
+
+<section class="border-t border-xlr8-border/60 bg-black py-28 sm:py-36">
+  <div
+    data-gsap="reveal"
+    class="mx-auto max-w-3xl px-4 text-center sm:px-6"
+  >
+    <h2 class="font-pixel text-4xl leading-[1.06] tracking-tight text-balance text-xlr8-blue sm:text-5xl lg:text-6xl">
+      Compílala hoy y hazla tuya.
+    </h2>
+    <p class="mx-auto mt-5 max-w-md text-base text-xlr8-muted">
+      Open source bajo licencia MIT. Sin cuentas, sin telemetría y lista para tu
+      flujo diario.
+    </p>
+
+    <div class="mt-9 flex flex-wrap items-center justify-center gap-3">
+      <a
+        href={githubUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-2 rounded-full bg-xlr8-blue px-6 py-3 text-sm font-semibold text-black transition-colors hover:bg-xlr8-accent-hover"
+      >
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+        </svg>
+        <span>Dar estrella en GitHub</span>
+      </a>
+
+      <a
+        href="/docs"
+        class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-6 py-3 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+      >
+        <span>Leer documentación</span>
+        <span aria-hidden="true">→</span>
+      </a>
+    </div>
+
+    <div class="mt-8 flex justify-center">
+      <button
+        id="closing-copy-build"
+        type="button"
+        data-copy={installCmd}
+        class="inline-flex max-w-full items-center gap-3 rounded-full border border-xlr8-border/80 bg-[#0a0a0a] px-4 py-2 font-mono text-xs text-xlr8-muted transition-colors hover:border-xlr8-blue hover:text-white"
+      >
+        <span class="truncate">
+          <span class="text-xlr8-blue">$</span> cargo run --release
+        </span>
+        <span
+          id="closing-copy-label"
+          class="shrink-0 text-xlr8-blue"
+        >
+          Copiar
+        </span>
+      </button>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { copyToClipboard } from "@/libs/clipboard"
+  import { $opt, on } from "@/libs/dom"
+
+  const btn = $opt<HTMLButtonElement>("#closing-copy-build")
+  const label = $opt<HTMLElement>("#closing-copy-label")
+  if (btn && label) {
+    on(btn, "click", async () => {
+      const text = btn.dataset.copy ?? ""
+      if (!text) return
+      const ok = await copyToClipboard(text)
+      if (!ok) return
+      label.textContent = "Copiado ✓"
+      window.setTimeout(() => {
+        label.textContent = "Copiar"
+      }, 1500)
+    })
+  }
+</script>

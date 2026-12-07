@@ -1,0 +1,73 @@
+---
+import { SITE } from "@/config/site"
+
+const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const year = new Date().getFullYear()
+---
+
+<footer class="border-t border-xlr8-border/70 bg-black">
+  <div class="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
+    <div class="flex flex-col justify-between gap-10 sm:flex-row sm:items-end">
+      <div>
+        <a
+          href="/"
+          class="inline-flex items-center gap-2.5"
+        >
+          <img
+            src="/icon.svg"
+            alt="Logo de xlr8"
+            width="24"
+            height="24"
+            class="rounded-[5px]"
+          />
+          <span class="font-pixel text-xl tracking-tight text-xlr8-blue">
+            xlr8
+          </span>
+        </a>
+        <p class="mt-3 max-w-xs text-sm text-xlr8-dim">
+          Terminal hecha en Rust. Rápida por defecto, personalizable y 100 %
+          local.
+        </p>
+      </div>
+
+      <nav
+        aria-label="Enlaces del pie de página"
+        class="flex flex-wrap items-center gap-x-7 gap-y-2 text-sm text-xlr8-muted"
+      >
+        <a
+          href="/docs"
+          class="transition-colors hover:text-white"
+        >
+          Docs
+        </a>
+        <a
+          href="/blog"
+          class="transition-colors hover:text-white"
+        >
+          Blog
+        </a>
+        <a
+          href={githubUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="transition-colors hover:text-white"
+        >
+          GitHub
+        </a>
+        <a
+          href={`${githubUrl}/releases`}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="transition-colors hover:text-white"
+        >
+          Releases
+        </a>
+      </nav>
+    </div>
+
+    <div class="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-xlr8-border/50 pt-6 font-mono text-xs text-xlr8-dim">
+      <span>MIT License · Open Source</span>
+      <span>© {year} Angel DM</span>
+    </div>
+  </div>
+</footer>

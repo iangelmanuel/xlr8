@@ -1,0 +1,144 @@
+---
+const rows = [
+  {
+    aspect: "Binario",
+    classic: "Electron ~320 MB RAM",
+    xlr8: "13.8 MB Rust nativo"
+  },
+  {
+    aspect: "Reposo",
+    classic: "Timers y CPU activa",
+    xlr8: "0.0 ms CPU (sin polling)"
+  },
+  {
+    aspect: "Agentes IA",
+    classic: "TUIs cortados sin stats",
+    xlr8: "Kitty protocol + Stats locales"
+  },
+  {
+    aspect: "Privacidad",
+    classic: "Cuentas y telemetría",
+    xlr8: "100 % local · MIT"
+  }
+]
+---
+
+<section
+  id="por-que"
+  class="border-b border-xlr8-border bg-black py-16 sm:py-20"
+>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <div
+      data-gsap="reveal"
+      class="mb-8 flex flex-wrap items-end justify-between gap-3"
+    >
+      <h2 class="font-pixel text-3xl leading-tight tracking-tight text-xlr8-blue sm:text-4xl">
+        Por qué xlr8
+      </h2>
+      <span class="font-mono text-xs text-xlr8-dim">
+        Rendimiento sobre todo lo demás
+      </span>
+    </div>
+
+    {/* 3 Visual Proof Tiles */}
+    <div
+      data-gsap="stagger-group"
+      class="grid gap-3 sm:grid-cols-3"
+    >
+      {/* Tile 1: Footprint visual comparison */}
+      <div
+        data-gsap="stagger-item"
+        class="flex flex-col justify-between rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-5"
+      >
+        <div class="space-y-2.5 font-mono text-[11px]">
+          <div>
+            <div class="mb-1 flex justify-between">
+              <span class="text-xlr8-blue">xlr8</span>
+              <span class="text-white tabular-nums">13.8 MB</span>
+            </div>
+            <div class="h-1.5 w-full rounded-full bg-black">
+              <div class="h-full w-[7%] rounded-full bg-xlr8-blue" />
+            </div>
+          </div>
+          <div>
+            <div class="mb-1 flex justify-between text-xlr8-dim">
+              <span>Electron app</span>
+              <span class="tabular-nums">~320 MB</span>
+            </div>
+            <div class="h-1.5 w-full rounded-full bg-black">
+              <div class="h-full w-full rounded-full bg-[#262626]" />
+            </div>
+          </div>
+        </div>
+        <h3 class="mt-5 font-pixel text-lg text-xlr8-blue">Sin Electron</h3>
+      </div>
+
+      {/* Tile 2: Zero-idle flatline visual */}
+      <div
+        data-gsap="stagger-item"
+        class="flex flex-col justify-between rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-5"
+      >
+        <div class="flex h-14 items-center rounded-[8px] border border-xlr8-border bg-black px-3">
+          <svg
+            viewBox="0 0 240 36"
+            class="h-8 w-full"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M0 18 L24 18 L34 6 L44 30 L54 18 L240 18"
+              stroke="#519afd"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <circle
+              cx="236"
+              cy="18"
+              r="3"
+              fill="#3fb950"
+            />
+          </svg>
+        </div>
+        <h3 class="mt-5 font-pixel text-lg text-xlr8-blue">0.0 ms en reposo</h3>
+      </div>
+
+      {/* Tile 3: Local-first badge visual */}
+      <div
+        data-gsap="stagger-item"
+        class="flex flex-col justify-between rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-5"
+      >
+        <div class="flex h-14 items-center justify-between rounded-[8px] border border-xlr8-border bg-black px-4 font-mono text-xs">
+          <span class="text-xlr8-muted">telemetry</span>
+          <span class="rounded bg-[#3fb950]/15 px-2 py-0.5 text-[11px] font-semibold text-[#3fb950]">
+            0 bytes
+          </span>
+        </div>
+        <h3 class="mt-5 font-pixel text-lg text-xlr8-blue">
+          100 % local · MIT
+        </h3>
+      </div>
+    </div>
+
+    {/* Ultra-scannable 4-row strip */}
+    <div
+      data-gsap="reveal"
+      class="mt-4 overflow-hidden rounded-[12px] border border-xlr8-border bg-black"
+    >
+      <div class="divide-y divide-xlr8-border font-mono text-xs">
+        {rows.map((row) => (
+          <div class="grid gap-1.5 px-5 py-3.5 md:grid-cols-12 md:items-center md:gap-4">
+            <div class="font-pixel text-xs text-xlr8-blue md:col-span-3">
+              {row.aspect}
+            </div>
+            <div class="text-xlr8-dim md:col-span-4">{row.classic}</div>
+            <div class="text-white md:col-span-5">
+              <span class="mr-2 text-xlr8-blue">→</span>
+              {row.xlr8}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>

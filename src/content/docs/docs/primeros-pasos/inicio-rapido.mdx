@@ -1,0 +1,68 @@
+---
+title: Inicio rápido
+description: Recorrido guiado por la interfaz, pestañas, bloques, editor multilínea, paleta de comandos y centro de configuración de xlr8.
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Esta guía te lleva en menos de 5 minutos por todo lo esencial para trabajar cómodamente con xlr8 desde el primer día.
+
+## 1. Pantalla de bienvenida y barra superior
+
+En tu primera ejecución verás la pantalla de bienvenida con los atajos principales (puedes volver a abrirla cuando quieras desde la paleta con `Show welcome`).
+
+La **barra superior** concentra toda la navegación de la aplicación:
+
+- **Sessions** (`Ctrl+B` / `Cmd+B`): abre o cierra el panel de sesiones activas.
+- **Files** (`Ctrl+Shift+E` / `Cmd+Shift+E`): abre o cierra el explorador de archivos del directorio actual.
+- **Changes** (`Ctrl+Shift+G` / `Cmd+Shift+G`): muestra el contador de archivos modificados en Git y abre el panel de cambios.
+- **Stats**: abre la vista completa de estadísticas de comandos y uso de agentes de IA.
+- **Browser** (`Ctrl+Shift+B` / `Cmd+Shift+B`): muestra cuántos servidores locales detectó la pestaña activa y abre el navegador integrado.
+- **Settings** (`Ctrl+,` / `Cmd+,`): abre el centro de configuración visual.
+
+Cuando el panel **Sessions** está cerrado (en modo `layout.mode: "both"`), las pestañas horizontales aparecen directamente en la barra superior.
+
+## 2. Abrir pestañas y elegir perfiles
+
+<Steps>
+  1. Pulsa `Ctrl+Shift+T` (`Cmd+T` en macOS) para abrir una nueva pestaña con tu
+  perfil por defecto en el mismo directorio (`cwd`) de la pestaña activa. 2. Haz
+  clic en el botón **`+`** o pulsa `Ctrl+Shift+N` (`Cmd+Shift+N`) para elegir
+  entre todos los perfiles detectados y personalizados (PowerShell, Git Bash,
+  WSL, zsh, fish, etc.). 3. Haz doble clic en una pestaña o pulsa `F2`
+  (`Cmd+Shift+R` en macOS) para renombrarla manualmente. Si la dejas vacía,
+  vuelve a su título automático. 4. Cambia rápidamente entre pestañas con
+  `Ctrl+Tab`, `Ctrl+Shift+Tab` o `Ctrl+1` .. `Ctrl+9` (`Cmd+1` .. `Cmd+9`).
+</Steps>
+
+## 3. Ejecutar comandos con bloques y editor multilínea
+
+En cualquier shell integrado (`pwsh`, `powershell`, `bash`, `zsh`, `fish`), xlr8 activa por defecto el modo de **bloques** y su **editor de entrada multilínea**:
+
+- Escribe tu comando y pulsa `Enter` para ejecutarlo (usa `Shift+Enter` para insertar saltos de línea).
+- Mientras escribes verás **texto fantasma** (_ghost text_) basado en tu historial exitoso; pulsa `→` o `End` para aceptarlo completo, o `Ctrl+→` (`Option+→` en macOS) para aceptar palabra por palabra.
+- Pulsa `Tab` para abrir el autocompletado contextual (archivos, ramas Git, scripts de `npm`/`pnpm`/`yarn`/`bun`, targets de `make`, subcomandos de `cargo` y ejecutables en `PATH`).
+- Pulsa `Ctrl+R` para abrir la búsqueda difusa en tu historial persistente.
+- Cada comando ejecutado aparece como una **tarjeta de bloque** con hora local, directorio abreviado, rama Git, duración y estado (`✓` o código de error en rojo). Navega entre bloques con `Ctrl+↑` / `Ctrl+↓` (`Cmd+↑` / `Cmd+↓`).
+
+<Aside
+  type="note"
+  title="TUIs y agentes de IA"
+>
+  Cuando ejecutas un programa interactivo a pantalla completa (`vim`, `htop`,
+  `less`, Claude Code, Codex CLI, Gemini CLI, OpenCode), el editor multilínea se
+  oculta automáticamente y el teclado pasa íntegro al programa — incluyendo el
+  protocolo de teclado Kitty (`Shift+Enter` funciona nativamente).
+</Aside>
+
+## 4. Explorar archivos, revisar diffs y previsualizar tu app
+
+- Pulsa `Ctrl+Shift+E` para abrir **Files**: navega el árbol con las flechas, filtra por nombre con búsqueda difusa y abre cualquier archivo en el visor de código integrado (con resaltado de sintaxis y `Esc` para volver a la terminal).
+- Pulsa `Ctrl+Shift+G` para abrir **Changes** y ver el diff de tus cambios contra `HEAD` (inline o lado a lado con `Alt+V`).
+- Pulsa `Ctrl+Shift+O` para abrir el archivo actual (en la línea visible) o la carpeta de la pestaña en tu editor externo (VS Code, Cursor, Zed, JetBrains, Neovim, etc.).
+- Cuando ejecutes un servidor local (por ejemplo `pnpm dev` en `http://localhost:5173`), xlr8 detecta el puerto automáticamente. Pulsa `Ctrl+Shift+B` o haz `Ctrl+click` en la URL para abrirlo en el **navegador integrado**.
+
+## 5. Dominar la paleta de comandos y ajustes
+
+- **Paleta de comandos (`Ctrl+Shift+P` / `Cmd+Shift+P`):** busca de forma difusa cualquier acción (con su atajo actual), pestañas abiertas, perfiles disponibles y temas (los temas se previsualizan y aplican al instante).
+- **Centro de configuración (`Ctrl+,` / `Cmd+,`):** cambia fuente, tamaño, tema, atajos, perfiles, comportamiento de sesión, navegador o edita directamente `config.json` con validación en tiempo real. Todos los cambios se guardan y aplican en ~100 ms sin reiniciar.

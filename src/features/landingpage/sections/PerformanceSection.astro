@@ -1,0 +1,135 @@
+---
+import PerformanceBenchmarks from "@/features/landingpage/components/PerformanceBenchmarks"
+
+const kpis = [
+  {
+    target: 1.84,
+    decimals: 2,
+    suffix: " ms",
+    label: "Frame p99 · 165 Hz"
+  },
+  {
+    target: 0.0,
+    decimals: 1,
+    suffix: " ms",
+    label: "CPU en reposo"
+  },
+  {
+    target: 1.99,
+    decimals: 2,
+    suffix: " ms",
+    label: "Latencia escritura"
+  },
+  {
+    target: 13.8,
+    decimals: 1,
+    suffix: " MB",
+    label: "Binario release"
+  }
+]
+---
+
+<section
+  id="rendimiento"
+  class="border-b border-xlr8-border bg-black py-16 sm:py-20"
+>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <div
+      data-gsap="reveal"
+      class="mb-8 flex flex-wrap items-end justify-between gap-3"
+    >
+      <h2 class="font-pixel text-3xl leading-tight tracking-tight text-xlr8-blue sm:text-4xl">
+        Velocidad medida
+      </h2>
+      <span class="font-mono text-xs text-xlr8-dim">
+        RTX 4050 · Vulkan Mailbox · 165 Hz
+      </span>
+    </div>
+
+    {/* Animated GSAP KPI Strip */}
+    <div
+      data-gsap="stagger-group"
+      class="grid grid-cols-2 gap-3 lg:grid-cols-4"
+    >
+      {kpis.map((kpi) => (
+        <div
+          data-gsap="stagger-item"
+          class="rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-5"
+        >
+          <div
+            data-gsap="counter"
+            data-target={String(kpi.target)}
+            data-decimals={String(kpi.decimals)}
+            data-suffix={kpi.suffix}
+            class="font-pixel text-3xl text-xlr8-blue tabular-nums sm:text-4xl"
+          >
+            {`${kpi.target.toFixed(kpi.decimals)}${kpi.suffix}`}
+          </div>
+          <div class="mt-2 font-mono text-xs text-xlr8-muted">{kpi.label}</div>
+        </div>
+      ))}
+    </div>
+
+    {/* Visual 165 Hz Frame Budget Ruler */}
+    <div
+      data-gsap="reveal"
+      class="mt-4 rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-5"
+    >
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+        <span class="font-pixel text-sm text-xlr8-blue">
+          Presupuesto por frame
+        </span>
+        <span class="text-xlr8-dim">Menor es mejor</span>
+      </div>
+      <div class="space-y-3 font-mono text-xs">
+        <div>
+          <div class="mb-1 flex justify-between">
+            <span class="text-white">xlr8 p99 (100 MB)</span>
+            <span class="text-xlr8-blue tabular-nums">1.84 ms</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-black">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-xlr8-blue"
+              style="width: 11%"
+            />
+          </div>
+        </div>
+        <div>
+          <div class="mb-1 flex justify-between text-xlr8-muted">
+            <span>165 Hz budget</span>
+            <span class="tabular-nums">6.06 ms</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-black">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-[#383838]"
+              style="width: 36%"
+            />
+          </div>
+        </div>
+        <div>
+          <div class="mb-1 flex justify-between text-xlr8-dim">
+            <span>60 Hz budget</span>
+            <span class="tabular-nums">16.67 ms</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-black">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-[#262626]"
+              style="width: 100%"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {/* Streamlined Interactive Benchmark Suites */}
+    <div
+      data-gsap="reveal"
+      class="mt-4"
+    >
+      <PerformanceBenchmarks client:visible />
+    </div>
+  </div>
+</section>

@@ -1,0 +1,113 @@
+---
+import { SITE } from "@/config/site"
+import TerminalDemo from "@/features/landingpage/components/TerminalDemo"
+
+const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
+---
+
+<section
+  id="demo"
+  class="bg-black pt-12 pb-20 sm:pt-20 sm:pb-28"
+>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    {/* Minimalist, commanding editorial header */}
+    <div class="mx-auto max-w-3xl text-center">
+      <h1
+        data-gsap="hero"
+        class="font-pixel text-4xl leading-[1.04] tracking-tight text-balance text-xlr8-blue sm:text-6xl lg:text-[4.25rem]"
+      >
+        Tu terminal, a toda velocidad.
+      </h1>
+
+      <p
+        data-gsap="hero"
+        class="mx-auto mt-5 max-w-xl text-base leading-relaxed text-xlr8-muted sm:text-lg"
+      >
+        Hecha en Rust, rápida por defecto y personalizable a tu espacio.
+        Bloques, archivos, diffs, localhost y agentes de IA en una sola ventana.
+      </p>
+
+      <div
+        data-gsap="hero"
+        class="mt-8 flex flex-wrap items-center justify-center gap-3"
+      >
+        <a
+          href={githubUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-2 rounded-full bg-xlr8-blue px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-xlr8-accent-hover"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          <span>Descargar en GitHub</span>
+        </a>
+
+        <button
+          id="hero-copy-clone"
+          type="button"
+          data-copy={cloneCmd}
+          class="inline-flex items-center gap-2.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-4 py-2.5 font-mono text-xs text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+        >
+          <span class="text-xlr8-blue">$</span>
+          <span class="max-w-[200px] truncate sm:max-w-none">{cloneCmd}</span>
+          <span
+            id="hero-copy-label"
+            class="text-[11px] text-xlr8-dim"
+          >
+            Copiar
+          </span>
+        </button>
+      </div>
+    </div>
+
+    {/* Interactive Terminal Showcase */}
+    <div
+      data-gsap="terminal"
+      class="mt-14 sm:mt-16"
+    >
+      <TerminalDemo client:load />
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-xlr8-dim">
+        <span>
+          Prueba cambiar de sesión (Claude Code, Next.js, Codex, xlr8) o
+          arrastra el borde del panel lateral.
+        </span>
+        <span>Windows · Linux · macOS · MIT</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { initLandingAnimations } from "@/features/landingpage/scripts/animations"
+  import { copyToClipboard } from "@/libs/clipboard"
+  import { $opt, on } from "@/libs/dom"
+
+  initLandingAnimations()
+
+  const copyBtn = $opt<HTMLButtonElement>("#hero-copy-clone")
+  const copyLabel = $opt<HTMLElement>("#hero-copy-label")
+  if (copyBtn && copyLabel) {
+    on(copyBtn, "click", async () => {
+      const value = copyBtn.dataset.copy ?? ""
+      if (!value) return
+      const ok = await copyToClipboard(value)
+      if (!ok) return
+      copyLabel.textContent = "Copiado ✓"
+      window.setTimeout(() => {
+        copyLabel.textContent = "Copiar"
+      }, 1400)
+    })
+  }
+</script>

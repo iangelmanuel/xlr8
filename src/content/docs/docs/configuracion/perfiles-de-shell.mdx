@@ -1,0 +1,112 @@
+---
+title: Perfiles de shell
+description: Detección automática de shells en Windows, Linux y macOS, creación de perfiles personalizados, sobrescritura, ocultamiento y variables de entorno.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 detecta automáticamente los shells instalados en tu equipo y los combina con la lista definida en `config.json` → `profiles`. Puedes lanzar un perfil concreto desde el botón **`+`**, con `Ctrl+Shift+N` (`Cmd+Shift+N`), desde la paleta de comandos o mediante `xlr8 --profile "<nombre>"`.
+
+## Perfiles detectados automáticamente
+
+### Windows
+
+| Nombre del perfil    | Dónde busca xlr8                                                                                                              |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `PowerShell`         | `pwsh.exe` en `PATH`, o `%ProgramFiles%\PowerShell\7\pwsh.exe`.                                                               |
+| `Windows PowerShell` | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`.                                                                |
+| `Command Prompt`     | `%SystemRoot%\System32\cmd.exe`.                                                                                              |
+| `Git Bash`           | `%ProgramFiles%\Git\bin\bash.exe`, o `bin\bash.exe` junto a `git.exe` en `PATH`.                                              |
+| `WSL: <distro>`      | Una entrada por distribución reportada por `wsl.exe -l -q` (excluyendo `docker-desktop*`), lanzada con `wsl.exe -d <distro>`. |
+
+La detección de distribuciones WSL se ejecuta en un hilo de fondo con un timeout de **2 segundos**, por lo que el arranque de xlr8 nunca se bloquea esperando a `wsl.exe`.
+
+### Linux y macOS
+
+xlr8 busca `bash`, `zsh`, `fish` y `nu` en `$SHELL`, `/etc/shells` y `PATH`. Si `$SHELL` apunta a otro shell (por ejemplo `tcsh`), añade un perfil con su nombre de archivo. En **macOS**, los shells integrados se inician como _login shells_.
+
+## Orden de resolución al iniciar
+
+Al abrir xlr8, elige el perfil inicial en este orden estricto:
+
+1. El argumento de línea de comandos **`--profile <nombre>`**.
+2. La clave **`default_profile`** en `config.json` (sin distinguir mayúsculas/minúsculas).
+3. El predeterminado de la plataforma:
+   - **Windows:** `PowerShell` → `Windows PowerShell` → `Command Prompt`.
+   - **Linux / macOS:** `$SHELL` → `/bin/sh`.
+
+En Windows, pedir `WSL: <distro>` lanza `wsl.exe -d <distro>` directamente sin invocar `wsl.exe -l -q`. Si un perfil solicitado no existe o está oculto, xlr8 registra una advertencia, muestra un toast de 5 s y abre el perfil predeterminado del sistema.
+
+## Campos de un perfil (`ProfileConfig`)
+
+Los perfiles se emparejan por `name` **sin distinguir mayúsculas ni minúsculas**. Un objeto en `profiles` con el mismo `name` que un perfil detectado lo **reemplaza por completo**; si solo quieres ocultarlo, basta con `"hidden": true`.
+
+| Clave         | Tipo              | Por defecto   | Descripción                                                                                                                                                    |
+| ------------- | ----------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | `string`          | _(requerido)_ | Nombre único del perfil (longitud ≥ 1, sin distinguir mayúsculas).                                                                                             |
+| `command`     | `string \| null`  | `null`        | Ejecutable buscado en `PATH` o ruta absoluta. Requerido salvo al ocultar un perfil detectado (`"hidden": true`).                                               |
+| `args`        | `string[]`        | `[]`          | Argumentos pasados al ejecutable. **Importante:** definir `args` no vacío desactiva la inyección automática de integración de shell (arranca en modo clásico). |
+| `env`         | `object`          | `{}`          | Mapa de variables de entorno: `"CLAVE": "valor"` la establece; `"CLAVE": null` **elimina** una variable heredada del sistema.                                  |
+| `cwd`         | `string \| null`  | `null`        | Directorio inicial; `null` usa tu carpeta de usuario (_home_). Soporta expansión de `~`, `~/…` y `~\…`. Si la carpeta no existe, cae a _home_ con advertencia. |
+| `icon`        | `string \| null`  | `null`        | Nombre de icono asociado al perfil.                                                                                                                            |
+| `integration` | `"auto" \| "off"` | `"auto"`      | `"auto"` inyecta la integración de shell en `pwsh`, `powershell`, `bash`, `zsh` y `fish` (cuando `args` está vacío); `"off"` lanza el shell tal cual.          |
+| `hidden`      | `boolean`         | `false`       | Oculta el perfil del menú, `--list-profiles` y la selección de inicio sin borrarlo.                                                                            |
+
+## Ejemplos prácticos
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "default_profile": "Dev pwsh",
+  "profiles": [
+    {
+      "name": "Command Prompt",
+      "hidden": true
+    },
+    {
+      "name": "Dev pwsh",
+      "command": "pwsh.exe",
+      "cwd": "~/dev",
+      "env": {
+        "RUST_LOG": "info",
+        "NO_COLOR": null
+      },
+      "integration": "auto"
+    },
+    {
+      "name": "Ubuntu zsh",
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "--", "zsh"],
+      "integration": "off"
+    },
+    {
+      "name": "PowerShell sin integración",
+      "command": "pwsh.exe",
+      "integration": "off"
+    }
+  ]
+}
+```
+
+## Inspeccionar perfiles por CLI
+
+```bash
+# Listar todos los perfiles visibles, su estado de integración y cuál es (default)
+xlr8 --list-profiles
+
+# Comprobar qué perfil se lanzaría al pasar --profile
+xlr8 --profile "Git Bash" --list-profiles
+
+# Abrir xlr8 directamente con un perfil específico
+xlr8 --profile "Dev pwsh"
+```
+
+<Aside
+  type="note"
+  title="Cambios en caliente"
+>
+  Modificar `profiles` o `default_profile` en `config.json` o en *Settings →
+  Profiles* nunca reinicia tus sesiones ya abiertas; los cambios se aplican
+  inmediatamente a las nuevas pestañas que abras.
+</Aside>

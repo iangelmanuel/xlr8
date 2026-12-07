@@ -1,0 +1,26 @@
+---
+import ThemePlayground from "@/features/landingpage/components/ThemePlayground"
+---
+
+<section
+  id="personalizacion"
+  class="border-t border-xlr8-border/60 bg-black py-24 sm:py-32"
+>
+  <div
+    data-gsap="reveal"
+    class="mx-auto max-w-6xl px-4 sm:px-6"
+  >
+    <div class="mb-12 max-w-2xl">
+      <h2 class="font-pixel text-3xl leading-[1.08] tracking-tight text-balance text-xlr8-blue sm:text-5xl">
+        Personalizable a tu espacio.
+      </h2>
+      <p class="mt-4 max-w-lg text-base leading-relaxed text-xlr8-muted sm:text-lg">
+        Crea tus propios temas, cambia el layout de los paneles y ajusta cada
+        detalle en <span class="font-mono text-white">config.json</span> con
+        recarga en vivo.
+      </p>
+    </div>
+
+    <ThemePlayground client:visible />
+  </div>
+</section>

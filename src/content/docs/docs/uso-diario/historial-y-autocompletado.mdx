@@ -1,0 +1,81 @@
+---
+title: Historial inteligente, sugerencias y autocompletado
+description: Cómo funciona el historial persistente por frecency, texto fantasma, autocompletado contextual con Tab y búsqueda difusa Ctrl+R en xlr8.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 incluye un sistema completo de historial y autocompletado **100 % local**: sin modelos de IA en la nube, sin peticiones de red y sin lecturas ni escrituras de disco en el hilo de la interfaz.
+
+## Cómo aprende el historial (`history.json`)
+
+Cuando ejecutas comandos en un shell integrado con `history.enabled: true` (valor por defecto):
+
+- **Solo comandos exitosos:** únicamente se guardan comandos que terminaron con código de salida `0`. Los comandos que fallan o se interrumpen con `Ctrl+C` nunca contaminan tus sugerencias (aunque sí aparecen temporalmente en el historial de sesión con `↑`/`↓` de esa pestaña).
+- **Comandos privados:** cualquier comando que empiece por un **espacio** (` export SECRET=...`) se ignora por completo: no entra en `history.json` ni en las estadísticas de comandos más lentos.
+- **Ranking por _frecency_ + proyecto Git:** cada entrada almacena cuántas veces se ejecutó, cuándo fue la última vez y en qué repositorios Git se usó. Al sugerir, xlr8 prioriza comandos frecuentes, recientes y asociados al proyecto Git en el que te encuentras ahora.
+- **Deduplicación y límite:** las entradas se deduplican automáticamente hasta `history.max_entries` (por defecto `10 000`, rango `100` a `100 000`). Si bajas este límite en `config.json`, xlr8 recorta de inmediato las entradas con menor puntuación en memoria y en disco.
+- **Escritura atómica en segundo plano:** el hilo `history-store` guarda `history.json` y `stats.json` de forma atómica **2 segundos** después del último cambio (como máximo cada **30 segundos** bajo actividad continua) y una vez más al cerrar xlr8.
+
+<Aside type="caution" title="Recuperación automática ante archivos corruptos">
+  Si `history.json` o `stats.json` resultan ilegibles por un corte de energía o edición manual inválida, xlr8 renombra el archivo dañado a `<nombre>.corrupt-<unix_time>.json`, muestra una advertencia y continúa con un archivo limpio sin crashear.
+</Aside>
+
+## Texto fantasma (_Ghost text_)
+
+Mientras escribes en el editor multilínea, xlr8 busca en tiempo real el mejor comando coincidente de tu historial y muestra la continuación en texto atenuado:
+
+| Tecla                       | Windows / Linux | macOS       | Acción                             |
+| --------------------------- | --------------- | ----------- | ---------------------------------- |
+| Aceptar sugerencia completa | `→` o `End`     | `→` o `End` | Inserta todo el texto fantasma.    |
+| Aceptar siguiente palabra   | `Ctrl+→`        | `Option+→`  | Inserta solo la siguiente palabra. |
+
+Cuando no hay texto fantasma visible, estas teclas mueven el cursor de forma normal.
+
+## Autocompletado contextual con `Tab`
+
+Pulsar `Tab` en el editor de entrada ofrece autocompletado estilo **zsh** con múltiples proveedores locales ejecutados sin bloquear la UI:
+
+- **Primer token (comando):** historial persistente + ejecutables encontrados en `PATH`.
+- **Argumentos de rutas:** archivos y carpetas relativos al `cwd` actual.
+- **Git:** subcomandos y ramas locales/remotas del repositorio actual.
+- **JavaScript / TypeScript:** scripts definidos en `package.json` al escribir `npm run`, `pnpm`, `yarn` o `bun`.
+- **Make:** targets definidos en `Makefile`.
+- **Cargo:** subcomandos y alias definidos en `.cargo/config.toml`.
+
+### Comportamiento del popup de completado
+
+- Si solo existe **un candidato**, se inserta inmediatamente.
+- Si existen **varios candidatos**, xlr8 inserta el prefijo común más largo y abre un popup navegable:
+  - `Tab` / `↓` y `Shift+Tab` / `↑`: moverse por la lista.
+  - `Enter` o clic: aceptar la opción seleccionada (sin ejecutar el comando).
+  - Seguir escribiendo: refiltra los candidatos en vivo.
+  - `Esc`: cierra el popup.
+
+## Búsqueda difusa en historial (`Ctrl+R`)
+
+Dentro del editor de entrada, pulsa `Ctrl+R` (en todos los sistemas operativos) para abrir el buscador difuso del historial:
+
+- Se prellena automáticamente con el texto que ya tenías escrito en el editor.
+- Filtra de forma difusa (_fuzzy_) a medida que escribes.
+- `↑` / `↓` (o pulsar `Ctrl+R` de nuevo) navegan por los resultados.
+- `Enter` coloca el comando elegido en el editor **sin ejecutarlo** para que puedas revisarlo o editarlo antes.
+- `Esc` cierra la búsqueda y restaura tu borrador original.
+
+<Aside
+  type="note"
+  title="Ctrl+R en modo clásico y TUIs"
+>
+  Fuera del editor de entrada (en modo clásico, en un TUI o mientras corre un
+  comando), `Ctrl+R` no es interceptado por xlr8 y pasa directamente al shell o
+  programa.
+</Aside>
+
+## Controles de privacidad y mantenimiento
+
+Desde la paleta de comandos (`Ctrl+Shift+P` / `Cmd+Shift+P`) dispones de acciones rápidas (también puedes asignarles atajos en `keybindings`):
+
+- **`Pause history` / `Resume history` (`pause_history`):** pausa o reanuda el registro de historial y estadísticas solo durante la sesión actual.
+- **`Clear history` (`clear_history`):** vacía por completo `history.json` (requiere una segunda confirmación con `Enter`).
+- **`Reset statistics` (`reset_stats`):** reinicia las estadísticas de comandos (requiere una segunda confirmación con `Enter`).
+- Para desactivar el registro permanentemente, configura `"history": { "enabled": false }` en `config.json`. Las sugerencias seguirán usando lo que ya tenías guardado.

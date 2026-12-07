@@ -1,0 +1,172 @@
+---
+import { RUST_CRATES } from "@/features/landingpage/data/landing"
+
+const layers = [
+  "Todos",
+  "Render GPU",
+  "Terminal & PTY",
+  "Archivos & Diff",
+  "Sistema & UX"
+] as const
+
+const pipelineSteps = [
+  {
+    name: "Entrada & PTY",
+    crates: ["winit", "portable-pty", "memchr"]
+  },
+  {
+    name: "Parser & Bloques",
+    crates: ["alacritty_terminal", "similar"]
+  },
+  {
+    name: "Atlas & GPU",
+    crates: ["wgpu", "cosmic-text", "etagere"]
+  },
+  {
+    name: "Paneles & WebView",
+    crates: ["syntect", "wry", "notify"]
+  }
+]
+---
+
+<section
+  id="stack"
+  class="border-b border-xlr8-border bg-black py-16 sm:py-20"
+>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <div
+      data-gsap="reveal"
+      class="mb-8 flex flex-wrap items-end justify-between gap-3"
+    >
+      <h2 class="font-pixel text-3xl leading-tight tracking-tight text-xlr8-blue sm:text-4xl">
+        Stack en Rust
+      </h2>
+      <span class="font-mono text-xs text-xlr8-dim">
+        Rust 2024 · LTO · strip = true
+      </span>
+    </div>
+
+    {/* Visual 4-stage connected architecture diagram */}
+    <div
+      data-gsap="stagger-group"
+      class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+    >
+      {pipelineSteps.map((step, idx) => (
+        <div
+          data-gsap="stagger-item"
+          class="relative flex flex-col justify-between rounded-[12px] border border-xlr8-border bg-[#0a0a0a] p-4"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-pixel text-sm text-xlr8-blue">{step.name}</span>
+            {idx < pipelineSteps.length - 1 && (
+              <span
+                class="hidden font-mono text-xs text-xlr8-dim lg:inline"
+                aria-hidden="true"
+              >
+                →
+              </span>
+            )}
+          </div>
+          <div class="mt-3 flex flex-wrap gap-1.5">
+            {step.crates.map((c) => (
+              <span class="rounded border border-xlr8-border bg-black px-2 py-0.5 font-mono text-[11px] text-xlr8-fg">
+                {c}
+              </span>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+
+    {/* Compact Filterable Crate Index */}
+    <div
+      data-gsap="reveal"
+      class="mt-6"
+    >
+      <div
+        class="flex flex-wrap items-center justify-between gap-3"
+        id="stack-filters"
+      >
+        <div class="flex flex-wrap gap-1.5">
+          {layers.map((layer, index) => (
+            <button
+              type="button"
+              data-stack-filter={layer}
+              aria-pressed={index === 0 ? "true" : "false"}
+              class={`rounded-[6px] px-3 py-1.5 font-mono text-xs transition-colors ${
+                index === 0
+                  ? "bg-xlr8-blue font-semibold text-black"
+                  : "border border-xlr8-border bg-black text-xlr8-muted hover:border-xlr8-blue hover:text-white"
+              }`}
+            >
+              {layer}
+            </button>
+          ))}
+        </div>
+        <span class="font-mono text-xs text-xlr8-dim">Cargo.toml</span>
+      </div>
+
+      <div
+        id="stack-crate-grid"
+        class="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        {RUST_CRATES.map((crate) => (
+          <a
+            href={crate.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-crate-layer={crate.layer}
+            class="group flex items-center justify-between gap-2 rounded-[8px] border border-xlr8-border bg-[#0a0a0a] px-3.5 py-3 transition-colors hover:border-xlr8-blue"
+          >
+            <div class="min-w-0">
+              <div class="truncate font-mono text-xs font-medium text-white group-hover:text-xlr8-blue">
+                {crate.name}
+              </div>
+              <div class="mt-0.5 truncate text-[11px] text-xlr8-dim">
+                {crate.layer}
+              </div>
+            </div>
+            <span class="shrink-0 rounded border border-xlr8-border bg-black px-1.5 py-0.5 font-mono text-[10px] text-xlr8-muted tabular-nums">
+              v{crate.version}
+            </span>
+          </a>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { $$, $opt, on } from "@/libs/dom"
+
+  const filterRoot = $opt("#stack-filters")
+  const crateGrid = $opt("#stack-crate-grid")
+
+  if (filterRoot && crateGrid) {
+    const buttons = $$<HTMLButtonElement>("[data-stack-filter]", filterRoot)
+    const cards = $$<HTMLElement>("[data-crate-layer]", crateGrid)
+
+    buttons.forEach((btn) => {
+      on(btn, "click", () => {
+        const selected = btn.dataset.stackFilter ?? "Todos"
+
+        buttons.forEach((other) => {
+          const active = other === btn
+          other.setAttribute("aria-pressed", String(active))
+          other.classList.toggle("bg-xlr8-blue", active)
+          other.classList.toggle("font-semibold", active)
+          other.classList.toggle("text-black", active)
+          other.classList.toggle("border", !active)
+          other.classList.toggle("border-xlr8-border", !active)
+          other.classList.toggle("bg-black", !active)
+          other.classList.toggle("text-xlr8-muted", !active)
+        })
+
+        cards.forEach((card) => {
+          const layer = card.dataset.crateLayer ?? ""
+          card.hidden = !(selected === "Todos" || layer === selected)
+        })
+      })
+    })
+  }
+</script>

@@ -1,4 +1,6 @@
 ---
+import Footer from "@/components/Footer.astro"
+import Navbar from "@/components/Navbar.astro"
 import BaseHead from "@/components/seo/BaseHead.astro"
 import JsonLd from "@/components/seo/JsonLd.astro"
 import { SITE } from "@/config/site"
@@ -19,7 +21,10 @@ const { title, description, image, canonical, keywords, ogType, noindex } =
   Astro.props
 ---
 
-<html lang={SITE.seo.locale}>
+<html
+  lang={SITE.seo.locale}
+  class="dark"
+>
   <head>
     <BaseHead
       title={title}
@@ -30,6 +35,20 @@ const { title, description, image, canonical, keywords, ogType, noindex } =
       ogType={ogType}
       noindex={noindex}
     />
+    <link
+      rel="preload"
+      href="/fonts/GeistPixel-Square.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/Geist-Variable.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <JsonLd
       id="ld-organization"
       data={organizationLd()}
@@ -39,7 +58,17 @@ const { title, description, image, canonical, keywords, ogType, noindex } =
       data={webSiteLd()}
     />
   </head>
-  <body class="bg-black text-white antialiased">
-    <slot />
+  <body class="min-h-screen bg-black text-xlr8-fg antialiased">
+    <a
+      href="#contenido"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-xlr8-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+    >
+      Saltar al contenido
+    </a>
+    <Navbar />
+    <div id="contenido">
+      <slot />
+    </div>
+    <Footer />
   </body>
 </html>

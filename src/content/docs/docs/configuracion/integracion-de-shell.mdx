@@ -1,0 +1,99 @@
+---
+title: Integración de shell (OSC 133 / 633 / 7)
+description: Cómo funciona la integración no invasiva de xlr8 en PowerShell, Bash, Git Bash, Zsh y Fish, seguridad con nonce, modo clásico e integración manual.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Para ofrecer bloques de comandos, códigos de salida semánticos, historial inteligente, seguimiento automático de directorio (`cwd`) y notificaciones de comandos largos, xlr8 inyecta pequeños scripts de integración en los shells compatibles **sin modificar jamás tus dotfiles** (`~/.bashrc`, `~/.zshrc`, `$PROFILE`, `config.fish`).
+
+## Cómo funciona internamente
+
+1. Los scripts viven incrustados dentro del propio binario de xlr8 (`assets/shell-integration/`).
+2. Justo antes de lanzar un shell integrado, xlr8 escribe de forma atómica únicamente los scripts de ese shell en `<data_dir>/shell-integration/` (y solo si su contenido cambió).
+3. En el hilo lector del PTY, xlr8 escanea los bytes entrantes buscando marcas `OSC 133`, `OSC 633;E` y `OSC 7` usando `memchr` sin copiar el buffer. Todos los bytes siguen llegando intactos al parser VT.
+4. Cada comando genera un registro en memoria (hasta 10 000 por sesión) con sus posiciones absolutas de línea, texto del comando, `cwd` inicial, marcas de tiempo, duración, código de salida y estado (`Running`, `Succeeded`, `Failed`, `Interrupted`).
+
+Cuando `blocks.enabled` es `true`, xlr8 pasa `XLR8_BLOCKS=1` (que el script borra de inmediato del entorno para que los procesos hijos no lo hereden) y emite un prompt mínimo de una línea con `OSC 133;A`, `OSC 133;B` y `OSC 7` para evitar artefactos de prompts multilínea o `RPROMPT`. Cuando `blocks.enabled` es `false`, envuelve tu prompt original sin reemplazarlo.
+
+## Inyección por cada shell
+
+### PowerShell 7 (`pwsh`) y Windows PowerShell 5.1 (`powershell`)
+
+- **Lanzamiento:** `-NoLogo -NoExit -Command ". '<data_dir>/shell-integration/xlr8.ps1'"` (en Linux y macOS se antepone `-Login`).
+- `-Command` se ejecuta **después** de tu `$PROFILE`, respetando oh-my-posh, Starship y PSReadLine.
+- Envuelve `function:prompt` (preservando `$?`) y `PSConsoleHostReadLine` (para capturar el comando antes de ejecutarse). Si PSReadLine no está cargado, las marcas `E` y `C` se omiten.
+- Traduce automáticamente el código `0xC000013A` (`-1073741510`) de `Ctrl+C` en Windows a `130`.
+
+### Bash (≥ 3.2, macOS Bash y Git Bash)
+
+- **Lanzamiento:** `--rcfile <data_dir>/shell-integration/xlr8.bash -i`.
+- Como `--rcfile` omite `~/.bashrc`, el script carga primero tus archivos habituales: `/etc/bash.bashrc` y `~/.bashrc` en sesiones normales, o `/etc/profile` y el primero existente entre `~/.bash_profile`, `~/.bash_login` y `~/.profile` en _login shells_ (`XLR8_BASH_LOGIN=1`, activo en macOS y Git Bash).
+- Se engancha a `PROMPT_COMMAND` (compatible tanto con string como con array en Bash 5.1+), envuelve `PS1` y se encadena a cualquier `DEBUG` trap existente (`bash-preexec`, `atuin`).
+- **Cero forks por prompt:** para evitar el coste de `fork()` en MSYS/Git Bash (~35 ms), la salida de `history 1` y `pwd -W` se lee mediante un archivo temporal por shell mantenido abierto en los descriptores 37 y 38 (eliminado al salir).
+
+### Zsh
+
+- **Lanzamiento:** establece `ZDOTDIR=<data_dir>/shell-integration/zsh` y guarda tu `ZDOTDIR` original (o `$HOME`) en `XLR8_USER_ZDOTDIR` (añade `-l` en macOS).
+- Cuatro shims (`.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`) replican el orden estándar de arranque de Zsh, restauran `ZDOTDIR` antes de cargar cada uno de tus archivos y siguen cualquier cambio que tu `.zshenv`/`.zprofile` haga a `ZDOTDIR`.
+- Registra hooks `preexec` y `precmd` mediante `add-zsh-hook` y envuelve `PS1`.
+
+### Fish
+
+- **Lanzamiento:** `--init-command "source '<data_dir>/shell-integration/xlr8.fish'"` (con `-l` en macOS).
+- Tu `config.fish` se ejecuta antes automáticamente.
+- Renombra `fish_prompt` a `__xlr8_user_prompt`, lo envuelve preservando `$status` y registra handlers `--on-event fish_preexec` y `--on-event fish_postexec`.
+
+## Secuencias OSC soportadas
+
+Los scripts terminan cada secuencia con `BEL` (`\x07`); el parser acepta `BEL` y `ST` (`ESC \`). Marcas mayores a 8 KiB se descartan.
+
+| Secuencia                     | Significado                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `OSC 133;A`                   | Inicio del prompt.                                                                                                  |
+| `OSC 133;B`                   | Fin del prompt / inicio de entrada del usuario.                                                                     |
+| `OSC 633;E;<comando>;<nonce>` | Texto del comando antes de `C`. Escapado estilo VS Code (`\` → `\\`, `;` y `< 0x20` → `\xHH`).                      |
+| `OSC 133;C`                   | Inicio de la salida del comando (pulsar Enter en línea vacía no emite `E` ni `C`).                                  |
+| `OSC 133;D;<código>`          | Fin del comando con código de salida (`0` → `Succeeded`; `130` o `> 128` en Unix → `Interrupted`; otro → `Failed`). |
+| `OSC 7;file://<host>/<ruta>`  | Directorio actual codificado en porcentaje (`file://<host>/C:/Users/...` en Windows).                               |
+
+<Aside type="note" title="Protección en sesiones SSH (OSC 7)">
+  `OSC 7` solo se acepta cuando `<host>` está vacío, es `localhost` o coincide con el nombre local de tu equipo (`COMPUTERNAME` en Windows, `gethostname` en Unix). Así, los `cd` dentro de un servidor remoto por `ssh` no corrompen tu directorio local.
+</Aside>
+
+## Seguridad mediante nonce (`XLR8_NONCE`)
+
+Antes de lanzar cada shell integrado, xlr8 genera un **nonce hexadecimal aleatorio de 128 bits** en `XLR8_NONCE`. El script lo copia inmediatamente a una variable local no exportada y elimina `XLR8_NONCE` del entorno para que ningún proceso hijo pueda leerlo.
+
+El parser rechaza cualquier `OSC 633;E` cuyo nonce falte o no coincida, impidiendo que texto malicioso (por ejemplo hacer `cat` de un archivo manipulado) inyecte falsos registros de comandos.
+
+## Modo clásico y coexistencia
+
+Una sesión entra en **modo clásico** (sin inyección) cuando:
+
+- El shell no tiene script integrado (`cmd.exe`, WSL, `nu`, `tcsh` o binarios propios).
+- El perfil define `"integration": "off"`.
+- El perfil define `"args"` no vacío.
+
+Incluso en modo clásico el parser sigue escuchando: shells o prompts que emiten `OSC 133` y `OSC 7` por su cuenta (como **Nushell** o **Starship**) continúan generando registros y actualizando el `cwd` (solo sin texto `OSC 633;E`). Si otro integrador también emite `OSC 133`, xlr8 deduplica marcas repetidas automáticamente.
+
+## Integración manual
+
+Si usas un perfil con `args` personalizados o `"integration": "off"` y deseas marcas `OSC 133` y `OSC 7`, puedes cargar el script manualmente al final de tu archivo de inicio:
+
+```powershell
+# PowerShell ($PROFILE)
+. "$HOME\ruta\a\xlr8.ps1"
+```
+
+```bash
+# Bash (~/.bashrc)
+source "$HOME/ruta/a/xlr8.bash"
+```
+
+```fish
+# Fish (~/.config/fish/config.fish)
+source "$HOME/ruta/a/xlr8.fish"
+```
+
+_(En Zsh, copia el bloque de hooks de `assets/shell-integration/zsh/.zshrc` al final de tu `~/.zshrc`.)_ Al cargarse manualmente sin el lanzador de xlr8, `XLR8_NONCE` no está presente, por lo que funcionan límites de prompt, códigos de salida (`OSC 133`) y `cwd` (`OSC 7`), pero no se emite `OSC 633;E`.

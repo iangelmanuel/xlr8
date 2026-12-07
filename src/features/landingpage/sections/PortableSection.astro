@@ -1,0 +1,25 @@
+---
+import ExportFlowDemo from "@/features/landingpage/components/ExportFlowDemo"
+---
+
+<section
+  id="portabilidad"
+  class="border-t border-xlr8-border/60 bg-black py-24 sm:py-32"
+>
+  <div
+    data-gsap="reveal"
+    class="mx-auto max-w-6xl px-4 sm:px-6"
+  >
+    <div class="mb-14 max-w-2xl">
+      <h2 class="font-pixel text-3xl leading-[1.08] tracking-tight text-balance text-xlr8-blue sm:text-5xl">
+        Tu terminal, en cualquier equipo.
+      </h2>
+      <p class="mt-4 max-w-lg text-base leading-relaxed text-xlr8-muted sm:text-lg">
+        Sin cuentas ni sincronización en la nube. Exporta tus temas, perfiles y
+        atajos en un archivo y abre exactamente la misma terminal donde quieras.
+      </p>
+    </div>
+
+    <ExportFlowDemo client:visible />
+  </div>
+</section>

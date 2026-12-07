@@ -1,0 +1,53 @@
+---
+title: Buenas prácticas recomendadas
+description: Recomendaciones probadas para configurar xlr8, trabajar con agentes de IA, proteger tus secretos, maximizar velocidad y mantener tus dotfiles limpios.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Estas buenas prácticas aprovechan al máximo la arquitectura de xlr8 manteniendo tu entorno rápido, limpio y seguro.
+
+## 1. Mantén un `config.json` mínimo y declarativo
+
+- **Incluye siempre `"$schema": "./config.schema.json"`:** te da autocompletado y detección instantánea de errores tipográficos o rangos inválidos en cualquier editor.
+- **No copies todos los valores por defecto:** deja únicamente las claves que cambias. Así heredarás automáticamente futuras mejoras de valores por defecto cuando actualices xlr8.
+- **Usa las secciones de SO en `keybindings`:** en lugar de mantener varios archivos, guarda una sola configuración usando `windows`, `linux` y `macos` dentro de `keybindings`.
+
+## 2. Flujo de trabajo óptimo con agentes de IA
+
+xlr8 está diseñado específicamente para trabajar todo el día con **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cursor** y **Amp**:
+
+- **Una pestaña por rol:** dedica una pestaña a tu agente de IA, otra a tu servidor de desarrollo (`pnpm dev`, `cargo watch`) y otra a Git/comandos rápidos. El panel **Sessions** te mostrará el logo oficial y la rama de cada una de un vistazo.
+- **Imágenes en el portapapeles (`Ctrl+V` en Windows/Linux):** gracias a `paste_or_literal`, `Ctrl+V` pega texto normalmente pero envía `^V` cuando llevas una captura de pantalla en el portapapeles para que el agente pueda leerla.
+- **Notificaciones mientras el agente trabaja:** mantén `"notifications": { "enabled": true, "osc": true, "long_command_secs": 10 }`. Cuando el agente termine una tarea larga o emita `OSC 9` / `OSC 777` mientras miras otra pestaña o tu navegador, recibirás el aviso al instante.
+- **Revisa lo que tocó el agente con `Changes` (`Ctrl+Shift+G`):** inspecciona el diff lado a lado (`Alt+V`) antes de aprobar cambios o hacer commit, y abre el archivo exactamente en la línea conflictiva con `Ctrl+Shift+O`.
+- **Controla costos y eficiencia en `Stats`:** revisa periódicamente las pestañas **AI usage**, **Models** y **Tasks** para ver cuántos tokens y dólares te cuesta cada tarea promedio por modelo y agente.
+- **Cierre seguro para agentes:** si sueles cerrar ventanas accidentalmente mientras un agente está escribiendo archivos, activa `"session": { "confirm_close": "running", "close_timeout_ms": 2000 }`. xlr8 enviará doble `Ctrl+C` (300 ms de separación) para que el agente cierre limpiamente antes de salir.
+
+## 3. Seguridad y privacidad local
+
+<Aside type="caution" title="Reglas de oro para secretos y tokens">
+  1. **Espacio inicial para comandos sensibles:** antepone siempre un espacio (` export API_KEY=...`) cuando ejecutes un comando con credenciales. Así nunca entrará en `history.json` ni en la lista de comandos lentos de `stats.json`.
+  2. **Usa `Pause history` en tareas sensibles:** si vas a depurar producción o manipular claves durante varios minutos, ejecuta `Pause history` en la paleta (`Ctrl+Shift+P`).
+  3. **Cuida los archivos `session/*.ansi`:** la salida de sesiones restaurables se guarda en texto plano. Si imprimes secretos en pantalla habitualmente, establece `"session": { "max_lines_per_tab": 0 }` o limpia la sesión con `Clear Saved Session`.
+  4. **Exportaciones públicas sin historial:** al compartir tu setup con compañeros o en GitHub, exporta desde **Settings → Advanced** dejando **desmarcadas** las casillas `Include history` e `Include statistics`.
+</Aside>
+
+## 4. Organización de paneles y espacio de pantalla
+
+- **Usa los dos lados de la ventana (v0.16):** deja **Sessions** a la izquierda y mueve **Files** o **Changes** a la derecha (botón de lado en su cabecera) para mantener la terminal centrada.
+- **Desacopla en flotante cuando necesites ancho completo:** si estás leyendo un diff ancho o un log extenso, haz flotantes **Files** / **Changes** o **Browser** y oculta **Sessions** con `Ctrl+B`.
+- **Navegador integrado para iterar frontend:** activa `browser.reload_on_restart: true` y `browser.capture_console: true`, y cambia entre los viewports **Mobile** (`390 × 844`), **Tablet** (`820 × 1180`) y **Responsive** sin redimensionar toda tu terminal.
+
+## 5. Rendimiento y latencia cero
+
+- **Mantén `font.builtin_box_drawing: true`:** evita huecos en bordes de TUIs, gráficos `btop` y prompts Powerline a cualquier `line_height` o escala de pantalla (125 %, 150 %, 200 %).
+- **Si buscas respuesta instantánea absoluta:** configura `"ui": { "animations": "off", "smooth_scroll": false, "smooth_cursor": false }`.
+- **No infles `scrollback_lines` ni `session.max_lines_per_tab` sin necesidad:** los valores por defecto (`10 000` y `5 000`) están calibrados para mantener locks de snapshot por debajo de `2 ms` y frames p99 bajo `3 ms`.
+- **Evita `args` en perfiles integrados:** si necesitas configurar entorno para un shell integrado, usa el campo `"env"` y `"cwd"` del perfil en lugar de `"args"`, ya que `args` no vacío desactiva la integración de shell automática.
+
+## 6. Respaldo y recuperación
+
+- Versiona únicamente `config.json` y `themes/*.json` en tu repositorio de dotfiles.
+- Antes de un cambio grande o formateo de equipo, guarda un snapshot completo con `xlr8 --export-settings xlr8-backup-$(date +%F).json` en un almacenamiento privado cifrado.
+- Recuerda que cada importación o _Reset all settings_ conserva copias `.bak` (`config.json.bak`, `stats.json.bak`, `ai_usage.json.bak`, temas `.bak`) por si necesitas revertir manualmente.

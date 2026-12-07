@@ -1,0 +1,100 @@
+---
+title: Introducción a xlr8
+description: Documentación oficial completa de xlr8 v0.16.0 — la terminal todo en uno, acelerada por GPU y escrita en Rust para desarrollo diario y agentes de IA.
+---
+
+import { Aside, Card, CardGrid } from "@astrojs/starlight/components"
+
+**xlr8** (_accelerate_, abreviado) es una terminal de escritorio nativa, acelerada por GPU y escrita en **Rust** para **Windows, Linux y macOS**. Combina el rendimiento y la latencia mínima de una terminal tradicional con las herramientas que usas todos los días junto a tu editor y agentes de IA: bloques de comandos, editor de entrada multilínea, explorador de archivos, visor de código con resaltado de sintaxis, visor de diffs de Git, navegador integrado para servidores locales y estadísticas detalladas de comandos y uso de IA.
+
+<Aside
+  type="tip"
+  title="100 % local, sin cuenta y sin telemetría"
+>
+  xlr8 no depende de ningún servicio en la nube ni requiere cuenta. Toda tu
+  configuración, temas, historial, sesiones y estadísticas viven en archivos
+  JSON legibles dentro de tu equipo.
+</Aside>
+
+## Principios de diseño
+
+1. **Velocidad primero:** renderizado en GPU mediante `wgpu`, atlas de glifos con `cosmic-text`, `swash` y `etagere`, latencia mínima de tecla a píxel y **0 % de CPU en reposo** (nada se anima cuando estás quieto).
+2. **El contenido es el protagonista:** la interfaz en negro puro (`#000000`) y grises neutros enmarca tu salida de terminal, código y TUIs sin competir visualmente con ellos.
+3. **Muestra lo que está corriendo:** cada sesión muestra el logo oficial en color de la herramienta o agente que ejecuta (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Amp, Qwen, pnpm, Node, Bun, Python, Rust, Go, Docker, PowerShell, Bash y más).
+4. **Todo en una sola app nativa:** sin Electron, sin DOM ni runtime web para la interfaz. Un único binario de Rust compilado con `lto = true`.
+
+## Qué incluye xlr8 v0.16.0
+
+<CardGrid>
+  <Card
+    title="Interfaz y paneles acoplables"
+    icon="laptop"
+  >
+    Paneles laterales independientes (**Sessions**, **Files**, **Changes**) que
+    puedes abrir juntos, mover a izquierda o derecha, redimensionar o hacer
+    flotantes.
+  </Card>
+  <Card
+    title="Bloques y editor multilínea"
+    icon="pencil"
+  >
+    Cada comando se agrupa en una tarjeta navegable con duración, rama Git y
+    código de salida; el editor multilínea se oculta automáticamente en TUIs
+    como `vim` o Claude Code.
+  </Card>
+  <Card
+    title="Explorador, visor y diff"
+    icon="open-book"
+  >
+    Árbol de archivos hasta 50 000 rutas que respeta `.gitignore`, visor con
+    ~200 gramáticas y diff inline o lado a lado con botón **Abrir en editor**.
+  </Card>
+  <Card
+    title="Navegador integrado"
+    icon="rocket"
+  >
+    Panel web nativo (WebView2, WKWebView, WebKitGTK) acoplado o flotante con
+    detección automática de puertos locales, recarga al reiniciar, consola y
+    DevTools.
+  </Card>
+  <Card
+    title="Estadísticas y agentes de IA"
+    icon="bars"
+  >
+    Vista dedicada con 5 páginas (`Overview`, `Commands`, `AI usage`, `Models`,
+    `Tasks`) que mide tokens, costo estimado, tiempo activo y prompts de Claude
+    Code, Codex CLI, Gemini CLI y OpenCode.
+  </Card>
+  <Card
+    title="Configuración JSON y portabilidad"
+    icon="setting"
+  >
+    Centro de configuración visual (`Ctrl+,`), recarga en caliente en menos de
+    100 ms, 10 temas incluidos, JSON Schema offline y exportación/importación en
+    un solo archivo.
+  </Card>
+</CardGrid>
+
+## Mapa de la documentación
+
+| Sección                           | Qué encontrarás                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Primeros pasos**                | Requisitos del sistema, compilación desde fuente y recorrido guiado de 5 minutos.                                                                                  |
+| **Uso diario y funciones**        | Guías detalladas de cada módulo: paneles, bloques, editor, historial, autocompletado, archivos, diff, navegador, estadísticas de IA, sesiones y notificaciones.    |
+| **Configuración**                 | Centro visual de ajustes, referencia exhaustiva de todos los parámetros de `config.json`, perfiles de shell, integración OSC, temas y todos los atajos de teclado. |
+| **Portabilidad, migración y CLI** | Cómo exportar e importar toda tu configuración, migrar entre sistemas operativos o desde otras terminales, flags de línea de comandos y variables de entorno.      |
+| **Guías avanzadas**               | Buenas prácticas de seguridad y productividad, arquitectura de renderizado GPU, benchmarks integrados y solución de problemas.                                     |
+
+## Stack técnico
+
+| Área                      | Crate / tecnología                                                   |
+| ------------------------- | -------------------------------------------------------------------- |
+| Ventana y entrada         | `winit` (0.30)                                                       |
+| Renderizado GPU           | `wgpu` (25) con shaders WGSL propios                                 |
+| Tipografía y atlas        | `cosmic-text`, `swash`, `etagere`                                    |
+| Emulación VT y grilla     | `alacritty_terminal` (0.26)                                          |
+| PTY multiplataforma       | `portable-pty` (ConPTY en Windows, PTY Unix en Linux/macOS)          |
+| Portapapeles y enlaces    | `arboard`, `open`                                                    |
+| Resaltado y diffs         | `syntect`, `two-face`, `similar`, `ignore`                           |
+| Navegador embebido        | `wry` (WebView2 / WKWebView / WebKitGTK, feature opcional `browser`) |
+| Notificaciones y diálogos | `notify-rust`, `rfd`, `notify`, `schemars`                           |

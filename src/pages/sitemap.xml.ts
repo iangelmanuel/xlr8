@@ -1,19 +1,44 @@
 import type { APIRoute } from "astro"
+import { getCollection } from "astro:content"
 import { SITE } from "@/config/site"
 
-const ROUTES = [{ path: "/", changeFrequency: "monthly", priority: "1.0" }]
+interface SitemapEntry {
+  path: string
+  changeFrequency: "daily" | "weekly" | "monthly"
+  priority: string
+}
 
-export const GET: APIRoute = () => {
+export const GET: APIRoute = async () => {
   const lastModified = new Date().toISOString()
 
-  const urls = ROUTES.map(
-    (route) => `  <url>
+  const docs = await getCollection("docs")
+  const blogPosts = await getCollection("blog")
+
+  const routes: SitemapEntry[] = [
+    { path: "/", changeFrequency: "monthly", priority: "1.0" },
+    { path: "/blog", changeFrequency: "weekly", priority: "0.8" },
+    ...docs.map((entry) => ({
+      path: entry.id === "docs" ? "/docs" : `/${entry.id}`,
+      changeFrequency: "weekly" as const,
+      priority: entry.id === "docs" ? "0.9" : "0.8"
+    })),
+    ...blogPosts.map((post) => ({
+      path: `/blog/${post.id}`,
+      changeFrequency: "monthly" as const,
+      priority: "0.7"
+    }))
+  ]
+
+  const urls = routes
+    .map(
+      (route) => `  <url>
     <loc>${SITE.seo.url}${route.path}</loc>
     <lastmod>${lastModified}</lastmod>
     <changefreq>${route.changeFrequency}</changefreq>
     <priority>${route.priority}</priority>
   </url>`
-  ).join("\n")
+    )
+    .join("\n")
 
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

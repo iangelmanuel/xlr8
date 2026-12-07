@@ -46,8 +46,12 @@
     "prettier:check": "prettier . --check"
   },
   "dependencies": {
+    "@astrojs/preact": "^6.1.6",
+    "@astrojs/starlight": "^0.43.2",
     "@tailwindcss/vite": "^4.3.5",
     "astro": "^7.4.14",
+    "gsap": "^3.15.1",
+    "preact": "^11.3.0",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {

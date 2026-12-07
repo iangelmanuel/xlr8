@@ -1,0 +1,122 @@
+---
+const metrics = [
+  {
+    target: 1.84,
+    decimals: 2,
+    suffix: " ms",
+    label: "por frame a 165 Hz"
+  },
+  {
+    target: 0.0,
+    decimals: 1,
+    suffix: " ms",
+    label: "de CPU en reposo"
+  },
+  {
+    target: 13.8,
+    decimals: 1,
+    suffix: " MB",
+    label: "binario nativo en Rust"
+  }
+]
+---
+
+<section
+  id="velocidad"
+  class="border-t border-xlr8-border/60 bg-black py-24 sm:py-32"
+>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    {/* Editorial headline — no boxes */}
+    <div
+      data-gsap="reveal"
+      class="max-w-2xl"
+    >
+      <h2 class="font-pixel text-3xl leading-[1.08] tracking-tight text-balance text-xlr8-blue sm:text-5xl">
+        Hecha en Rust. Rápida por defecto.
+      </h2>
+      <p class="mt-4 max-w-lg text-base leading-relaxed text-xlr8-muted sm:text-lg">
+        Sin Electron ni Chromium. Abre al instante, dibuja en GPU y no consume
+        batería cuando no escribes.
+      </p>
+    </div>
+
+    {/* Monumental typographic figures with hairline dividers */}
+    <div
+      data-gsap="stagger-group"
+      class="mt-16 grid divide-y divide-xlr8-border/60 border-y border-xlr8-border/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+    >
+      {metrics.map((m) => (
+        <div
+          data-gsap="stagger-item"
+          class="py-8 sm:px-8 sm:first:pl-0 sm:last:pr-0"
+        >
+          <div
+            data-gsap="counter"
+            data-target={String(m.target)}
+            data-decimals={String(m.decimals)}
+            data-suffix={m.suffix}
+            class="font-pixel text-4xl text-xlr8-blue tabular-nums sm:text-5xl lg:text-6xl"
+          >
+            {`${m.target.toFixed(m.decimals)}${m.suffix}`}
+          </div>
+          <div class="mt-2.5 text-sm text-xlr8-muted">{m.label}</div>
+        </div>
+      ))}
+    </div>
+
+    {/* Clean borderless 165 Hz Frame Budget Scale */}
+    <div
+      data-gsap="reveal"
+      class="mt-14 max-w-3xl"
+    >
+      <div class="mb-5 flex items-baseline justify-between font-mono text-xs text-xlr8-dim">
+        <span>Presupuesto de frame (volcado real de 100 MB)</span>
+        <span>Menor es mejor</span>
+      </div>
+
+      <div class="space-y-5 font-mono text-xs">
+        <div>
+          <div class="mb-2 flex items-baseline justify-between">
+            <span class="text-white">xlr8 p99</span>
+            <span class="text-xlr8-blue tabular-nums">1.84 ms</span>
+          </div>
+          <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#121212]">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-xlr8-blue"
+              style="width: 11%"
+            />
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-2 flex items-baseline justify-between text-xlr8-muted">
+            <span>Límite 165 Hz</span>
+            <span class="tabular-nums">6.06 ms</span>
+          </div>
+          <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#121212]">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-[#383838]"
+              style="width: 36%"
+            />
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-2 flex items-baseline justify-between text-xlr8-dim">
+            <span>Límite 60 Hz</span>
+            <span class="tabular-nums">16.67 ms</span>
+          </div>
+          <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#121212]">
+            <div
+              data-gsap="bar"
+              class="h-full rounded-full bg-[#242424]"
+              style="width: 100%"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

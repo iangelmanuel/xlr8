@@ -1,0 +1,80 @@
+---
+title: Sesiones persistentes, cierre seguro y notificaciones
+description: Restauración automática de pestañas y salida, cierre seguro con Ctrl+C, bloqueo entre ventanas y notificaciones de escritorio OSC 9 / OSC 777.
+---
+
+import { Aside, FileTree } from "@astrojs/starlight/components"
+
+xlr8 está diseñado para que puedas cerrar tu equipo o reiniciar la app sin perder el contexto de tus proyectos ni matar abruptamente tus servidores y agentes.
+
+## Sesiones persistentes
+
+Cuando vuelves a abrir xlr8 (con `session.restore: true`, activo por defecto), recupera exactamente dónde te quedaste:
+
+- **Ventana:** posición, tamaño, monitor, estado maximizado o pantalla completa (si el monitor ya no está conectado, se centra en el monitor principal).
+- **Paneles y layout:** estado abierto/cerrado, lado (izquierda/derecha) y ancho de **Sessions**, **Files** y **Changes**, carpetas expandidas del árbol por raíz, navegador integrado (modo, tamaño/posición, viewport, zoom y URL) y paneles flotantes.
+- **Pestañas:** su orden, pestaña activa, perfil, directorio (`cwd`), título personalizado, archivo o diff abierto en la línea exacta, y la salida guardada con colores, atributos y enlaces `OSC 8`.
+- **Bloques restaurados:** la salida anterior aparece atenuada al 60 % encima de una banda `Session restored · <fecha>`, conservando sus bloques y horas originales. Puedes buscar, seleccionar, copiar y hacer scroll sobre ella con normalidad.
+  - Si un comando estaba en ejecución cuando cerraste normalmente, su bloque indica `^C · interrupted when xlr8 closed`.
+  - Si xlr8 se cerró por un fallo o apagado repentino, indica `interrupted · xlr8 did not close cleanly`.
+  - Pulsar **Rerun** en un bloque restaurado coloca el comando en el editor de entrada **sin ejecutarlo**.
+
+### Qué NO se restaura
+
+- **Procesos en ejecución:** cada pestaña inicia un shell nuevo en su carpeta; servidores, editores o agentes de IA deben volver a lanzarse.
+- **Pantalla alternativa de TUIs:** la vista full-screen de programas como `vim` o `htop` no se guarda.
+- Los comandos restaurados **no** se vuelven a sumar al historial ni a las estadísticas.
+- Si una carpeta ya no existe, la pestaña arranca en la carpeta del perfil (y la banda te avisa); si el perfil ya no existe, usa el perfil por defecto con un aviso.
+
+### Cuándo y dónde se guarda
+
+Un hilo independiente (`session-store`) guarda la sesión de forma atómica **2 segundos** después del último cambio y, bajo salida continua, como máximo cada `session.max_save_delay_secs` (**10 s** por defecto), además de un guardado final al cerrar. Un fallo inesperado pierde como máximo esos segundos. Solo se convierten las líneas nuevas de las pestañas que cambiaron.
+
+<FileTree>
+- data_dir/
+  - session.json metadatos de ventana, paneles, pestañas y bloques
+  - session.lock bloqueo de instancia propietaria de la sesión
+  - session.corrupt.json copia de respaldo si un session.json resultó ilegible
+  - session/
+    - \<tab_key\>.ansi últimas N líneas de salida por pestaña (con SGR y OSC 8)
+</FileTree>
+
+<Aside type="caution" title="Privacidad de los archivos .ansi">
+  La salida guardada en `session/<key>.ansi` es texto plano con códigos ANSI (**no está cifrada**). Cualquier token o secreto impreso en pantalla permanece ahí hasta que sale del límite `session.max_lines_per_tab` (5 000 por defecto). Si prefieres no guardar salida en disco, configura `"session": { "max_lines_per_tab": 0 }` (seguirá restaurando pestañas, carpetas y bloques vacíos) o ejecuta **Clear Saved Session** desde la paleta o *Settings → Session*.
+</Aside>
+
+### Múltiples ventanas y recuperación
+
+- **Propietario de sesión (`session.lock`):** la primera instancia de xlr8 que se abre toma `session.lock`: es la única que restaura y guarda la sesión. Si abres una segunda ventana de xlr8 en paralelo, arranca limpia y nunca pisa tu sesión principal. El SO libera el lock automáticamente al cerrar o ante un crash.
+- **Con `--profile`:** ejecutar `xlr8 --profile <nombre>` restaura tu sesión y además abre una pestaña activa con ese perfil.
+- **Archivo corrupto o de versión futura:** un `session.json` ilegible se renombra a `session.corrupt.json` y xlr8 arranca limpio con un aviso; uno creado por una versión más nueva de xlr8 se deja intacto.
+
+## Cierre seguro (_Safe close_)
+
+Cerrar la ventana o una pestaña no mata de golpe a los procesos en curso:
+
+1. A cada pestaña ocupada (con un comando corriendo o un TUI abierto; en Linux y macOS también en pestañas sin integración cuyo proceso en primer plano no sea el shell) se le envía **`Ctrl+C`**.
+2. Tras **300 ms** se envía un **segundo `Ctrl+C`** (necesario para salir limpiamente de agentes como Claude Code).
+3. Si el proceso sigue vivo tras `session.close_timeout_ms` (**1 500 ms** por defecto, rango `500`–`10 000`), se termina forzadamente.
+
+Mientras tanto, la ventana muestra `Stopping N processes…` (volver a intentar cerrarla termina al instante). Al cerrar una pestaña individual, desaparece de inmediato y su apagado continúa en segundo plano.
+
+Con `session.confirm_close` puedes elegir cuándo pedir confirmación: `"never"` (por defecto), `"running"` (solo si hay procesos corriendo) o `"always"`.
+
+## Notificaciones de escritorio
+
+Cuando ocurre un evento en una pestaña que **no estás mirando** (otra pestaña inactiva o la ventana minimizada/sin foco), xlr8 dispara:
+
+1. Una **notificación nativa de escritorio** (WinRT en Windows, Notification Center en macOS, D-Bus con `zbus` puro en Rust en Linux).
+2. Un aviso en la **barra de tareas / Dock** (parpadeo o rebote).
+3. Un **punto de acento** en la pestaña y en su fila de **Sessions** hasta que la abras.
+
+### Qué dispara notificaciones
+
+- **Secuencias OSC de programas (`notifications.osc: true`):**
+  - `OSC 9 ; <mensaje>` → muestra `xlr8 · <título de pestaña>` con el mensaje (por ejemplo `printf '\e]9;Build listo\a'`). Las subórdenes numeradas de ConEmu como `OSC 9;4;...` y `OSC 99` se ignoran.
+  - `OSC 777 ; notify ; <título> ; <cuerpo>` → por ejemplo `printf '\e]777;notify;Tests;Todo en verde\a'`.
+  - El texto se recorta a 200 caracteres y se limpian caracteres de control.
+- **Comandos largos (`notifications.long_command_secs: 10`):** cualquier comando que tarde al menos ese número de segundos notifica al terminar con `✓ <comando>` o `✗ <comando> · exit N` y su duración. Pon `0` para desactivarlo.
+
+Para evitar spam, xlr8 envía como máximo **una notificación por pestaña cada 2 segundos** (las adicionales solo marcan el punto en la pestaña). Con `notifications.enabled: false` se apagan todas las notificaciones, puntos y alertas de barra de tareas.

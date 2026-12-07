@@ -30,6 +30,12 @@ Todo lo compartido entre múltiples features vive en el nivel raíz de `src/`:
 - `src/layouts/` — Layouts raíz (`Layout.astro`).
 - `src/styles/` — Hoja de estilos global (`global.css`).
 
+## Interactividad y UI (Preact)
+
+- **Usar siempre Preact, nunca React**, cuando un componente necesite reactividad en el cliente (por ejemplo, demos interactivas, filtros dinámicos o islas con estado complejo).
+- Mantener el contenido estático en componentes `.astro` y reservar islas de Preact (`*.tsx` con directivas `client:visible` / `client:idle` / `client:load`) solo para las piezas que realmente requieren estado interactivo.
+- Nunca instalar `react`, `react-dom` ni `@astrojs/react`.
+
 ## Utilidades JavaScript y scripts en `.astro`
 
 Las utilidades globales en `src/libs/` siguen las convenciones de `angel-library`:
