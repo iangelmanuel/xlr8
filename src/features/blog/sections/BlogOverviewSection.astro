@@ -1,6 +1,7 @@
 ---
 import { getCollection } from "astro:content"
-import { getBlogSlug } from "@/features/blog/utils/format"
+import BlogHeaderVisual from "@/features/blog/components/BlogHeaderVisual.astro"
+import { formatReleaseDate, getBlogSlug } from "@/features/blog/utils/format"
 import { localizePath, type Locale } from "@/libs/i18n"
 
 interface Props {
@@ -28,20 +29,45 @@ const copy =
       }
 ---
 
-<section class="bg-black py-20 sm:py-28">
+<section
+  data-blog-overview
+  class="bg-black py-16 sm:py-24"
+>
   <div class="mx-auto max-w-4xl px-4 sm:px-6">
-    <header class="max-w-xl">
-      <h1 class="font-pixel text-4xl leading-tight tracking-tight text-xlr8-blue sm:text-5xl">
-        Blog &amp; Releases
-      </h1>
-      <p class="mt-3 text-base text-xlr8-muted">{copy.subtitle}</p>
+    {/* Minimal Editorial Header + Pure Geometric Visual */}
+    <header class="flex items-center justify-between gap-8 pb-10 sm:pb-12">
+      <div class="max-w-lg">
+        <h1
+          data-blog-gsap="header"
+          class="font-pixel text-4xl leading-tight tracking-[-0.02em] text-xlr8-blue sm:text-5xl"
+        >
+          Blog &amp; Releases
+        </h1>
+        <p
+          data-blog-gsap="header"
+          class="mt-3 text-base leading-relaxed text-xlr8-muted"
+        >
+          {copy.subtitle}
+        </p>
+      </div>
+
+      <BlogHeaderVisual />
     </header>
 
-    <div class="mt-12 space-y-4">
+    {/* Architectural Divider Hairline */}
+    <div
+      data-blog-gsap="rule"
+      class="h-px w-full bg-xlr8-border/80"
+      aria-hidden="true"
+    />
+
+    {/* Release Entries */}
+    <div class="mt-10 space-y-4">
       {entries.map((entry, index) => (
         <a
           href={localizePath(`/blog/${getBlogSlug(entry.id)}`, locale)}
-          class="group block rounded-[14px] border border-xlr8-border bg-black p-6 transition-all duration-200 hover:border-xlr8-blue/70 sm:p-7"
+          data-blog-card
+          class="group block rounded-[14px] border border-xlr8-border bg-black p-6 transition-colors duration-200 hover:border-xlr8-blue/70 sm:p-7"
         >
           <div class="grid gap-5 sm:grid-cols-12 sm:items-start sm:gap-6">
             {/* Prominent Version Column */}
@@ -52,7 +78,12 @@ const copy =
                 </span>
               </div>
               <div class="flex items-center gap-2 font-mono text-xs text-xlr8-dim">
-                <time datetime={entry.data.date}>{entry.data.date}</time>
+                <time
+                  datetime={entry.data.date}
+                  class="tabular-nums"
+                >
+                  {formatReleaseDate(entry.data.date, locale)}
+                </time>
                 {index === 0 && (
                   <span class="rounded-full bg-xlr8-blue/15 px-2 py-0.5 text-[10px] font-medium text-xlr8-blue">
                     {copy.latest}
@@ -97,3 +128,9 @@ const copy =
     </div>
   </div>
 </section>
+
+<script>
+  import { initBlogOverviewAnimations } from "@/features/blog/scripts/animations"
+
+  initBlogOverviewAnimations()
+</script>

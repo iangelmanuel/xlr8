@@ -75,7 +75,10 @@ const copy =
 >
   <div class="mx-auto max-w-5xl px-4 sm:px-6">
     {/* Top Navigation Bar */}
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <div
+      data-blog-gsap="post-top"
+      class="flex flex-wrap items-center justify-between gap-3"
+    >
       <a
         href={blogIndexHref}
         class="group inline-flex items-center gap-2 font-mono text-xs text-xlr8-muted transition-colors duration-150 hover:text-white"
@@ -101,8 +104,11 @@ const copy =
     </div>
 
     {/* Editorial Header */}
-    <header class="mt-10 max-w-3xl border-b border-xlr8-border/80 pb-9">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-xs text-xlr8-dim">
+    <header class="mt-10 max-w-3xl">
+      <div
+        data-blog-gsap="post-header"
+        class="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-xs text-xlr8-dim"
+      >
         <span class="rounded-full border border-xlr8-blue/60 bg-black px-2.5 py-0.5 font-semibold text-xlr8-blue tabular-nums">
           {entry.data.tag}
         </span>
@@ -120,33 +126,54 @@ const copy =
         </span>
       </div>
 
-      <h1 class="mt-5 font-pixel text-3xl leading-[1.12] tracking-[-0.02em] text-balance text-xlr8-blue sm:text-[2.65rem]">
+      <h1
+        data-blog-gsap="post-header"
+        class="mt-5 font-pixel text-3xl leading-[1.12] tracking-[-0.02em] text-balance text-xlr8-blue sm:text-[2.65rem]"
+      >
         {entry.data.title}
       </h1>
 
-      <p class="mt-5 text-base leading-[1.72] text-xlr8-muted sm:text-[1.125rem]">
+      <p
+        data-blog-gsap="post-header"
+        class="mt-5 text-base leading-[1.72] text-xlr8-muted sm:text-[1.125rem]"
+      >
         {entry.data.summary}
       </p>
 
-      <div class="mt-6 flex flex-wrap gap-1.5">
+      <div
+        data-blog-gsap="post-header"
+        class="mt-6 flex flex-wrap gap-1.5"
+      >
         {entry.data.tags.map((tag) => (
           <span class="rounded-full border border-xlr8-border bg-black px-2.5 py-0.5 font-mono text-[11px] text-xlr8-dim">
             {tag}
           </span>
         ))}
       </div>
+
+      <div
+        data-blog-gsap="rule"
+        class="mt-9 h-px w-full bg-xlr8-border/80"
+        aria-hidden="true"
+      />
     </header>
 
     {/* Body + Sticky Outline Rail */}
     <div class="mt-10 lg:grid lg:grid-cols-[minmax(0,1fr)_14rem] lg:items-start lg:gap-14">
       {/* Main Reading Column */}
       <div class="min-w-0 max-w-[68ch]">
-        <div class="xlr8-prose">
+        <div
+          data-blog-gsap="post-body"
+          class="xlr8-prose"
+        >
           <Content />
         </div>
 
         {/* Bottom Release Footer Meta */}
-        <div class="mt-14 flex flex-wrap items-center justify-between gap-4 rounded-[12px] border border-xlr8-border bg-black px-5 py-4">
+        <div
+          data-blog-gsap="post-reveal"
+          class="mt-14 flex flex-wrap items-center justify-between gap-4 rounded-[12px] border border-xlr8-border bg-black px-5 py-4"
+        >
           <div class="font-mono text-xs text-xlr8-dim">
             Release{" "}
             <span class="text-white tabular-nums">{entry.data.tag}</span>
@@ -166,6 +193,7 @@ const copy =
 
         {/* Previous / Next Release Navigation */}
         <nav
+          data-blog-gsap="post-reveal"
           aria-label={copy.releaseNavAria}
           class="mt-6 grid gap-3.5 sm:grid-cols-2"
         >
@@ -221,6 +249,7 @@ const copy =
 
       {/* Desktop Sticky Outline & Release Specs */}
       <aside
+        data-blog-gsap="post-aside"
         aria-label={copy.outlineAria}
         class="sticky top-24 hidden lg:block"
       >
@@ -275,7 +304,10 @@ const copy =
 </article>
 
 <script>
+  import { initBlogPostAnimations } from "@/features/blog/scripts/animations"
   import { $$, $opt, on } from "@/libs/dom"
+
+  initBlogPostAnimations()
 
   const article = $opt<HTMLElement>("#blog-article")
   const progressBar = $opt<HTMLElement>("#blog-read-progress")
