@@ -1,5 +1,6 @@
 ---
 import { SITE } from "@/config/site"
+import HeroLogoMosaic from "@/features/landingpage/components/HeroLogoMosaic.astro"
 import TerminalDemo from "@/features/landingpage/components/TerminalDemo"
 
 const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
@@ -8,9 +9,11 @@ const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
 
 <section
   id="demo"
-  class="bg-black pt-12 pb-20 sm:pt-20 sm:pb-28"
+  class="relative overflow-hidden bg-black pt-12 pb-20 sm:pt-20 sm:pb-28"
 >
-  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+  <HeroLogoMosaic />
+
+  <div class="relative z-10 mx-auto max-w-6xl px-4 sm:px-6">
     {/* Minimalist, commanding editorial header */}
     <div class="mx-auto max-w-3xl text-center">
       <h1
