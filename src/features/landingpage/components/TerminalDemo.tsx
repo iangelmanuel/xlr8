@@ -78,19 +78,6 @@ interface NextLogLine {
 const INITIAL_TABS: DemoTab[] = [
   {
     id: "tab-1",
-    title: "Claude Code",
-    tool: "claude",
-    mode: "claude",
-    shellName: "claude · TUI",
-    branch: "feat/v0.16",
-    cwd: "~/dev/xlr8",
-    gitAhead: 2,
-    gitAdd: 14,
-    gitDel: 6,
-    activeDot: true
-  },
-  {
-    id: "tab-2",
     title: "pnpm dev",
     tool: "pnpm",
     mode: "nextjs",
@@ -100,6 +87,19 @@ const INITIAL_TABS: DemoTab[] = [
     gitAhead: 0,
     gitAdd: 5,
     gitDel: 2,
+    activeDot: true
+  },
+  {
+    id: "tab-2",
+    title: "Claude Code",
+    tool: "claude",
+    mode: "claude",
+    shellName: "claude · TUI",
+    branch: "feat/v0.16",
+    cwd: "~/dev/xlr8",
+    gitAhead: 2,
+    gitAdd: 14,
+    gitDel: 6,
     activeDot: true
   },
   {
