@@ -11,6 +11,7 @@ export default defineConfig({
   output: "static",
   trailingSlash: "never",
   compressHTML: true,
+  prefetch: true,
   integrations: [
     preact({ include: ["**/*.tsx", "**/*.jsx"] }),
     starlight({
@@ -30,6 +31,36 @@ export default defineConfig({
         }
       },
       head: [
+        {
+          tag: "link",
+          attrs: {
+            rel: "preload",
+            href: "/fonts/Geist-Variable.woff2",
+            as: "font",
+            type: "font/woff2",
+            crossorigin: "anonymous"
+          }
+        },
+        {
+          tag: "link",
+          attrs: {
+            rel: "preload",
+            href: "/fonts/GeistMono-Variable.woff2",
+            as: "font",
+            type: "font/woff2",
+            crossorigin: "anonymous"
+          }
+        },
+        {
+          tag: "link",
+          attrs: {
+            rel: "preload",
+            href: "/fonts/GeistPixel-Square.woff2",
+            as: "font",
+            type: "font/woff2",
+            crossorigin: "anonymous"
+          }
+        },
         {
           tag: "script",
           content: AUTO_LOCALE_REDIRECT_SCRIPT
