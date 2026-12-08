@@ -57,12 +57,15 @@ with it.
 ## Brand Commitments
 
 - Name: **xlr8**.
-- Logo: a rounded black tile with a `>_` prompt in a cyan-to-violet gradient
-  (`assets/logo/`). Use the provided files; do not recolor, outline or redraw it.
-- Blue is the interface accent (focus, primary actions); the default look is mostly
-  black with dark blue-tinted greys. Tool logos keep their own brand colors.
-- Other graphic assets (web, screenshots, Linux and macOS packaging) belong to a future
-  spec.
+- Logo: a pixel `>_` prompt, a blue chevron (`#519AFD`) and a light underscore,
+  on a black rounded tile (`assets/logo/`, built by `scripts/logo.py`). Use the
+  provided files; do not recolor, outline or redraw it.
+- The logo's blue is the interface accent (focus, primary actions, hover); the default
+  look is pure black with neutral greys (no blue or warm tint) and white text, and
+  xlr8 Light is its counterpart. Tool logos are the tools' official artwork in their
+  own colors.
+- Web and social assets are in `assets/logo/web/` and `assets/logo/social/`;
+  screenshots and Linux and macOS packaging belong to a future spec.
 
 ## Evidence on Hand
 

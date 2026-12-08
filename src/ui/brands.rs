@@ -1,8 +1,12 @@
-//! Tool and shell logos for the session avatars (SPEC 12).
+//! Tool and shell logos for the sessions, the status bar and Stats.
 //!
-//! Each logo is one SVG path (24 × 24 view box) from simple-icons (CC0, see
-//! `assets/brands/LICENSE.md`), rasterized on demand into the glyph atlas by
-//! `zeno` and drawn as a mask in one color, like an icon glyph.
+//! Each logo is the tool's official artwork (`assets/brands/svg/`, see
+//! `assets/brands/LICENSE.md`), packed by `scripts/brands.py` into
+//! `assets/brands/<name>.bin`: 128 px, at most 24 colors with an alpha per
+//! pixel, in a variant for dark backgrounds and, when the artwork has one,
+//! another for light backgrounds. The interface draws each color as a layer
+//! of the one-channel glyph atlas, like the xlr8 logo (`ui::logo`), so the
+//! logos keep their own colors.
 //!
 //! [`detect`] maps a running command line (or a terminal title) to the tool
 //! it runs; [`running_label`] gives the name a tab shows for it.
@@ -10,15 +14,24 @@
 use crate::config::theme::Rgb;
 use crate::shell::profiles::{Profile, ShellKind};
 
-/// A logo the session avatar can show.
+use super::logo::{Layer, layers_of};
+
+/// Largest size a logo is drawn at (its packed side).
+pub const MAX_SIZE: u16 = 128;
+
+/// A logo the interface can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Brand {
     Claude,
     Gemini,
     OpenAi,
+    Codex,
     OpenCode,
     Copilot,
     Ollama,
+    Cursor,
+    Amp,
+    Qwen,
     Pnpm,
     Npm,
     Node,
@@ -37,13 +50,17 @@ pub enum Brand {
 }
 
 impl Brand {
-    pub const ALL: [Brand; 21] = [
+    pub const ALL: [Brand; 25] = [
         Brand::Claude,
         Brand::Gemini,
         Brand::OpenAi,
+        Brand::Codex,
         Brand::OpenCode,
         Brand::Copilot,
         Brand::Ollama,
+        Brand::Cursor,
+        Brand::Amp,
+        Brand::Qwen,
         Brand::Pnpm,
         Brand::Npm,
         Brand::Node,
@@ -61,57 +78,84 @@ impl Brand {
         Brand::Windows,
     ];
 
-    /// SVG path data in a 24 × 24 view box.
-    pub fn path(self) -> &'static str {
+    /// The packed artwork (`scripts/brands.py`).
+    fn data(self) -> &'static [u8] {
         match self {
-            Brand::Claude => include_str!("../../assets/brands/claude.path"),
-            Brand::Gemini => include_str!("../../assets/brands/googlegemini.path"),
-            Brand::OpenAi => include_str!("../../assets/brands/openai.path"),
-            Brand::OpenCode => include_str!("../../assets/brands/opencode.path"),
-            Brand::Copilot => include_str!("../../assets/brands/githubcopilot.path"),
-            Brand::Ollama => include_str!("../../assets/brands/ollama.path"),
-            Brand::Pnpm => include_str!("../../assets/brands/pnpm.path"),
-            Brand::Npm => include_str!("../../assets/brands/npm.path"),
-            Brand::Node => include_str!("../../assets/brands/nodedotjs.path"),
-            Brand::Yarn => include_str!("../../assets/brands/yarn.path"),
-            Brand::Bun => include_str!("../../assets/brands/bun.path"),
-            Brand::Deno => include_str!("../../assets/brands/deno.path"),
-            Brand::Python => include_str!("../../assets/brands/python.path"),
-            Brand::Docker => include_str!("../../assets/brands/docker.path"),
-            Brand::Git => include_str!("../../assets/brands/git.path"),
-            Brand::Bash => include_str!("../../assets/brands/gnubash.path"),
-            Brand::PowerShell => include_str!("../../assets/brands/powershell.path"),
-            Brand::Rust => include_str!("../../assets/brands/rust.path"),
-            Brand::Go => include_str!("../../assets/brands/go.path"),
-            Brand::Vite => include_str!("../../assets/brands/vite.path"),
-            Brand::Windows => include_str!("../../assets/brands/windows.path"),
+            Brand::Claude => include_bytes!("../../assets/brands/claude.bin"),
+            Brand::Gemini => include_bytes!("../../assets/brands/gemini.bin"),
+            Brand::OpenAi => include_bytes!("../../assets/brands/openai.bin"),
+            Brand::Codex => include_bytes!("../../assets/brands/codex.bin"),
+            Brand::OpenCode => include_bytes!("../../assets/brands/opencode.bin"),
+            Brand::Copilot => include_bytes!("../../assets/brands/copilot.bin"),
+            Brand::Ollama => include_bytes!("../../assets/brands/ollama.bin"),
+            Brand::Cursor => include_bytes!("../../assets/brands/cursor.bin"),
+            Brand::Amp => include_bytes!("../../assets/brands/amp.bin"),
+            Brand::Qwen => include_bytes!("../../assets/brands/qwen.bin"),
+            Brand::Pnpm => include_bytes!("../../assets/brands/pnpm.bin"),
+            Brand::Npm => include_bytes!("../../assets/brands/npm.bin"),
+            Brand::Node => include_bytes!("../../assets/brands/node.bin"),
+            Brand::Yarn => include_bytes!("../../assets/brands/yarn.bin"),
+            Brand::Bun => include_bytes!("../../assets/brands/bun.bin"),
+            Brand::Deno => include_bytes!("../../assets/brands/deno.bin"),
+            Brand::Python => include_bytes!("../../assets/brands/python.bin"),
+            Brand::Docker => include_bytes!("../../assets/brands/docker.bin"),
+            Brand::Git => include_bytes!("../../assets/brands/git.bin"),
+            Brand::Bash => include_bytes!("../../assets/brands/bash.bin"),
+            Brand::PowerShell => include_bytes!("../../assets/brands/powershell.bin"),
+            Brand::Rust => include_bytes!("../../assets/brands/rust.bin"),
+            Brand::Go => include_bytes!("../../assets/brands/go.bin"),
+            Brand::Vite => include_bytes!("../../assets/brands/vite.bin"),
+            Brand::Windows => include_bytes!("../../assets/brands/windows.bin"),
         }
-        .trim()
     }
 
-    /// The brand's color, tuned to read on a near-black background: the
-    /// logo is drawn in it on a disc tinted with it. Monochrome brands
-    /// (OpenAI, OpenCode, Copilot, Ollama) are a soft white.
+    /// The color layers of the logo at `size` px, in the variant for a
+    /// light (`light`) or dark background.
+    pub fn layers(self, light: bool, size: u16) -> Vec<Layer> {
+        match decode(self.data(), light) {
+            Some(img) => layers_of(
+                usize::from(img.side),
+                &img.palette,
+                &img.index,
+                &img.alpha,
+                size.clamp(1, MAX_SIZE),
+            ),
+            None => {
+                log::warn!("brand {self:?}: malformed logo data");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The brand's main color, for accents next to the logo (Stats bars).
+    /// Monochrome brands are a neutral grey.
     pub fn color(self) -> Rgb {
         let hex = match self {
             Brand::Claude => 0xd97757,
-            Brand::Gemini => 0x8f9bf6,
-            Brand::OpenAi | Brand::OpenCode | Brand::Copilot | Brand::Ollama => 0xeceef3,
-            Brand::Pnpm => 0xf69220,
-            Brand::Npm => 0xe0484a,
-            Brand::Node => 0x6cbf4f,
-            Brand::Yarn => 0x3aa3d4,
+            Brand::Gemini => 0x4f8df9,
+            Brand::OpenAi
+            | Brand::Codex
+            | Brand::OpenCode
+            | Brand::Copilot
+            | Brand::Ollama
+            | Brand::Cursor
+            | Brand::Qwen
+            | Brand::Rust
+            | Brand::Bash
+            | Brand::Deno => 0xa3a3a3,
+            Brand::Amp => 0x2f5fff,
+            Brand::Pnpm => 0xf9ad00,
+            Brand::Npm => 0xcb3837,
+            Brand::Node => 0x5fa04e,
+            Brand::Yarn => 0x2c8ebb,
             Brand::Bun => 0xfbf0df,
-            Brand::Deno => 0x70ffaf,
             Brand::Python => 0xffd43b,
-            Brand::Docker => 0x2496ed,
+            Brand::Docker => 0x1d63ed,
             Brand::Git => 0xf05032,
-            Brand::Bash => 0x5cc32f,
             Brand::PowerShell => 0x5391fe,
-            Brand::Rust => 0xdea584,
             Brand::Go => 0x00add8,
-            Brand::Vite => 0x9499ff,
-            Brand::Windows => 0x2a8fe0,
+            Brand::Vite => 0x863bff,
+            Brand::Windows => 0x00a4ef,
         };
         Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
     }
@@ -120,6 +164,57 @@ impl Brand {
     pub fn index(self) -> u8 {
         Brand::ALL.iter().position(|&b| b == self).unwrap_or(0) as u8
     }
+}
+
+/// One variant of a packed logo, unpacked.
+struct Packed {
+    side: u16,
+    palette: Vec<Rgb>,
+    index: Vec<u8>,
+    alpha: Vec<u8>,
+}
+
+/// Unpacks the variant for a light (`light`) or dark background; a logo
+/// with one variant uses it for both. `None` when malformed.
+fn decode(data: &[u8], light: bool) -> Option<Packed> {
+    let rest = data.strip_prefix(b"XLB1")?;
+    let (head, mut rest) = rest.split_at_checked(3)?;
+    let side = u16::from_le_bytes([head[0], head[1]]);
+    let variants = usize::from(head[2]);
+    let want = if light && variants > 1 { 1 } else { 0 };
+    let pixels = usize::from(side) * usize::from(side);
+    for v in 0..variants {
+        let (&k, tail) = rest.split_first()?;
+        let k = usize::from(k);
+        let (pal, tail) = tail.split_at_checked(k * 3)?;
+        let (count, tail) = tail.split_at_checked(4)?;
+        let runs = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
+        let (body, tail) = tail.split_at_checked(runs.checked_mul(3)?)?;
+        rest = tail;
+        if v != want {
+            continue;
+        }
+        let mut index = Vec::with_capacity(pixels);
+        let mut alpha = Vec::with_capacity(pixels);
+        for run in body.chunks_exact(3) {
+            let len = usize::from(run[0]);
+            if usize::from(run[1]) >= k.max(1) {
+                return None;
+            }
+            index.extend(std::iter::repeat_n(run[1], len));
+            alpha.extend(std::iter::repeat_n(run[2], len));
+        }
+        if index.len() != pixels {
+            return None;
+        }
+        return Some(Packed {
+            side,
+            palette: pal.chunks_exact(3).map(|c| Rgb(c[0], c[1], c[2])).collect(),
+            index,
+            alpha,
+        });
+    }
+    None
 }
 
 /// Program name of a command line: the first word that is not an
@@ -153,7 +248,10 @@ fn agent(name: &str) -> Option<(Brand, &'static str)> {
     Some(match name {
         "claude" | "anthropic-ai/claude-code" | "claude-code" => (Brand::Claude, "Claude Code"),
         "gemini" | "google/gemini-cli" | "gemini-cli" => (Brand::Gemini, "Gemini CLI"),
-        "codex" | "openai/codex" => (Brand::OpenAi, "Codex CLI"),
+        "codex" | "openai/codex" => (Brand::Codex, "Codex CLI"),
+        "cursor-agent" | "cursor" => (Brand::Cursor, "Cursor Agent"),
+        "amp" | "sourcegraph/amp" => (Brand::Amp, "Amp"),
+        "qwen" | "qwen-code/qwen-code" | "qwen-code" => (Brand::Qwen, "Qwen Code"),
         "opencode" | "opencode-ai" => (Brand::OpenCode, "OpenCode"),
         "copilot" | "github/copilot" => (Brand::Copilot, "Copilot CLI"),
         "ollama" => (Brand::Ollama, "Ollama"),
@@ -273,19 +371,17 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn every_logo_rasterizes() {
+    fn every_logo_decodes_in_both_variants() {
         for brand in Brand::ALL {
-            let (mask, placement) = zeno::Mask::new(brand.path())
-                .transform(Some(zeno::Transform::scale(1.0, 1.0)))
-                .size(24, 24)
-                .render();
-            assert_eq!((placement.width, placement.height), (24, 24));
-            let ink: u32 = mask.iter().map(|&a| u32::from(a)).sum();
-            assert!(
-                ink > 255 * 4,
-                "{brand:?} is empty: {ink} max {:?}",
-                mask.iter().max()
-            );
+            for light in [false, true] {
+                let img = decode(brand.data(), light).expect("valid logo data");
+                assert_eq!(img.side, MAX_SIZE, "{brand:?}");
+                let ink: u64 = img.alpha.iter().map(|&a| u64::from(a)).sum();
+                assert!(ink > 255 * 64, "{brand:?} is empty");
+                let layers = brand.layers(light, 20);
+                assert!(!layers.is_empty(), "{brand:?}");
+                assert!(layers.iter().all(|l| l.mask.len() == 400));
+            }
         }
     }
 
@@ -295,7 +391,8 @@ mod tests {
         assert_eq!(detect("claude --resume"), Some(Brand::Claude));
         assert_eq!(detect("npx @google/gemini-cli"), Some(Brand::Gemini));
         assert_eq!(detect("gemini"), Some(Brand::Gemini));
-        assert_eq!(detect("codex exec fix"), Some(Brand::OpenAi));
+        assert_eq!(detect("codex exec fix"), Some(Brand::Codex));
+        assert_eq!(detect("cursor-agent"), Some(Brand::Cursor));
         assert_eq!(detect("opencode"), Some(Brand::OpenCode));
         assert_eq!(detect("pnpm dev"), Some(Brand::Pnpm));
         assert_eq!(detect("pnpm dlx opencode"), Some(Brand::OpenCode));

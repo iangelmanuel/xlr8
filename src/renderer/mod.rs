@@ -130,9 +130,11 @@ impl GlyphSource for AtlasGlyphs<'_> {
     }
 }
 
-/// First atlas shape slot of the logo's color layers (brand logos use the
-/// slots below it).
-const LOGO_SHAPE_BASE: u8 = 128;
+/// First atlas shape slot of the xlr8 logo's color layers.
+const LOGO_SHAPE_BASE: u32 = 0x100;
+/// First atlas shape slot of the tool logos' color layers: brand, variant
+/// and color in the bits below.
+const BRAND_SHAPE_BASE: u32 = 0x10000;
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -146,6 +148,9 @@ pub struct Renderer {
     atlas: GlyphAtlas,
     /// Layers of the logo mark per pixel size: atlas shape slot and color.
     logo_layers: std::collections::HashMap<u16, Vec<(u8, crate::config::theme::Rgb)>>,
+    /// Layers of the tool logos per brand, variant and pixel size.
+    #[allow(clippy::type_complexity)]
+    brand_layers: std::collections::HashMap<(u8, bool, u16), Vec<(u8, crate::config::theme::Rgb)>>,
     grid: GridInstances,
     pipelines: Pipelines,
     cell: CellMetrics,
@@ -311,6 +316,7 @@ impl Renderer {
             fonts,
             atlas,
             logo_layers: std::collections::HashMap::new(),
+            brand_layers: std::collections::HashMap::new(),
             grid,
             pipelines,
             cell,
@@ -335,58 +341,83 @@ impl Renderer {
     /// Rasterizes every glyph of `shaped` into the shared atlas and pushes its
     /// [`UiGlyphInstance`]s into `out` at top-left `pos` (physical pixels).
     #[allow(dead_code)] // Used by UI builders in Steps 5–7.
-    /// Draws a logo (SPEC 12) as a `px` square mask at `pos`, in `color`.
-    /// Rasterized once per size into the glyph atlas.
+    /// Draws a tool logo at `px` (square) with its top-left at `pos`, in
+    /// its own colors at `alpha`: the variant for a light (`light`) or dark
+    /// background. Its color layers are rasterized once per size into the
+    /// atlas.
+    #[allow(clippy::too_many_arguments)]
     pub fn emit_brand(
         &mut self,
         brand: crate::ui::brands::Brand,
+        light: bool,
         pos: [f32; 2],
         px: f32,
-        color: [f32; 4],
+        alpha: f32,
         clip: [f32; 4],
         out: &mut UiDrawList,
     ) {
-        let size = px.round().clamp(1.0, 256.0) as u16;
-        let key = (brand.index(), size);
-        let entry = match self.atlas.get_shape(key) {
-            Some(entry) => entry,
-            None => {
-                let s = f32::from(size) / 24.0;
-                let (mask, _) = zeno::Mask::new(brand.path())
-                    .transform(Some(zeno::Transform::scale(s, s)))
-                    .size(u32::from(size), u32::from(size))
-                    .render();
+        let size = px
+            .round()
+            .clamp(1.0, f32::from(crate::ui::brands::MAX_SIZE)) as u16;
+        let slot_key = |slot: u8| {
+            BRAND_SHAPE_BASE
+                | (u32::from(brand.index()) << 9)
+                | (u32::from(light) << 8)
+                | u32::from(slot)
+        };
+        let cache_key = (brand.index(), light, size);
+        let cached = self.brand_layers.get(&cache_key).is_some_and(|layers| {
+            layers
+                .iter()
+                .all(|&(slot, _)| self.atlas.get_shape((slot_key(slot), size)).is_some())
+        });
+        if !cached {
+            let mut present = Vec::new();
+            for layer in brand.layers(light, size) {
                 let bitmap = atlas::GlyphBitmap {
                     width: u32::from(size),
                     height: u32::from(size),
                     left: 0,
                     top: 0,
-                    alpha: &mask,
+                    alpha: &layer.mask,
                 };
-                match self
+                if self
                     .atlas
-                    .insert_shape(&self.device, &self.queue, key, &bitmap)
+                    .insert_shape(
+                        &self.device,
+                        &self.queue,
+                        (slot_key(layer.slot), size),
+                        &bitmap,
+                    )
+                    .is_none()
                 {
-                    Some(entry) => entry,
-                    None => return,
+                    return;
                 }
+                present.push((layer.slot, layer.color));
             }
-        };
-        if entry.size[0] == 0 || entry.size[1] == 0 {
-            return;
+            self.brand_layers.insert(cache_key, present);
         }
-        let w = f32::from(entry.size[0]);
-        let h = f32::from(entry.size[1]);
-        let u0 = f32::from(entry.uv[0]);
-        let v0 = f32::from(entry.uv[1]);
-        out.push_glyph(UiGlyphInstance {
-            pos: [pos[0].round(), pos[1].round()],
-            size: [w, h],
-            uv_min: [u0, v0],
-            uv_max: [u0 + w, v0 + h],
-            color,
-            clip,
-        });
+        let Some(layers) = self.brand_layers.get(&cache_key) else {
+            return;
+        };
+        let pos = [pos[0].round(), pos[1].round()];
+        for &(slot, color) in layers {
+            let Some(entry) = self.atlas.get_shape((slot_key(slot), size)) else {
+                continue;
+            };
+            let w = f32::from(entry.size[0]);
+            let h = f32::from(entry.size[1]);
+            let u0 = f32::from(entry.uv[0]);
+            let v0 = f32::from(entry.uv[1]);
+            out.push_glyph(UiGlyphInstance {
+                pos,
+                size: [w, h],
+                uv_min: [u0, v0],
+                uv_max: [u0 + w, v0 + h],
+                color: crate::ui::layout::rgba(color, alpha),
+                clip,
+            });
+        }
     }
 
     /// Draws the xlr8 logo at `px` (square) with its top-left at `pos`, at
@@ -404,7 +435,7 @@ impl Renderer {
         let cached = self.logo_layers.get(&size).is_some_and(|layers| {
             layers.iter().all(|&(slot, _)| {
                 self.atlas
-                    .get_shape((LOGO_SHAPE_BASE + slot, size))
+                    .get_shape((LOGO_SHAPE_BASE + u32::from(slot), size))
                     .is_some()
             })
         });
@@ -418,7 +449,7 @@ impl Renderer {
                     top: 0,
                     alpha: &layer.mask,
                 };
-                let key = (LOGO_SHAPE_BASE + layer.slot, size);
+                let key = (LOGO_SHAPE_BASE + u32::from(layer.slot), size);
                 if self
                     .atlas
                     .insert_shape(&self.device, &self.queue, key, &bitmap)
@@ -435,7 +466,10 @@ impl Renderer {
         };
         let pos = [pos[0].round(), pos[1].round()];
         for &(slot, color) in layers {
-            let Some(entry) = self.atlas.get_shape((LOGO_SHAPE_BASE + slot, size)) else {
+            let Some(entry) = self
+                .atlas
+                .get_shape((LOGO_SHAPE_BASE + u32::from(slot), size))
+            else {
                 continue;
             };
             let w = f32::from(entry.size[0]);

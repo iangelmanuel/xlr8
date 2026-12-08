@@ -27,7 +27,7 @@ use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::{RectInstance, UiDrawList};
 use super::state::{HitRegion, TopbarAction, UiState, WidgetId};
-use super::text::{TextCache, UiFont};
+use super::text::TextCache;
 use super::widgets::{self, Painter};
 
 /// Physical pixel height of the top bar for effective scale `scale`
@@ -150,27 +150,33 @@ fn compute_tab_width(avail_w: f32, count: usize, gap: f32, scale: f32) -> f32 {
     equal.clamp(min_w, max_w)
 }
 
+/// A navigation button of the top bar (v0.16.0): the side panels, Stats,
+/// the browser and settings.
+pub struct NavButton {
+    pub action: TopbarAction,
+    pub icon: Icon,
+    /// Tooltip, with the shortcut when there is one.
+    pub tooltip: String,
+    /// Its panel or view is open: drawn selected.
+    pub active: bool,
+    /// A count at its top right (changed files, listening servers); none
+    /// with 0.
+    pub badge: usize,
+}
+
 /// Parameters controlling top bar layout and animation state.
 pub struct TopbarParams<'a> {
     pub title: &'a str,
     pub tabs: &'a [TabItem<'a>],
-    pub show_sidebar_toggle: bool,
-    pub sidebar_open: bool,
     /// Animated opacity (`0.0..=1.0`) of the horizontal tab strip.
     pub tab_bar_opacity: f32,
     pub dragging_tab: Option<TabId>,
     pub now: Instant,
     /// `Some` with custom decorations: draw the window buttons.
     pub window_buttons: Option<WindowButtons>,
-    /// Tooltip of the Files button, with its shortcut (SPEC 13).
-    pub files_tooltip: &'a str,
-    /// The sidebar shows the Files section: the button is drawn active.
-    pub files_active: bool,
-    /// Tooltip of the Browser button, with its shortcut (SPEC 14).
-    pub browser_tooltip: &'a str,
-    /// Local servers listening in the active tab: the button's badge
-    /// (none with 0).
-    pub browser_badge: usize,
+    /// The navigation buttons, left to right; the last one (Settings) is
+    /// set apart by a divider.
+    pub nav: &'a [NavButton],
 }
 
 /// State of the window buttons of a custom title bar.
@@ -242,141 +248,53 @@ pub fn render_topbar(
     let icon_size = (ICON_MD * scale).round();
     let radius = (RADIUS_MD * scale).round();
 
-    // Left: sidebar toggle button (visible in "both" and "sidebar" modes).
-    if params.show_sidebar_toggle {
-        let slot = row.next(btn_size, btn_size);
-        let id = WidgetId::SidebarToggle;
-        let hover_t = ui_state.hover_t(id, params.now);
-        let active_bg = if params.sidebar_open { 0.08 } else { 0.0 };
-        let bg_alpha = (active_bg + 0.08 * hover_t).min(0.20);
-        if bg_alpha > 0.001 {
-            out.push_rect(RectInstance {
-                pos: [slot.x, slot.y],
-                size: [slot.w, slot.h],
-                color: rgba(theme.foreground, bg_alpha),
-                border_color: [0.0; 4],
-                clip: bar.clip_array(),
-                radius: [radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-        let fg = if params.sidebar_open || ui_state.hovered == Some(id) {
-            rgba(theme.foreground, 0.95)
-        } else {
-            rgba(theme.ui.text_muted, 0.90)
-        };
-        emit_icon(
-            Icon::PanelLeft,
-            slot,
-            icon_size,
-            fg,
-            bar.clip_array(),
-            renderer,
-            text_cache,
-            out,
-        );
-        hits.push(HitRegion {
-            id,
-            rect: slot,
-            cursor: CursorIcon::Pointer,
-            tooltip: Some("Toggle Sidebar".to_owned()),
-            enabled: true,
-        });
-    }
-
-    // Right-aligned action buttons (right-to-left order).
-    let actions = [
-        (TopbarAction::Settings, Icon::Settings, "Settings", true),
-        (
-            TopbarAction::Browser,
-            Icon::Globe,
-            params.browser_tooltip,
-            true,
-        ),
-        (
-            TopbarAction::Files,
-            Icon::Folder,
-            params.files_tooltip,
-            true,
-        ),
-    ];
-    let disabled_fg = rgba(theme.ui.text_muted, 0.50);
-    let enabled_fg = rgba(theme.foreground, 0.80);
-    let hover_bg = rgba(theme.foreground, 0.05);
-
-    for (action, icon, tooltip, enabled) in actions {
+    // Right: the navigation buttons, laid out right to left; Settings is
+    // set apart by a divider.
+    let nav_icon = (ICON_MD * scale).round();
+    let divider_h = (CONTROL_H * scale * 0.55).round();
+    for (i, nav) in params.nav.iter().enumerate().rev() {
         let slot = row.next_right(btn_size, btn_size);
-        let id = WidgetId::TopbarAction(action);
-        let active = action == TopbarAction::Files && params.files_active;
-        if active {
-            out.push_rect(RectInstance {
-                pos: [slot.x, slot.y],
-                size: [slot.w, slot.h],
-                color: rgba(theme.foreground, 0.10),
-                border_color: [0.0; 4],
-                clip: bar.clip_array(),
-                radius: [radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        } else if ui_state.hovered == Some(id) {
-            out.push_rect(RectInstance {
-                pos: [slot.x, slot.y],
-                size: [slot.w, slot.h],
-                color: hover_bg,
-                border_color: [0.0; 4],
-                clip: bar.clip_array(),
-                radius: [radius; 4],
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-        emit_icon(
-            icon,
+        let id = WidgetId::TopbarAction(nav.action);
+        let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+        widgets::bar_button(
+            &mut p,
+            ui_state,
+            hits,
             slot,
-            icon_size,
-            if enabled { enabled_fg } else { disabled_fg },
-            bar.clip_array(),
-            renderer,
-            text_cache,
-            out,
-        );
-        hits.push(HitRegion {
+            nav.icon,
+            nav_icon,
             id,
-            rect: slot,
-            cursor: if enabled {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            },
-            tooltip: Some(tooltip.into()),
-            enabled,
-        });
-        if action == TopbarAction::Browser && params.browser_badge > 0 {
-            // The number of listening servers, top right of the icon.
-            let mut p = super::widgets::Painter::new(renderer, text_cache, out, theme, scale);
+            nav.active,
+            Some(nav.tooltip.clone()),
+            bar,
+        );
+        if nav.badge > 0 {
             let t = *p.tokens();
-            let text = if params.browser_badge > 9 {
-                "9+".to_owned()
+            let text = if nav.badge > 99 {
+                "99+".to_owned()
             } else {
-                params.browser_badge.to_string()
+                nav.badge.to_string()
             };
             let shaped = p.styled(&text, super::design::CAPTION, None);
             let h = (slot.h * 0.5).round().max(1.0);
             let w = (shaped.width + p.s(4.0)).max(h).ceil();
-            let badge = Rect::new(slot.right() - w + p.s(2.0), slot.y - p.s(1.0), w, h);
+            let badge = Rect::new(slot.right() - w + p.s(4.0), slot.y - p.s(2.0), w, h);
             p.rect(badge, rgba(t.accent, 1.0), None, h * 0.5, bar);
             let x = badge.x + (badge.w - shaped.width) * 0.5;
             p.emit_centered_y(&shaped, x, badge.y, badge.h, rgba(t.on_accent, 1.0), bar);
         }
+        if i + 1 == params.nav.len() && params.nav.len() > 1 {
+            // The divider between the panels and Settings.
+            let line = row.next_right(border_h, divider_h);
+            out.push_rect(RectInstance::solid(
+                [line.x, line.y],
+                [line.w, line.h],
+                rgba(theme.ui.border, 1.0),
+            ));
+        }
     }
+    let _ = radius;
+    let _ = icon_size;
 
     if let Some(buttons) = params.window_buttons {
         let mut p = super::widgets::Painter::new(renderer, text_cache, out, theme, scale);
@@ -469,7 +387,7 @@ fn render_tab_strip(
     let plus_w = split_h;
     let menu_w = p.s(ICON_MD + SPACE[1]);
     let sep_w = p.hairline();
-    let split_w = plus_w + menu_w + sep_w;
+    let split_w = plus_w;
 
     let max_strip_w = (center.w - split_w - gap).max(0.0);
     let count = params.tabs.len();
@@ -530,13 +448,7 @@ fn render_tab_strip(
         let is_dragged = params.dragging_tab == Some(tab.id);
 
         if tab.active {
-            p.rect(
-                rect,
-                fade(rgba(t.surface_elevated, 1.0)),
-                None,
-                radius,
-                strip,
-            );
+            p.rect(rect, fade(rgba(t.accent_soft, 1.0)), None, radius, strip);
         } else if hover_t > 0.001 || is_dragged {
             let a = if is_dragged {
                 StateAlpha::SELECTED
@@ -570,7 +482,7 @@ fn render_tab_strip(
             // Logos keep their brand color, dimmed on inactive tabs.
             Some(brand) => {
                 let a = if tab.active { alpha } else { alpha * 0.7 };
-                p.brand(brand, icon_slot, icon_px, rgba(brand.color(), a), clip);
+                p.brand(brand, icon_slot, icon_px, a, clip);
             }
             None => p.icon(tab.icon, icon_slot, icon_px, icon_fg, clip),
         }
@@ -679,7 +591,7 @@ fn render_tab_strip(
         tab_layout.indicator_shown = false;
     }
 
-    // Split `+` / `▾` button right of the strip.
+    // `+` right of the strip: the menu of every terminal profile.
     let split_x = if strip.w > 0.0 {
         strip.right() + gap
     } else {
@@ -687,102 +599,20 @@ fn render_tab_strip(
     };
     let split_y = center.y + ((center.h - split_h) * 0.5).floor();
     let plus_rect = Rect::new(split_x, split_y, plus_w, split_h);
-    let menu_rect = Rect::new(plus_rect.right() + sep_w, split_y, menu_w, split_h);
-    let btn_radius = p.s(RADIUS_MD);
-
-    let plus_hover = ui_state.hover_t(WidgetId::NewTab, now);
-    let menu_hover = ui_state.hover_t(WidgetId::NewTabMenu, now);
-    for (rect, hover, corners) in [
-        (plus_rect, plus_hover, [btn_radius, 0.0, 0.0, btn_radius]),
-        (menu_rect, menu_hover, [0.0, btn_radius, btn_radius, 0.0]),
-    ] {
-        if hover > 0.001 {
-            let tint = fade(p.fg(StateAlpha::PRESSED * hover));
-            p.out.push_rect(RectInstance {
-                pos: [rect.x, rect.y],
-                size: [rect.w, rect.h],
-                color: tint,
-                border_color: [0.0; 4],
-                clip: center.clip_array(),
-                radius: corners,
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-    }
-    if plus_hover > 0.001 || menu_hover > 0.001 {
-        let inset = p.s(SPACE[2]);
-        p.rect(
-            Rect::new(
-                plus_rect.right(),
-                split_y + inset,
-                sep_w,
-                (split_h - inset * 2.0).max(4.0),
-            ),
-            rgba(t.border, alpha),
-            None,
-            0.0,
-            center,
-        );
-    }
-    let muted = rgba(t.text_muted, alpha);
-    let plus_fg = if ui_state.hovered == Some(WidgetId::NewTab) {
-        p.fg(alpha)
-    } else {
-        muted
-    };
+    let _ = (menu_w, sep_w, icon_px);
     let icon_md = p.s(ICON_MD);
-    p.icon(Icon::Plus, plus_rect, icon_md, plus_fg, center);
-    hits.push(HitRegion {
-        id: WidgetId::NewTab,
-        rect: plus_rect,
-        cursor: CursorIcon::Pointer,
-        tooltip: Some("New Tab".to_owned()),
-        enabled: true,
-    });
-    let menu_fg = if ui_state.hovered == Some(WidgetId::NewTabMenu) {
-        p.fg(alpha)
-    } else {
-        muted
-    };
-    p.icon(Icon::ChevronDown, menu_rect, icon_px, menu_fg, center);
-    hits.push(HitRegion {
-        id: WidgetId::NewTabMenu,
-        rect: menu_rect,
-        cursor: CursorIcon::Pointer,
-        tooltip: Some("New Tab with Profile".to_owned()),
-        enabled: true,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_icon(
-    icon: Icon,
-    slot: Rect,
-    size: f32,
-    color: [f32; 4],
-    clip: [f32; 4],
-    renderer: &mut Renderer,
-    text_cache: &mut TextCache,
-    out: &mut UiDrawList,
-) {
-    let mut buf = [0u8; 4];
-    let icon_str = icon.codepoint().encode_utf8(&mut buf);
-    let shaped = text_cache
-        .shape(
-            renderer.fonts_mut(),
-            icon_str,
-            UiFont::Icon,
-            size,
-            400,
-            None,
-        )
-        .clone();
-    let ix = slot.x + ((slot.w - shaped.width) * 0.5).floor();
-    let iy = slot.y + ((slot.h - shaped.height) * 0.5).floor();
-    renderer.emit_ui_text(&shaped, [ix, iy], color, clip, out);
+    widgets::bar_button(
+        &mut p,
+        ui_state,
+        hits,
+        plus_rect,
+        Icon::Plus,
+        icon_md,
+        WidgetId::NewTab,
+        false,
+        Some("New Tab".to_owned()),
+        center,
+    );
 }
 
 #[cfg(test)]

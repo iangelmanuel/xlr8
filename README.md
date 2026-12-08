@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.15.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.16.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,7 +16,9 @@
 
 ## Status
 
-`v0.15.0`: a terminal that remembers its tabs and their output, closes
+`v0.16.0`: a pure black, neutral grey interface with side panels you place
+at the left or the right, the tools' real logos and a Stats view; a terminal
+that remembers its tabs and their output, closes
 safely with `Ctrl+C`, previews your local servers in its own browser panel
 (docked or floating) and notifies you, with a floating-capable file explorer, a code viewer, git diffs and «Open in editor»,
 its own design system and window decorations, a
@@ -30,6 +32,24 @@ own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
 
+- **Visual redesign (v0.16):** xlr8 Dark is pure black (`#000000`) with
+  neutral greys (no blue or warm tint), white text and the input in `#ffffff`,
+  descriptions in a light grey; xlr8 Light is its exact counterpart. The top
+  bar holds the navigation — **Sessions**, **Files**, **Changes**, **Stats**,
+  **Browser**, **Settings** — and each of Sessions, Files and Changes is a
+  side panel you can open together, side by side, and move to the left or the
+  right (its header's button); widths and sides are saved with the session.
+  The Sessions panel runs the full height of the window; the shell, folder and
+  branch line floats under the terminal, without a bar. `+` always opens the
+  menu of every terminal. Sessions, the status line, the profile menu and
+  Stats show the tools' official logos in their own colors (Claude, Gemini,
+  OpenAI, Codex, Copilot, Cursor, Node, Bun, pnpm, Python, Rust, Go, Docker,
+  PowerShell…). **Stats** is a full view in the terminal's place with
+  Overview, Commands, AI usage, Models and **Tasks** (prompts sent to the
+  agents, against their tokens and cost), every value with details on hover.
+  Hovered buttons turn blue. `Ctrl+V` pastes on Windows and Linux (and sends
+  `^V` when the clipboard holds an image). A new logo, with app, web and
+  social assets in [`assets/logo/`](assets/logo/).
 - **Sessions, safe close, built-in browser & notifications (v0.15):** reopening
   xlr8 brings back the window, the sidebar and every tab — profile, folder,
   title, open file or diff and its output with colors, dimmed under a
@@ -133,15 +153,16 @@ characters:
   subcommands and aliases), `↑`/`↓` across the session and the history, and a
   fuzzy `Ctrl+R` search. All local: no AI, no network, and nothing touches the
   disk on the UI thread.
-- **Stats:** commands run, success rate, average duration, a year of activity,
-  most used programs and directories, the slowest commands and focused time per
-  day; and an **AI** tab with the tokens, estimated cost and active time of
-  Claude Code, Codex CLI, Gemini CLI and OpenCode (per tool, model, hour and
-  day), read from their local logs. History and statistics are JSON files
+- **Stats:** a view in the terminal's place (top bar's Stats button) with
+  commands run, success rate, durations, a year of activity, the most used
+  programs (with their logos) and directories, the slowest commands and
+  focused time per day; the tokens, estimated cost, active time and tasks of
+  Claude Code, Codex CLI, Gemini CLI and OpenCode (per agent, model, hour and
+  day), read from their local logs; every value shows its details on hover. History and statistics are JSON files
   (`history.json`, `stats.json`, `ai_usage.json`) written atomically in the
   background, exportable with `--export-settings`.
-- **Sessions that say what runs:** each session shows the logo of its tool or
-  shell (Claude, Gemini, Codex, OpenCode, pnpm, Node, Bash, PowerShell…) and is
+- **Sessions that say what runs:** each session shows the official logo of its
+  tool or shell (Claude, Gemini, Codex, OpenCode, pnpm, Node, Bash, PowerShell…) and is
   titled by the running command (`Claude Code`, `pnpm dev`) or the shell, with
   its git branch underneath; a search field filters them.
 - **Multi-session tabs & sidebar:** open multiple shell sessions in one window
@@ -152,7 +173,7 @@ characters:
   bar when the sidebar is closed), `"tabs"` and `"sidebar"` configured in
   `config.json` (`layout`). Supports inline tab renaming (double-click / `F2`),
   background activity/exit dots, drag-and-drop reordering, middle-click close,
-  overflow scroll and a split `+` / `▾` profile menu button.
+  overflow scroll and a `+` button that opens the menu of every profile.
 - **Command palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):** fuzzy search across
   actions (with live shortcut badges), open tabs, visible profiles and themes
   (switched live in memory).
@@ -161,8 +182,8 @@ characters:
   states and hot-reloaded `theme` / `ui_scale` / `layout`; xlr8's own title bar
   on Windows and Linux, the transparent titlebar with the system buttons on
   macOS.
-- **Status bar & git:** active profile with icon, abbreviated `cwd` (`~` + full
-  path tooltip), and live git status (branch or `@oid`, ahead/behind `↑N ↓M`,
+- **Status line & git:** under the terminal, the shell's logo and profile, a
+  folder icon and the abbreviated `cwd` (`~` + full path tooltip), and live git status (branch or `@oid`, ahead/behind `↑N ↓M`,
   dirty marker, `+N −M` vs HEAD) cached and deduplicated per `cwd` on a
   background thread with zero polling.
 - **Toasts:** stackable notifications in the bottom-right corner for config,
@@ -232,8 +253,8 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–9 | Ctrl+1 .. Ctrl+9 | Cmd+1 .. Cmd+9 |
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
-| Toggle sidebar | Ctrl+B | Cmd+B |
-| Files / Changes in the sidebar | Ctrl+Shift+E / Ctrl+Shift+G | Cmd+Shift+E / Cmd+Shift+G |
+| Sessions panel | Ctrl+B | Cmd+B |
+| Files / Changes panels | Ctrl+Shift+E / Ctrl+Shift+G | Cmd+Shift+E / Cmd+Shift+G |
 | Open in the external editor | Ctrl+Shift+O | Cmd+Shift+O |
 | Viewer: find / go to line / close | Ctrl+F / Ctrl+G / Esc | Cmd+F / Cmd+L / Esc |
 | Diff: inline or side by side / next, previous hunk | Alt+V / F7, Shift+F7 | Option+V / F7, Shift+F7 |
@@ -243,7 +264,7 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 | Settings | Ctrl+, | Cmd+, |
 | Previous / next block | Ctrl+↑ / Ctrl+↓ | Cmd+↑ / Cmd+↓ |
 | Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
-| Paste | Ctrl+Shift+V | Cmd+V |
+| Paste | Ctrl+V or Ctrl+Shift+V | Cmd+V |
 | Copy selection / paste | Right click | Right click |
 | Paste PRIMARY (Linux) | Middle click | — |
 | Search | Ctrl+Shift+F | Cmd+F |

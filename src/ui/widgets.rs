@@ -172,20 +172,29 @@ impl<'a> Painter<'a> {
         self.emit(&shaped, x, y, color, clip);
     }
 
-    /// Draws a logo (SPEC 12) of `size` pixels centered in `slot`.
+    /// Draws a tool logo of `size` pixels centered in `slot`, in its own
+    /// colors (the variant for the theme's background) at `alpha`.
     pub fn brand(
         &mut self,
         brand: super::brands::Brand,
         slot: Rect,
         size: f32,
-        color: [f32; 4],
+        alpha: f32,
         clip: Rect,
     ) {
         let size = size.round();
         let x = slot.x + ((slot.w - size) * 0.5).floor();
         let y = slot.y + ((slot.h - size) * 0.5).floor();
-        self.renderer
-            .emit_brand(brand, [x, y], size, color, clip.clip_array(), self.out);
+        let light = self.theme.variant == crate::config::theme::Variant::Light;
+        self.renderer.emit_brand(
+            brand,
+            light,
+            [x, y],
+            size,
+            alpha,
+            clip.clip_array(),
+            self.out,
+        );
     }
 
     /// The xlr8 logo, `size` px square, centered in `slot`.
@@ -195,22 +204,6 @@ impl<'a> Painter<'a> {
         let y = slot.y + ((slot.h - size) * 0.5).floor();
         self.renderer
             .emit_logo([x, y], size, alpha, clip.clip_array(), self.out);
-    }
-
-    /// A ring of `width` around the edge of `rect` (nothing inside).
-    pub fn ring(&mut self, rect: Rect, color: [f32; 4], width: f32, radius: f32, clip: Rect) {
-        self.out.push_rect(RectInstance {
-            pos: [rect.x, rect.y],
-            size: [rect.w, rect.h],
-            color: [0.0; 4],
-            border_color: color,
-            clip: clip.clip_array(),
-            radius: [radius; 4],
-            border_width: width,
-            shadow_blur: 0.0,
-            shadow_offset: [0.0; 2],
-            shadow_color: [0.0; 4],
-        });
     }
 
     /// `foreground` at `alpha`: the hover, press and selection overlays.
@@ -367,9 +360,58 @@ pub fn icon_button(
         p.rect(rect, tint, None, radius, clip);
     }
     let size = p.s(ICON_MD);
-    let color = p.fg(0.85);
+    let color = state_color(p, ui.hovered == Some(id), true);
     p.icon(icon, rect, size, color, clip);
     push_hit(hits, id, rect, CursorIcon::Pointer);
+}
+
+/// Color of the icon or label of a hoverable control (v0.16.0): `accent`
+/// while hovered, so the control in use reads at a glance; the foreground
+/// when `active`; `text_muted` at rest.
+pub fn state_color(p: &Painter, hovered: bool, active: bool) -> [f32; 4] {
+    let t = p.tokens();
+    if hovered {
+        rgba(t.accent, 1.0)
+    } else if active {
+        p.fg(1.0)
+    } else {
+        rgba(t.text_muted, 1.0)
+    }
+}
+
+/// A square icon button of a panel header or bar (v0.16.0): a neutral tint
+/// and the `accent` icon while hovered, the foreground icon when `active`.
+#[allow(clippy::too_many_arguments)]
+pub fn bar_button(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    icon: Icon,
+    icon_px: f32,
+    id: WidgetId,
+    active: bool,
+    tooltip: Option<String>,
+    clip: Rect,
+) {
+    let hovered = ui.hovered == Some(id);
+    let hover = ui.hover_t(id, Instant::now());
+    let radius = p.s(RADIUS_MD);
+    let base = if active { StateAlpha::SELECTED } else { 0.0 };
+    let alpha = (base + StateAlpha::HOVER * hover).min(0.3);
+    if alpha > 0.001 {
+        let tint = p.fg(alpha);
+        p.rect(rect, tint, None, radius, clip);
+    }
+    let color = state_color(p, hovered, active);
+    p.icon(icon, rect, icon_px, color, clip);
+    hits.push(HitRegion {
+        id,
+        rect: rect.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip,
+        enabled: true,
+    });
 }
 
 // ---------------------------------------------------------------------------

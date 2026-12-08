@@ -21,6 +21,10 @@ pub enum Action {
     /// Ctrl+C on Windows/Linux: copies if there is a selection, otherwise
     /// the key goes to the PTY as `^C`.
     CopyOrInterrupt,
+    /// Ctrl+V on Windows/Linux (v0.16.0): pastes the clipboard's text;
+    /// without text (an image) the key goes to the program as `^V`, so an
+    /// agent can read the image itself.
+    PasteOrLiteral,
     OpenSearch,
     ScrollPageUp,
     ScrollPageDown,
@@ -89,13 +93,14 @@ pub enum Action {
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 43;
+    pub const COUNT: usize = 44;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
         Action::Copy,
         Action::Paste,
         Action::CopyOrInterrupt,
+        Action::PasteOrLiteral,
         Action::OpenSearch,
         Action::ScrollPageUp,
         Action::ScrollPageDown,
@@ -144,6 +149,7 @@ impl Action {
             Action::Copy => "copy",
             Action::Paste => "paste",
             Action::CopyOrInterrupt => "copy_or_interrupt",
+            Action::PasteOrLiteral => "paste_or_literal",
             Action::OpenSearch => "open_search",
             Action::ScrollPageUp => "scroll_page_up",
             Action::ScrollPageDown => "scroll_page_down",
@@ -194,6 +200,7 @@ impl Action {
             Action::Copy => "Copy",
             Action::Paste => "Paste",
             Action::CopyOrInterrupt => "Copy or Interrupt",
+            Action::PasteOrLiteral => "Paste (or send ^V)",
             Action::OpenSearch => "Find in Terminal",
             Action::ScrollPageUp => "Scroll Page Up",
             Action::ScrollPageDown => "Scroll Page Down",
@@ -494,27 +501,31 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Platform::Macos => ModMask::CMD,
         Platform::Windows | Platform::Linux => ctrl,
     };
-    let (primary, secondary, copy_or_interrupt, tab_num_mod, rename_combo) = match platform {
-        Platform::Macos => (
-            ModMask::CMD,
-            ModMask::CMD.with(ModMask::SHIFT),
-            None,
-            ModMask::CMD,
-            (ch('r'), ModMask::CMD.with(ModMask::SHIFT)),
-        ),
-        Platform::Windows | Platform::Linux => (
-            ctrl_shift,
-            ctrl_shift,
-            Some((ch('c'), ctrl)),
-            ctrl,
-            (named(NamedKey::F2), ModMask::NONE),
-        ),
-    };
+    let (primary, secondary, copy_or_interrupt, paste_or_literal, tab_num_mod, rename_combo) =
+        match platform {
+            Platform::Macos => (
+                ModMask::CMD,
+                ModMask::CMD.with(ModMask::SHIFT),
+                None,
+                None,
+                ModMask::CMD,
+                (ch('r'), ModMask::CMD.with(ModMask::SHIFT)),
+            ),
+            Platform::Windows | Platform::Linux => (
+                ctrl_shift,
+                ctrl_shift,
+                Some((ch('c'), ctrl)),
+                Some((ch('v'), ctrl)),
+                ctrl,
+                (named(NamedKey::F2), ModMask::NONE),
+            ),
+        };
     [
         // SPEC 03/04
         Some((ch('c'), primary)),
         Some((ch('v'), primary)),
         copy_or_interrupt,
+        paste_or_literal,
         Some((ch('f'), primary)),
         Some((named(NamedKey::PageUp), shift)),
         Some((named(NamedKey::PageDown), shift)),
@@ -859,7 +870,7 @@ mod tests {
             assert_eq!(map.lookup(&ch("v"), ctrl_shift), Some(Action::Paste));
             assert_eq!(map.lookup(&ch("f"), ctrl_shift), Some(Action::OpenSearch));
             assert_eq!(map.lookup(&ch("c"), ctrl), Some(Action::CopyOrInterrupt));
-            assert_eq!(map.lookup(&ch("v"), ctrl), None);
+            assert_eq!(map.lookup(&ch("v"), ctrl), Some(Action::PasteOrLiteral));
             assert_eq!(map.lookup(&ch("f"), ctrl), None);
             assert_eq!(map.lookup(&ch("c"), NONE), None);
             // Cmd shortcuts do nothing on Windows/Linux.
@@ -1070,7 +1081,8 @@ mod tests {
             // (SPEC 14).
             let unbound = 5;
             let expected = match platform {
-                Platform::Macos => Action::COUNT - unbound - 1, // copy_or_interrupt is None on macOS
+                // copy_or_interrupt and paste_or_literal are None on macOS.
+                Platform::Macos => Action::COUNT - unbound - 2,
                 Platform::Windows | Platform::Linux => Action::COUNT - unbound,
             };
             assert_eq!(map.map.len(), expected, "{platform:?}");

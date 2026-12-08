@@ -70,9 +70,26 @@ pub fn layers(size: u16) -> Vec<Layer> {
         log::warn!("logo: malformed mark data");
         return Vec::new();
     };
-    let size = usize::from(size.clamp(1, MAX_SIZE));
-    let n = mark.side;
-    let k = mark.palette.len();
+    let size = size.clamp(1, MAX_SIZE);
+    layers_of(mark.side, &mark.palette, mark.index, mark.alpha, size)
+}
+
+/// The non-empty color layers of a paletted image (`side` × `side`, an
+/// index and an alpha per pixel) scaled to `size` px with a box filter, in
+/// palette order. Shared with the tool logos (`ui::brands`).
+pub fn layers_of(
+    side: usize,
+    palette: &[Rgb],
+    index: &[u8],
+    alpha: &[u8],
+    size: u16,
+) -> Vec<Layer> {
+    let size = usize::from(size.max(1)).min(side.max(1));
+    let n = side;
+    let k = palette.len();
+    if n == 0 || k == 0 || index.len() < n * n || alpha.len() < n * n {
+        return Vec::new();
+    }
     // Box filter: every source pixel adds its alpha to its layer in the
     // target pixel it falls in; the sums are divided by the pixel count.
     let mut sums = vec![0u32; k * size * size];
@@ -84,7 +101,8 @@ pub fn layers(size: u16) -> Vec<Layer> {
             let src = sy * n + sx;
             let dst = ty * size + tx;
             counts[dst] += 1;
-            sums[usize::from(mark.index[src]) * size * size + dst] += u32::from(mark.alpha[src]);
+            let layer = usize::from(index[src]).min(k - 1);
+            sums[layer * size * size + dst] += u32::from(alpha[src]);
         }
     }
     // The layers are drawn back to front with `over`, so a layer's alpha is
@@ -117,7 +135,7 @@ pub fn layers(size: u16) -> Vec<Layer> {
                 .collect();
             Some(Layer {
                 slot: layer as u8,
-                color: mark.palette[layer],
+                color: palette[layer],
                 mask,
             })
         })

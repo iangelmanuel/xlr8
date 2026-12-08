@@ -28,8 +28,10 @@ use serde_json::Value;
 
 use crate::localtime;
 
-/// Current `ai_usage.json` format version.
-pub const AI_VERSION: u32 = 1;
+/// Current `ai_usage.json` format version. Version 2 (v0.16.0) adds the
+/// tasks; a version 1 file is read again from the logs and keeps the days
+/// whose logs are gone.
+pub const AI_VERSION: u32 = 2;
 /// A pause between two messages longer than this does not count as active
 /// time.
 const IDLE_GAP_SECS: i64 = 300;
@@ -48,6 +50,9 @@ pub struct Usage {
     pub cost_micros: u64,
     pub messages: u64,
     pub active_secs: u64,
+    /// Tasks: the prompts a person sent to the agent (v0.16.0), to weigh
+    /// tokens and cost per task.
+    pub tasks: u64,
 }
 
 impl Usage {
@@ -63,6 +68,17 @@ impl Usage {
         self.cost_micros += other.cost_micros;
         self.messages += other.messages;
         self.active_secs += other.active_secs;
+        self.tasks += other.tasks;
+    }
+
+    /// Tokens per task; `None` without tasks.
+    pub fn tokens_per_task(&self) -> Option<u64> {
+        (self.tasks > 0).then(|| self.tokens() / self.tasks)
+    }
+
+    /// Cost per task in USD; `None` without tasks.
+    pub fn cost_per_task(&self) -> Option<f64> {
+        (self.tasks > 0).then(|| self.cost_usd() / self.tasks as f64)
     }
 
     pub fn cost_usd(&self) -> f64 {
@@ -111,7 +127,8 @@ impl Default for AiStats {
     }
 }
 
-/// One message with its usage, as read from a log.
+/// One message with its usage, as read from a log; a person's prompt is a
+/// task (`usage.tasks == 1`, nothing else).
 #[derive(Debug, Clone, PartialEq)]
 struct Event {
     ts: i64,
@@ -119,11 +136,28 @@ struct Event {
     usage: Usage,
 }
 
+impl Event {
+    fn task(ts: i64) -> Self {
+        Self {
+            ts,
+            model: String::new(),
+            usage: Usage {
+                tasks: 1,
+                ..Usage::default()
+            },
+        }
+    }
+
+    fn is_task(&self) -> bool {
+        self.usage.tasks > 0 && self.usage.tokens() == 0
+    }
+}
+
 impl AiStats {
     /// Parses `ai_usage.json`; `None` when invalid or of another version.
     pub fn from_json(text: &str) -> Option<Self> {
         let mut stats: AiStats = serde_json::from_str(text).ok()?;
-        if stats.version != AI_VERSION {
+        if stats.version != AI_VERSION && stats.version != 1 {
             return None;
         }
         stats.hours.resize(24, 0);
@@ -179,7 +213,42 @@ impl AiStats {
         total
     }
 
+    /// A fresh scan (`self`) keeps what an older file (`old`) knew and the
+    /// logs no longer have: its days and models missing here, and the
+    /// larger count of each hour.
+    pub fn merge_missing(&mut self, old: &AiStats) {
+        for (day, tools) in &old.days {
+            self.days
+                .entry(day.clone())
+                .or_insert_with(|| tools.clone());
+        }
+        for (model, usage) in &old.models {
+            self.models.entry(model.clone()).or_insert(*usage);
+        }
+        for (mine, theirs) in self.hours.iter_mut().zip(&old.hours) {
+            *mine = (*mine).max(*theirs);
+        }
+    }
+
+    /// Tasks of every tool on `day`.
+    pub fn day_tasks(&self, day: &str) -> u64 {
+        self.days
+            .get(day)
+            .map_or(0, |tools| tools.values().map(|u| u.tasks).sum())
+    }
+
     fn record(&mut self, tool: &str, event: &Event, prev_ts: i64, offset: i32) {
+        if event.is_task() {
+            // A prompt: a task of the day, no tokens, model or time.
+            let day = localtime::date_string(event.ts, offset);
+            self.days
+                .entry(day)
+                .or_default()
+                .entry(tool.to_owned())
+                .or_default()
+                .tasks += 1;
+            return;
+        }
         let mut usage = event.usage;
         let gap = event.ts - prev_ts;
         if prev_ts > 0 && (0..=IDLE_GAP_SECS).contains(&gap) {
@@ -252,7 +321,9 @@ impl AiStats {
         for line in text.lines() {
             if let Some(event) = parse(line, &mut mark) {
                 self.record(tool, &event, mark.last_ts, offset);
-                mark.last_ts = event.ts;
+                if !event.is_task() {
+                    mark.last_ts = event.ts;
+                }
             }
         }
         self.files.insert(key, mark);
@@ -281,7 +352,9 @@ impl AiStats {
             }
             if let Some(event) = codex_event(line, &model, &mut mark) {
                 self.record("Codex CLI", &event, mark.last_ts, offset);
-                mark.last_ts = event.ts;
+                if !event.is_task() {
+                    mark.last_ts = event.ts;
+                }
             }
         }
         mark.last_id = model;
@@ -313,7 +386,9 @@ impl AiStats {
         let start = usize::try_from(mark.offset).unwrap_or(usize::MAX);
         for event in events.iter().skip(start) {
             self.record(tool, event, mark.last_ts, offset);
-            mark.last_ts = event.ts;
+            if !event.is_task() {
+                mark.last_ts = event.ts;
+            }
         }
         mark.offset = events.len() as u64;
         mark.last_total = len;
@@ -325,11 +400,17 @@ impl AiStats {
 /// Runs on the `ai-usage` thread.
 pub fn scan_and_save() -> AiStats {
     let file = crate::config::paths::Paths::detect().map(|p| p.ai_usage_file());
-    let mut stats = file
+    let loaded = file
         .as_deref()
         .and_then(|f| fs::read_to_string(f).ok())
-        .and_then(|t| AiStats::from_json(&t))
-        .unwrap_or_default();
+        .and_then(|t| AiStats::from_json(&t));
+    // A version 1 file has no tasks: the logs are read again from the
+    // start and the file only adds what they lost.
+    let legacy = loaded.as_ref().filter(|s| s.version != AI_VERSION).cloned();
+    let mut stats = match loaded {
+        Some(s) if s.version == AI_VERSION => s,
+        _ => AiStats::default(),
+    };
     let Some(home) = dirs::home_dir() else {
         return stats;
     };
@@ -339,6 +420,9 @@ pub fn scan_and_save() -> AiStats {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     let before = stats.clone();
     stats.scan(&home, now_secs, localtime::local_offset_secs(now));
+    if let Some(old) = &legacy {
+        stats.merge_missing(old);
+    }
     if stats != before
         && let Some(file) = file
     {
@@ -437,8 +521,39 @@ fn u(v: &Value, ptr: &str) -> u64 {
     v.pointer(ptr).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// An assistant message of Claude Code (one per message id).
+/// An assistant message of Claude Code (one per message id), or a prompt
+/// a person typed (a task): a `user` line whose content is text, not a
+/// tool result, a command's output or a sub-agent's.
 fn claude_event(line: &str, mark: &mut FileMark) -> Option<Event> {
+    if line.contains("\"type\":\"user\"") && !line.contains("\"tool_result\"") {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v.get("type").and_then(Value::as_str) != Some("user")
+            || v.get("isMeta").and_then(Value::as_bool) == Some(true)
+            || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        {
+            return None;
+        }
+        let content = v.pointer("/message/content")?;
+        let text = match content {
+            Value::String(s) => s.as_str(),
+            Value::Array(parts) => parts
+                .iter()
+                .find(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                .and_then(|p| p.get("text"))
+                .and_then(Value::as_str)?,
+            _ => return None,
+        };
+        let text = text.trim_start();
+        if text.is_empty()
+            || text.starts_with("<local-command")
+            || text.starts_with("<command-message>")
+            || text.starts_with("Caveat:")
+        {
+            return None;
+        }
+        let ts = parse_rfc3339(v.get("timestamp")?.as_str()?)?;
+        return Some(Event::task(ts));
+    }
     if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
         return None;
     }
@@ -479,8 +594,17 @@ fn claude_event(line: &str, mark: &mut FileMark) -> Option<Event> {
     })
 }
 
-/// A `token_count` event of Codex: the last turn's usage.
+/// A `token_count` event of Codex (the last turn's usage), or a
+/// `user_message` event (a task).
 fn codex_event(line: &str, model: &str, mark: &mut FileMark) -> Option<Event> {
+    if line.contains("\"user_message\"") {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v.pointer("/payload/type").and_then(Value::as_str) != Some("user_message") {
+            return None;
+        }
+        let ts = parse_rfc3339(v.get("timestamp")?.as_str()?)?;
+        return Some(Event::task(ts));
+    }
     if !line.contains("\"token_count\"") {
         return None;
     }
@@ -516,8 +640,15 @@ fn gemini_events(v: &Value) -> Vec<Event> {
     };
     messages
         .iter()
-        .filter(|m| m.get("type").and_then(Value::as_str) == Some("gemini"))
         .filter_map(|m| {
+            let kind = m.get("type").and_then(Value::as_str);
+            if kind == Some("user") {
+                let ts = parse_rfc3339(m.get("timestamp")?.as_str()?)?;
+                return Some(Event::task(ts));
+            }
+            if kind != Some("gemini") {
+                return None;
+            }
             let tokens = m.get("tokens")?;
             let cached = u(tokens, "/cached");
             let model = m
@@ -545,6 +676,17 @@ fn gemini_events(v: &Value) -> Vec<Event> {
 
 /// An OpenCode assistant message file (its own cost).
 fn opencode_events(v: &Value) -> Vec<Event> {
+    if v.get("role").and_then(Value::as_str) == Some("user") {
+        let ms = v
+            .pointer("/time/created")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        return if ms > 0 {
+            vec![Event::task(ms / 1_000)]
+        } else {
+            Vec::new()
+        };
+    }
     if v.get("role").and_then(Value::as_str) != Some("assistant") {
         return Vec::new();
     }
@@ -580,6 +722,7 @@ fn opencode_events(v: &Value) -> Vec<Event> {
             .map_or(0, |c| (c * 1_000_000.0).round() as u64),
         messages: 1,
         active_secs: 0,
+        tasks: 0,
     };
     vec![Event {
         ts: ms / 1_000,
@@ -776,6 +919,11 @@ mod tests {
         };
         let file = claude.join("s.jsonl");
         let mut f = fs::File::create(&file).unwrap();
+        // Two prompts are tasks; a tool result and a meta line are not.
+        writeln!(f, r#"{{"type":"user","timestamp":"2026-01-01T09:59:00Z","message":{{"role":"user","content":"fix the bug"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","timestamp":"2026-01-01T09:59:30Z","isMeta":true,"message":{{"role":"user","content":"Caveat"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","timestamp":"2026-01-01T10:00:30Z","message":{{"role":"user","content":[{{"type":"tool_result","content":"ok"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","timestamp":"2026-01-01T10:00:40Z","message":{{"role":"user","content":[{{"type":"text","text":"and the tests"}}]}}}}"#).unwrap();
         // The same message twice (two content blocks) counts once.
         writeln!(f, "{}", line("a", "2026-01-01T10:00:00Z")).unwrap();
         writeln!(f, "{}", line("a", "2026-01-01T10:00:00Z")).unwrap();
@@ -802,9 +950,11 @@ mod tests {
         let day = stats.days.get("2026-01-01").unwrap();
         let c = day.get("Claude Code").unwrap();
         assert_eq!(
-            (c.messages, c.input, c.output, c.active_secs),
-            (2, 200, 20, 60)
+            (c.messages, c.input, c.output, c.active_secs, c.tasks),
+            (2, 200, 20, 60, 2)
         );
+        assert_eq!(stats.day_tasks("2026-01-01"), 2);
+        assert_eq!(c.tokens_per_task(), Some(110));
         let x = day.get("Codex CLI").unwrap();
         assert_eq!(
             (x.messages, x.input, x.cache_read, x.output),
@@ -821,7 +971,20 @@ mod tests {
         let c = stats.days["2026-01-01"]["Claude Code"];
         assert_eq!((c.messages, c.active_secs), (3, 120));
         let json = stats.to_json();
-        assert_eq!(AiStats::from_json(&json), Some(stats));
+        assert_eq!(AiStats::from_json(&json), Some(stats.clone()));
+        // A version 1 file keeps the days its logs lost.
+        let mut old = AiStats {
+            version: 1,
+            ..AiStats::default()
+        };
+        old.days
+            .entry("2025-06-01".to_owned())
+            .or_default()
+            .insert("Claude Code".to_owned(), Usage::default());
+        old.days.insert("2026-01-01".to_owned(), BTreeMap::new());
+        stats.merge_missing(&old);
+        assert!(stats.days.contains_key("2025-06-01"));
+        assert_eq!(stats.day_tasks("2026-01-01"), 2);
         let _ = fs::remove_dir_all(&home);
     }
 }

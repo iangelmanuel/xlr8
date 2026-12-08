@@ -140,13 +140,19 @@ pub fn render_profile_menu(
         } else {
             rgba(t.text_muted, 1.0)
         };
-        p.icon(
-            statusbar::profile_icon(Some(profile)),
-            Rect::new(row.x + row_pad, row.y, icon_px, row.h),
-            icon_px,
-            icon_color,
-            menu_rect,
-        );
+        // The shell's own logo when xlr8 has it (PowerShell, Bash, cmd),
+        // else the profile's icon.
+        let slot = Rect::new(row.x + row_pad, row.y, icon_px, row.h);
+        match super::brands::shell_brand(profile) {
+            Some(brand) => p.brand(brand, slot, icon_px, 1.0, menu_rect),
+            None => p.icon(
+                statusbar::profile_icon(Some(profile)),
+                slot,
+                icon_px,
+                icon_color,
+                menu_rect,
+            ),
+        }
         let x = row.x + row_pad + icon_px + p.s(SPACE[3]);
         let w = (row.right() - row_pad - x).max(0.0);
         if w > 4.0 {

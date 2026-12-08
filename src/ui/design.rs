@@ -33,8 +33,8 @@ pub const FOCUS_RING: f32 = 2.0;
 pub struct StateAlpha;
 
 impl StateAlpha {
-    pub const HOVER: f32 = 0.06;
-    pub const PRESSED: f32 = 0.10;
+    pub const HOVER: f32 = 0.10;
+    pub const PRESSED: f32 = 0.16;
     pub const SELECTED: f32 = 0.14;
     /// Opacity of disabled text.
     #[allow(dead_code)] // Part of the scale; no control is disabled yet.
@@ -187,9 +187,10 @@ pub const ACTION_BUTTON: f32 = 24.0;
 pub const INDICATOR: f32 = 2.0;
 /// Background activity dot.
 pub const ACTIVITY_DOT: f32 = 6.0;
-/// Session avatar in the sidebar: a circle with the tool's logo.
+/// Session logo slot in the Sessions panel and the logo drawn in it (the
+/// tool's own artwork, no disc around it).
 pub const AVATAR: f32 = 28.0;
-pub const AVATAR_ICON: f32 = 14.0;
+pub const AVATAR_ICON: f32 = 20.0;
 /// The xlr8 logo on the welcome screen.
 pub const LOGO_HERO: f32 = 64.0;
 
@@ -281,11 +282,10 @@ pub const SETTINGS_EMPTY_H: f32 = 200.0;
 pub const THEME_CARD_W: f32 = 232.0;
 pub const THEME_CARD_H: f32 = 204.0;
 pub const THEME_PREVIEW_H: f32 = 112.0;
-/// Statistics dialog: width, tallest height, header, 14-day chart.
-pub const STATS_W: f32 = 640.0;
-pub const STATS_MAX_H: f32 = 720.0;
-pub const STATS_HEADER_H: f32 = 48.0;
-pub const STATS_CHART_H: f32 = 96.0;
+/// Stats view: navigation column, widest page, chart height.
+pub const STATS_NAV_W: f32 = 220.0;
+pub const STATS_CONTENT_MAX_W: f32 = 920.0;
+pub const STATS_CHART_H: f32 = 112.0;
 /// One day of the Stats heatmap.
 pub const HEATMAP_CELL: f32 = 10.0;
 pub const STATS_TILE_VALUE_LINE: f32 = 24.0;
@@ -313,6 +313,7 @@ pub const MIN_TEXT_W: f32 = 80.0;
 pub const MIN_POPUP_W: f32 = 120.0;
 /// Narrowest dialog, and the smallest dialog height.
 pub const MIN_DIALOG_W: f32 = 240.0;
+#[allow(dead_code)] // Part of the scale; Stats no longer uses it.
 pub const MIN_DIALOG_H: f32 = 160.0;
 /// Number field with its steppers; also the room kept for a shortcut name.
 pub const NUMBER_FIELD_W: f32 = 160.0;

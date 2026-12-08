@@ -9,11 +9,13 @@ its own sizes or colors: a grep in the SPEC 12 spec checks it.
 ## Direction
 
 The terminal content is the hero; the interface recedes around it. The default theme
-(xlr8 Dark) is mostly black: the window chrome (top bar, sidebar, status bar) is
-`#000000`, the terminal background too, and the greys (borders, chips, the active
-session, dialogs) are dark and blue-tinted: `#0b0e13` and
-`#121722` surfaces, `#1c2330` hairlines, `#e6e9ef` text and `#8a94a6` secondary text. Blue
-(`#2f6feb`) is the one brand color, kept for the accent, icons and the active session.
+(xlr8 Dark, v0.16.0) is pure black with neutral greys, no blue or warm tint: the
+window chrome (top bar, side panels), the terminal and the Stats view are `#000000`,
+popups `#121212`, the overlay `#171717`, hairlines `#262626`, the selected row
+`#1c1c1c`; text is `#ffffff` (titles, values, the input editor) and descriptions and
+secondary text `#ababab`. The logo's blue (`#519afd`) is the one brand color: accent,
+focus and hover. xlr8 Light is its counterpart (white surfaces, `#000000` text,
+`#545454` secondary text, `#e0e0e0` hairlines).
 Nothing is a card by default: blocks are separated by space and a hairline, panels by
 a hairline border. No colored side stripes on list items, no shadows, no Unicode marks
 as icons.
@@ -39,8 +41,9 @@ it: 8 between a chip and the next, 12 around a block, 16 inside a toast, 24 in a
 
 ## States
 
-Over any surface, `foreground` at a fixed opacity: hover 6 %, pressed 10 %, selected
-14 % (`StateAlpha`). Selected list rows and blocks use `accent_soft` (a neutral grey in
+Over any surface, `foreground` at a fixed opacity: hover 10 %, pressed 16 %, selected
+14 % (`StateAlpha`). A hovered button or icon also turns `accent` (`widgets::state_color`,
+`widgets::bar_button`), so the control in use reads at a glance. Selected list rows and blocks use `accent_soft` (a neutral grey in
 xlr8 Dark); disabled text is `foreground` at 38 %. A focus ring appears only when focus
 came from the keyboard (`Ctrl+F` in settings), never on a click; the input editor has
 none.
@@ -52,7 +55,7 @@ none.
 | 0 | grid background | — | — | the terminal and the command blocks |
 | 1 | `surface` | hairline, as a separator | — | title bar, sidebar, status bar, settings |
 | 2 | `surface_elevated` | hairline | — | popups, menus, tooltips, toasts, block actions |
-| 3 | `surface_overlay` | hairline | `scrim` at 50 % | palette, Stats, welcome |
+| 3 | `surface_overlay` | hairline | `scrim` at 50 % | palette, welcome |
 
 Elevation is declared once, by the border on a lighter surface: no shadows (on the
 near-black default they do not read, and a border under a soft shadow looks like a
@@ -66,16 +69,28 @@ block is an `accent_soft` tint; the sticky header is the background with a hairl
 it. Status is an icon badge (check, or cross with the exit code), never a colored side
 stripe.
 
+## Layout
+
+The top bar holds the tabs (when the Sessions panel is closed in `"both"`) and, at its
+right, the navigation: Sessions, Files, Changes, Stats, Browser and, after a divider,
+Settings, each a square icon button drawn selected while its panel or view is open.
+Sessions, Files and Changes are side panels (`src/ui/dock.rs`): each docks at the left
+or the right, several open side by side from the window edge inward, each with a
+header (icon, title, the move-to-other-side, float and close buttons), a search field
+and a hairline on its inner edge, which resizes it. They run from the top bar to the
+bottom of the window. The status line (shell logo and profile, folder and path, git)
+sits under the terminal, between the panels, with no surface and no border. Stats is
+a view in the terminal's place, like Settings: a navigation column and a scrolling
+page whose every value has a tooltip.
+
 ## Sessions
 
-Each sidebar session is a 52 px row: a 28 px circular avatar with the logo of what runs
-(the agent or tool of the running command, else the shell; Simple Icons, CC0, rasterized
-into the glyph atlas). The logo is drawn in its brand color (`Brand::color`, tuned for
-a black background; monochrome brands are a soft white) on a disc tinted 14 % with it and
-a hairline of it; the active session tints 24 % and adds a 1.5 px ring of the brand color
-2 px around the disc. The activity dot sits on its edge; the title (`LABEL`,
-`LABEL_STRONG` when active) over a sublegend (the git branch with its icon, else the
-directory). The header is a search field, `+` and `▾`.
+Each session is a 52 px row: the official logo of what runs (the agent or tool of the
+running command, else the shell) at 20 px in a 28 px slot, in its own colors, with no
+disc or ring; the profile's icon when there is no logo. The activity dot sits on its
+corner; the title (`LABEL`, `LABEL_STRONG` when active) over a sublegend (the git
+branch with its icon, else the directory). The active row is `accent_soft`. `+` in
+the header opens the menu of every profile.
 
 ## Type
 
@@ -99,12 +114,15 @@ proportional fallback.
 
 Lucide, in three optical sizes: `ICON_SM` 14 (chips, captions, tabs), `ICON_MD` 18
 (buttons, rows), `ICON_LG` 32 (empty states, welcome). Tool logos (`src/ui/brands.rs`)
-are drawn at the same sizes, in their brand color.
+are the tools' official artwork, packed as up to 24 color layers with a dark and a
+light variant (`scripts/brands.py`), drawn at the same sizes in their own colors.
 
 ## Logo
 
-The xlr8 logo is a rounded tile with a `>_` prompt in a cyan-to-violet gradient
-(`assets/logo/`, built from `xlr8-source.png` by `scripts/logo.py`). It appears as the
+The xlr8 logo is a pixel `>_` prompt (a blue chevron of 6 × 9 cells and a light
+underscore) on a black rounded tile (`assets/logo/`, drawn from its cell grid by
+`scripts/logo.py`; `xlr8-source.png` is the original artwork). Web and social assets
+are in `assets/logo/web/` and `assets/logo/social/`. It appears as the
 window and taskbar icon (64 px RGBA), the Windows executable icon (`xlr8.ico`, embedded
 by `build.rs`) and 64 px (`LOGO_HERO`) on the welcome screen; the top bar has no
 logo. The atlas is one
@@ -114,7 +132,7 @@ stays blue.
 
 ## Chrome heights
 
-Title bar 40, status bar 28, list row 32, compact row (popups, menus) 28, button 28,
+Title bar 40, status line 28, list row 32, compact row (popups, menus) 28, button 28,
 text field 32. Other component measures (tab widths, dialog widths, the resize border,
 the scrollbar…) are named constants at the end of `design.rs`.
 

@@ -9,6 +9,7 @@ pub mod close_dialog;
 pub mod completion_popup;
 pub mod context_menu;
 pub mod design;
+pub mod dock;
 pub mod files;
 pub mod float;
 pub mod history_search;

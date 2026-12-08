@@ -90,6 +90,9 @@ pub struct LayoutSnapshot {
     /// Logical pixels.
     pub sidebar_width: f32,
     pub sidebar_section: SidebarSection,
+    /// The side panels (v0.16.0); older files have only the `sidebar_*`
+    /// fields above, which still describe the Sessions panel.
+    pub dock: Option<crate::ui::dock::DockLayout>,
     /// At most [`MAX_EXPANDED_ROOTS`] roots, [`MAX_EXPANDED_PER_ROOT`]
     /// folders each.
     pub expanded: Vec<ExpandedDirs>,
@@ -108,6 +111,7 @@ impl Default for LayoutSnapshot {
             sidebar_open: true,
             sidebar_width: 240.0,
             sidebar_section: SidebarSection::default(),
+            dock: None,
             expanded: Vec::new(),
             explorer_mode: PanelMode::Docked,
             explorer_float: None,
@@ -396,6 +400,7 @@ mod tests {
                 sidebar_open: true,
                 sidebar_width: 260.0,
                 sidebar_section: SidebarSection::Files,
+                dock: None,
                 expanded: vec![ExpandedDirs {
                     root: PathBuf::from("C:/dev/app"),
                     dirs: vec!["src".to_owned(), "src/ui".to_owned()],

@@ -41,7 +41,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Uso de IA de OpenCode en SQLite | Las versiones de OpenCode que guardan en `opencode.db` no se leen en Stats (SPEC 12 lee `storage/message`); requiere SQLite. |
 | Precios de modelos actualizables | Stats estima costes con una tabla de precios de lista en el código (SPEC 12); un archivo de precios o su descarga evitaría publicar una versión al cambiar precios. |
 | Uso de IA de más herramientas | Copilot CLI, Cursor, Aider y APIs directas no dejan registros que SPEC 12 lea. |
-| Identidad visual de xlr8 | El logo ya está (SPEC 12: icono de ventana, del ejecutable, barra superior y bienvenida). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 15) y recursos gráficos para la web y las capturas. |
+| Identidad visual de xlr8 | Logo nuevo con recursos web y redes (v0.16.0, `assets/logo/`). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 15) y capturas actualizadas. |
+| Logo de WSL y otros shells | Los perfiles WSL, Zsh y Fish muestran el icono genérico; faltan sus logos oficiales en `assets/brands/`. |
+| Disposición de paneles en `config.json` | En v0.16.0 el lado y ancho de cada panel se guardan con la sesión; no hay clave de configuración para fijarlos ni página en Settings. |
 | Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
 | Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
 | Stage/commit desde el panel de diff | Extiende SPEC 13 (también unstage y descartar). |

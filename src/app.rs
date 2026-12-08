@@ -94,7 +94,7 @@ mod ports_ui;
 mod session_ui;
 mod shutdown_ui;
 mod viewer_ui;
-use crate::ui::stats_panel::{StatsPanelState, StatsTab, render_stats_panel};
+use crate::ui::stats_panel::{StatsData, StatsPage, StatsPanelState, render_stats_panel};
 use crate::ui::statusbar;
 use crate::ui::text::TextCache;
 use crate::ui::toast::{ToastKind, ToastManager, render_toasts};
@@ -152,8 +152,11 @@ pub struct App {
     settings: Settings,
     /// In-memory layout state (initialized from `config.json`, updated on hot-reload).
     layout_mode: LayoutMode,
-    sidebar_open: bool,
-    sidebar_width_logical: f32,
+    /// The side panels: Sessions, Files and Changes, each at the left or
+    /// the right, open or closed, with its width (v0.16.0).
+    dock: crate::ui::dock::DockLayout,
+    /// Where each side panel was drawn last frame.
+    panel_rects: Vec<(SidebarSection, Rect)>,
     /// Horizontal tab bar scroll/hit layout.
     tab_bar: TabBarLayout,
     /// Left sidebar sections, scroll and hit layout.
@@ -162,8 +165,6 @@ pub struct App {
     files_worker: Option<crate::files::worker::FsWorker>,
     /// Generation of the file tree; bumps with every new root.
     files_generation: u64,
-    /// `layout.mode: "tabs"`: the sidebar shows on Files until closed.
-    files_overlay: bool,
     /// `fs-watch` (SPEC 13), started the first time a folder is watched.
     files_watcher: Option<crate::files::watch::DirWatcher>,
     /// `notify` could not start: the tree refreshes on the git triggers.
@@ -199,8 +200,9 @@ pub struct App {
     /// git answered for the current tree root (`changes: None` then means
     /// «not a repository»).
     changes_answered: bool,
-    /// Whether the user is actively dragging the sidebar right border.
-    sidebar_resizing: bool,
+    /// The side panel whose inner edge is being dragged: its section, the
+    /// pointer x and its width (logical) at the press.
+    panel_resizing: Option<(SidebarSection, f32, f32)>,
     /// Deferred PTY resize once the sidebar animation or drag finishes.
     sidebar_resize_pending: bool,
     /// Active horizontal tab drag-to-reorder state.
@@ -505,15 +507,19 @@ impl App {
         let layout_mode = settings.config.layout.mode;
         // The saved session's sidebar wins over the config's (SPEC 14).
         let saved_layout = restored_session.as_ref().map(|f| &f.layout);
-        let sidebar_open =
-            saved_layout.map_or(settings.config.layout.sidebar_open, |l| l.sidebar_open);
-        let sidebar_width_logical =
-            saved_layout.map_or(settings.config.layout.sidebar_width, |l| {
-                l.sidebar_width.clamp(
-                    crate::config::SIDEBAR_WIDTH_RANGE.0,
-                    crate::config::SIDEBAR_WIDTH_RANGE.1,
-                )
-            });
+        let dock = match saved_layout {
+            Some(l) => l.dock.clone().map_or_else(
+                || crate::ui::dock::DockLayout::new(l.sidebar_open, l.sidebar_width),
+                |mut d| {
+                    d.normalize();
+                    d
+                },
+            ),
+            None => crate::ui::dock::DockLayout::new(
+                settings.config.layout.sidebar_open,
+                settings.config.layout.sidebar_width,
+            ),
+        };
         let sidebar_section = saved_layout.map(|l| l.sidebar_section).unwrap_or_default();
         let expanded_roots = saved_layout.map(|l| l.expanded.clone()).unwrap_or_default();
         // The browser panel and the floating explorer (SPEC 14).
@@ -545,21 +551,22 @@ impl App {
         let mut ui_state = UiState::new();
         ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
+        let sessions_open = dock.is_open(SidebarSection::Sessions);
         let initial_tabs_visible =
-            layout_mode == LayoutMode::Tabs || (layout_mode == LayoutMode::Both && !sidebar_open);
-        let initial_sidebar_w = if layout_mode != LayoutMode::Tabs && sidebar_open {
-            sidebar_width_logical
-        } else {
-            0.0
-        };
+            layout_mode == LayoutMode::Tabs || (layout_mode == LayoutMode::Both && !sessions_open);
         ui_state.anims.set_immediate(
             AnimKey::TabBarOpacity,
             if initial_tabs_visible { 1.0 } else { 0.0 },
             now,
         );
+        // The panels' widths are set at the first frame (they need the
+        // window's width).
         ui_state
             .anims
-            .set_immediate(AnimKey::SidebarWidth, initial_sidebar_w, now);
+            .set_immediate(AnimKey::SidebarWidth, 0.0, now);
+        ui_state
+            .anims
+            .set_immediate(AnimKey::DockRightWidth, 0.0, now);
         Self {
             window: None,
             renderer: None,
@@ -593,8 +600,8 @@ impl App {
             bench,
             settings,
             layout_mode,
-            sidebar_open,
-            sidebar_width_logical,
+            dock,
+            panel_rects: Vec::new(),
             tab_bar: TabBarLayout::default(),
             sidebar: SidebarState {
                 section: sidebar_section,
@@ -602,7 +609,6 @@ impl App {
             },
             files_worker: None,
             files_generation: 0,
-            files_overlay: false,
             files_root_override: None,
             files_watcher: None,
             files_watch_failed: false,
@@ -619,7 +625,7 @@ impl App {
             changes: None,
             changes_generation: 0,
             changes_answered: false,
-            sidebar_resizing: false,
+            panel_resizing: None,
             sidebar_resize_pending: false,
             tab_drag: None,
             sidebar_tab_drag: None,
@@ -711,34 +717,75 @@ impl App {
     }
 
     /// Whether the horizontal tab bar should be visible under the current
-    /// layout mode and sidebar open state.
+    /// layout mode and the Sessions panel's state.
     fn show_tabs(&self) -> bool {
         self.layout_mode == LayoutMode::Tabs
-            || (self.layout_mode == LayoutMode::Both && !self.sidebar_open)
+            || (self.layout_mode == LayoutMode::Both
+                && !self.dock.is_open(SidebarSection::Sessions))
     }
 
-    /// Target logical width of the sidebar under the current layout state.
-    fn target_sidebar_width_logical(&self, surface_w: u32, eff_scale: f32) -> f32 {
-        if !self.sidebar_visible() {
-            0.0
-        } else {
-            sidebar::clamp_width_logical(self.sidebar_width_logical, surface_w as f32, eff_scale)
+    /// Whether a side panel may show at all: Sessions not in
+    /// `layout.mode: "tabs"` (the top tabs list the sessions), Files and
+    /// Changes not while they float.
+    fn dock_shown(&self, section: SidebarSection) -> bool {
+        match section {
+            SidebarSection::Sessions => self.layout_mode != LayoutMode::Tabs,
+            SidebarSection::Files | SidebarSection::Changes => {
+                self.explorer_mode == crate::ui::float::PanelMode::Docked
+            }
         }
     }
 
-    /// Current animated physical pixel width of the sidebar at `now`.
-    fn sidebar_width_px(&self, surface_w: u32, eff_scale: f32, now: Instant) -> f32 {
-        let target = self.target_sidebar_width_logical(surface_w, eff_scale);
-        let logical = self
-            .ui_state
-            .anims
-            .value(AnimKey::SidebarWidth, target, now);
-        (logical * eff_scale).round().max(0.0)
+    /// Whether `section`'s docked panel is on screen.
+    fn panel_visible(&self, section: SidebarSection) -> bool {
+        self.dock.is_open(section) && self.dock_shown(section)
     }
 
-    /// Retargets both the horizontal tab bar opacity and sidebar width
-    /// animations to match the current layout state.
+    /// Target logical width of the panels of `side`.
+    fn dock_target_logical(
+        &self,
+        side: crate::ui::dock::DockSide,
+        surface_w: u32,
+        eff_scale: f32,
+    ) -> f32 {
+        let window_w = surface_w as f32 / eff_scale.max(0.1);
+        self.dock.side_width(side, window_w, |s| self.dock_shown(s))
+    }
+
+    /// Animated physical widths of the left and right panels at `now`.
+    fn dock_px(&self, surface_w: u32, eff_scale: f32, now: Instant) -> (f32, f32) {
+        use crate::ui::dock::DockSide;
+        let px = |key, side| {
+            let target = self.dock_target_logical(side, surface_w, eff_scale);
+            (self.ui_state.anims.value(key, target, now) * eff_scale)
+                .round()
+                .max(0.0)
+        };
+        (
+            px(AnimKey::SidebarWidth, DockSide::Left),
+            px(AnimKey::DockRightWidth, DockSide::Right),
+        )
+    }
+
+    /// The panels' widths at once for a new window size or scale (unless
+    /// they are sliding), in physical pixels.
+    fn snap_dock(&mut self, surface_w: u32, eff_scale: f32, now: Instant) -> (f32, f32) {
+        for (key, side) in [
+            (AnimKey::SidebarWidth, crate::ui::dock::DockSide::Left),
+            (AnimKey::DockRightWidth, crate::ui::dock::DockSide::Right),
+        ] {
+            if !self.ui_state.anims.is_key_active(key, now) {
+                let target = self.dock_target_logical(side, surface_w, eff_scale);
+                self.ui_state.anims.set_immediate(key, target, now);
+            }
+        }
+        self.dock_px(surface_w, eff_scale, now)
+    }
+
+    /// Retargets the horizontal tab bar opacity and the panels' widths to
+    /// match the current layout state.
     fn sync_layout_anims(&mut self) {
+        use crate::ui::dock::DockSide;
         let now = Instant::now();
         let tab_target = if self.show_tabs() { 1.0 } else { 0.0 };
         self.ui_state
@@ -750,29 +797,26 @@ impl App {
                 self.settings.config.ui_scale * r.scale(),
             )
         });
-        let sidebar_target = self.target_sidebar_width_logical(surface_w, eff_scale);
-        self.ui_state.anims.set_target(
-            AnimKey::SidebarWidth,
-            sidebar_target,
-            FADE_ANIM_DURATION,
-            now,
-        );
+        for (key, side) in [
+            (AnimKey::SidebarWidth, DockSide::Left),
+            (AnimKey::DockRightWidth, DockSide::Right),
+        ] {
+            let target = self.dock_target_logical(side, surface_w, eff_scale);
+            self.ui_state
+                .anims
+                .set_target(key, target, FADE_ANIM_DURATION, now);
+        }
         self.sidebar_resize_pending = true;
+        self.session_meta_dirty = true;
     }
 
-    /// Toggles the sidebar in memory (no-op in `LayoutMode::Tabs`).
+    /// `toggle_sidebar` (Ctrl+B): shows or hides the Sessions panel
+    /// (no-op in `layout.mode: "tabs"`).
     fn toggle_sidebar(&mut self) {
         if self.layout_mode == LayoutMode::Tabs {
             return;
         }
-        self.sidebar_open = !self.sidebar_open;
-        if !self.sidebar_open && matches!(self.prompt, Prompt::FilesTree) {
-            self.prompt = Prompt::None;
-        }
-        self.sync_files_root(false);
-        self.sync_watch();
-        self.sync_layout_anims();
-        self.schedule_redraw();
+        self.toggle_panel(SidebarSection::Sessions);
     }
 
     /// Begins inline renaming of `id`.
@@ -953,6 +997,7 @@ impl App {
                 Action::OpenChanges => Icon::GitBranch,
                 Action::ClearSavedSession => Icon::History,
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
+                Action::Paste | Action::PasteOrLiteral => Icon::Copy,
                 _ => Icon::Terminal,
             };
             let title = match action {
@@ -1132,7 +1177,7 @@ impl App {
         self.prompt = Prompt::None;
         self.completion = None;
         self.editor_dragging = false;
-        self.sidebar_resizing = false;
+        self.panel_resizing = None;
         self.tab_drag = None;
         self.sidebar_tab_drag = None;
         self.ui_state.pressed = None;
@@ -1541,15 +1586,16 @@ impl App {
         (launch, notice, profile)
     }
 
-    /// Physical pixel insets reserved for chrome bars, sidebar, and the
-    /// built-in input editor, clamped so the terminal viewport keeps at least
-    /// 1×1 px.
+    /// Physical pixel insets reserved for the top bar, the side panels
+    /// (`dock` = left and right panels, physical), the docked browser, the
+    /// status line and the built-in input editor, clamped so the terminal
+    /// viewport keeps at least 1×1 px.
     fn chrome_insets(
         ui_scale: f32,
         window_scale: f32,
         surface_w: u32,
         surface_h: u32,
-        sidebar_width_px: f32,
+        dock: (f32, f32),
         editor_height_px: f32,
         dock_right_logical: f32,
     ) -> ViewportInsets {
@@ -1560,18 +1606,20 @@ impl App {
         let top_clamped = top.min(max_h);
         let bottom_clamped = bottom.min((max_h - top_clamped).max(0.0));
         let max_w = (surface_w as f32 - 1.0).max(0.0);
-        let left_clamped = sidebar_width_px.clamp(0.0, max_w);
-        // The docked browser (SPEC 14): clamped so the terminal keeps its
-        // minimum width.
-        let right = if dock_right_logical > 0.0 && eff > 0.0 {
+        let left_clamped = dock.0.clamp(0.0, max_w);
+        let panels_right = dock.1.clamp(0.0, (max_w - left_clamped).max(0.0));
+        // The docked browser (SPEC 14), inside the right panels: clamped so
+        // the terminal keeps its minimum width.
+        let browser = if dock_right_logical > 0.0 && eff > 0.0 {
             let logical = crate::browser::clamp_dock_width(
                 dock_right_logical,
-                (surface_w as f32 - left_clamped) / eff,
+                (surface_w as f32 - left_clamped - panels_right) / eff,
             );
             (logical * eff).round()
         } else {
             0.0
         };
+        let right = panels_right + browser;
         let right_clamped = right.clamp(0.0, (max_w - left_clamped).max(0.0));
         ViewportInsets {
             left: left_clamped,
@@ -2036,7 +2084,10 @@ impl App {
         self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
-        let sidebar_visible = self.sidebar_visible();
+        let dock_now = self.renderer.as_ref().map(|r| {
+            let eff = self.settings.config.ui_scale * r.scale();
+            self.dock_px(r.surface_size()[0], eff, Instant::now())
+        });
         let config = &self.settings.config;
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
@@ -2050,19 +2101,7 @@ impl App {
             if diff.ui_scale {
                 let [w, h] = renderer.surface_size();
                 let eff = config.ui_scale * renderer.scale();
-                let target = if !sidebar_visible {
-                    0.0
-                } else {
-                    sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
-                };
-                let sb_w =
-                    (self
-                        .ui_state
-                        .anims
-                        .value(AnimKey::SidebarWidth, target, Instant::now())
-                        * eff)
-                        .round()
-                        .max(0.0);
+                let sb_w = dock_now.unwrap_or_default();
                 let ed_h = match active_mode {
                     InputMode::Editor => compute_editor_height_px(
                         active_editor_lines,
@@ -2109,14 +2148,20 @@ impl App {
         }
         if diff.layout {
             self.layout_mode = self.settings.config.layout.mode;
-            self.sidebar_open = self.settings.config.layout.sidebar_open;
-            if self.layout_mode != LayoutMode::Tabs {
-                self.files_overlay = false;
-            } else if self.sidebar.section == SidebarSection::Sessions {
+            self.dock.set_open(
+                SidebarSection::Sessions,
+                self.settings.config.layout.sidebar_open,
+            );
+            self.dock.set_width(
+                SidebarSection::Sessions,
+                self.settings.config.layout.sidebar_width,
+            );
+            if self.layout_mode == LayoutMode::Tabs
+                && self.sidebar.section == SidebarSection::Sessions
+            {
                 self.sidebar.section = SidebarSection::Files;
             }
             self.sync_watch();
-            self.sidebar_width_logical = self.settings.config.layout.sidebar_width;
             self.sync_layout_anims();
         }
         // Keymap and behavior flags are read from `self.settings` directly.
@@ -3108,21 +3153,29 @@ impl App {
         if self.float_drag_to([px, py]) {
             return;
         }
-        if self.sidebar_resizing {
-            let eff_scale = self.effective_ui_scale();
+        if let Some((section, start_x, start_w)) = self.panel_resizing {
+            use crate::ui::dock::DockSide;
+            let eff_scale = self.effective_ui_scale().max(0.1);
             let (surface_w, surface_h, win_scale) =
                 self.renderer.as_ref().map_or((1024, 640, 1.0), |r| {
                     let [w, h] = r.surface_size();
                     (w, h, r.scale())
                 });
-            let desired_logical = position.x as f32 / eff_scale.max(0.1);
-            let clamped =
-                sidebar::clamp_width_logical(desired_logical, surface_w as f32, eff_scale);
-            self.sidebar_width_logical = clamped;
-            self.ui_state
-                .anims
-                .set_immediate(AnimKey::SidebarWidth, clamped, now);
-            let sb_w_px = (clamped * eff_scale).round();
+            let delta = (position.x as f32 - start_x) / eff_scale;
+            let desired = match self.dock.side_of(section) {
+                DockSide::Left => start_w + delta,
+                DockSide::Right => start_w - delta,
+            };
+            let clamped = sidebar::clamp_width_logical(desired, surface_w as f32, eff_scale);
+            self.dock.set_width(section, clamped);
+            for (key, side) in [
+                (AnimKey::SidebarWidth, DockSide::Left),
+                (AnimKey::DockRightWidth, DockSide::Right),
+            ] {
+                let target = self.dock_target_logical(side, surface_w, eff_scale);
+                self.ui_state.anims.set_immediate(key, target, now);
+            }
+            let dock = self.dock_px(surface_w, eff_scale, now);
             let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                 self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff_scale)
             });
@@ -3132,13 +3185,14 @@ impl App {
                     win_scale,
                     surface_w,
                     surface_h,
-                    sb_w_px,
+                    dock,
                     ed_h,
                     self.dock_right_logical,
                 );
                 renderer.set_insets(insets);
             }
             self.sidebar_resize_pending = true;
+            self.session_meta_dirty = true;
             if let Some(window) = &self.window {
                 window.set_cursor(CursorIcon::ColResize);
             }
@@ -3541,7 +3595,10 @@ impl App {
         // stays).
         if pressed
             && matches!(self.prompt, Prompt::SidebarSearch)
-            && self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id) != Some(WidgetId::SidebarSearch)
+            && !matches!(
+                self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
+                Some(WidgetId::PanelSearch(_))
+            )
         {
             self.prompt = Prompt::None;
             self.schedule_redraw();
@@ -3605,19 +3662,29 @@ impl App {
                 self.schedule_redraw();
             }
         }
+        // The Stats view (v0.16.0) takes the terminal's place: a press in it
+        // is its own; a press elsewhere (a panel, a session, the top bar)
+        // closes it and goes on as usual. Its own top bar button toggles
+        // it on release.
         if pressed && let Prompt::Stats(state) = &self.prompt {
-            if !state.modal_rect.contains(pos[0], pos[1]) {
+            let hit = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+            if state.modal_rect.contains(pos[0], pos[1]) {
+                match hit {
+                    Some(WidgetId::StatsNav(i)) => {
+                        if let Prompt::Stats(state) = &mut self.prompt {
+                            state.select(StatsPage::from_index(i));
+                        }
+                    }
+                    Some(WidgetId::StatsClose) => self.prompt = Prompt::None,
+                    _ => {}
+                }
+                self.schedule_redraw();
+                return;
+            }
+            if hit != Some(WidgetId::TopbarAction(TopbarAction::Stats)) {
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
-            } else if let Some(WidgetId::StatsTab(ai)) =
-                self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id)
-                && let Prompt::Stats(state) = &mut self.prompt
-            {
-                state.tab = if ai { StatsTab::Ai } else { StatsTab::General };
-                state.scroll = 0.0;
-                self.schedule_redraw();
             }
-            return;
         }
         if pressed && let Prompt::HistorySearch(state) = &self.prompt {
             let hit_id = self
@@ -3752,8 +3819,8 @@ impl App {
                 }
                 if self.ui_state.on_mouse_down(pos, now) {
                     match hit_id {
-                        Some(WidgetId::SidebarResizeHandle) => {
-                            self.sidebar_resizing = true;
+                        Some(WidgetId::PanelResize(section)) => {
+                            self.panel_resizing = Some((section, pos[0], self.dock.width(section)));
                         }
                         Some(WidgetId::Browser(crate::ui::browser_panel::BrowserPart::Resize)) => {
                             self.browser_resizing = true;
@@ -3871,8 +3938,7 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
-                if self.sidebar_resizing {
-                    self.sidebar_resizing = false;
+                if self.panel_resizing.take().is_some() {
                     self.ui_state.pressed = None;
                     if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
                         self.resize_session(size);
@@ -3894,8 +3960,25 @@ impl App {
                             WidgetId::WindowButton(button) => {
                                 self.window_button(button, event_loop);
                             }
-                            WidgetId::SidebarToggle => self.toggle_sidebar(),
-                            WidgetId::TopbarAction(TopbarAction::Files) => self.toggle_files(),
+                            WidgetId::TopbarAction(TopbarAction::Sessions) => {
+                                self.toggle_panel(SidebarSection::Sessions);
+                            }
+                            WidgetId::TopbarAction(TopbarAction::Files) => {
+                                self.toggle_panel(SidebarSection::Files);
+                            }
+                            WidgetId::TopbarAction(TopbarAction::Changes) => {
+                                self.toggle_panel(SidebarSection::Changes);
+                            }
+                            WidgetId::TopbarAction(TopbarAction::Stats) => {
+                                if matches!(self.prompt, Prompt::Stats(_)) {
+                                    self.prompt = Prompt::None;
+                                    self.schedule_redraw();
+                                } else {
+                                    self.perform(Action::OpenStats, event_loop);
+                                }
+                            }
+                            WidgetId::PanelMove(section) => self.move_panel(section),
+                            WidgetId::PanelClose(section) => self.close_panel(section),
                             WidgetId::SidebarSectionTab(section) => {
                                 self.select_sidebar_section(section);
                             }
@@ -3923,22 +4006,18 @@ impl App {
                                 self.schedule_redraw();
                             }
                             WidgetId::SidebarDetach => self.toggle_explorer_float(),
-                            WidgetId::SidebarStats => {
-                                self.perform(Action::OpenStats, event_loop);
-                            }
                             WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
                                 self.request_close_tab(id, event_loop)
                             }
-                            WidgetId::SidebarSearch => {
+                            WidgetId::PanelSearch(section) => {
+                                self.sidebar.section = section;
                                 self.prompt = Prompt::SidebarSearch;
                                 self.schedule_redraw();
                             }
-                            WidgetId::NewTab => {
-                                let profile = self.default_profile();
-                                self.spawn_tab(profile);
-                            }
-                            WidgetId::NewTabMenu => {
-                                let anchor = self.ui_state.rect_of(WidgetId::NewTabMenu);
+                            // `+` always opens the menu of every terminal
+                            // (v0.16.0); `Ctrl+T` opens the default one.
+                            WidgetId::NewTab | WidgetId::NewTabMenu => {
+                                let anchor = self.ui_state.rect_of(clicked);
                                 self.open_profile_menu(anchor);
                             }
                             WidgetId::DirectCancel => {
@@ -4692,6 +4771,7 @@ impl App {
     /// scroll.
     fn stats_key(&mut self, event: &KeyEvent) {
         let line = (40.0 * self.effective_ui_scale()).round();
+        let shift = self.modifiers.state().shift_key();
         let Prompt::Stats(state) = &mut self.prompt else {
             return;
         };
@@ -4707,6 +4787,17 @@ impl App {
             Key::Named(NamedKey::PageUp) => state.scroll_by(-page),
             Key::Named(NamedKey::Home) => state.scroll_by(-state.max_scroll),
             Key::Named(NamedKey::End) => state.scroll_by(state.max_scroll),
+            // Tab and Shift+Tab move between the pages.
+            Key::Named(NamedKey::Tab) => {
+                let n = StatsPage::ALL.len();
+                let i = StatsPage::ALL
+                    .iter()
+                    .position(|&p| p == state.page)
+                    .unwrap_or(0);
+                let next = if shift { (i + n - 1) % n } else { (i + 1) % n };
+                state.select(StatsPage::ALL[next]);
+                true
+            }
             _ => false,
         };
         if moved {
@@ -4756,7 +4847,11 @@ impl App {
                     self.schedule_redraw();
                 }
             }
-            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+            _ if matches!(
+                self.settings.keymap.lookup(&base, mods),
+                Some(Action::Paste | Action::PasteOrLiteral)
+            ) =>
+            {
                 self.clipboard
                     .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
             }
@@ -4838,7 +4933,11 @@ impl App {
                 self.files_filter_changed();
                 self.schedule_redraw();
             }
-            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+            _ if matches!(
+                self.settings.keymap.lookup(&base, mods),
+                Some(Action::Paste | Action::PasteOrLiteral)
+            ) =>
+            {
                 self.clipboard
                     .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
             }
@@ -4888,7 +4987,11 @@ impl App {
                     self.schedule_redraw();
                 }
             }
-            _ if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) => {
+            _ if matches!(
+                self.settings.keymap.lookup(&base, mods),
+                Some(Action::Paste | Action::PasteOrLiteral)
+            ) =>
+            {
                 self.clipboard
                     .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
             }
@@ -4925,7 +5028,10 @@ impl App {
                 && !mods.ctrl()
                 && matches!(&base, Key::Character(k) if k.eq_ignore_ascii_case(c))
         };
-        let is_paste = self.settings.keymap.lookup(&base, mods) == Some(Action::Paste);
+        let is_paste = matches!(
+            self.settings.keymap.lookup(&base, mods),
+            Some(Action::Paste | Action::PasteOrLiteral)
+        );
         if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
             self.prompt = Prompt::None;
             self.show_bar(None);
@@ -5141,6 +5247,15 @@ impl App {
                     PasteTarget::InputEditor
                 } else {
                     PasteTarget::Pty
+                };
+                self.clipboard.load(ClipboardKind::Clipboard, target);
+                true
+            }
+            Action::PasteOrLiteral => {
+                let target = if self.active_input_mode() == InputMode::Editor {
+                    PasteTarget::InputEditor
+                } else {
+                    PasteTarget::PtyOrLiteral
                 };
                 self.clipboard.load(ClipboardKind::Clipboard, target);
                 true
@@ -5652,7 +5767,16 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let px = window.inner_size();
         let eff_scale = self.settings.config.ui_scale * renderer.scale();
-        let sb_w = self.sidebar_width_px(px.width, eff_scale, Instant::now());
+        // The panels open at their width at once (no slide at startup).
+        let now = Instant::now();
+        for (key, side) in [
+            (AnimKey::SidebarWidth, crate::ui::dock::DockSide::Left),
+            (AnimKey::DockRightWidth, crate::ui::dock::DockSide::Right),
+        ] {
+            let target = self.dock_target_logical(side, px.width, eff_scale);
+            self.ui_state.anims.set_immediate(key, target, now);
+        }
+        let sb_w = self.dock_px(px.width, eff_scale, now);
         let insets = Self::chrome_insets(
             self.settings.config.ui_scale,
             renderer.scale(),
@@ -5988,6 +6112,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Paste(PasteTarget::Pty, text) => self.request_paste(text),
+            // Ctrl+V with no text in the clipboard: `^V` for the program.
+            UserEvent::Paste(PasteTarget::PtyOrLiteral, text) if text.is_empty() => {
+                if let Some(session) = self.active_session() {
+                    session.write(&[0x16]);
+                }
+            }
+            UserEvent::Paste(PasteTarget::PtyOrLiteral, text) => self.request_paste(text),
             UserEvent::Paste(PasteTarget::SettingsJson, text) => {
                 if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
                     json.paste(&text, Instant::now());
@@ -6255,33 +6386,33 @@ impl ApplicationHandler<UserEvent> for App {
             .and_then(|t| t.deadline);
         // Once the sidebar collapse/expand animation finishes, resize PTYs once
         // instead of spamming SIGWINCH on every intermediate frame.
-        if !self.sidebar_resizing
+        if self.panel_resizing.is_none()
             && self.sidebar_resize_pending
             && !self
                 .ui_state
                 .anims
                 .is_key_active(AnimKey::SidebarWidth, now)
+            && !self
+                .ui_state
+                .anims
+                .is_key_active(AnimKey::DockRightWidth, now)
         {
             let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                 let eff = self.settings.config.ui_scale * r.scale();
                 self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
             });
-            let sidebar_visible = self.sidebar_visible();
+            let dock = self.renderer.as_ref().map_or((0.0, 0.0), |r| {
+                let eff = self.settings.config.ui_scale * r.scale();
+                self.dock_px(r.surface_size()[0], eff, now)
+            });
             if let Some(renderer) = &mut self.renderer {
                 let [w, h] = renderer.surface_size();
-                let eff = self.settings.config.ui_scale * renderer.scale();
-                let target = if !sidebar_visible {
-                    0.0
-                } else {
-                    sidebar::clamp_width_logical(self.sidebar_width_logical, w as f32, eff)
-                };
-                let sb_w = (target * eff).round().max(0.0);
                 let insets = Self::chrome_insets(
                     self.settings.config.ui_scale,
                     renderer.scale(),
                     w,
                     h,
-                    sb_w,
+                    dock,
                     ed_h,
                     self.dock_right_logical,
                 );
@@ -6434,7 +6565,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let now = Instant::now();
                 let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
                 let eff = ui_scale * win_scale;
-                let sb_w = self.sidebar_width_px(size.width, eff, now);
+                let sb_w = self.snap_dock(size.width, eff, now);
                 let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                     self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
                 });
@@ -6464,7 +6595,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let [w, h] = r.surface_size();
                     (w, h, r.scale())
                 });
-                let sb_w = self.sidebar_width_px(w, ui_scale * win_scale, now);
+                let sb_w = self.snap_dock(w, ui_scale * win_scale, now);
                 let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                     self.active_editor_height_px(
                         self.active_input_mode(),
@@ -6518,7 +6649,7 @@ impl ApplicationHandler<UserEvent> for App {
                     None => return,
                 };
                 let ui_scale = self.settings.config.ui_scale * win_scale;
-                let sb_w_px = self.sidebar_width_px(surface_w, ui_scale, now);
+                let sb_w_px = self.dock_px(surface_w, ui_scale, now);
                 let editor_h_px = self.active_editor_height_px(mode, cell_metrics.height, ui_scale);
                 let statusbar_h_px = statusbar::height_px(ui_scale);
                 let insets = Self::chrome_insets(
@@ -6535,24 +6666,76 @@ impl ApplicationHandler<UserEvent> for App {
                     self.resize_session(size);
                 }
                 let sidebar_sections = self.sidebar_sections();
-                let files_active = self.files_visible();
-                let files_tooltip = match self
-                    .settings
-                    .keymap
-                    .combo_label(Action::ToggleFiles, Platform::current())
-                {
-                    Some(combo) => format!("Files ({combo})"),
-                    None => "Files".to_owned(),
+                // The top bar's navigation (v0.16.0).
+                let nav_buttons = {
+                    use crate::ui::topbar::NavButton;
+                    let label = |action: Action, name: &str| match self
+                        .settings
+                        .keymap
+                        .combo_label(action, Platform::current())
+                    {
+                        Some(combo) => format!("{name} ({combo})"),
+                        None => name.to_owned(),
+                    };
+                    let mut nav = Vec::new();
+                    if self.layout_mode != LayoutMode::Tabs {
+                        nav.push(NavButton {
+                            action: TopbarAction::Sessions,
+                            icon: Icon::SquareTerminal,
+                            tooltip: label(Action::ToggleSidebar, "Sessions"),
+                            active: self.panel_visible(SidebarSection::Sessions),
+                            badge: 0,
+                        });
+                    }
+                    nav.push(NavButton {
+                        action: TopbarAction::Files,
+                        icon: Icon::Folder,
+                        tooltip: label(Action::ToggleFiles, "Files"),
+                        active: self.files_visible(),
+                        badge: 0,
+                    });
+                    nav.push(NavButton {
+                        action: TopbarAction::Changes,
+                        icon: Icon::GitCompare,
+                        tooltip: label(Action::OpenChanges, "Changes"),
+                        active: self.section_on_screen(SidebarSection::Changes),
+                        badge: self.changes.as_ref().map_or(0, |c| c.files.len()),
+                    });
+                    nav.push(NavButton {
+                        action: TopbarAction::Stats,
+                        icon: Icon::Chart,
+                        tooltip: label(Action::OpenStats, "Stats"),
+                        active: matches!(self.prompt, Prompt::Stats(_)),
+                        badge: 0,
+                    });
+                    nav.push(NavButton {
+                        action: TopbarAction::Browser,
+                        icon: Icon::Globe,
+                        tooltip: label(Action::OpenBrowser, "Browser"),
+                        active: self.browser.open,
+                        badge: self.active_tab().map_or(0, |t| t.ports.live()),
+                    });
+                    nav.push(NavButton {
+                        action: TopbarAction::Settings,
+                        icon: Icon::Settings,
+                        tooltip: label(Action::OpenSettings, "Settings"),
+                        active: self.settings_ui.is_some(),
+                        badge: 0,
+                    });
+                    nav
                 };
-                let browser_tooltip = match self
-                    .settings
-                    .keymap
-                    .combo_label(Action::OpenBrowser, Platform::current())
-                {
-                    Some(combo) => format!("Browser ({combo})"),
-                    None => "Browser".to_owned(),
+                let (left_panels, right_panels) = {
+                    use crate::ui::dock::DockSide;
+                    let window_w = surface_w as f32 / ui_scale.max(0.1);
+                    (
+                        self.dock
+                            .visible(DockSide::Left, window_w, |s| self.dock_shown(s)),
+                        self.dock
+                            .visible(DockSide::Right, window_w, |s| self.dock_shown(s)),
+                    )
                 };
-                let browser_badge = self.active_tab().map_or(0, |t| t.ports.live());
+                let right_panels_px = sb_w_px.1;
+                let tabs_visible = self.show_tabs();
                 // The file viewer (SPEC 13), gathered before the renderer is
                 // borrowed.
                 let viewer_on = self.viewer_active();
@@ -6591,7 +6774,6 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     None
                 };
-                let explorer_floats = self.explorer_mode == crate::ui::float::PanelMode::Floating;
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
@@ -7166,8 +7348,6 @@ impl ApplicationHandler<UserEvent> for App {
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
                     })
                     .collect();
-                let tabs_visible = self.layout_mode == LayoutMode::Tabs
-                    || (self.layout_mode == LayoutMode::Both && !self.sidebar_open);
                 let tab_bar_opacity = self.ui_state.anims.value(
                     AnimKey::TabBarOpacity,
                     if tabs_visible { 1.0 } else { 0.0 },
@@ -7176,16 +7356,11 @@ impl ApplicationHandler<UserEvent> for App {
                 let topbar_params = TopbarParams {
                     title: &bar_title,
                     tabs: &tab_items,
-                    show_sidebar_toggle: self.layout_mode != LayoutMode::Tabs,
-                    sidebar_open: self.sidebar_open,
                     tab_bar_opacity,
                     dragging_tab: self.tab_drag.as_ref().filter(|d| d.active).map(|d| d.id),
                     now,
                     window_buttons,
-                    files_tooltip: &files_tooltip,
-                    browser_tooltip: &browser_tooltip,
-                    browser_badge,
-                    files_active,
+                    nav: &nav_buttons,
                 };
                 #[cfg(windows)]
                 if let Some(snap) = &self.snap {
@@ -7240,39 +7415,90 @@ impl ApplicationHandler<UserEvent> for App {
                     })
                     .filter(|item| self.sidebar.matches(item.title, item.cwd, item.git_branch))
                     .collect();
-                let sidebar_params = SidebarParams {
-                    tabs: &sidebar_items,
-                    width_px: insets.left,
-                    top_y: insets.top,
-                    bottom_y: viewport.h - statusbar_h_px,
-                    resizing: self.sidebar_resizing,
-                    dragging_tab: self
-                        .sidebar_tab_drag
-                        .as_ref()
-                        .filter(|d| d.active)
-                        .map(|d| d.id),
-                    search_focused: matches!(self.prompt, Prompt::SidebarSearch),
-                    sections: sidebar_sections,
-                    files_focused: matches!(self.prompt, Prompt::FilesTree),
-                    changes: match (&self.changes, self.changes_answered) {
-                        (_, false) => ChangesView::Unknown,
-                        (None, true) => ChangesView::NotRepo,
-                        (Some(changes), true) => ChangesView::Repo(changes),
-                    },
-                    changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
-                    now,
-                    section_override: explorer_floats.then_some(SidebarSection::Sessions),
-                };
-                sidebar::render_sidebar(
-                    &sidebar_params,
-                    &mut self.sidebar,
-                    &mut self.ui_state,
-                    &self.settings.theme,
-                    ui_scale,
-                    renderer,
-                    &mut self.text_cache,
-                    &mut self.ui_draw,
-                    &mut hits,
+                // The side panels (v0.16.0): left ones from the window's
+                // left edge, right ones from its right edge, each side
+                // clipped to its animated width.
+                self.sidebar.begin_frame();
+                self.panel_rects.clear();
+                {
+                    use crate::ui::dock::DockSide;
+                    let top = insets.top;
+                    let h = (viewport.h - top).max(0.0);
+                    let sides = [
+                        (
+                            DockSide::Left,
+                            &left_panels,
+                            Rect::new(0.0, top, insets.left, h),
+                        ),
+                        (
+                            DockSide::Right,
+                            &right_panels,
+                            Rect::new(viewport.w - right_panels_px, top, right_panels_px, h),
+                        ),
+                    ];
+                    for (side, panels, clip) in sides {
+                        let mut edge = match side {
+                            DockSide::Left => 0.0,
+                            DockSide::Right => viewport.w,
+                        };
+                        for &(section, width) in panels.iter() {
+                            let w = (width * ui_scale).round();
+                            let rect = match side {
+                                DockSide::Left => {
+                                    let r = Rect::new(edge, top, w, h);
+                                    edge += w;
+                                    r
+                                }
+                                DockSide::Right => {
+                                    edge -= w;
+                                    Rect::new(edge, top, w, h)
+                                }
+                            };
+                            self.panel_rects.push((section, rect));
+                            let params = SidebarParams {
+                                tabs: &sidebar_items,
+                                section,
+                                rect,
+                                side,
+                                clip,
+                                resizing: self.panel_resizing.is_some_and(|(s, _, _)| s == section),
+                                dragging_tab: self
+                                    .sidebar_tab_drag
+                                    .as_ref()
+                                    .filter(|d| d.active)
+                                    .map(|d| d.id),
+                                search_focused: matches!(self.prompt, Prompt::SidebarSearch)
+                                    && self.sidebar.section == section,
+                                sections: sidebar_sections,
+                                files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                changes: match (&self.changes, self.changes_answered) {
+                                    (_, false) => ChangesView::Unknown,
+                                    (None, true) => ChangesView::NotRepo,
+                                    (Some(changes), true) => ChangesView::Repo(changes),
+                                },
+                                changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
+                                now,
+                            };
+                            sidebar::render_panel(
+                                &params,
+                                &mut self.sidebar,
+                                &mut self.ui_state,
+                                &self.settings.theme,
+                                ui_scale,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                            );
+                        }
+                    }
+                }
+                // The status line, under the terminal between the panels.
+                let status_rect = Rect::new(
+                    insets.left,
+                    viewport.h - statusbar_h_px,
+                    (viewport.w - insets.left - insets.right).max(0.0),
+                    statusbar_h_px,
                 );
                 statusbar::render_statusbar(
                     active_profile,
@@ -7281,8 +7507,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.home_dir.as_deref(),
                     git_status,
                     &self.settings.theme,
-                    viewport,
-                    statusbar_h_px,
+                    status_rect,
                     ui_scale,
                     renderer,
                     &mut self.text_cache,
@@ -7313,8 +7538,8 @@ impl ApplicationHandler<UserEvent> for App {
                             Rect::new(
                                 viewport.w - insets.right,
                                 insets.top,
-                                insets.right,
-                                (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                                (insets.right - right_panels_px).max(0.0),
+                                (viewport.h - insets.top).max(0.0),
                             )
                         }),
                     ))
@@ -7354,9 +7579,10 @@ impl ApplicationHandler<UserEvent> for App {
                         crate::ui::float::PanelKind::Explorer => {
                             let params = SidebarParams {
                                 tabs: &[],
-                                width_px: 0.0,
-                                top_y: 0.0,
-                                bottom_y: 0.0,
+                                section: SidebarSection::Files,
+                                rect,
+                                side: crate::ui::dock::DockSide::Left,
+                                clip: viewport,
                                 resizing: false,
                                 dragging_tab: None,
                                 search_focused: matches!(self.prompt, Prompt::FloatSearch),
@@ -7369,7 +7595,6 @@ impl ApplicationHandler<UserEvent> for App {
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                                 now,
-                                section_override: None,
                             };
                             sidebar::render_explorer_float(
                                 &params,
@@ -7554,17 +7779,27 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Prompt::Stats(state) = &mut self.prompt {
                     let from = self.ui_draw.mark();
                     let wall = std::time::SystemTime::now();
+                    let data = StatsData {
+                        stats: &self.stats,
+                        ai: self.ai_stats.as_ref(),
+                        ai_scanning: self.ai_scanning,
+                        home: self.home_dir.as_deref(),
+                        now_secs: i64::try_from(unix_secs(wall)).unwrap_or(i64::MAX),
+                        offset: crate::localtime::local_offset_secs(wall),
+                    };
+                    // The terminal's place, between the side panels.
+                    let stats_area = Rect::new(
+                        insets.left,
+                        insets.top,
+                        (viewport.w - insets.left - insets.right).max(0.0),
+                        (viewport.h - insets.top).max(0.0),
+                    );
                     render_stats_panel(
                         state,
-                        &self.stats,
-                        self.ai_stats.as_ref(),
-                        self.ai_scanning,
+                        &data,
                         hovered_widget,
-                        self.home_dir.as_deref(),
-                        i64::try_from(unix_secs(wall)).unwrap_or(i64::MAX),
-                        crate::localtime::local_offset_secs(wall),
                         &self.settings.theme,
-                        viewport,
+                        stats_area,
                         ui_scale,
                         renderer,
                         &mut self.text_cache,

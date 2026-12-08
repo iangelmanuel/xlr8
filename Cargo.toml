@@ -1,6 +1,6 @@
 [package]
 name = "xlr8"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.85"
 description = "A blazing fast, GPU-accelerated terminal emulator with tabs and multiple shell profiles."
@@ -48,9 +48,6 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 wgpu = "25"
 winit = "0.30"
-# Already in the tree via swash: rasterizes the session avatar logos
-# (SPEC 12).
-zeno = "0.3"
 # The built-in browser (SPEC 14): a native child webview over the window.
 # 0.57 is the last release with MSRV 1.85.
 wry = { version = "0.57.4", optional = true, features = ["devtools"] }

@@ -66,7 +66,7 @@ pub struct GlyphAtlas {
     /// Built-in drawing characters (SPEC 11), one per cell size.
     builtins: HashMap<BuiltinKey, AtlasEntry>,
     /// Vector shapes (the session avatar logos, SPEC 12): `(shape, px)`.
-    shapes: HashMap<(u8, u16), AtlasEntry>,
+    shapes: HashMap<(u32, u16), AtlasEntry>,
     events: AtlasEvents,
 }
 
@@ -125,7 +125,7 @@ impl GlyphAtlas {
     }
 
     /// Entry of a vector shape at a pixel size.
-    pub fn get_shape(&self, key: (u8, u16)) -> Option<AtlasEntry> {
+    pub fn get_shape(&self, key: (u32, u16)) -> Option<AtlasEntry> {
         self.shapes.get(&key).copied()
     }
 
@@ -134,7 +134,7 @@ impl GlyphAtlas {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        key: (u8, u16),
+        key: (u32, u16),
         bitmap: &GlyphBitmap<'_>,
     ) -> Option<AtlasEntry> {
         let entry = self.pack(device, queue, bitmap)?;

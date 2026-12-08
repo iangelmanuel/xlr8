@@ -1,5 +1,7 @@
-//! Bottom status bar: active profile with icon, abbreviated cwd (with full
-//! path tooltip), and right-aligned git status block (hidden outside repos).
+//! Status line under the terminal (v0.16.0): the shell with its logo, the
+//! abbreviated cwd (with the full path as tooltip) and, right-aligned, the
+//! git block (hidden outside repos). It floats over the terminal's
+//! background between the side panels, without a surface or border.
 
 #[allow(unused_imports)]
 use crate::ui::design::*;
@@ -138,9 +140,11 @@ fn git_tooltip(git: &GitStatus) -> String {
     parts.join(" · ")
 }
 
-/// Renders the status bar: a level 1 surface 24 px high with the profile,
-/// the abbreviated cwd and, right-aligned, the git block (branch, ahead /
-/// behind, dirty dot, `+N −M`), all in `CAPTION`.
+/// Renders the status bar (v0.16.0) in `bar`, the strip under the terminal
+/// between the side panels: no surface and no border, only the terminal's
+/// background. Left: the shell's logo (or the profile's icon) and name, a
+/// folder icon and the abbreviated cwd; right: the git block (branch icon
+/// and name, ahead / behind, dirty dot, `+N −M`). All in `CAPTION`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_statusbar(
     profile: Option<&Profile>,
@@ -149,39 +153,27 @@ pub fn render_statusbar(
     home: Option<&Path>,
     git: Option<&GitStatus>,
     theme: &Theme,
-    viewport: Rect,
-    bar_h: f32,
+    bar: Rect,
     scale: f32,
     renderer: &mut Renderer,
     text_cache: &mut TextCache,
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    if bar_h <= 0.0 || viewport.w <= 0.0 {
+    if bar.h <= 0.0 || bar.w <= 0.0 {
         return;
     }
     let mut p = Painter::new(renderer, text_cache, out, theme, scale);
     let t = *p.tokens();
-    let bar = Rect::new(0.0, viewport.h - bar_h, viewport.w, bar_h);
-    let line = p.hairline();
-    p.rect(bar, rgba(t.chrome, 1.0), None, 0.0, bar);
-    p.rect(
-        Rect::new(bar.x, bar.y, bar.w, line),
-        rgba(t.border, 1.0),
-        None,
-        0.0,
-        bar,
-    );
-
     let pad_x = p.s(SPACE[4]);
     let inner = bar.inset(Padding {
-        top: line,
+        top: 0.0,
         right: pad_x,
         bottom: 0.0,
         left: pad_x,
     });
     let gap = p.s(SPACE[2]);
-    let group_gap = p.s(SPACE[4]);
+    let group_gap = p.s(SPACE[5]);
     let icon_px = p.s(ICON_SM);
     let fg = p.fg(1.0);
     let muted = rgba(t.text_muted, 1.0);
@@ -194,15 +186,13 @@ pub fn render_statusbar(
         ..CAPTION
     };
 
-    // Left: profile icon and name.
+    // Left: the shell's logo and the profile name.
     let mut x = inner.x;
-    p.icon(
-        profile_icon(profile),
-        Rect::new(x, inner.y, icon_px, inner.h),
-        icon_px,
-        rgba(t.accent, 1.0),
-        bar,
-    );
+    let slot = Rect::new(x, inner.y, icon_px, inner.h);
+    match profile.and_then(super::brands::shell_brand) {
+        Some(brand) => p.brand(brand, slot, icon_px, 1.0, bar),
+        None => p.icon(profile_icon(profile), slot, icon_px, muted, bar),
+    }
     x += icon_px + gap;
     let name = p.styled(profile_name, medium, Some(p.s(STATUS_NAME_MAX_W)));
     p.emit_centered_y(&name, x, inner.y, inner.h, fg, bar);
@@ -252,7 +242,7 @@ pub fn render_statusbar(
             Icon::GitBranch,
             Rect::new(right, inner.y, icon_px, inner.h),
             icon_px,
-            rgba(t.accent, 1.0),
+            muted,
             bar,
         );
         hits.push(HitRegion {
@@ -270,23 +260,18 @@ pub fn render_statusbar(
         right -= group_gap;
     }
 
-    // Middle: a hairline divider and the abbreviated cwd.
+    // Middle: a folder icon and the abbreviated cwd.
     if let Some(cwd_path) = cwd {
-        let div_h = p.s(CAPTION.line_height - SPACE[2]);
-        p.rect(
-            Rect::new(
-                x - group_gap * 0.5,
-                inner.y + ((inner.h - div_h) * 0.5).floor(),
-                line,
-                div_h,
-            ),
-            rgba(t.border, 1.0),
-            None,
-            0.0,
-            bar,
-        );
-        let rem_w = (right - x).max(0.0);
+        let rem_w = (right - x - icon_px - gap).max(0.0);
         if rem_w > p.s(SPACE[5]) {
+            p.icon(
+                Icon::Folder,
+                Rect::new(x, inner.y, icon_px, inner.h),
+                icon_px,
+                muted,
+                bar,
+            );
+            x += icon_px + gap;
             let char_w = (CAPTION.size * scale * 0.62).max(1.0);
             let approx_chars = ((rem_w / char_w).floor() as usize).max(12);
             let abbrev = abbreviate_cwd(cwd_path, home, approx_chars);

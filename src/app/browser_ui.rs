@@ -198,7 +198,10 @@ impl App {
         }
         let mods = Mods::from_winit(&self.modifiers);
         let base = event.key_without_modifiers();
-        if self.settings.keymap.lookup(&base, mods) == Some(Action::Paste) {
+        if matches!(
+            self.settings.keymap.lookup(&base, mods),
+            Some(Action::Paste | Action::PasteOrLiteral)
+        ) {
             self.clipboard
                 .load(ClipboardKind::Clipboard, PasteTarget::SearchQuery);
             return;

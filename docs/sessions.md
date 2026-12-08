@@ -11,8 +11,9 @@ When you reopen xlr8, it comes back as you left it:
 
 - **Window:** position, size, monitor, maximized and full screen. If that
   monitor is gone, the window opens centered on the main one.
-- **Sidebar:** open or closed, its width, its section (Sessions, Files or
-  Changes) and the folders expanded in the file tree, remembered per folder.
+- **Side panels:** Sessions, Files and Changes, each open or closed, at the
+  left or the right, with its width, and the folders expanded in the file
+  tree, remembered per folder.
 - **Panels:** the built-in browser (open or closed, docked width or floating
   position, viewport, zoom and its page) and whether Files and Changes float,
   and where.
@@ -194,13 +195,12 @@ still works).
 
 ## Floating panels
 
-**Files** and **Changes** can leave the sidebar too: the float button next to
-their search field (or `Files: Float / Dock Files and Changes` in the palette)
+**Files** and **Changes** can leave their side panels too: the float button in
+their header (or `Files: Float / Dock Files and Changes` in the palette)
 moves them into a floating panel over the terminal, with its own Files/Changes
-switcher and search field. The sidebar keeps Sessions (with
-`layout.mode: "tabs"` it goes away). The Files button and `Ctrl+Shift+E`
-show and hide the floating panel; the dock button in its header puts it back
-in the sidebar.
+switcher and search field. The Files and Changes buttons and `Ctrl+Shift+E`
+show and hide the floating panel; the dock button in its header puts them back
+in their panels.
 
 Floating panels move by their header and resize by their edges and corners;
 they stay inside the window, between the top bar and the status bar. A click

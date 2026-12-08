@@ -92,7 +92,7 @@ color and shows a warning; JSON syntax errors make xlr8 skip the file.
 | `ui.chip_background` | Optional. Fill of the chips (cwd, branch, last status) of the input editor and blocks. |
 | `ui.chip_text` | Optional. Text of the chips. |
 | `ui.chip_branch` | Optional. The git branch chip and the branch under each sidebar session. |
-| `ui.chrome` | Optional. Window chrome: the top bar (title bar), the sidebar and the status bar. |
+| `ui.chrome` | Optional. Window chrome: the top bar (title bar) and the side panels. |
 
 ### Optional interface tokens
 

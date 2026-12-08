@@ -1,9 +1,12 @@
 # Tool logos
 
-The `*.path` files are the SVG path data (24 × 24 view box) of logos from
-[Simple Icons](https://simpleicons.org), released under
-[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Arcs were
-converted to cubic curves; the shapes are unchanged.
+`svg/` holds the official logos of the tools xlr8 recognizes, as collected by
+[svgl](https://github.com/pheralb/svgl) (MIT for the collection). Each file
+is the owner's artwork, unchanged; the Go logo is drawn in Go Blue
+(`#00ADD8`, go.dev/brand) and the light variant of the Copilot logo in black,
+as their brand guidelines show them. `scripts/brands.py` packs them into the
+`*.bin` files the interface draws.
 
 The logos are trademarks of their owners. xlr8 shows them only to say which
-tool runs in a session; it is not affiliated with or endorsed by them.
+tool runs in a session or produced a statistic; it is not affiliated with or
+endorsed by them.

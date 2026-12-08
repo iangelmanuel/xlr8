@@ -72,7 +72,10 @@ pub enum AnimKey {
     Hover(WidgetId),
     TooltipFade,
     ToastFade(u64),
+    /// Width of the left side panels.
     SidebarWidth,
+    /// Width of the right side panels (v0.16.0).
+    DockRightWidth,
     TabBarOpacity,
     OverlayFade,
     /// Active tab indicator position (SPEC 12).
@@ -104,6 +107,7 @@ impl AnimKey {
     pub fn kind(self) -> MotionKind {
         match self {
             AnimKey::SidebarWidth
+            | AnimKey::DockRightWidth
             | AnimKey::TabIndicator
             | AnimKey::TabOffset(_)
             | AnimKey::SidebarIndicator

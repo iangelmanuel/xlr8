@@ -54,6 +54,7 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | 12 | Sistema de diseño y pulido visual | v0.13.0 | 06–11 |
 | 13 | Explorador de archivos, visor de código y diff | v0.14.0 | 06, 07, 12 |
 | 14 | Sesiones persistentes, cierre seguro, navegador y notificaciones | v0.15.0 | 08, 09 |
+| — | Rediseño visual (sin spec, ver `specs/registro-sin-spec.md`) | v0.16.0 | 14 |
 | 15 | Release 1.0 multiplataforma | v1.0.0 | todas |
 
 ## Cómo usar este archivo

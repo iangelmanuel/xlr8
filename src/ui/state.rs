@@ -26,7 +26,10 @@ pub const FADE_ANIM_DURATION: Duration = Duration::from_millis(150);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // Used by top bar in Step 6.
 pub enum TopbarAction {
+    Sessions,
     Files,
+    Changes,
+    Stats,
     Browser,
     Settings,
 }
@@ -46,9 +49,14 @@ pub enum WidgetId {
     NewTab,
     NewTabMenu,
     ProfileMenuItem(usize),
-    SidebarResizeHandle,
-    /// The search field at the top of the sidebar (SPEC 12).
-    SidebarSearch,
+    /// The inner edge of a side panel: drag to resize (v0.16.0).
+    PanelResize(super::sidebar::SidebarSection),
+    /// The search field of a side panel.
+    PanelSearch(super::sidebar::SidebarSection),
+    /// «Move to the other side» in a side panel's header.
+    PanelMove(super::sidebar::SidebarSection),
+    /// «Close» in a side panel's header.
+    PanelClose(super::sidebar::SidebarSection),
     SidebarTab(TabId),
     SidebarTabClose(TabId),
     PaletteItem(usize),
@@ -85,8 +93,12 @@ pub enum WidgetId {
     StatsPanel,
     /// A tab of the Stats screen: `false` General, `true` AI (SPEC 12).
     StatsTab(bool),
-    /// `Statistics` entry at the foot of the sidebar (SPEC 09).
-    SidebarStats,
+    /// A page of the Stats view's navigation (v0.16.0).
+    StatsNav(u8),
+    /// A value of the Stats view with details on hover (its tooltip).
+    StatsItem(u32),
+    /// «Close» of the Stats view.
+    StatsClose,
     /// Category of the settings screen (SPEC 10).
     SettingsPage(SettingsPage),
     /// Button of the settings screen not tied to a field (SPEC 10).

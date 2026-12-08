@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-06
+
+Visual redesign, without a spec (recorded in [`specs/registro-sin-spec.md`](specs/registro-sin-spec.md)).
+
+### Added
+
+- **Side panels:** Sessions, Files and Changes are each a panel docked at the left or the right of the window, opened from the top bar, several at once and side by side (a second one opens next to the first). Each panel's header has its title, a button to move it to the other side, a float button (Files and Changes), a close button and its search field; each keeps its width, resized by its inner edge. The panels together take at most 70 % of the window. Their sides, widths and open state are saved with the session (`session.json` gains `layout.dock`; older files keep their sidebar).
+- **Top bar navigation:** Sessions, Files, Changes (with the number of changed files), Stats, Browser (with the number of local servers) and, set apart, Settings, each drawn selected while its panel or view is open and with its shortcut in the tooltip. The old sidebar toggle and the section switcher are gone.
+- **Stats view:** Stats is no longer a dialog: it takes the terminal's place between the side panels, on the terminal's background, like the settings screen, with a navigation column and five pages: **Overview** (commands, success rate, durations, focused time, a year of activity and the last 14 days), **Commands** (most used programs with their logos, directories, slowest commands), **AI usage** (tokens, estimated cost, active time and tasks; per agent with its logo, per hour and the last 14 days), **Models** (every model with its provider's logo, tokens and cost) and **Tasks**. Every tile, heatmap day, bar and row shows its details on hover (dates, breakdowns of tokens by kind, messages, cost, success rate, averages). `Tab` / `Shift+Tab` change the page, `Esc` or its close button closes it; a press outside it closes it and goes on.
+- **AI tasks:** a task is a prompt a person sent to an agent (Claude Code user prompts that are text, not tool results or command output; Codex `user_message` events; Gemini CLI `user` messages; OpenCode `user` messages). Counted per agent and day, with tokens, cost and time per task. `ai_usage.json` moves to version 2: a version 1 file is read again from the logs and keeps the days and models whose logs are gone.
+- **Official tool logos:** the logos are the tools' own artwork in their own colors (from the [svgl](https://github.com/pheralb/svgl) library, `assets/brands/svg/`), packed by `scripts/brands.py` into 128 px color layers with a variant for dark and for light backgrounds, and drawn through the glyph atlas like the xlr8 logo. New logos: Codex, Cursor, Amp and Qwen (`codex`, `cursor-agent`, `amp`, `qwen` are detected). The profile menu and the status line show the shell's logo (PowerShell, Bash, Command Prompt).
+- **`paste_or_literal`** (`Ctrl+V` on Windows and Linux): pastes the clipboard's text in the terminal, the input editor and every text field; when the clipboard holds no text (an image), the key goes to the program as `^V`, so an agent can read the image.
+- **New logo:** the pixel `>_` prompt (blue chevron, light underscore) on a black rounded tile, drawn from its cell grid by `scripts/logo.py`: `xlr8.svg` and `xlr8-mark.svg`, PNG 16 to 1024 px, `.ico`, `.icns`, the window icon and the interface mark, plus web assets (`assets/logo/web/`: favicons, Apple touch icon, 192/512 px and maskable icons) and social assets (`assets/logo/social/`: Open Graph 1200 × 630, GitHub preview 1280 × 640, X header 1500 × 500, avatars 400 and 1024 px).
+
+### Changed
+
+- **xlr8 Dark** is pure black with neutral greys (no blue or warm tint): background, top bar, panels and surfaces `#000000`, popups `#121212`, borders `#262626`, white text (`#ffffff`, the input editor too), descriptions and secondary text `#ababab`, selection `#3d3d3d`, and the accent the logo's blue `#519afd`. **xlr8 Light** is its counterpart: white surfaces, black text, `#545454` secondary text and `#e0e0e0` borders.
+- The Sessions panel runs the full height of the window; the status line (shell, folder, branch) moves under the terminal, between the panels, without a surface or a border, with a folder icon for the path and the shell's logo.
+- `+` (Sessions panel and top tabs) always opens the menu of every terminal profile; the split `▾` button is gone. `Ctrl+Shift+T` still opens the default profile.
+- Session rows show the logo alone (no disc or ring), at 20 px; the active session and tab are on `accent_soft`.
+- Hover is easier to see: buttons and icons turn `accent` blue over a stronger tint (hover 10 %, pressed 16 %).
+- `toggle_sidebar` (`Ctrl+B`) shows and hides the Sessions panel; `toggle_files` and `open_changes` open their own panels.
+
+### Fixed
+
+- `Ctrl+V` did nothing in the terminal on Windows and Linux (only `Ctrl+Shift+V` pasted); a copy or paste while another program held the Windows clipboard was lost (now tried again for up to 100 ms).
+
+### Removed
+
+- The Simple Icons glyphs (`assets/brands/*.path`) and the `zeno` dependency.
+- The Stats entry at the foot of the sidebar (Stats is in the top bar).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added
@@ -470,7 +502,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/iangelmanuel/xlr8/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/iangelmanuel/xlr8/compare/v0.13.0...v0.13.1

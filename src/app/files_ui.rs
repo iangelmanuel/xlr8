@@ -83,107 +83,102 @@ pub(super) struct FileMenu {
 /// Index progress redraws at most this often.
 const INDEX_REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Sections of the switcher with and without the sessions list.
-const WITH_SESSIONS: [SidebarSection; 3] = [
-    SidebarSection::Sessions,
-    SidebarSection::Files,
-    SidebarSection::Changes,
-];
-const WITHOUT_SESSIONS: [SidebarSection; 2] = [SidebarSection::Files, SidebarSection::Changes];
-/// The docked sidebar while Files and Changes float (SPEC 14).
-const ONLY_SESSIONS: [SidebarSection; 1] = [SidebarSection::Sessions];
+/// Sections of the floating explorer's switcher.
+const EXPLORER_SECTIONS: [SidebarSection; 2] = [SidebarSection::Files, SidebarSection::Changes];
 
 impl App {
-    /// Whether the sidebar takes space: open in `"both"`/`"sidebar"`, or
-    /// opened on Files in `"tabs"`.
-    pub(super) fn sidebar_visible(&self) -> bool {
-        match self.layout_mode {
-            // Files and Changes floating leave nothing for it in `"tabs"`.
-            LayoutMode::Tabs => {
-                self.files_overlay && self.explorer_mode == crate::ui::float::PanelMode::Docked
-            }
-            LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open,
-        }
-    }
-
-    /// Where Files and Changes show: the floating panel or the sidebar.
-    fn explorer_shown(&self) -> bool {
+    /// Whether `section` (Files or Changes) is on screen: docked and open,
+    /// or the floating explorer open on it.
+    pub(super) fn section_on_screen(&self, section: SidebarSection) -> bool {
         if self.explorer_mode == crate::ui::float::PanelMode::Floating {
-            self.explorer_float_open
+            self.explorer_float_open && self.sidebar.section == section
         } else {
-            self.sidebar_visible()
+            self.panel_visible(section)
         }
     }
 
     /// Whether the Files section is on screen.
     pub(super) fn files_visible(&self) -> bool {
-        self.explorer_shown() && self.sidebar.section == SidebarSection::Files
+        self.section_on_screen(SidebarSection::Files)
     }
 
     /// Whether Files or Changes is on screen: both follow the active tab's
     /// folder and its repository.
     pub(super) fn explorer_visible(&self) -> bool {
-        self.explorer_shown()
-            && matches!(
-                self.sidebar.section,
-                SidebarSection::Files | SidebarSection::Changes
-            )
+        self.section_on_screen(SidebarSection::Files)
+            || self.section_on_screen(SidebarSection::Changes)
     }
 
-    /// Sections the switcher offers: no Sessions in `"tabs"`, where the top
-    /// tabs list them; only Sessions while Files and Changes float.
+    /// Sections the floating explorer's switcher offers.
     pub(super) fn sidebar_sections(&self) -> &'static [SidebarSection] {
-        if self.explorer_mode == crate::ui::float::PanelMode::Floating {
-            &ONLY_SESSIONS
-        } else if self.layout_mode == LayoutMode::Tabs {
-            &WITHOUT_SESSIONS
-        } else {
-            &WITH_SESSIONS
-        }
+        &EXPLORER_SECTIONS
     }
 
-    /// `toggle_files` and the top bar's Files button: opens the sidebar on
-    /// Files with the keyboard on the tree; on Files already, closes it.
-    pub(super) fn toggle_files(&mut self) {
+    /// The top bar's buttons and `toggle_files` / `toggle_sidebar`: opens
+    /// or closes a side panel (v0.16.0). Files and Changes open in the
+    /// floating explorer while it floats. Opening Files gives the keyboard
+    /// to its tree.
+    pub(super) fn toggle_panel(&mut self, section: SidebarSection) {
         let floating = self.explorer_mode == crate::ui::float::PanelMode::Floating;
-        if self.files_visible() {
-            if floating {
+        let on_screen = match section {
+            SidebarSection::Sessions => self.panel_visible(section),
+            _ => self.section_on_screen(section),
+        };
+        if on_screen {
+            if floating && section != SidebarSection::Sessions {
                 self.close_explorer_float();
             } else {
-                self.close_sidebar_panel();
+                self.close_panel(section);
             }
             return;
         }
-        if floating {
+        if section == SidebarSection::Sessions {
+            if self.layout_mode == LayoutMode::Tabs {
+                return;
+            }
+            self.dock.set_open(section, true);
+        } else if floating {
             self.explorer_float_open = true;
             self.float_front = crate::ui::float::PanelKind::Explorer;
+            self.sidebar.section = section;
         } else {
-            match self.layout_mode {
-                LayoutMode::Tabs => self.files_overlay = true,
-                LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = true,
-            }
+            self.dock.set_open(section, true);
+            self.sidebar.section = section;
         }
-        self.sidebar.section = SidebarSection::Files;
-        self.prompt = Prompt::FilesTree;
-        self.detect_editors(false);
-        self.sync_files_root(false);
-        self.request_changes();
-        if self.sidebar.files.cursor.is_none() {
-            self.sidebar.files.move_cursor(1);
+        if matches!(
+            self.prompt,
+            Prompt::FilesTree | Prompt::SidebarSearch | Prompt::FloatSearch
+        ) {
+            self.prompt = Prompt::None;
+        }
+        if section != SidebarSection::Sessions {
+            self.detect_editors(false);
+            self.sync_files_root(false);
+            self.request_changes();
+        }
+        if section == SidebarSection::Files {
+            self.prompt = Prompt::FilesTree;
+            if self.sidebar.files.cursor.is_none() {
+                self.sidebar.files.move_cursor(1);
+            }
         }
         self.sync_watch();
         self.sync_layout_anims();
         self.schedule_redraw();
     }
 
-    /// Hides the sidebar (in `"tabs"` it goes away again) and gives the
-    /// keyboard back to the terminal.
-    pub(super) fn close_sidebar_panel(&mut self) {
-        match self.layout_mode {
-            LayoutMode::Tabs => self.files_overlay = false,
-            LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = false,
-        }
-        if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
+    /// `toggle_files` and the top bar's Files button.
+    pub(super) fn toggle_files(&mut self) {
+        self.toggle_panel(SidebarSection::Files);
+    }
+
+    /// Closes a docked side panel and gives the keyboard back to the
+    /// terminal if it had it.
+    pub(super) fn close_panel(&mut self, section: SidebarSection) {
+        self.dock.set_open(section, false);
+        let focused_here = self.sidebar.section == section
+            || (section == SidebarSection::Files && matches!(self.prompt, Prompt::FilesTree));
+        if focused_here && matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
             self.prompt = Prompt::None;
         }
         self.sync_watch();
@@ -191,7 +186,14 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// A click on the section switcher.
+    /// «Move to the other side» of a panel's header.
+    pub(super) fn move_panel(&mut self, section: SidebarSection) {
+        self.dock.move_to_other_side(section);
+        self.sync_layout_anims();
+        self.schedule_redraw();
+    }
+
+    /// A click on the floating explorer's section switcher.
     pub(super) fn select_sidebar_section(&mut self, section: SidebarSection) {
         if self.sidebar.section == section {
             return;
@@ -211,17 +213,14 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// `open_changes`: the sidebar on Changes and the diff of the first
-    /// changed file (with no changes, only the section).
+    /// `open_changes`: the Changes panel and the diff of the first changed
+    /// file (with no changes, only the panel).
     pub(super) fn open_changes(&mut self) {
         if self.explorer_mode == crate::ui::float::PanelMode::Floating {
             self.explorer_float_open = true;
             self.float_front = crate::ui::float::PanelKind::Explorer;
-        } else if !self.sidebar_visible() {
-            match self.layout_mode {
-                LayoutMode::Tabs => self.files_overlay = true,
-                LayoutMode::Both | LayoutMode::Sidebar => self.sidebar_open = true,
-            }
+        } else if !self.panel_visible(SidebarSection::Changes) {
+            self.dock.set_open(SidebarSection::Changes, true);
             self.sync_layout_anims();
         }
         if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
@@ -357,7 +356,7 @@ impl App {
     /// The Files filter text changed: builds the index the first time (in
     /// `fs-worker`) and refilters at the next frame.
     pub(super) fn files_filter_changed(&mut self) {
-        if self.sidebar.section != SidebarSection::Files {
+        if !self.files_visible() {
             return;
         }
         let panel = &mut self.sidebar.files;

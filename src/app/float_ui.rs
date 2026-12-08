@@ -13,7 +13,7 @@ const EXPLORER_SIZE: (f32, f32) = (340.0, 560.0);
 
 impl App {
     /// Where floating panels may go, logical pixels: under the top bar,
-    /// above the status bar.
+    /// above the status line.
     pub(super) fn float_area_logical(&self) -> FloatRect {
         let (w, h, win) = self.renderer.as_ref().map_or((1024.0, 640.0, 1.0), |r| {
             let [w, h] = r.surface_size();
@@ -52,8 +52,6 @@ impl App {
                 self.explorer_mode = PanelMode::Floating;
                 self.explorer_float_open = true;
                 self.float_front = PanelKind::Explorer;
-                // The sidebar keeps Sessions; in `"tabs"` it goes away.
-                self.files_overlay = false;
                 if matches!(self.prompt, Prompt::SidebarSearch) {
                     self.prompt = Prompt::None;
                 }
@@ -61,10 +59,13 @@ impl App {
             PanelMode::Floating => {
                 self.explorer_mode = PanelMode::Docked;
                 self.explorer_float_open = false;
-                match self.layout_mode {
-                    crate::config::LayoutMode::Tabs => self.files_overlay = true,
-                    _ => self.sidebar_open = true,
-                }
+                // Back in its panel, open.
+                let section = if self.sidebar.section == SidebarSection::Sessions {
+                    SidebarSection::Files
+                } else {
+                    self.sidebar.section
+                };
+                self.dock.set_open(section, true);
                 if matches!(self.prompt, Prompt::FloatSearch) {
                     self.prompt = Prompt::None;
                 }

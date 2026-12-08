@@ -495,8 +495,13 @@ impl App {
             .take(MAX_EXPANDED_ROOTS)
             .collect();
         LayoutSnapshot {
-            sidebar_open: self.sidebar_open,
-            sidebar_width: self.sidebar_width_logical,
+            sidebar_open: self
+                .dock
+                .is_open(crate::ui::sidebar::SidebarSection::Sessions),
+            sidebar_width: self
+                .dock
+                .width(crate::ui::sidebar::SidebarSection::Sessions),
+            dock: Some(self.dock.clone()),
             sidebar_section: self.sidebar.section,
             expanded,
             explorer_mode: self.explorer_mode,

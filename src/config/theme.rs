@@ -1478,17 +1478,17 @@ pub(crate) mod tests {
         assert_eq!(
             ansi,
             [
-                "#2b323f", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf",
-                "#c5ccd8", "#6c7689", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff",
+                "#303030", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf",
+                "#d4d4d4", "#737373", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff",
                 "#56d4dd", "#ffffff",
             ]
         );
-        // SPEC 12: the default dark theme is near-black with blue-tinted
-        // dark greys, and pure black chrome.
-        assert_eq!(hex(t.foreground), "#e6e9ef");
+        // v0.16.0: the default dark theme is pure black with neutral greys
+        // (no blue or warm tint) and white text.
+        assert_eq!(hex(t.foreground), "#ffffff");
         assert_eq!(hex(t.background), "#000000");
-        assert_eq!(hex(t.cursor), "#e6e9ef");
-        assert_eq!(hex(t.selection_background), "#26324a");
+        assert_eq!(hex(t.cursor), "#ffffff");
+        assert_eq!(hex(t.selection_background), "#3d3d3d");
         assert_eq!(t.selection_foreground, None);
         assert_eq!(hex(t.search_match), "#9e6a03");
         assert_eq!(hex(t.search_match_text), "#ffffff");
@@ -1497,9 +1497,9 @@ pub(crate) mod tests {
         // Derived v0.4.0 colors: overlay row, its error text, scrollbar.
         // SPEC 12 raised the surface scale: the elevated surface (overlay
         // row) is one step lighter than in v0.4.0.
-        assert_eq!(hex(t.ui.surface_elevated), "#121722");
+        assert_eq!(hex(t.ui.surface_elevated), "#121212");
         assert_eq!(hex(t.ui.error), "#f85149");
-        assert_eq!(hex(t.ui.text_muted), "#8a94a6");
+        assert_eq!(hex(t.ui.text_muted), "#ababab");
         assert_eq!(t.ui.chrome.map(hex).as_deref(), Some("#000000"));
     }
 

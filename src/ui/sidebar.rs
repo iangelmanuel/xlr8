@@ -6,7 +6,7 @@ use std::time::Instant;
 use winit::window::CursorIcon;
 
 use crate::config::SIDEBAR_WIDTH_RANGE;
-use crate::config::theme::{Theme, mix};
+use crate::config::theme::Theme;
 use crate::event::TabId;
 use crate::renderer::Renderer;
 use crate::tabs::TabActivity;
@@ -14,14 +14,14 @@ use crate::tabs::TabActivity;
 use super::anim::{AnimKey, BASE};
 use super::brands::Brand;
 use super::design::{
-    ACTIVITY_DOT, BODY, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD,
-    RADIUS_SM, ROW_H, SIDEBAR_ITEM_H, SPACE, StateAlpha,
+    ACTIVITY_DOT, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD, RADIUS_SM,
+    SIDEBAR_ITEM_H, SPACE, StateAlpha,
 };
 use super::files::changes::{self, ChangesPanel, ChangesView};
 use super::files::panel::{self, FilesPanel};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
-use super::primitives::{RectInstance, UiDrawList};
+use super::primitives::UiDrawList;
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::TextCache;
 use super::text::UiFont;
@@ -106,6 +106,16 @@ pub struct SidebarState {
 }
 
 impl SidebarState {
+    /// Forgets last frame's rectangles; the panels drawn this frame set
+    /// them again.
+    pub fn begin_frame(&mut self) {
+        self.item_rects.clear();
+        self.panel_rect = Rect::default();
+        self.list_rect = Rect::default();
+        self.files.list_rect = Rect::default();
+        self.changes.list_rect = Rect::default();
+    }
+
     /// The search text of the active section (each section keeps its own).
     pub fn active_filter_mut(&mut self) -> &mut String {
         self.filter_mut_for(self.section)
@@ -198,18 +208,23 @@ pub struct SidebarTabItem<'a> {
     pub renaming: Option<&'a str>,
 }
 
-/// Parameters for rendering the sidebar.
+/// Parameters for rendering one side panel (v0.16.0).
 pub struct SidebarParams<'a> {
     pub tabs: &'a [SidebarTabItem<'a>],
-    pub width_px: f32,
-    pub top_y: f32,
-    pub bottom_y: f32,
+    /// The panel's section.
+    pub section: SidebarSection,
+    /// Where the panel is drawn, physical pixels.
+    pub rect: Rect,
+    /// The side it docks to: its inner edge (border, resize handle) faces
+    /// the terminal.
+    pub side: super::dock::DockSide,
+    /// Clip of the side (the panels' animated width).
+    pub clip: Rect,
     pub resizing: bool,
     pub dragging_tab: Option<TabId>,
     /// The search field has the keyboard.
     pub search_focused: bool,
-    /// Sections offered by the switcher (without Sessions in
-    /// `layout.mode: "tabs"`).
+    /// Sections offered by the floating explorer's switcher.
     pub sections: &'a [SidebarSection],
     /// The Files tree has the keyboard.
     pub files_focused: bool,
@@ -218,63 +233,14 @@ pub struct SidebarParams<'a> {
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
     pub now: Instant,
-    /// The section drawn instead of `SidebarState::section`: Sessions while
-    /// Files and Changes float (SPEC 14).
-    pub section_override: Option<SidebarSection>,
 }
 
-/// `Statistics` row at the foot of the sidebar: chart icon and label.
-fn render_stats_entry(
-    p: &mut Painter,
-    footer: Rect,
-    ui_state: &UiState,
-    hits: &mut Vec<HitRegion>,
-) {
-    if footer.h <= 0.0 || footer.w <= 0.0 {
-        return;
-    }
-    let t = *p.tokens();
-    let line = p.hairline();
-    p.rect(
-        Rect::new(footer.x, footer.y, footer.w, line),
-        rgba(t.border, 1.0),
-        None,
-        0.0,
-        footer,
-    );
-    let pad = p.s(SPACE[2]);
-    let row_h = p.s(ROW_H).min((footer.h - line).max(0.0));
-    let row = Rect::new(
-        footer.x + pad,
-        footer.y + line + ((footer.h - line - row_h) * 0.5).floor(),
-        (footer.w - pad * 2.0).max(0.0),
-        row_h,
-    );
-    let id = WidgetId::SidebarStats;
-    widgets::list_row(p, ui_state, hits, row, false, Some(id), footer);
-    let color = if ui_state.hovered == Some(id) {
-        p.fg(1.0)
-    } else {
-        rgba(t.text_muted, 1.0)
-    };
-    let icon_px = p.s(ICON_MD);
-    let icon_x = row.x + p.s(SPACE[3]);
-    p.icon(
-        Icon::Chart,
-        Rect::new(icon_x, row.y, icon_px, row.h),
-        icon_px,
-        color,
-        footer,
-    );
-    let text_x = icon_x + icon_px + p.s(SPACE[3]);
-    let label = p.styled("Stats", BODY, Some((row.right() - text_x).max(8.0)));
-    p.emit_centered_y(&label, text_x, row.y, row.h, color, footer);
-}
-
-/// Renders the left sidebar panel into `out`, updates `state`, and appends
-/// hit regions to `hits`.
+/// Renders one side panel (Sessions, Files or Changes) into `out`: a
+/// header with its icon, title and buttons (`+` on Sessions, move to the
+/// other side, float for Files and Changes, close), the search field and
+/// the section. Updates `state` and appends hit regions to `hits`.
 #[allow(clippy::too_many_arguments)]
-pub fn render_sidebar(
+pub fn render_panel(
     params: &SidebarParams<'_>,
     state: &mut SidebarState,
     ui_state: &mut UiState,
@@ -285,107 +251,182 @@ pub fn render_sidebar(
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
 ) {
-    state.item_rects.clear();
-    state.panel_rect = Rect::default();
-    state.list_rect = Rect::default();
-    // Only the drawn section keeps a scroll area this frame.
-    state.files.list_rect = Rect::default();
-    state.changes.list_rect = Rect::default();
-
-    let h = (params.bottom_y - params.top_y).max(0.0);
-    if params.width_px < 1.0 || h <= 0.0 {
+    use super::dock::DockSide;
+    let section = params.section;
+    let panel = params.rect;
+    let clip = panel.intersect(params.clip);
+    if clip.is_empty() {
         return;
+    }
+    if section == SidebarSection::Sessions {
+        state.panel_rect = panel;
     }
     let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
     let p = &mut painter;
     let t = *p.tokens();
     let now = params.now;
-
-    let panel = Rect::new(0.0, params.top_y, params.width_px, h);
-    state.panel_rect = panel;
     let border_w = p.hairline();
 
-    // Level 1 surface; hairline separator on the right (accent while the
+    // Pure chrome surface; a hairline on the inner edge (accent while its
     // resize handle is hovered or dragged).
-    p.rect(panel, rgba(t.chrome, 1.0), None, 0.0, panel);
-    let handle_hovered = ui_state.hovered == Some(WidgetId::SidebarResizeHandle) || params.resizing;
+    p.rect(panel, rgba(t.chrome, 1.0), None, 0.0, clip);
+    let resize_id = WidgetId::PanelResize(section);
+    let handle_hovered = ui_state.hovered == Some(resize_id) || params.resizing;
     let (sep_w, sep_color) = if handle_hovered {
         (p.s(INDICATOR).max(2.0), rgba(t.accent, 1.0))
     } else {
         (border_w, rgba(t.border, 1.0))
     };
+    let inner_edge = match params.side {
+        DockSide::Left => panel.right() - sep_w,
+        DockSide::Right => panel.x,
+    };
     p.rect(
-        Rect::new(panel.right() - sep_w, panel.y, sep_w, panel.h),
+        Rect::new(inner_edge, panel.y, sep_w, panel.h),
         sep_color,
         None,
         0.0,
-        panel,
+        clip,
     );
-
-    // Resize handle hit strip straddling the right border.
     let handle_w = p.s(SPACE[3]).max(4.0);
-    let handle_rect = Rect::new(
-        (panel.right() - handle_w * 0.5).max(panel.x),
-        panel.y,
-        handle_w,
-        panel.h,
-    );
-
-    let pad_x = p.s(SPACE[3]);
-    let content_w = (panel.w - border_w).max(0.0);
-
-    let section = params.section_override.unwrap_or(state.section);
-    // Section switcher (SPEC 13), when there is more than one section.
-    let mut header_top = panel.y + p.s(SPACE[3]);
-    if params.sections.len() > 1 {
-        let bar = Rect::new(
-            panel.x + pad_x,
-            header_top,
-            (content_w - pad_x * 2.0).max(0.0),
-            p.s(CONTROL_H),
-        );
-        render_section_switcher(p, params, section, ui_state, bar, panel, hits);
-        header_top = bar.bottom() + p.s(SPACE[2]);
-    }
-    let sessions = section == SidebarSection::Sessions;
-
-    // Header (SPEC 12): the search field, then (Sessions) the split `+` / `▾`;
-    // (Files, Changes) the float button (SPEC 14).
-    let header_rect = Rect::new(panel.x, header_top, content_w, p.s(CONTROL_H));
-    let header_inner = header_rect.inset(Padding::xy(pad_x, 0.0));
-    let mut hrow = Row::new(header_inner, p.s(SPACE[2]), Align::Center);
-    let btn_h = p.s(CONTROL_H).min(header_inner.h);
-    let menu_w = p.s(ICON_MD + SPACE[1]);
-    let (menu_rect, plus_rect) = if sessions {
-        let menu = hrow.next_right(menu_w, btn_h);
-        (menu, hrow.next_right(btn_h, btn_h))
-    } else {
-        (Rect::default(), Rect::default())
+    let handle_rect = match params.side {
+        DockSide::Left => Rect::new(panel.right() - handle_w * 0.5, panel.y, handle_w, panel.h),
+        DockSide::Right => Rect::new(panel.x - handle_w * 0.5, panel.y, handle_w, panel.h),
     };
-    if !sessions {
-        let detach = hrow.next_right(btn_h, btn_h);
-        let id = WidgetId::SidebarDetach;
-        let hover = ui_state.hover_t(id, now);
-        if hover > 0.001 {
-            let tint = p.fg(StateAlpha::PRESSED * hover);
-            p.rect(detach, tint, None, p.s(RADIUS_MD), panel);
-        }
-        let fg = if ui_state.hovered == Some(id) {
-            p.fg(1.0)
-        } else {
-            rgba(t.text_muted, 1.0)
-        };
-        let px = p.s(ICON_SM);
-        p.icon(Icon::PictureInPicture, detach, px, fg, panel);
-        hits.push(HitRegion {
-            id,
-            rect: detach.intersect(panel),
-            cursor: CursorIcon::Pointer,
-            tooltip: Some("Float Files and Changes".to_owned()),
-            enabled: true,
-        });
+    let content = match params.side {
+        DockSide::Left => Rect::new(panel.x, panel.y, (panel.w - border_w).max(0.0), panel.h),
+        DockSide::Right => Rect::new(
+            panel.x + border_w,
+            panel.y,
+            (panel.w - border_w).max(0.0),
+            panel.h,
+        ),
+    };
+    let pad_x = p.s(SPACE[3]);
+
+    // Header: icon and title, the buttons at the right.
+    let header = Rect::new(
+        content.x + pad_x,
+        content.y + p.s(SPACE[2]),
+        (content.w - pad_x * 2.0).max(0.0),
+        p.s(CONTROL_H),
+    );
+    let mut hrow = Row::new(header, p.s(SPACE[1]), Align::Center);
+    let btn = p.s(CONTROL_H).min(header.h);
+    let icon_px = p.s(ICON_SM);
+    let close = hrow.next_right(btn, btn);
+    widgets::bar_button(
+        p,
+        ui_state,
+        hits,
+        close,
+        Icon::Close,
+        icon_px,
+        WidgetId::PanelClose(section),
+        false,
+        Some(format!("Close {}", section.title())),
+        clip,
+    );
+    let other = params.side.other();
+    let mv = hrow.next_right(btn, btn);
+    widgets::bar_button(
+        p,
+        ui_state,
+        hits,
+        mv,
+        match other {
+            DockSide::Left => Icon::PanelLeft,
+            DockSide::Right => Icon::PanelRight,
+        },
+        icon_px,
+        WidgetId::PanelMove(section),
+        false,
+        Some(match other {
+            DockSide::Left => "Move to the left".to_owned(),
+            DockSide::Right => "Move to the right".to_owned(),
+        }),
+        clip,
+    );
+    if section != SidebarSection::Sessions {
+        let detach = hrow.next_right(btn, btn);
+        widgets::bar_button(
+            p,
+            ui_state,
+            hits,
+            detach,
+            Icon::PictureInPicture,
+            icon_px,
+            WidgetId::SidebarDetach,
+            false,
+            Some("Float Files and Changes".to_owned()),
+            clip,
+        );
+    } else {
+        // `+` opens the menu of every terminal profile.
+        let plus = hrow.next_right(btn, btn);
+        let plus_px = p.s(ICON_MD);
+        widgets::bar_button(
+            p,
+            ui_state,
+            hits,
+            plus,
+            Icon::Plus,
+            plus_px,
+            WidgetId::NewTab,
+            false,
+            Some("New Tab".to_owned()),
+            clip,
+        );
     }
-    let search_rect = hrow.remaining_rect();
+    let title_area = hrow.remaining_rect();
+    let title_icon = Rect::new(title_area.x, title_area.y, icon_px, title_area.h);
+    p.icon(
+        section.icon(),
+        title_icon,
+        icon_px,
+        rgba(t.text_muted, 1.0),
+        clip,
+    );
+    let title_x = title_icon.right() + p.s(SPACE[2]);
+    let title = p.styled(
+        section.title(),
+        LABEL_STRONG,
+        Some((title_area.right() - title_x).max(8.0)),
+    );
+    let fg = p.fg(1.0);
+    p.emit_centered_y(&title, title_x, title_area.y, title_area.h, fg, clip);
+    if section == SidebarSection::Changes && params.changes_count > 0 {
+        let text = if params.changes_count > 99 {
+            "99+".to_owned()
+        } else {
+            params.changes_count.to_string()
+        };
+        let shaped = p.styled(&text, CAPTION, None);
+        let h = p.s(CAPTION.line_height);
+        let w = (shaped.width + p.s(SPACE[3])).max(h);
+        let x = title_x + title.width + p.s(SPACE[2]);
+        if x + w < title_area.right() {
+            let pill = Rect::new(x, title_area.y + ((title_area.h - h) * 0.5).floor(), w, h);
+            p.rect(pill, rgba(t.accent_soft, 1.0), None, h * 0.5, clip);
+            let c = p.fg(0.9);
+            p.emit_centered_y(
+                &shaped,
+                pill.x + ((pill.w - shaped.width) * 0.5).floor(),
+                pill.y,
+                pill.h,
+                c,
+                clip,
+            );
+        }
+    }
+
+    // The search field.
+    let search_rect = Rect::new(
+        header.x,
+        header.bottom() + p.s(SPACE[2]),
+        header.w,
+        p.s(CONTROL_H),
+    );
     let filter = state.filter_for(section).to_owned();
     if search_rect.w > p.s(SPACE[7]) {
         let edit = params.search_focused.then_some(EditView {
@@ -393,10 +434,8 @@ pub fn render_sidebar(
             cursor: filter.len(),
             all_selected: false,
         });
-        // A search icon inside the field, the text after it.
-        let icon_px = p.s(ICON_SM);
         let icon_w = icon_px + p.s(SPACE[2]);
-        widgets::field_box(p, search_rect, params.search_focused, false, panel);
+        widgets::field_box(p, search_rect, params.search_focused, false, clip);
         let icon_slot = Rect::new(
             search_rect.x + p.s(SPACE[3]),
             search_rect.y,
@@ -404,15 +443,15 @@ pub fn render_sidebar(
             search_rect.h,
         );
         let muted = rgba(t.text_muted, 1.0);
-        p.icon(Icon::Search, icon_slot, icon_px, muted, panel);
+        p.icon(Icon::Search, icon_slot, icon_px, muted, clip);
         let text_rect = Rect::new(
-            search_rect.x + icon_w,
+            search_rect.x + icon_w + p.s(SPACE[2]),
             search_rect.y,
-            (search_rect.w - icon_w).max(0.0),
+            (search_rect.w - icon_w - p.s(SPACE[2])).max(0.0),
             search_rect.h,
         );
         let placeholder = match section {
-            SidebarSection::Sessions => "Search",
+            SidebarSection::Sessions => "Search sessions",
             SidebarSection::Files => "Filter files",
             SidebarSection::Changes => "Filter changes",
         };
@@ -423,122 +462,46 @@ pub fn render_sidebar(
             edit,
             placeholder,
             UiFont::Sans,
-            search_rect.intersect(panel),
+            search_rect.intersect(clip),
         );
         hits.push(HitRegion {
-            id: WidgetId::SidebarSearch,
-            rect: search_rect.intersect(panel),
+            id: WidgetId::PanelSearch(section),
+            rect: search_rect.intersect(clip),
             cursor: CursorIcon::Text,
             tooltip: None,
             enabled: true,
         });
     }
-    let icon_sm = p.s(ICON_SM);
 
-    let btn_radius = p.s(RADIUS_MD);
-    let buttons = if sessions { 2 } else { 0 };
-    for (id, rect, corners) in [
-        (
-            WidgetId::NewTab,
-            plus_rect,
-            [btn_radius, 0.0, 0.0, btn_radius],
-        ),
-        (
-            WidgetId::NewTabMenu,
-            menu_rect,
-            [0.0, btn_radius, btn_radius, 0.0],
-        ),
-    ]
-    .into_iter()
-    .take(buttons)
-    {
-        let hover = ui_state.hover_t(id, now);
-        if hover > 0.001 {
-            let tint = p.fg(StateAlpha::PRESSED * hover);
-            p.out.push_rect(RectInstance {
-                pos: [rect.x, rect.y],
-                size: [rect.w, rect.h],
-                color: tint,
-                border_color: [0.0; 4],
-                clip: panel.clip_array(),
-                radius: corners,
-                border_width: 0.0,
-                shadow_blur: 0.0,
-                shadow_offset: [0.0; 2],
-                shadow_color: [0.0; 4],
-            });
-        }
-        let fg = if ui_state.hovered == Some(id) {
-            p.fg(1.0)
-        } else {
-            rgba(t.text_muted, 1.0)
-        };
-        let (icon, size) = if id == WidgetId::NewTab {
-            (Icon::Plus, p.s(ICON_MD))
-        } else {
-            (Icon::ChevronDown, icon_sm)
-        };
-        p.icon(icon, rect, size, fg, panel);
-        let tooltip = if id == WidgetId::NewTab {
-            "New Tab"
-        } else {
-            "New Tab with Profile"
-        };
-        hits.push(HitRegion {
-            id,
-            rect: rect.intersect(panel),
-            cursor: CursorIcon::Pointer,
-            tooltip: Some(tooltip.to_owned()),
-            enabled: true,
-        });
-    }
-
-    let list_top = header_rect.bottom() + p.s(SPACE[3]);
-
-    // `Statistics` at the foot (SPEC 09).
-    let footer_h = p.s(ROW_H + SPACE[3]);
-    let footer = Rect::new(
-        panel.x,
-        (panel.bottom() - footer_h).max(list_top),
-        content_w,
-        footer_h,
+    let list_top = search_rect.bottom() + p.s(SPACE[3]);
+    let area = Rect::new(
+        content.x,
+        list_top,
+        content.w,
+        (content.bottom() - list_top - p.s(SPACE[2])).max(0.0),
     );
-    render_stats_entry(p, footer, ui_state, hits);
-
     match section {
         SidebarSection::Sessions => {
-            render_sessions(p, params, state, ui_state, panel, list_top, footer.y, hits);
+            render_sessions(p, params, state, ui_state, area, clip, hits);
         }
         SidebarSection::Changes => {
-            let area = Rect::new(
-                panel.x,
-                list_top,
-                content_w,
-                (footer.y - list_top - p.s(SPACE[2])).max(0.0),
-            );
             changes::render_changes(
                 p,
                 &mut state.changes,
                 params.changes,
                 &state.changes_filter,
                 ui_state,
-                area,
+                area.intersect(clip),
                 now,
                 hits,
             );
         }
         SidebarSection::Files => {
-            let area = Rect::new(
-                panel.x,
-                list_top,
-                content_w,
-                (footer.y - list_top - p.s(SPACE[2])).max(0.0),
-            );
             panel::render_files(
                 p,
                 &mut state.files,
                 ui_state,
-                area,
+                area.intersect(clip),
                 params.files_focused,
                 now,
                 hits,
@@ -546,10 +509,10 @@ pub fn render_sidebar(
         }
     }
 
-    // Resize handle last, so it wins along the right border.
+    // Resize handle last, so it wins along the inner edge.
     hits.push(HitRegion {
-        id: WidgetId::SidebarResizeHandle,
-        rect: handle_rect,
+        id: resize_id,
+        rect: handle_rect.intersect(params.clip),
         cursor: CursorIcon::ColResize,
         tooltip: None,
         enabled: true,
@@ -784,7 +747,7 @@ fn render_section_switcher(
     }
 }
 
-/// The session rows: the active one on `surface_elevated` with a sliding
+/// The session rows: the active one on `accent_soft` with a sliding
 /// 2 px `accent` indicator on its left, activity dots, close on hover or on
 /// the active row, and rows that slide when the list reorders.
 #[allow(clippy::too_many_arguments)]
@@ -793,16 +756,13 @@ fn render_sessions(
     params: &SidebarParams<'_>,
     state: &mut SidebarState,
     ui_state: &mut UiState,
-    panel: Rect,
-    top: f32,
-    footer_y: f32,
+    area: Rect,
+    clip: Rect,
     hits: &mut Vec<HitRegion>,
 ) {
     let t = *p.tokens();
     let now = params.now;
-    let content_w = (panel.w - p.hairline()).max(0.0);
-    let list_h = (footer_y - top - p.s(SPACE[2])).max(0.0);
-    let list_rect = Rect::new(panel.x, top, content_w, list_h);
+    let list_rect = area.intersect(clip);
     state.list_rect = list_rect;
 
     let item_h = p.s(SIDEBAR_ITEM_H);
@@ -856,13 +816,7 @@ fn render_sessions(
         let is_dragged = params.dragging_tab == Some(tab.id);
 
         if tab.active {
-            p.rect(
-                row_rect,
-                rgba(t.surface_elevated, 1.0),
-                None,
-                radius,
-                list_rect,
-            );
+            p.rect(row_rect, rgba(t.accent_soft, 1.0), None, radius, list_rect);
         } else if hover_t > 0.001 || is_dragged {
             let a = if is_dragged {
                 StateAlpha::SELECTED
@@ -880,9 +834,8 @@ fn render_sessions(
             enabled: true,
         });
 
-        // Avatar: the logo in its brand color on a disc tinted with it and
-        // a hairline of it; the active session adds a ring of the brand
-        // color around the disc. The activity dot sits on its edge.
+        // The logo of what runs (its own colors), or the profile's icon;
+        // no disc and no ring around it.
         let inner = row_rect.inset(Padding::xy(p.s(SPACE[3]), 0.0));
         let avatar = p.s(AVATAR);
         let avatar_rect = Rect::new(
@@ -891,38 +844,16 @@ fn render_sessions(
             avatar,
             avatar,
         );
-        let base = if tab.active {
-            t.surface_elevated
-        } else {
-            t.chrome
-        };
-        let hue = tab.brand.map_or(t.text_muted, Brand::color);
-        let (tint, edge) = if tab.active {
-            (0.24, 0.6)
-        } else {
-            (0.14, 0.32)
-        };
-        p.rect(
-            avatar_rect,
-            rgba(mix(base, hue, tint), 1.0),
-            Some(rgba(hue, edge)),
-            avatar * 0.5,
-            clip,
-        );
-        if tab.active {
-            let gap = p.s(2.0).round();
-            let width = p.s(1.5);
-            let halo = avatar_rect.inset(Padding::all(-(gap + width)));
-            p.ring(halo, rgba(hue, 0.85), width, halo.w * 0.5, clip);
-        }
         let logo_px = p.s(AVATAR_ICON);
-        let mark = match tab.brand {
-            Some(_) => rgba(hue, 1.0),
-            None => p.fg(0.85),
-        };
         match tab.brand {
-            Some(brand) => p.brand(brand, avatar_rect, logo_px, mark, clip),
-            None => p.icon(tab.icon, avatar_rect, logo_px, mark, clip),
+            Some(brand) => {
+                let a = if tab.active || hovered { 1.0 } else { 0.85 };
+                p.brand(brand, avatar_rect, logo_px, a, clip);
+            }
+            None => {
+                let c = if tab.active { p.fg(1.0) } else { p.fg(0.7) };
+                p.icon(tab.icon, avatar_rect, p.s(ICON_MD), c, clip);
+            }
         }
         let dot_color = if tab.attention {
             Some(t.accent)
@@ -941,7 +872,8 @@ fn render_sessions(
                 outer,
                 outer,
             );
-            p.rect(at, rgba(t.chrome, 1.0), None, outer * 0.5, clip);
+            let under = if tab.active { t.accent_soft } else { t.chrome };
+            p.rect(at, rgba(under, 1.0), None, outer * 0.5, clip);
             let dot_rect = Rect::new(at.x + ring, at.y + ring, dot, dot);
             p.rect(dot_rect, rgba(color, 1.0), None, dot * 0.5, clip);
         }
@@ -965,11 +897,7 @@ fn render_sessions(
                     let r = p.s(RADIUS_SM);
                     p.rect(close_slot, tint, None, r, clip);
                 }
-                let fg = if close_hover {
-                    p.fg(1.0)
-                } else {
-                    rgba(t.text_muted, 1.0)
-                };
+                let fg = widgets::state_color(p, close_hover, false);
                 p.icon(Icon::Close, close_slot, icon_px, fg, clip);
                 hits.push(HitRegion {
                     id: close_widget,

@@ -35,6 +35,9 @@ pub enum PasteTarget {
     InputEditor,
     /// The config.json page of the settings screen (SPEC 10).
     SettingsJson,
+    /// `paste_or_literal` (Ctrl+V): the PTY, or `^V` when the clipboard
+    /// has no text (an empty [`UserEvent::Paste`]).
+    PtyOrLiteral,
 }
 
 enum ClipboardRequest {
@@ -97,20 +100,37 @@ fn run(rx: &mpsc::Receiver<ClipboardRequest>, proxy: &EventLoopProxy<UserEvent>)
         };
         match request {
             ClipboardRequest::Store(kind, text) => {
-                if let Err(err) = store(clipboard, kind, text) {
+                let mut result = store(clipboard, kind, text.clone());
+                // Another program can hold the Windows clipboard for a few
+                // milliseconds: try again before giving up.
+                for _ in 0..CLIPBOARD_RETRIES {
+                    if !matches!(result, Err(arboard::Error::ClipboardOccupied)) {
+                        break;
+                    }
+                    thread::sleep(CLIPBOARD_RETRY_WAIT);
+                    result = store(clipboard, kind, text.clone());
+                }
+                if let Err(err) = result {
                     log::warn!("copy to {kind:?} failed: {err}");
                 }
             }
-            ClipboardRequest::Load(kind, target) => match load(clipboard, kind) {
+            ClipboardRequest::Load(kind, target) => match load_retrying(clipboard, kind) {
                 Ok(text) if !text.is_empty() => {
                     if proxy.send_event(UserEvent::Paste(target, text)).is_err() {
                         return;
                     }
                 }
-                Ok(_) => {}
-                // Non-text content (an image) is not an error worth a warning.
-                Err(arboard::Error::ContentNotAvailable) => {
-                    log::debug!("nothing to paste from {kind:?}");
+                // Non-text content (an image) is not an error worth a warning;
+                // Ctrl+V then sends `^V` to the program.
+                Ok(_) | Err(arboard::Error::ContentNotAvailable) => {
+                    log::debug!("no text to paste from {kind:?}");
+                    if target == PasteTarget::PtyOrLiteral
+                        && proxy
+                            .send_event(UserEvent::Paste(target, String::new()))
+                            .is_err()
+                    {
+                        return;
+                    }
                 }
                 Err(err) => log::warn!("paste from {kind:?} failed: {err}"),
             },
@@ -161,6 +181,26 @@ fn store(
         // There is no PRIMARY selection outside Linux.
         ClipboardKind::Primary => Ok(()),
     }
+}
+
+/// Attempts after the first when the clipboard is held by another program.
+const CLIPBOARD_RETRIES: usize = 5;
+const CLIPBOARD_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// [`load`], tried again while another program holds the clipboard.
+fn load_retrying(
+    clipboard: &mut arboard::Clipboard,
+    kind: ClipboardKind,
+) -> Result<String, arboard::Error> {
+    let mut result = load(clipboard, kind);
+    for _ in 0..CLIPBOARD_RETRIES {
+        if !matches!(result, Err(arboard::Error::ClipboardOccupied)) {
+            break;
+        }
+        thread::sleep(CLIPBOARD_RETRY_WAIT);
+        result = load(clipboard, kind);
+    }
+    result
 }
 
 /// Lines in pasted `text` (`\n` or `\r\n` separated; a trailing line

@@ -31,6 +31,7 @@ in `config.json`.
 | `copy` | `Ctrl+Shift+C` | `Cmd+C` | Copy selection to clipboard |
 | `paste` | `Ctrl+Shift+V` | `Cmd+V` | Paste from clipboard |
 | `copy_or_interrupt` | `Ctrl+C` | *(disabled)* | Copy if there is a selection, otherwise send `^C` to the shell |
+| `paste_or_literal` | `Ctrl+V` | *(disabled)* | Paste the clipboard's text; with no text (an image) send `^V` to the program |
 | `open_search` | `Ctrl+Shift+F` | `Cmd+F` | Open incremental search over the grid and scrollback |
 | `scroll_page_up` | `Shift+PgUp` | `Shift+PgUp` | Scroll up one page (outside alternate screen) |
 | `scroll_page_down` | `Shift+PgDn` | `Shift+PgDn` | Scroll down one page (outside alternate screen) |
