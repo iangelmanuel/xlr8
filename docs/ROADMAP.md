@@ -22,12 +22,14 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 14 | Sesiones persistentes, cierre seguro con ^C, navegador integrado (acoplado o flotante), Files/Changes flotantes, notificaciones | v0.15.0 | Implementado |
 | 15 | Rediseño visual: temas negro/blanco, paneles laterales, barra superior, logos oficiales, vista de Stats con tareas de IA | v0.16.0 | Implementado |
 | 16 | Mosaico de terminales, grupos, ventanas de archivo y diff, panel de herramientas, gestión de sesiones | v0.17.0 | Implementado |
-| 17 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 17 | Control de versiones integrado: stage por archivo y hunk, commit, ramas, sync, stash, merge/rebase, tags, remotos, grafo, publicar en GitHub, mensaje con IA (OpenRouter) | v0.18.0 | Implementado |
+| 18 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 
 | Fix | Notas |
 | --- | ----- |
+| Tests en vivo intermitentes con la máquina cargada | `shell::live_tests::pty_close_leaves_no_orphans`, `shell::live_tests::close_interrupt_stops_ping` y `ports::tests::prober_finds_a_listening_port_and_gives_up_on_a_closed_one` fallaron alguna vez durante SPEC 17 y pasaron al repetir; dependen de tiempos. |
 | Lista de temas de la paleta sin tocar disco en el hilo de UI | `open_palette` lee `themes/` con `list_available` en el hilo de UI (SPEC 07). Usar la lista que ya carga `settings-worker` (SPEC 10). |
 | Resaltado del editor sin tocar disco en el hilo de UI | `CommandIndex::lookup` comprueba con `is_file()` los tokens que son rutas explícitas (`./x`) en el hilo de UI (SPEC 08). Moverlo a la caché del `suggest-worker`. |
 | Bloque para una línea que es solo un subshell en bash 3.2 (macOS) | `(exit 7)` no crea registro: bash no dispara el trap DEBUG para `( … )` y el respaldo por `HISTCMD` de `__xlr8_precmd` no detecta la línea en el runner de macOS. Diagnosticar `HISTCMD`/`HISTSIZE` allí; el test usa `sh -c 'exit 7'` en macOS mientras tanto (v0.11.2). |
@@ -43,17 +45,28 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Uso de IA de OpenCode en SQLite | Las versiones de OpenCode que guardan en `opencode.db` no se leen en Stats (SPEC 12 lee `storage/message`); requiere SQLite. |
 | Precios de modelos actualizables | Stats estima costes con una tabla de precios de lista en el código (SPEC 12); un archivo de precios o su descarga evitaría publicar una versión al cambiar precios. |
 | Uso de IA de más herramientas | Copilot CLI, Cursor, Aider y APIs directas no dejan registros que SPEC 12 lea. |
-| Identidad visual de xlr8 | Logo nuevo con recursos web y redes (v0.16.0, `assets/logo/`). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 17) y capturas actualizadas. |
+| Identidad visual de xlr8 | Logo nuevo con recursos web y redes (v0.16.0, `assets/logo/`). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 18) y capturas actualizadas. |
 | Logo de WSL y otros shells | Los perfiles WSL, Zsh y Fish muestran el icono genérico; faltan sus logos oficiales en `assets/brands/`. |
 | Disposición de paneles en `config.json` | En v0.16.0 el lado y ancho de cada panel se guardan con la sesión; no hay clave de configuración para fijarlos ni página en Settings. |
 | Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
 | Renombrar grupos y mover sesiones entre grupos | v0.17.0 nombra los grupos «Group A», «Group B»…; no se renombran ni se arrastra una sesión a otro grupo. |
 | Guardar los pesos del mosaico y las ventanas de archivo | v0.17.0 no guarda el tamaño de columnas y filas ni las ventanas de archivo/diff en `session.json`. |
 | Splits manuales dentro del mosaico | v0.17.0 hace mosaico automático; dividir a mano (horizontal/vertical) queda fuera. |
-| Stage/commit desde el panel de diff | Extiende SPEC 13 (también unstage y descartar). |
 | Editar archivos en el visor | SPEC 13 es de solo lectura (decisión cerrada); se edita en el editor externo. |
 | Crear, renombrar, mover y borrar archivos desde el árbol; arrastrar archivos a la terminal | Fuera de SPEC 13. |
-| Diff frente a otras ramas o commits, historial y blame | Fuera de SPEC 13. |
+| Blame y anotaciones por línea | Fuera de SPEC 17 (el historial y el diff de cada commit sí están). |
+| Rebase interactivo (reordenar, squash, editar commits) | Fuera de SPEC 17. |
+| Stage por línea suelta | SPEC 17 hace stage por hunk; los parches parciales por línea quedan para otra spec. |
+| Editor de conflictos propio de 3 vías | SPEC 17 resuelve con Ours/Theirs, el editor externo y Mark Resolved. |
+| Acciones sobre commits del grafo | Checkout, crear rama aquí, revert, cherry-pick y copiar hash desde el grafo quedan fuera de SPEC 17. |
+| Pull requests, issues y revisiones | Fuera de SPEC 17; Publish crea el repo en GitHub con `gh`, sin más integración. |
+| Publicar en otros hosts (GitLab, Bitbucket…) | SPEC 17 solo publica en GitHub; los demás, con «Add Remote…». |
+| Otros proveedores de IA y otros usos de la IA | SPEC 17 usa OpenRouter solo para el mensaje de commit. |
+| Varios repositorios en el panel, submódulos, worktrees, LFS | El panel sigue al repo de la terminal enfocada (SPEC 17). |
+| Editar `user.name`, `user.email` y la firma de git | Fuera de SPEC 17: si falta la identidad, se muestra el error de git. |
+| Guardar el borrador del commit entre sesiones | SPEC 17 lo guarda en memoria por repo. |
+| Prompt de sistema multilínea en Settings | SPEC 17 lo edita en un campo de una línea; los saltos de línea se escriben en la página config.json. |
+| Iconos propios de commit, IA, stash, tags y `…` | El subset de Lucide no los tiene; SPEC 17 usa iconos cercanos y los caracteres `✦` y `…`. Hay que ampliar `assets/icons/lucide-subset.ttf`. |
 | Vista de imágenes y vista previa de Markdown | No hay primitiva de imágenes RGBA (SPEC 13). |
 | Búsqueda de texto en todo el proyecto (grep global) | Fuera de SPEC 13. |
 | Plegado de código y minimapa en el visor | Fuera de SPEC 13. |
@@ -73,7 +86,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Notificaciones `OSC 99` (kitty), sonido o acciones | Fuera de SPEC 14. |
 | Detectar puertos sin host (`Listening on port 3000`) o por los sockets del SO | Fuera de SPEC 14; `Open port…` cubre el caso. |
 | Guardado final al apagar o cerrar sesión del SO | Fuera de SPEC 14 (`WM_ENDSESSION`, `NSApplicationWillTerminate`); lo cubre el guardado periódico. |
-| Nombre e icono de xlr8 en las notificaciones | AppUserModelID en Windows y bundle en macOS, con el empaquetado de SPEC 17. |
+| Nombre e icono de xlr8 en las notificaciones | AppUserModelID en Windows y bundle en macOS, con el empaquetado de SPEC 18. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
 | Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 12; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |

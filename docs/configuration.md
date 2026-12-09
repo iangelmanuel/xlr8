@@ -114,7 +114,7 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `behavior.option_as_meta` | string | `"none"` | `"none"`, `"both"`, `"left"`, `"right"` | Which Option keys act as Alt/Meta. macOS only; ignored elsewhere. |
 | `behavior.word_separators` | string | see below | any characters | Characters that end a word on double-click selection. `" "` selects `a/b.c` whole. |
 | `layout.mode` | string | `"both"` | `"both"`, `"tabs"`, `"sidebar"` | Session navigation layout: `"both"` hides horizontal tabs while the sidebar is open and shows them when closed; `"tabs"` always shows top tabs without a sidebar; `"sidebar"` never shows top tabs. |
-| `layout.sidebar_width` | number | `240` | 160–480 | Initial width of the Sessions panel in logical pixels (capped at 45 % of window width). Every side panel (Sessions, Files, Changes) is resized by its inner edge; widths and sides are saved with the session. |
+| `layout.sidebar_width` | number | `240` | 160–480 | Initial width of the Sessions panel in logical pixels (capped at 45 % of window width). Every side panel (Sessions, Files, Source Control) is resized by its inner edge; widths and sides are saved with the session. |
 | `layout.sidebar_open` | boolean | `true` | | Whether the Sessions panel starts open (used in `"both"` and `"sidebar"` modes). |
 | `blocks.enabled` | boolean | `true` | | Enable command blocks and the built-in multiline input editor for integrated shells (`false` restores classic mode and keeps the shell's original prompt). |
 | `editor.submit_on_enter` | boolean | `true` | | When `true`, `Enter` submits and `Shift+Enter` inserts a newline; `false` inverts both. |

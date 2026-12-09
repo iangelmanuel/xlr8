@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-09
+
+Integrated source control ([SPEC 17](specs/17-control-de-versiones-integrado.md)).
+
+### Added
+
+- **Source Control panel:** the tools panel's Changes tab becomes **Source Control** (`Ctrl+Shift+X`): the focused terminal's repository with a header (folder, branch chip, `↓N ↑M` or Publish, `…` menu, Refresh), a merge/rebase banner, a commit message box, a split Commit button and foldable sections (Merge Changes, Staged Changes, Changes, Stashes, Graph). Writes run on a new `scm-worker` thread, one at a time; nothing runs on the UI thread and no git process runs at rest. See [`docs/source-control.md`](docs/source-control.md).
+- **Stage, unstage and discard** by file, by selection (`Ctrl`/`Shift`+click), per section (Stage All, Unstage All, Discard All) and per hunk from the diff window (Unstaged: Stage and Discard; Staged: Unstage). Keyboard on the list: arrows, `Enter`, `Space`, `Delete`, `Shift+F10`. Row menu with Open Changes, Open File, Open in editor, Copy path, Reveal and Add to .gitignore. Discards always ask (untracked files are deleted for good, and the dialog says so) unless «Don't ask again».
+- **Commit:** message box on the input editor in the interface font, wrapping long lines at its width, three to ten lines high (`Ctrl+Enter` / `Cmd+Enter`, undo, `↑`/`↓` by visual row), «Message required», Commit (Amend) keeping the last message, Commit & Push, Commit & Sync; with an empty message and nothing changed the button becomes **Sync Changes N↓ M↑** (or Publish Branch / Publish Repository), smart commit (`source_control.smart_commit`: ask, always, never), Undo Last Commit (the message comes back; asks when the commit is already pushed). Hooks and signing work as in the terminal.
+- **Branches:** a branch picker with fuzzy search (create, create from, local branches with `↓N ↑M` and age, remote branches tracked on checkout, tags detached), Stash & Checkout and Migrate Changes when local changes would be overwritten, rename, delete (asks to force an unmerged branch), publish.
+- **Sync and remotes:** Pull, Pull (Rebase), Push, Push (Force with Lease), Fetch, Fetch (Prune), Fetch All Remotes, Sync; add, remove and rename remotes; a remote picker for branches without upstream; Cancel in the status line; «Run in Terminal» when credentials are missing or a network operation times out (300 s). Optional automatic fetch (`source_control.auto_fetch_minutes`, off by default).
+- **Merges, rebases and conflicts:** Merge into current, Rebase current onto, Merge Changes with Accept Ours, Accept Theirs and Mark Resolved, and Continue / Abort.
+- **Stashes:** Stash (optionally with untracked files and a message), Apply, Pop, Drop, Apply / Pop Latest, and each stash's files with their diff.
+- **Tags:** create (annotated with a message), delete, push.
+- **Commit graph:** lanes with rounded orthogonal connectors, merge rings, HEAD / branch / remote / tag badges, author and age, a tooltip with the full commit, Current or All scope, Fetch / Pull / Push, pages loaded while scrolling (`source_control.graph_page_size`), and each commit's files with their diff against the first parent.
+- **Repositories:** Initialize Repository, Clone Repository (a new terminal opens in the clone) and Publish Repository to GitHub with `gh repo create` (private by default), with guidance when `gh` is missing or signed out.
+- **AI commit messages through OpenRouter:** the `✦` button streams a Conventional Commits message from the staged diff (or the unstaged one with untracked names), cut to `source_control.ai.max_diff_kb`, with recent subjects as a style guide; secret-looking files are sent by name only; `Ctrl+Z` restores the previous text. Settings › Source Control stores the API key in the OS keyring (`OPENROUTER_API_KEY` as fallback), lists OpenRouter's models with prices (cached 24 h) and has a Test button.
+- **Git Output:** every git and gh command xlr8 runs (reads included) in a read-only window, with credentials redacted; error toasts link to it.
+- **Settings › Source Control** page and `source_control` in `config.json` (`auto_fetch_minutes`, `confirm_discard`, `smart_commit`, `graph_page_size`, `ai.model`, `ai.max_diff_kb`, `ai.recent_commits`, `ai.system_prompt`).
+- **Palette and shortcuts:** `git_commit`, `git_checkout`, `git_sync`, `git_fetch`, `git_generate_message` and `git_output` (no default combination), plus `Git: …` palette commands.
+
+### Changed
+
+- The tools panel's Changes tab is now **Source Control**; its file list keeps the panel's filter and drops the «N files · +A −D» line (each section shows its count).
+- Every git command (the status bar's and the file tree's too) runs through one runner with no prompts, a time limit that kills the whole process tree, and Git Output logging.
+- Toasts can carry a link (Show Output, Run in Terminal).
+- The tools panel (Source Control, Files, Browser) has no width limit of its own: it can be dragged until the terminals keep 200 px (was 960 px and 45 % of the window); the side panels together leave the terminals 200 px (was 80 % of the window).
+
 ## [0.17.0] - 2026-12-08
 
 Terminals side by side, a tools panel and session management ([SPEC 16](specs/16-mosaico-grupos-y-panel-de-herramientas.md)).
@@ -536,7 +564,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/iangelmanuel/xlr8/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/iangelmanuel/xlr8/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...v0.15.0

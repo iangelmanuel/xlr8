@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.16.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.18.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,9 +16,12 @@
 
 ## Status
 
-`v0.17.0`: terminals side by side in a mosaic of rounded windows, organized
+`v0.18.0`: a full Source Control panel (stage by file or hunk, commit,
+branches, sync, stashes, merges and rebases, tags, remotes, a commit graph,
+publishing to GitHub and AI commit messages through OpenRouter); terminals
+side by side in a mosaic of rounded windows, organized
 in groups, files and diffs in their own window, one tools panel
-with Changes, Files and the browser as tabs, reopening closed terminals with
+with Source Control, Files and the browser as tabs, reopening closed terminals with
 their output, and session menus; a pure black, neutral grey interface with side panels you place
 at the left or the right, the tools' real logos and a Stats view; a terminal
 that remembers its tabs and their output, closes
@@ -35,6 +38,20 @@ own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
 
+- **Source Control (v0.18):** the tools panel's Source Control tab
+  (`Ctrl+Shift+X`) manages the focused terminal's repository with the git
+  command line (hooks, signing and credential helpers as in your terminal):
+  stage, unstage and discard files or single hunks, commit from a wrapping
+  message box (amend, undo, Commit & Push / Sync, smart commit; with nothing
+  left to commit the button becomes «Sync Changes N↑»), a branch picker with fuzzy search,
+  pull / push / fetch / sync with `↓N ↑M`, stashes, merges and rebases with a
+  conflicts section, tags, remotes, and a commit graph with lanes, badges and
+  per-commit diffs. Publish a repository to GitHub with `gh`, clone or
+  initialize one. The `✦` button writes the commit message with the
+  OpenRouter model you choose (the key lives in the OS keyring; secret-looking
+  files are sent by name only). Every git command is logged in **Git
+  Output**. The tools panel can now be dragged as wide as the window
+  allows. See [`docs/source-control.md`](docs/source-control.md).
 - **Mosaic and tools panel (v0.17):** every terminal shows at once, tiled
   automatically in rounded windows with a gap between them; click one to
   focus it, drag its header to move it, drag the gutters to resize, maximize

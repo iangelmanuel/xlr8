@@ -1,6 +1,6 @@
 # SPEC 17 — Control de versiones integrado
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 06 (estado de git), SPEC 10 (centro de configuración), SPEC 13 (Changes y diff), SPEC 16 (panel de herramientas y ventanas de diff)
 > **Fecha:** 2026-12-08
 > **Versión:** v0.18.0
@@ -297,47 +297,47 @@ Se añade con `#[serde(default)]`: un `config.json` anterior sigue cargando. Se 
 **Panel y stage:**
 
 - [ ] La pestaña del panel de herramientas se llama «Source Control» y `Ctrl+Shift+X` la alterna.
-- [ ] Con 3 archivos cambiados, seleccionar 2 con `Ctrl+clic` y pulsar Stage deja exactamente esos 2 en Staged Changes (igual que `git diff --cached --name-only`).
-- [ ] Stage All, Unstage All y `Space` sobre una fila hacen lo que dicen (test de integración con repo temporal).
+- [x] Con 3 archivos cambiados, seleccionar 2 con `Ctrl+clic` y pulsar Stage deja exactamente esos 2 en Staged Changes (igual que `git diff --cached --name-only`).
+- [x] Stage All, Unstage All y `Space` sobre una fila hacen lo que dicen (test de integración con repo temporal).
 - [ ] Discard pide confirmación; con «Don't ask again» marcado la siguiente vez no la pide y `source_control.confirm_discard` pasa a `false`.
-- [ ] En un diff Unstaged con 2 hunks, Stage en el segundo deja solo ese hunk en `git diff --cached`.
-- [ ] Discard de un hunk revierte solo ese hunk en el working tree.
+- [x] En un diff Unstaged con 2 hunks, Stage en el segundo deja solo ese hunk en `git diff --cached`.
+- [x] Discard de un hunk revierte solo ese hunk en el working tree.
 
 **Commit:**
 
 - [ ] Escribir un mensaje y pulsar `Ctrl+Enter` crea el commit con ese mensaje exacto y vacía la caja.
 - [ ] Con la caja vacía el botón Commit está deshabilitado.
-- [ ] Sin staged y `smart_commit: "ask"`, aparece el diálogo; Yes hace stage de todo y commit.
-- [ ] Commit (Amend) sin mensaje conserva el mensaje anterior y cambia el hash.
-- [ ] Undo Last Commit deja los cambios en staged y el mensaje en la caja.
-- [ ] Un hook `pre-commit` que sale con 1 impide el commit y su salida aparece en Git Output.
+- [x] Sin staged y `smart_commit: "ask"`, aparece el diálogo; Yes hace stage de todo y commit.
+- [x] Commit (Amend) sin mensaje conserva el mensaje anterior y cambia el hash.
+- [x] Undo Last Commit deja los cambios en staged y el mensaje en la caja.
+- [x] Un hook `pre-commit` que sale con 1 impide el commit y su salida aparece en Git Output.
 
 **Ramas, sync y remotos:**
 
-- [ ] El selector de ramas filtra al escribir y lista ramas locales, remotas y tags.
+- [x] El selector de ramas filtra al escribir y lista ramas locales, remotas y tags.
 - [ ] Crear una rama desde el selector la crea y hace checkout; el chip muestra el nombre nuevo.
-- [ ] Checkout con cambios que chocan muestra el diálogo; «Migrate Changes» termina en la rama nueva con los cambios aplicados.
-- [ ] Contra un remoto bare local: Publish Branch fija el upstream, Push y Pull mueven los commits y `↓N ↑M` coincide con `git rev-list --left-right --count`.
-- [ ] Sync con 1 commit remoto y 1 local termina con ambos en local y remoto.
+- [x] Checkout con cambios que chocan muestra el diálogo; «Migrate Changes» termina en la rama nueva con los cambios aplicados.
+- [x] Contra un remoto bare local: Publish Branch fija el upstream, Push y Pull mueven los commits y `↓N ↑M` coincide con `git rev-list --left-right --count`.
+- [x] Sync con 1 commit remoto y 1 local termina con ambos en local y remoto.
 - [ ] Un push que necesita credenciales y no las tiene falla en menos de 300 s sin dejar procesos vivos y ofrece «Run in Terminal».
-- [ ] Add, Rename y Remove remote cambian `git remote -v`.
-- [ ] Con `auto_fetch_minutes: 0` no se lanza ningún `git fetch` en 10 minutos de reposo.
+- [x] Add, Rename y Remove remote cambian `git remote -v`.
+- [x] Con `auto_fetch_minutes: 0` no se lanza ningún `git fetch` en 10 minutos de reposo.
 
 **Merge, conflictos, stash y tags:**
 
 - [ ] Un merge con conflicto muestra el banner «Merging» y el archivo en Merge Changes; Continue está deshabilitado hasta Mark Resolved.
-- [ ] Accept Theirs deja el contenido de la otra rama y el archivo pasa a staged.
-- [ ] Abort de un rebase devuelve HEAD al commit previo.
-- [ ] Stash, Pop Latest y Drop cambian `git stash list` como se espera.
-- [ ] Create Tag con mensaje crea un tag anotado (`git cat-file -t` devuelve `tag`).
+- [x] Accept Theirs deja el contenido de la otra rama y el archivo pasa a staged.
+- [x] Abort de un rebase devuelve HEAD al commit previo.
+- [x] Stash, Pop Latest y Drop cambian `git stash list` como se espera.
+- [x] Create Tag con mensaje crea un tag anotado (`git cat-file -t` devuelve `tag`).
 
 **Grafo:**
 
-- [ ] En un repo con una rama y un merge, el grafo dibuja dos carriles que se unen en el commit de merge (test del modelo de carriles).
-- [ ] Las insignias muestran HEAD, ramas locales, remotas y tags en sus commits.
-- [ ] Clic en un commit lista sus archivos con `+N −M` iguales a `git show --numstat`.
+- [x] En un repo con una rama y un merge, el grafo dibuja dos carriles que se unen en el commit de merge (test del modelo de carriles).
+- [x] Las insignias muestran HEAD, ramas locales, remotas y tags en sus commits.
+- [x] Clic en un commit lista sus archivos con `+N −M` iguales a `git show --numstat`.
 - [ ] Clic en un archivo del commit abre su diff frente al primer padre.
-- [ ] En un repo de 10 000 commits la primera página llega en menos de 300 ms y el hilo de UI no se bloquea; al bajar el scroll se carga la siguiente.
+- [x] En un repo de 10 000 commits la primera página llega en menos de 300 ms y el hilo de UI no se bloquea; al bajar el scroll se carga la siguiente.
 
 **Repositorios:**
 
@@ -348,22 +348,42 @@ Se añade con `#[serde(default)]`: un `config.json` anterior sigue cargando. Se 
 
 **IA:**
 
-- [ ] Sin API key o sin modelo, el botón de destellos está deshabilitado con su tooltip.
+- [x] Sin API key o sin modelo, el botón de destellos está deshabilitado con su tooltip.
 - [ ] La API key guardada desde Settings no aparece en `config.json`, en Git Output ni en la exportación de ajustes, y sobrevive a un reinicio.
 - [ ] Con `OPENROUTER_API_KEY` y sin key en el keyring, Settings indica «Environment» y la generación funciona.
-- [ ] El selector de modelo filtra la lista de OpenRouter al escribir; con la caché de menos de 24 h no hace petición de red.
+- [x] El selector de modelo filtra la lista de OpenRouter al escribir; con la caché de menos de 24 h no hace petición de red.
 - [ ] Generar con cambios staged rellena la caja con un mensaje en streaming; pulsar el spinner lo cancela.
-- [ ] El cuerpo enviado nunca contiene el contenido de un `.env` staged, solo su nombre (test del constructor).
-- [ ] Un diff de 200 KB se recorta a `max_diff_kb` e incluye la lista completa de archivos (test).
+- [x] El cuerpo enviado nunca contiene el contenido de un `.env` staged, solo su nombre (test del constructor).
+- [x] Un diff de 200 KB se recorta a `max_diff_kb` e incluye la lista completa de archivos (test).
 - [ ] Un modelo inexistente muestra un toast con el error de OpenRouter.
 
 **General:**
 
 - [ ] Ninguna operación de git ni de red corre en el hilo de UI (los tiempos de frame no suben durante un push o un clone).
-- [ ] Las URLs `https://user:token@host/...` aparecen redactadas en Git Output y toasts (test).
+- [x] Las URLs `https://user:token@host/...` aparecen redactadas en Git Output y toasts (test).
 - [ ] Panel y grafo con 2 000 archivos cambiados y 10 000 commits mantienen el frame time p99 dentro del presupuesto de SPEC 02.
-- [ ] `source_control` está en `schemas/config.schema.json` (test `schemas_up_to_date`), en `docs/configuration.md` y en Settings, y se aplica en caliente.
+- [x] `source_control` está en `schemas/config.schema.json` (test `schemas_up_to_date`), en `docs/configuration.md` y en Settings, y se aplica en caliente.
 - [ ] fmt, clippy, tests y build de release pasan en Windows y Ubuntu, y el build compila en macOS.
+
+Los criterios sin marcar necesitan una comprobación manual en la app (diálogos, toasts, el chip, streaming real contra OpenRouter, `gh`, keyring tras reiniciar, frame time) o CI en Ubuntu y macOS. Los marcados los cubren tests de integración con repos temporales o tests del modelo.
+
+## Desviaciones aprobadas
+
+- `UserEvent::ScmDone` lleva `repo` y `Result<ScmReply, ScmError>`; el refresco tras una operación lo pide la app al recibirlo, no el worker.
+- `ScmOp::Ignore` añadido para «Add to .gitignore» (escapa los patrones y no los repite).
+- `ScmOp::Hunk` lleva un `HunkRange` (cabecera y líneas) en vez del texto del parche: el worker recalcula el diff y recorta el hunk, así un hunk viejo da `HunkMismatch`.
+- `DiffMode::Commit` usa `CommitId` (hash hexadecimal en línea) en vez de `String`, para que `DiffMode` siga siendo `Copy`.
+- `TakeSide` mantiene la semántica literal de git: en un rebase «ours» es la rama de destino y «theirs» el commit que se reaplica (documentado en `docs/source-control.md`).
+- Commit & Push y Commit & Sync llegan en el paso 12 junto al botón dividido.
+- El panel conserva su campo de filtro.
+- `ureq` 2.12 en vez de 3.x y `keyring` 3.6 en vez de 4.x: las versiones nuevas piden Rust 1.88, por encima del MSRV 1.85. `keyring` usa sus features pure-Rust (zbus 4), sin libdbus.
+- El prompt de sistema propio se edita en un campo de una línea en Settings (la página config.json admite saltos de línea).
+- El subset de iconos no tiene destellos, commit, stash, tag ni `…`: se usan los caracteres `✦` y `…` e iconos cercanos del subset; ampliar el subset queda en el ROADMAP.
+- Las acciones de la paleta y los atajos, sin repo cargado, abren Source Control y piden repetir el comando con un toast.
+- Ajustes pedidos por el usuario al revisar la release:
+  - La caja del mensaje usa la fuente sans de la interfaz (`BODY`), mide de 3 a 10 líneas y hace salto de línea al ancho de la caja en vez de scroll horizontal; `↑`/`↓` se mueven por fila visual.
+  - Con el mensaje vacío y sin cambios, el botón principal pasa a «Sync Changes N↓ M↑» (o Publish Branch / Publish Repository) para subir los commits sin abrir el menú.
+  - El panel de herramientas ya no tiene ancho máximo propio (antes 960 px, y el arrastre lo dejaba en 480 px y 45 % de la ventana): llega hasta dejar 200 px a las terminales, para revisar diffs y páginas anchas.
 
 ## Decisiones
 

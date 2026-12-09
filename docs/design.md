@@ -72,9 +72,9 @@ stripe.
 ## Layout
 
 The top bar holds the tabs (when the Sessions panel is closed in `"both"`) and, at its
-right, the navigation: Sessions, Files, Changes, Stats, Browser and, after a divider,
+right, the navigation: Sessions, Files, Source Control, Stats, Browser and, after a divider,
 Settings, each a square icon button drawn selected while its panel or view is open.
-Sessions, Files and Changes are side panels (`src/ui/dock.rs`): each docks at the left
+Sessions, Files and Source Control are side panels (`src/ui/dock.rs`): each docks at the left
 or the right, several open side by side from the window edge inward, each with a
 header (icon, title, the move-to-other-side, float and close buttons), a search field
 and a hairline on its inner edge, which resizes it. They run from the top bar to the

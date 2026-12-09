@@ -11,7 +11,7 @@ When you reopen xlr8, it comes back as you left it:
 
 - **Window:** position, size, monitor, maximized and full screen. If that
   monitor is gone, the window opens centered on the main one.
-- **Side panels:** Sessions, Files and Changes, each open or closed, at the
+- **Side panels:** Sessions, Files and Source Control, each open or closed, at the
   left or the right, with its width, and the folders expanded in the file
   tree, remembered per folder.
 - **Panels:** the built-in browser (open or closed, docked width or floating
