@@ -4,7 +4,7 @@
 //! advance, so a line is cut to the visible columns before shaping.
 
 use crate::config::theme::{ResolvedSyntax, Rgb};
-use crate::files::document::{self, MAX_PAINTED_CHARS, TAB_WIDTH};
+use crate::files::document::{MAX_PAINTED_CHARS, TAB_WIDTH};
 use crate::files::highlight::{StyledSpan, SyntaxColor};
 
 use super::super::design::{SPACE, WEIGHT_REGULAR};
@@ -40,10 +40,46 @@ pub struct Run {
     pub bold: bool,
 }
 
+/// Display column of UTF-8 byte offset `byte` in `line`, expanding tabs to
+/// `tab_size` stops.
+pub fn column_of_byte_tab(line: &str, byte: usize, tab_size: usize) -> usize {
+    let tab = tab_size.max(1);
+    let end = byte.min(line.len());
+    let mut col = 0usize;
+    for (i, c) in line.char_indices() {
+        if i >= end {
+            break;
+        }
+        if c == '\t' {
+            col = (col / tab + 1) * tab;
+        } else {
+            col += 1;
+        }
+    }
+    col
+}
+
+/// Display width of `line` in columns, expanding tabs to `tab_size` stops.
+pub fn display_columns_tab(line: &str, tab_size: usize) -> usize {
+    column_of_byte_tab(line, line.len(), tab_size)
+}
+
 /// The painted text of `line` in display columns `[first, first + count)`
-/// (tabs expanded, `…` past [`MAX_PAINTED_CHARS`]), split where the color
-/// of `spans` changes.
+/// (tabs expanded to [`TAB_WIDTH`], `…` past [`MAX_PAINTED_CHARS`]), split
+/// where the color of `spans` changes.
 pub fn painted_runs(line: &str, spans: &[StyledSpan], first: usize, count: usize) -> Vec<Run> {
+    painted_runs_with_tab(line, spans, first, count, TAB_WIDTH)
+}
+
+/// Same as [`painted_runs`] with an explicit `tab_size` stop width.
+pub fn painted_runs_with_tab(
+    line: &str,
+    spans: &[StyledSpan],
+    first: usize,
+    count: usize,
+    tab_size: usize,
+) -> Vec<Run> {
+    let tab = tab_size.max(1);
     let end = first.saturating_add(count);
     let mut runs: Vec<Run> = Vec::new();
     let mut push = |col: usize, c: char, color: SyntaxColor, bold: bool| {
@@ -82,7 +118,7 @@ pub fn painted_runs(line: &str, spans: &[StyledSpan], first: usize, count: usize
             _ => (SyntaxColor::Plain, false),
         };
         if c == '\t' {
-            let next = (col / TAB_WIDTH + 1) * TAB_WIDTH;
+            let next = (col / tab + 1) * tab;
             for k in col.max(first)..next.min(end) {
                 push(k, ' ', color, bold);
             }
@@ -128,15 +164,17 @@ pub(super) fn render_code(
     hits: &mut Vec<HitRegion>,
     body: Rect,
 ) {
-    let Some(doc) = view.doc.as_ref() else {
+    let line_count = view.line_count();
+    if line_count == 0 {
         return;
-    };
+    }
     let t = *p.tokens();
+    let tab_size = usize::from(params.tab_size.clamp(1, 8));
     let line_h = view.layout.line_h;
     let char_w = view.layout.char_w;
     let size = params.font_px / p.scale;
     let pad = p.s(SPACE[4]);
-    let gutter_w = (gutter_digits(doc.line_count()) as f32 * char_w + pad * 2.0).ceil();
+    let gutter_w = (gutter_digits(line_count) as f32 * char_w + pad * 2.0).ceil();
     let text = Rect::new(
         body.x + gutter_w,
         body.y,
@@ -146,81 +184,143 @@ pub(super) fn render_code(
     view.layout.text = text;
     push_text_hit(hits, body);
     view.scroll_x = view.scroll_x.clamp(0.0, view.max_scroll_x());
+    let scroll_x = view.scroll_x;
 
     let top = params.top.max(0.0);
     let first = top.floor() as usize;
     let dy = ((top - first as f32) * line_h).round();
     let rows = (body.h / line_h).ceil() as usize + 1;
-    let col0 = (view.scroll_x / char_w).floor() as usize;
-    let shift = view.scroll_x - col0 as f32 * char_w;
+    let col0 = (scroll_x / char_w).floor() as usize;
+    let shift = scroll_x - col0 as f32 * char_w;
     let cols = (text.w / char_w).ceil() as usize + 2;
-    let selection = view.selection.map(|s| s.ordered());
-    let current = view.selection.map(|s| s.head.line as usize);
+
+    let (current, selection, matching, cursor) = if let Some(buf) = &view.buffer {
+        let sel = buf
+            .selection()
+            .map(|(a, b)| ((a.line, a.byte_col), (b.line, b.byte_col)));
+        let bracket = buf
+            .matching_bracket()
+            .map(|(a, b)| ((a.line, a.byte_col), (b.line, b.byte_col)));
+        let show_caret = view.is_editable()
+            && params.focused
+            && view.goto.is_none()
+            && !view.search.as_ref().is_some_and(|s| s.focused);
+        let caret = show_caret.then_some((buf.cursor.line, buf.cursor.byte_col));
+        (Some(buf.cursor.line), sel, bracket, caret)
+    } else {
+        let sel = view.selection.filter(|s| !s.is_empty()).map(|s| {
+            let (a, b) = s.ordered();
+            (
+                (a.line as usize, a.byte as usize),
+                (b.line as usize, b.byte as usize),
+            )
+        });
+        let cur = view.selection.map(|s| s.head.line as usize);
+        (cur, sel, None, None)
+    };
+
     let muted = rgba(t.text_muted, 1.0);
     let fg = p.fg(1.0);
     let sel_color = rgba(p.theme.selection_background, 0.9);
+    let active_line_bg = rgba(t.accent_soft, if params.focused { 0.55 } else { 0.32 });
+    let bracket_bg = rgba(t.accent_soft, 0.9);
+    let bracket_border = Some(rgba(t.accent, 0.75));
+    let bracket_radius = p.s(2.0);
+    let caret_color = rgba(p.theme.cursor, 1.0);
+    let beam_w = p.s(2.0).round().max(2.0);
+    let gutter = Rect::new(body.x, body.y, gutter_w, body.h);
+
+    let buf_ref = &view.buffer;
+    let doc_ref = &view.doc;
+    let highlight = &mut view.highlight;
+    let search_ref = &view.search;
+    let max_columns = &mut view.max_columns;
 
     for row in 0..rows {
         let i = first + row;
-        if i >= doc.line_count() {
+        if i >= line_count {
             break;
         }
         let y = body.y + row as f32 * line_h - dy;
-        let line = doc.line(i);
+        let line = if let Some(buf) = buf_ref {
+            buf.line(i)
+        } else {
+            doc_ref.as_ref().map_or("", |d| d.line(i))
+        };
+        let line_cols = display_columns_tab(line, tab_size).min(MAX_PAINTED_CHARS + 1);
+        if line_cols > *max_columns {
+            *max_columns = line_cols;
+        }
+
         if current == Some(i) {
             p.rect(
                 Rect::new(body.x, y, body.w, line_h),
-                rgba(t.accent_soft, 0.6),
+                active_line_bg,
                 None,
                 0.0,
                 body,
             );
         }
-        if let Some((start, end)) = selection
-            && start != end
-            && (start.line as usize..=end.line as usize).contains(&i)
+        if let Some(((sl, sb), (el, eb))) = selection
+            && (sl..=el).contains(&i)
         {
-            let from = if start.line as usize == i {
-                document::column_of_byte(line, start.byte as usize)
+            let from = if sl == i {
+                column_of_byte_tab(line, sb, tab_size)
             } else {
                 0
             };
-            let to = if end.line as usize == i {
-                document::column_of_byte(line, end.byte as usize)
+            let to = if el == i {
+                column_of_byte_tab(line, eb, tab_size)
             } else {
                 // The newline counts as one column.
-                document::display_columns(line) + 1
+                display_columns_tab(line, tab_size) + 1
             };
             if to > from {
-                let x0 = text.x + from as f32 * char_w - view.scroll_x;
+                let x0 = text.x + from as f32 * char_w - scroll_x;
                 let w = (to - from) as f32 * char_w;
                 p.rect(Rect::new(x0, y, w, line_h), sel_color, None, 0.0, text);
             }
         }
-        if let Some(search) = &view.search {
+        if let Some(search) = search_ref {
             let (base, found) = search.on_line(i as u32);
             for (k, &(_, a, b)) in found.iter().enumerate() {
-                let from = document::column_of_byte(line, a as usize);
-                let to = document::column_of_byte(line, b as usize);
-                let current = search.current == Some(base + k);
-                let color = if current {
+                let from = column_of_byte_tab(line, a as usize, tab_size);
+                let to = column_of_byte_tab(line, b as usize, tab_size);
+                let is_current = search.current == Some(base + k);
+                let color = if is_current {
                     rgba(t.accent, 0.55)
                 } else {
                     rgba(t.accent_soft, 1.0)
                 };
-                let x0 = text.x + from as f32 * char_w - view.scroll_x;
+                let x0 = text.x + from as f32 * char_w - scroll_x;
                 let w = (to.saturating_sub(from)).max(1) as f32 * char_w;
                 p.rect(Rect::new(x0, y, w, line_h), color, None, 0.0, text);
             }
         }
+        if let Some((b1, b2)) = matching {
+            for (bl, bb) in [b1, b2] {
+                if bl == i {
+                    let col = column_of_byte_tab(line, bb, tab_size);
+                    let bx = text.x + col as f32 * char_w - scroll_x;
+                    p.rect(
+                        Rect::new(bx, y, char_w, line_h),
+                        bracket_bg,
+                        bracket_border,
+                        bracket_radius,
+                        text,
+                    );
+                }
+            }
+        }
+
         let number = (i + 1).to_string();
         let shaped = p.text(&number, UiFont::Mono, size, WEIGHT_REGULAR, None);
         let nx = body.x + gutter_w - pad - shaped.width;
-        let gutter = Rect::new(body.x, body.y, gutter_w, body.h);
         let color = if current == Some(i) { fg } else { muted };
         p.emit_centered_y(&shaped, nx, y, line_h, color, gutter);
-        let spans = view.highlight.get(i as u32).unwrap_or(&[]);
-        for run in painted_runs(line, spans, col0, cols) {
+
+        let spans = highlight.get(i as u32).unwrap_or(&[]);
+        for run in painted_runs_with_tab(line, spans, col0, cols, tab_size) {
             if run.text.trim_end().is_empty() {
                 continue;
             }
@@ -233,6 +333,20 @@ pub(super) fn render_code(
             let color = rgba(resolve_color(&t.syntax, run.color, p.theme.foreground), 1.0);
             let x = text.x - shift + (run.col - col0) as f32 * char_w;
             p.emit_centered_y(&shaped, x, y, line_h, color, text);
+        }
+
+        if let Some((cl, cb)) = cursor
+            && cl == i
+        {
+            let col = column_of_byte_tab(line, cb, tab_size);
+            let cx = (text.x + col as f32 * char_w - scroll_x).floor();
+            p.rect(
+                Rect::new(cx, y + 1.0, beam_w, (line_h - 2.0).max(2.0)),
+                caret_color,
+                None,
+                0.0,
+                text,
+            );
         }
     }
 }
@@ -284,7 +398,15 @@ mod tests {
             .iter()
             .map(|r| r.text.as_str())
             .collect();
-        assert_eq!(plain, document::painted_slice("a\tb", 0, 10));
+        assert_eq!(plain, crate::files::document::painted_slice("a\tb", 0, 10));
+        // Custom tab width of 2 expands `\t` to 2 spaces at column 0.
+        let tab2: String = painted_runs_with_tab("\tx", &[], 0, 10, 2)
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(tab2, "  x");
+        assert_eq!(column_of_byte_tab("\tx", 1, 2), 2);
+        assert_eq!(display_columns_tab("a\tb", 2), 3);
     }
 
     #[test]

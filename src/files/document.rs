@@ -46,13 +46,10 @@ pub struct Document {
     /// [`MAX_PAINTED_CHARS`] + 1: the horizontal scroll range.
     pub max_columns: u32,
     /// Original line ending style on disk (SPEC 18).
-    #[allow(dead_code)]
     pub line_ending: LineEnding,
     /// Whether the original file began with a UTF-8 BOM (`0xEF 0xBB 0xBF`).
-    #[allow(dead_code)]
     pub has_utf8_bom: bool,
     /// Last-modified timestamp read from disk when opened.
-    #[allow(dead_code)]
     pub mtime: Option<SystemTime>,
 }
 

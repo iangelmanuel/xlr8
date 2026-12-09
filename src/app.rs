@@ -7734,6 +7734,9 @@ impl App {
                                 diff_layout: viewer_diff_layout,
                                 hunk_label: viewer_hunk.clone(),
                                 window: focused_window,
+                                focused: self.window_focused && matches!(self.prompt, Prompt::None),
+                                tab_size: 4,
+                                insert_spaces: true,
                             };
                             crate::ui::viewer::render_viewer(
                                 view,
@@ -8474,6 +8477,9 @@ impl App {
                                         .iter()
                                         .find(|(t, _)| *t == id)
                                         .map(|(_, w)| *w),
+                                    focused: false,
+                                    tab_size: 4,
+                                    insert_spaces: true,
                                 };
                                 crate::ui::viewer::render_viewer(
                                     &mut tab.view,

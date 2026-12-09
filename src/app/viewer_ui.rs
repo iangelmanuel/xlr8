@@ -687,6 +687,24 @@ impl App {
             }
             ViewerAction::ToggleDiff => self.toggle_file_diff(),
             ViewerAction::ToggleLayout => self.toggle_diff_layout(),
+            ViewerAction::BannerKeep => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.external_state = crate::files::code_buffer::ExternalFileState::Synced;
+                }
+            }
+            ViewerAction::BannerReload => {
+                let target = self
+                    .active_file_view()
+                    .map(|v| (v.path.clone(), v.force_plain));
+                if let Some((path, force_plain)) = target {
+                    let req = self.request_file(path, force_plain);
+                    if let Some(view) = self.active_file_view_mut() {
+                        view.buffer = None;
+                        view.doc = None;
+                        view.request = req;
+                    }
+                }
+            }
         }
         self.schedule_redraw();
     }

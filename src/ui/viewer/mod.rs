@@ -17,7 +17,7 @@ use winit::window::CursorIcon;
 
 use crate::config::theme::Theme;
 use crate::event::TabId;
-use crate::files::code_buffer::CodeBuffer;
+use crate::files::code_buffer::{CodeBuffer, CursorPos, ExternalFileState, LineEnding};
 use crate::files::document::{self, DocId, Document, OpenError};
 use crate::files::highlight::{LINE_CACHE, StyledSpan};
 use crate::files::tree::GitBadge;
@@ -172,13 +172,20 @@ impl TabView {
         }
     }
 
-    /// What the search runs on: the document, or the diff's rows.
+    /// What the search runs on: the live buffer (when edited), the document, or
+    /// the diff's rows.
     pub fn search_source(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>)> {
         match self {
-            TabView::File(ed) => ed
-                .active_view()
-                .and_then(|v| v.doc.as_ref())
-                .map(|d| (d.text.clone(), d.line_starts.clone())),
+            TabView::File(ed) => ed.active_view().and_then(|v| {
+                if let Some(buf) = &v.buffer
+                    && (buf.is_dirty() || v.doc.is_none())
+                {
+                    return Some(buf.to_arc_text_and_line_starts());
+                }
+                v.doc
+                    .as_ref()
+                    .map(|d| (d.text.clone(), d.line_starts.clone()))
+            }),
             TabView::Diff(v) => v.search_text.clone(),
             TabView::Terminal => None,
         }
@@ -208,6 +215,10 @@ pub enum ViewerAction {
     Maximize,
     /// Into a window of its own, or back into the main one (v0.19.0).
     Detach,
+    /// «Reload» button in the external-change banner (SPEC 18).
+    BannerReload,
+    /// «Keep Mine» button in the external-change banner (SPEC 18).
+    BannerKeep,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -580,12 +591,12 @@ pub struct FileView {
     pub relative: String,
     /// `None` while it loads (or when it failed: see `error`).
     pub doc: Option<Document>,
-    /// Editable buffer for files within size/line limits (Steps 10–11).
-    #[allow(dead_code)]
+    /// Editable buffer for files within size/line limits (SPEC 18).
     pub buffer: Option<CodeBuffer>,
     /// Whether edits are disallowed (large files, Git Output).
-    #[allow(dead_code)]
     pub read_only: bool,
+    /// Widest observed line width in display columns (for horizontal scroll).
+    pub max_columns: usize,
     /// Pending auto-save deadline when `code_editor.auto_save` is enabled.
     #[allow(dead_code)]
     pub auto_save_due: Option<Instant>,
@@ -618,6 +629,7 @@ impl FileView {
             doc: None,
             buffer: None,
             read_only: false,
+            max_columns: 0,
             auto_save_due: None,
             error: None,
             request,
@@ -638,6 +650,11 @@ impl FileView {
         self.buffer.as_ref().is_some_and(CodeBuffer::is_dirty)
     }
 
+    /// Whether this tab accepts direct text edits.
+    pub fn is_editable(&self) -> bool {
+        self.buffer.is_some() && !self.read_only
+    }
+
     /// Short file name shown on an internal editor tab.
     pub fn file_name(&self) -> String {
         self.path
@@ -648,7 +665,20 @@ impl FileView {
     }
 
     pub fn line_count(&self) -> usize {
-        self.doc.as_ref().map_or(0, Document::line_count)
+        if let Some(buf) = &self.buffer {
+            buf.line_count()
+        } else {
+            self.doc.as_ref().map_or(0, Document::line_count)
+        }
+    }
+
+    /// Returns line `i` without its line ending (empty past the end).
+    pub fn line_str(&self, i: usize) -> &str {
+        if let Some(buf) = &self.buffer {
+            buf.line(i)
+        } else {
+            self.doc.as_ref().map_or("", |d| d.line(i))
+        }
     }
 
     /// Highest first line: the last line at the bottom of the body.
@@ -657,20 +687,56 @@ impl FileView {
     }
 
     pub fn max_scroll_x(&self) -> f32 {
-        let Some(doc) = &self.doc else {
+        let cols = self
+            .max_columns
+            .max(self.doc.as_ref().map_or(0, |d| d.max_columns as usize));
+        if cols == 0 && self.buffer.is_none() && self.doc.is_none() {
             return 0.0;
-        };
-        let w = (doc.max_columns as f32 + 2.0) * self.layout.char_w;
+        }
+        let w = (cols as f32 + 2.0) * self.layout.char_w;
         (w - self.layout.text.w).max(0.0)
     }
 
     /// The answer of a read: a reload (same path) keeps the scroll and,
-    /// when the text did not change, the document.
+    /// when the text did not change, the document and buffer. If the buffer
+    /// has unsaved edits and disk changed, preserves the buffer and flags
+    /// [`ExternalFileState::ChangedOnDisk`].
     pub fn apply_loaded(&mut self, result: Result<Document, OpenError>) {
         match result {
             Ok(doc) => {
                 let same = self.doc.as_ref().is_some_and(|old| old.text == doc.text);
+                let editable = self.git_output.is_none() && !doc.plain;
+                if editable && self.is_dirty() {
+                    if let Some(buf) = &mut self.buffer {
+                        if same {
+                            if doc.mtime.is_some() {
+                                buf.disk_mtime = doc.mtime;
+                            }
+                        } else {
+                            buf.external_state = ExternalFileState::ChangedOnDisk;
+                        }
+                    }
+                    self.error = None;
+                    return;
+                }
+                self.read_only = !editable;
+                self.max_columns = doc.max_columns as usize;
                 if !same {
+                    if editable {
+                        let prev_cursor = self.buffer.as_ref().map(|b| b.cursor);
+                        let mut buf = CodeBuffer::from_normalized(
+                            &doc.text,
+                            doc.line_ending,
+                            doc.has_utf8_bom,
+                            doc.mtime,
+                        );
+                        if let Some(cur) = prev_cursor {
+                            buf.cursor = buf.clamp_pos(cur);
+                        }
+                        self.buffer = Some(buf);
+                    } else {
+                        self.buffer = None;
+                    }
                     self.doc = Some(doc);
                     let last =
                         u32::try_from(self.line_count().saturating_sub(1)).unwrap_or(u32::MAX);
@@ -680,12 +746,37 @@ impl FileView {
                         sel.anchor.byte = 0;
                         sel.head.byte = 0;
                     }
+                } else {
+                    if editable {
+                        if let Some(buf) = &mut self.buffer {
+                            if doc.mtime.is_some() {
+                                buf.disk_mtime = doc.mtime;
+                            }
+                            buf.external_state = ExternalFileState::Synced;
+                        } else {
+                            self.buffer = Some(CodeBuffer::from_normalized(
+                                &doc.text,
+                                doc.line_ending,
+                                doc.has_utf8_bom,
+                                doc.mtime,
+                            ));
+                        }
+                    } else {
+                        self.buffer = None;
+                    }
                 }
                 self.error = None;
                 self.scroll_line = self.scroll_line.clamp(0.0, self.max_scroll_line());
             }
             Err(err) => {
+                if self.is_dirty() {
+                    if let Some(buf) = &mut self.buffer {
+                        buf.external_state = ExternalFileState::DeletedOnDisk;
+                    }
+                    return;
+                }
                 self.doc = None;
+                self.buffer = None;
                 self.selection = None;
                 self.error = Some(err);
             }
@@ -694,15 +785,18 @@ impl FileView {
 
     /// The document position under `(x, y)` (clamped to the text).
     pub fn pos_at(&self, x: f32, y: f32, top: f32) -> Option<TextPos> {
-        let doc = self.doc.as_ref()?;
+        let count = self.line_count();
+        if count == 0 {
+            return None;
+        }
         let l = self.layout;
         if l.line_h <= 0.0 || l.char_w <= 0.0 {
             return None;
         }
         let row = ((y - l.body.y) / l.line_h + top).floor().max(0.0) as usize;
-        let line = row.min(doc.line_count().saturating_sub(1));
+        let line = row.min(count.saturating_sub(1));
         let col = ((x - l.text.x + self.scroll_x) / l.char_w).round().max(0.0) as usize;
-        let byte = document::byte_of_column(doc.line(line), col);
+        let byte = document::byte_of_column(self.line_str(line), col);
         Some(TextPos {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             byte: u32::try_from(byte).unwrap_or(u32::MAX),
@@ -716,6 +810,9 @@ impl FileView {
 
     /// The selected text (the full lines, even past what is painted).
     pub fn selected_text(&self) -> Option<String> {
+        if let Some(buf) = &self.buffer {
+            return buf.selected_text();
+        }
         let doc = self.doc.as_ref()?;
         let sel = self.selection.filter(|s| !s.is_empty())?;
         let (start, end) = sel.ordered();
@@ -724,6 +821,10 @@ impl FileView {
     }
 
     pub fn select_all(&mut self) {
+        if let Some(buf) = &mut self.buffer {
+            buf.select_all();
+            return;
+        }
         let Some(doc) = &self.doc else {
             return;
         };
@@ -745,18 +846,25 @@ impl FileView {
             return;
         }
         let index = line.clamp(1, count) - 1;
-        let at = TextPos {
-            line: u32::try_from(index).unwrap_or(u32::MAX),
-            byte: 0,
-        };
-        self.selection = Some(TextRange::caret(at));
+        if let Some(buf) = &mut self.buffer {
+            buf.set_cursor(CursorPos::new(index, 0), false);
+        } else {
+            let at = TextPos {
+                line: u32::try_from(index).unwrap_or(u32::MAX),
+                byte: 0,
+            };
+            self.selection = Some(TextRange::caret(at));
+        }
         let third = (self.layout.visible_lines() / 3.0).floor();
         self.scroll_line = (index as f32 - third).clamp(0.0, self.max_scroll_line());
     }
 
-    /// 1-based line «Open in editor» uses: the selection's, else the top
-    /// visible one.
+    /// 1-based line «Open in editor» uses: the cursor's/selection's, else the
+    /// top visible one.
     pub fn editor_line(&self) -> u32 {
+        if let Some(buf) = &self.buffer {
+            return u32::try_from(buf.cursor.line + 1).unwrap_or(u32::MAX);
+        }
         match self.selection {
             Some(sel) => sel.head.line + 1,
             None => self.scroll_line.floor().max(0.0) as u32 + 1,
@@ -782,6 +890,12 @@ pub struct ViewerParams<'a> {
     /// In a window of the mosaic (v0.17.0): the header is the window's
     /// (drag to move it) and offers maximize.
     pub window: Option<ViewerWindow>,
+    /// Whether this editor pane holds keyboard focus (shows the beam cursor).
+    pub focused: bool,
+    /// Tab stop width in columns (`code_editor.tab_size`, 1..=8).
+    pub tab_size: u8,
+    /// Whether `Tab` inserts spaces (`code_editor.insert_spaces`).
+    pub insert_spaces: bool,
 }
 
 /// The mosaic window a viewer fills.
@@ -807,6 +921,8 @@ struct HeaderInfo<'a> {
     diff: Option<(DiffMode, DiffLayout)>,
     /// No file behind the text (Git Output): no path buttons.
     in_memory: bool,
+    /// Shows a subtle `Read-only` pill badge next to the path (SPEC 18).
+    read_only: bool,
 }
 
 /// Draws `view` in `params.area`: header, then the code, the diff or an
@@ -887,8 +1003,38 @@ pub fn render_viewer(
                 toggle: params.badge.map(|_| false),
                 diff: None,
                 in_memory: view.git_output.is_some(),
+                read_only: view.read_only && view.git_output.is_none(),
             };
             render_header(&mut p, &info, params, ui, hits, header);
+            let mut body = body;
+            if let Some(ext_state) = view
+                .buffer
+                .as_ref()
+                .map(|b| b.external_state)
+                .filter(|s| *s != ExternalFileState::Synced)
+            {
+                let banner_h = p.s(30.0).min(body.h);
+                let banner = Rect::new(body.x, body.y, body.w, banner_h);
+                render_external_banner(&mut p, ext_state, ui, hits, banner);
+                body = Rect::new(
+                    body.x,
+                    banner.bottom(),
+                    body.w,
+                    (body.bottom() - banner.bottom()).max(0.0),
+                );
+            }
+            let show_footer = view.git_output.is_none()
+                && view.error.is_none()
+                && (view.buffer.is_some() || view.doc.is_some())
+                && body.h >= p.s(64.0);
+            let footer = if show_footer {
+                let fh = p.s(22.0);
+                let frect = Rect::new(body.x, body.bottom() - fh, body.w, fh);
+                body = Rect::new(body.x, body.y, body.w, (body.h - fh).max(0.0));
+                Some(frect)
+            } else {
+                None
+            };
             view.layout = ViewerLayout {
                 area,
                 body,
@@ -900,8 +1046,11 @@ pub fn render_viewer(
                 render_error(&mut p, ui, hits, body, &err, false);
                 return;
             }
-            if view.doc.is_some() {
+            if view.buffer.is_some() || view.doc.is_some() {
                 code::render_code(&mut p, view, params, hits, body);
+            }
+            if let Some(footer_rect) = footer {
+                render_editor_footer(&mut p, view, params, footer_rect);
             }
         }
         TabView::Diff(view) => {
@@ -931,6 +1080,7 @@ pub fn render_viewer(
                 toggle: Some(true),
                 diff: Some((view.mode, shown)),
                 in_memory: false,
+                read_only: false,
             };
             render_header(&mut p, &info, params, ui, hits, header);
             view.layout = layout;
@@ -1509,7 +1659,14 @@ fn render_header(
     );
     x += icon_px + p.s(SPACE[2]);
     let badge_w = params.badge.map_or(0.0, |_| p.s(SPACE[5]));
-    let max_w = (right - gap - badge_w - x).max(0.0);
+    let ro_pill = info.read_only.then(|| {
+        let shaped = p.styled("Read-only", CAPTION, None);
+        let pad_x = p.s(SPACE[2]);
+        let w = (shaped.width + pad_x * 2.0).ceil();
+        (shaped, pad_x, w)
+    });
+    let ro_w = ro_pill.as_ref().map_or(0.0, |(_, _, w)| *w + gap);
+    let max_w = (right - gap - badge_w - ro_w - x).max(0.0);
     let style = if compact { LABEL_STRONG } else { MONO };
     let path = truncate_middle(p, &info.title, max_w, style);
     let fg = p.fg(1.0);
@@ -1519,6 +1676,273 @@ fn render_header(
         let letter = p.styled(badge.letter(), LABEL_STRONG, None);
         let color = rgba(badge_color(&t, badge), 1.0);
         p.emit_centered_y(&letter, x, header.y, header.h, color, header);
+        x += letter.width + gap;
+    }
+    if let Some((shaped, pad_x, w)) = ro_pill
+        && x + w <= right
+    {
+        let pill_h = p.s(18.0).min((header.h - p.s(SPACE[2])).max(1.0));
+        let pill = Rect::new(x, header.y + ((header.h - pill_h) * 0.5).floor(), w, pill_h);
+        p.rect(
+            pill,
+            p.fg(0.06),
+            Some(rgba(t.border, 0.9)),
+            p.s(RADIUS_SM),
+            header,
+        );
+        p.emit_centered_y(
+            &shaped,
+            pill.x + pad_x,
+            pill.y,
+            pill.h,
+            rgba(t.text_muted, 1.0),
+            header,
+        );
+    }
+}
+
+/// Draws the non-blocking external-change / deletion banner above the code body.
+fn render_external_banner(
+    p: &mut Painter,
+    state: ExternalFileState,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    banner: Rect,
+) {
+    if banner.h <= 1.0 || banner.w <= 1.0 {
+        return;
+    }
+    let t = *p.tokens();
+    let hl = p.hairline();
+    p.rect(banner, rgba(t.surface, 1.0), None, 0.0, banner);
+    p.rect(banner, rgba(t.warning, 0.14), None, 0.0, banner);
+    p.rect(
+        Rect::new(banner.x, banner.bottom() - hl, banner.w, hl),
+        rgba(t.warning, 0.45),
+        None,
+        0.0,
+        banner,
+    );
+
+    let pad = p.s(SPACE[3]);
+    let gap = p.s(SPACE[2]);
+    let mut right = banner.right() - pad;
+
+    if state == ExternalFileState::ChangedOnDisk {
+        let btn_h = p.s(22.0).min((banner.h - p.s(SPACE[2])).max(1.0));
+        let by = banner.y + ((banner.h - btn_h) * 0.5).floor();
+        for (label, action, primary) in [
+            ("Keep Mine", ViewerAction::BannerKeep, false),
+            ("Reload", ViewerAction::BannerReload, true),
+        ] {
+            let shaped = p.styled(label, CAPTION, None);
+            let bw = (shaped.width + p.s(SPACE[3]) * 2.0).ceil();
+            right -= bw;
+            let rect = Rect::new(right, by, bw, btn_h);
+            let id = WidgetId::ViewerAction(action);
+            let hovered = ui.hovered == Some(id);
+            let bg = if primary {
+                rgba(t.accent, if hovered { 0.95 } else { 0.85 })
+            } else if hovered {
+                p.fg(StateAlpha::HOVER * 1.4)
+            } else {
+                p.fg(0.06)
+            };
+            let border = if primary {
+                None
+            } else {
+                Some(rgba(t.border, 1.0))
+            };
+            p.rect(rect, bg, border, p.s(RADIUS_SM), banner);
+            let fg_color = if primary {
+                rgba(widgets::text_on(t.accent), 1.0)
+            } else {
+                p.fg(0.95)
+            };
+            p.emit_centered_y(
+                &shaped,
+                rect.x + ((rect.w - shaped.width) * 0.5).floor(),
+                rect.y,
+                rect.h,
+                fg_color,
+                banner,
+            );
+            hits.push(HitRegion {
+                id,
+                rect,
+                cursor: CursorIcon::Pointer,
+                tooltip: None,
+                enabled: true,
+            });
+            right -= gap;
+        }
+    }
+
+    let icon_px = p.s(ICON_SM);
+    let mut x = banner.x + pad;
+    p.icon(
+        Icon::AlertCircle,
+        Rect::new(x, banner.y, icon_px, banner.h),
+        icon_px,
+        rgba(t.warning, 1.0),
+        banner,
+    );
+    x += icon_px + gap;
+    let msg = match state {
+        ExternalFileState::ChangedOnDisk => "Changed on disk",
+        ExternalFileState::DeletedOnDisk => "Deleted on disk — Save to recreate",
+        ExternalFileState::Synced => "",
+    };
+    let max_w = (right - gap - x).max(0.0);
+    if max_w > 8.0 {
+        let shaped = p.styled(msg, LABEL, Some(max_w));
+        p.emit_centered_y(&shaped, x, banner.y, banner.h, p.fg(0.95), banner);
+    }
+}
+
+/// Draws the thin bottom status strip of a file editor tab (Ln/Col,
+/// indentation, line ending, UTF-8 encoding, and language).
+fn render_editor_footer(p: &mut Painter, view: &FileView, params: &ViewerParams, footer: Rect) {
+    if footer.h <= 1.0 || footer.w <= 1.0 {
+        return;
+    }
+    let t = *p.tokens();
+    let hl = p.hairline();
+    p.rect(footer, rgba(t.surface, 1.0), None, 0.0, footer);
+    p.rect(
+        Rect::new(footer.x, footer.y, footer.w, hl),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        footer,
+    );
+
+    let pad = p.s(SPACE[3]);
+    let gap = p.s(SPACE[4]);
+    let muted = rgba(t.text_muted, 1.0);
+    let tab_size = usize::from(params.tab_size.clamp(1, 8));
+
+    let (ln, col, sel_chars) = if let Some(buf) = &view.buffer {
+        let ln = buf.cursor.line + 1;
+        let col = buf.visual_col(buf.cursor, tab_size) + 1;
+        let sel = buf.selected_text().map(|s| s.chars().count());
+        (ln, col, sel)
+    } else if let Some(sel) = view.selection {
+        let line_idx = sel.head.line as usize;
+        let col =
+            code::column_of_byte_tab(view.line_str(line_idx), sel.head.byte as usize, tab_size) + 1;
+        let selected = view.selected_text().map(|s| s.chars().count());
+        (line_idx + 1, col, selected)
+    } else {
+        (view.scroll_line.floor().max(0.0) as usize + 1, 1, None)
+    };
+
+    let left_text = match sel_chars {
+        Some(n) if n > 0 => format!("Ln {ln}, Col {col}  ({n} selected)"),
+        _ => format!("Ln {ln}, Col {col}"),
+    };
+    let left_shaped = p.styled(&left_text, CAPTION, None);
+    let left_x = footer.x + pad;
+    let left_end = left_x + left_shaped.width;
+    p.emit_centered_y(&left_shaped, left_x, footer.y, footer.h, muted, footer);
+
+    let (line_ending, has_bom) = if let Some(buf) = &view.buffer {
+        (buf.line_ending, buf.has_utf8_bom)
+    } else if let Some(doc) = &view.doc {
+        (doc.line_ending, doc.has_utf8_bom)
+    } else {
+        (LineEnding::Lf, false)
+    };
+    let indent = if params.insert_spaces {
+        format!("Spaces: {}", params.tab_size.clamp(1, 8))
+    } else {
+        format!("Tabs: {}", params.tab_size.clamp(1, 8))
+    };
+    let encoding = if has_bom { "UTF-8 BOM" } else { "UTF-8" };
+    let lang = language_label(&view.path);
+
+    // Paint right-to-left so narrower panes gracefully drop less critical items first.
+    let items: [&str; 4] = [lang, encoding, line_ending.label(), &indent];
+    let mut right = footer.right() - pad;
+    let min_x = left_end + gap;
+    for item in items {
+        let shaped = p.styled(item, CAPTION, None);
+        let x = right - shaped.width;
+        if x < min_x {
+            break;
+        }
+        p.emit_centered_y(&shaped, x, footer.y, footer.h, muted, footer);
+        right = x - gap;
+    }
+}
+
+/// Human-readable language label shown in the editor footer (allocation-free).
+pub fn language_label(path: &Path) -> &'static str {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "dockerfile" | "containerfile" => return "Dockerfile",
+        "makefile" | "gnumakefile" => return "Makefile",
+        "justfile" => return "Justfile",
+        "cmakelists.txt" => return "CMake",
+        "cargo.lock" => return "TOML",
+        ".gitignore" | ".gitattributes" | ".gitmodules" | ".dockerignore" => return "Git Ignore",
+        ".env" => return "Env",
+        _ if name.starts_with("dockerfile.") => return "Dockerfile",
+        _ if name.starts_with(".env.") => return "Env",
+        _ => {}
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "rs" => "Rust",
+        "ts" | "mts" | "cts" => "TypeScript",
+        "tsx" => "TSX",
+        "js" | "mjs" | "cjs" => "JavaScript",
+        "jsx" => "JSX",
+        "py" | "pyi" | "pyw" => "Python",
+        "go" => "Go",
+        "c" | "h" => "C",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "C++",
+        "cs" => "C#",
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "swift" => "Swift",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "html" | "htm" => "HTML",
+        "css" => "CSS",
+        "scss" | "sass" => "SCSS",
+        "less" => "Less",
+        "json" => "JSON",
+        "jsonc" | "json5" => "JSONC",
+        "toml" => "TOML",
+        "yml" | "yaml" => "YAML",
+        "md" | "markdown" => "Markdown",
+        "mdx" => "MDX",
+        "sql" => "SQL",
+        "sh" | "bash" | "zsh" | "fish" => "Shell",
+        "ps1" | "psm1" | "psd1" => "PowerShell",
+        "bat" | "cmd" => "Batch",
+        "lua" => "Lua",
+        "zig" => "Zig",
+        "ex" | "exs" => "Elixir",
+        "hs" => "Haskell",
+        "vue" => "Vue",
+        "svelte" => "Svelte",
+        "astro" => "Astro",
+        "graphql" | "gql" => "GraphQL",
+        "prisma" => "Prisma",
+        "xml" => "XML",
+        "svg" => "SVG",
+        "ini" | "cfg" | "conf" => "INI",
+        "diff" | "patch" => "Diff",
+        "wgsl" | "glsl" | "hlsl" => "Shader",
+        _ => "Plain Text",
     }
 }
 
@@ -1873,5 +2297,43 @@ mod tests {
         assert_eq!(closed.file_name(), "c.rs");
         assert_eq!(ed.active, 0);
         assert_eq!(ed.active_view().unwrap().file_name(), "a.rs");
+    }
+
+    #[test]
+    fn apply_loaded_creates_editable_buffer_and_preserves_dirty_on_conflict() {
+        let mut v = FileView::new(PathBuf::from("/p/main.rs"), "main.rs".into(), 1);
+        v.apply_loaded(Ok(doc("fn main() {}\n")));
+        assert!(v.is_editable());
+        assert!(!v.read_only);
+        assert_eq!(v.line_count(), 2);
+
+        // Make an edit so the buffer is dirty; external reload flags conflict without clobbering.
+        v.buffer.as_mut().unwrap().insert_text("// edited\n");
+        assert!(v.is_dirty());
+        v.apply_loaded(Ok(doc("fn other() {}\n")));
+        assert!(v.is_dirty());
+        assert_eq!(
+            v.buffer.as_ref().unwrap().external_state,
+            ExternalFileState::ChangedOnDisk
+        );
+        assert_eq!(v.line_str(0), "// edited");
+
+        // Large plain file opens read-only without a mutable buffer.
+        let mut ro = FileView::new(PathBuf::from("/p/big.log"), "big.log".into(), 2);
+        let mut plain_doc = doc("big line");
+        plain_doc.plain = true;
+        ro.apply_loaded(Ok(plain_doc));
+        assert!(ro.read_only);
+        assert!(!ro.is_editable());
+        assert!(ro.buffer.is_none());
+    }
+
+    #[test]
+    fn language_label_maps_common_extensions_and_filenames() {
+        assert_eq!(language_label(Path::new("src/main.rs")), "Rust");
+        assert_eq!(language_label(Path::new("app/page.tsx")), "TSX");
+        assert_eq!(language_label(Path::new("Dockerfile")), "Dockerfile");
+        assert_eq!(language_label(Path::new("Cargo.lock")), "TOML");
+        assert_eq!(language_label(Path::new("unknown.xyz")), "Plain Text");
     }
 }
