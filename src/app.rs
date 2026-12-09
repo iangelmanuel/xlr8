@@ -4270,6 +4270,13 @@ impl App {
                             WidgetId::ScmSync => self.scm_sync_click(),
                             WidgetId::StatusScmCancel => self.scm_cancel(),
                             WidgetId::ScmContinue => self.scm_continue(false),
+                            WidgetId::ScmStash(index) => self.scm_stash_click(index),
+                            WidgetId::ScmStashAction(index, action) => {
+                                self.scm_stash_action(index, action);
+                            }
+                            WidgetId::ScmStashFile(stash, file) => {
+                                self.scm_stash_file_click(stash, file);
+                            }
                             WidgetId::ScmAbort => self.scm_continue(true),
                             WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
                                 self.open_scm_menu(clicked);

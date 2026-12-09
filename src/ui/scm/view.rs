@@ -19,9 +19,114 @@ use crate::ui::widgets::{self, Painter};
 use super::message;
 use super::{
     RowKey, ScmPanel, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, ScmView,
-    row_id, rows, stat_label,
+    StashAction, row_id, rows, stash_rows, stat_label,
 };
 use crate::git::{HeadState, RepoInfo};
+
+/// A stash entry: chevron, its message, `stash@{n} · age`, and Apply / Pop
+/// / Drop while hovered.
+#[allow(clippy::too_many_arguments)]
+fn stash_row(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    list: Rect,
+    s: &crate::git::StashInfo,
+    expanded: bool,
+    busy: &[ScmTarget],
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let clip = rect.intersect(list);
+    let id = WidgetId::ScmStash(s.index);
+    hits.push(HitRegion {
+        id,
+        rect: clip,
+        cursor: CursorIcon::Pointer,
+        tooltip: Some(s.message.clone()),
+        enabled: true,
+    });
+    let hover = ui_state.hover_t(id, now);
+    if hover > 0.001 {
+        let tint = p.fg(StateAlpha::HOVER * hover);
+        p.rect(rect, tint, None, p.s(RADIUS_MD), list);
+    }
+    let icon_px = p.s(ICON_SM);
+    let x = rect.x + p.s(SPACE[1]);
+    let chevron = if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    p.icon(
+        chevron,
+        Rect::new(x, rect.y, icon_px, rect.h),
+        icon_px,
+        rgba(t.text_muted, 1.0),
+        clip,
+    );
+    let mut right = rect.right() - p.s(SPACE[2]);
+    let hovered = matches!(
+        ui_state.hovered,
+        Some(WidgetId::ScmStash(i) | WidgetId::ScmStashAction(i, _)) if i == s.index
+    );
+    let spinning: Vec<StashAction> = busy
+        .iter()
+        .filter_map(|b| match b {
+            ScmTarget::Stash(i, a) if *i == s.index => Some(*a),
+            _ => None,
+        })
+        .collect();
+    if hovered || !spinning.is_empty() {
+        let size = rect.h - p.s(SPACE[1]);
+        let y = rect.y + ((rect.h - size) * 0.5).floor();
+        for (action, icon, tip) in [
+            (StashAction::Drop, Icon::Trash, "Drop Stash"),
+            (StashAction::Pop, Icon::ArrowDown, "Pop Stash"),
+            (StashAction::Apply, Icon::Download, "Apply Stash"),
+        ] {
+            right -= size;
+            row_button(
+                p,
+                ui_state,
+                hits,
+                Rect::new(right, y, size, size),
+                icon,
+                WidgetId::ScmStashAction(s.index, action),
+                tip,
+                spinning.contains(&action),
+                clip,
+                now,
+            );
+            right -= p.s(SPACE[1]);
+        }
+    } else {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let age = super::branch_picker::relative_time(s.time, now_secs);
+        let meta = format!("stash@{{{}}} \u{b7} {age}", s.index);
+        let shaped = p.styled(&meta, CAPTION, None);
+        right -= shaped.width.ceil();
+        p.emit_centered_y(
+            &shaped,
+            right,
+            rect.y,
+            rect.h,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        right -= p.s(SPACE[2]);
+    }
+    let text_x = x + icon_px + p.s(SPACE[2]);
+    let w = (right - text_x).max(0.0);
+    if w > 4.0 {
+        let message = p.styled(&s.message, LABEL, Some(w));
+        let fg = p.fg(0.9);
+        p.emit_centered_y(&message, text_x, rect.y, rect.h, fg, clip);
+    }
+}
 
 /// «Merging x» / «Rebasing (3/7)» with Continue (disabled while conflicts
 /// remain) and Abort.
@@ -580,7 +685,8 @@ pub(crate) fn render_scm(
         (area.bottom() - list_top).max(0.0),
     );
     state.list_rect = list;
-    if changes.files.is_empty() {
+    let stashes = info.map_or(&[][..], |i| i.stashes.as_slice());
+    if changes.files.is_empty() && stashes.is_empty() {
         widgets::empty_state(
             p,
             list,
@@ -590,7 +696,13 @@ pub(crate) fn render_scm(
         );
         return;
     }
-    let rows = rows(&changes.files, filter, &state.collapsed);
+    let mut rows = rows(&changes.files, filter, &state.collapsed);
+    rows.extend(stash_rows(
+        stashes,
+        &state.collapsed,
+        &state.stash_expanded,
+        &state.stash_files,
+    ));
     if !filter.trim().is_empty() && !rows.iter().any(|r| matches!(r, ScmRow::File { .. })) {
         widgets::empty_state(
             p,
@@ -675,7 +787,7 @@ pub(crate) fn render_scm(
                 // Its actions left of the count, while hovered (or running),
                 // right to left.
                 let actions: &[(ScmSectionAction, Icon, &str)] = match section {
-                    ScmSection::Merge => &[],
+                    ScmSection::Merge | ScmSection::Stashes => &[],
                     ScmSection::Staged => {
                         &[(ScmSectionAction::Unstage, Icon::Minus, "Unstage All")]
                     }
@@ -726,6 +838,57 @@ pub(crate) fn render_scm(
                 continue;
             }
             ScmRow::File { index, staged } => (index, staged),
+            ScmRow::Stash { index } => {
+                let Some(s) = stashes.iter().find(|s| s.index == index) else {
+                    continue;
+                };
+                let expanded = state.stash_expanded.contains(&index);
+                stash_row(p, ui_state, hits, rect, list, s, expanded, busy, now);
+                continue;
+            }
+            ScmRow::StashFile { stash, file } => {
+                let Some(path) = state
+                    .stash_files
+                    .get(&stash)
+                    .and_then(|f| f.get(file as usize))
+                else {
+                    continue;
+                };
+                let id = WidgetId::ScmStashFile(stash, file);
+                hits.push(HitRegion {
+                    id,
+                    rect: clip,
+                    cursor: CursorIcon::Pointer,
+                    tooltip: Some(path.clone()),
+                    enabled: true,
+                });
+                let hover = ui_state.hover_t(id, now);
+                if hover > 0.001 {
+                    let tint = p.fg(StateAlpha::HOVER * hover);
+                    p.rect(rect, tint, None, radius, list);
+                }
+                let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+                let FileIcon { icon, ansi: color } = file_icon(name);
+                let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
+                let x = inner_x + icon_px * 2.0;
+                p.icon(
+                    icon,
+                    Rect::new(x, rect.y, icon_px, rect.h),
+                    icon_px,
+                    rgba(icon_color, 1.0),
+                    clip,
+                );
+                let name_x = x + icon_px + gap;
+                let shaped = p.styled(name, LABEL, Some((rect.right() - name_x).max(0.0)));
+                let fg = p.fg(0.9);
+                p.emit_centered_y(&shaped, name_x, rect.y, rect.h, fg, clip);
+                let dir_x = name_x + shaped.width + gap;
+                if !dir.is_empty() && rect.right() - dir_x > p.s(SPACE[5]) {
+                    let d = p.styled(dir, CAPTION, Some(rect.right() - dir_x));
+                    p.emit_centered_y(&d, dir_x, rect.y, rect.h, rgba(t.text_muted, 1.0), clip);
+                }
+                continue;
+            }
         };
         let Some(file) = changes.files.get(index) else {
             continue;

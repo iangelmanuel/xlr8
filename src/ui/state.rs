@@ -165,6 +165,12 @@ pub enum WidgetId {
     BranchPickerSurface,
     /// `↓N ↑M` of the Source Control repo header (the sync button).
     ScmSync,
+    /// A stash entry row (its index): opens or closes its files.
+    ScmStash(u32),
+    /// A button of a hovered stash row.
+    ScmStashAction(u32, super::scm::StashAction),
+    /// A file of an expanded stash: its diff.
+    ScmStashFile(u32, u32),
     /// Continue of the merge/rebase banner.
     ScmContinue,
     /// Abort of the merge/rebase banner.

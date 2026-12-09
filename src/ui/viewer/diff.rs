@@ -143,9 +143,13 @@ impl DiffView {
 
     /// The header's title: the path, or «old → new» for a rename.
     pub fn title(&self) -> String {
-        match &self.old_path {
+        let title = match &self.old_path {
             Some(old) => format!("{old} → {}", self.rel),
             None => self.rel.clone(),
+        };
+        match self.mode {
+            DiffMode::Stash { index } => format!("{title} (stash@{{{index}}})"),
+            _ => title,
         }
     }
 
@@ -781,7 +785,7 @@ fn hunk_buttons(
             (HunkAction::Discard, "Discard"),
         ],
         DiffMode::Staged => &[(HunkAction::Unstage, "Unstage")],
-        DiffMode::All => return,
+        DiffMode::All | DiffMode::Stash { .. } => return,
     };
     let style = super::super::design::CAPTION;
     let pad = p.s(SPACE[2]);

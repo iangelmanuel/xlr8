@@ -64,6 +64,8 @@ pub enum PickPurpose {
     Merge,
     /// «Branch: Rebase current onto…».
     Rebase,
+    /// «Stash…»: an optional message.
+    Stash { include_untracked: bool },
 }
 
 /// Where the picker is.
@@ -81,6 +83,8 @@ pub enum PickStep {
     RemoteRenameTo { from: String },
     /// Typing a new remote's name.
     RemoteName,
+    /// Typing the optional message of a stash.
+    StashMessage,
     /// Typing the URL of new remote `name`.
     RemoteUrl { name: String },
 }
@@ -102,6 +106,10 @@ pub enum PickOutcome {
     Delete(String),
     Merge(String),
     Rebase(String),
+    Stash {
+        message: Option<String>,
+        include_untracked: bool,
+    },
     Remote(String),
     RemoveRemote(String),
     RenameRemote {
@@ -245,6 +253,26 @@ impl BranchPicker {
         picker
     }
 
+    /// «Stash…»: just the optional message.
+    pub fn stash_message(include_untracked: bool) -> Self {
+        let info = RepoInfo {
+            head: crate::git::HeadState::Detached(String::new()),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            operation: None,
+            branches: Vec::new(),
+            tags: Vec::new(),
+            remotes: Vec::new(),
+            stashes: Vec::new(),
+        };
+        let mut picker = Self::new(&info, 0);
+        picker.purpose = PickPurpose::Stash { include_untracked };
+        picker.step = PickStep::StashMessage;
+        picker.refilter();
+        picker
+    }
+
     /// The remotes of `info`, for the remote purposes; [`PickPurpose::AddRemote`]
     /// starts on the name.
     pub fn for_remotes(info: &RepoInfo, purpose: PickPurpose) -> Self {
@@ -279,6 +307,7 @@ impl BranchPicker {
                 | PickStep::RemoteRenameTo { .. }
                 | PickStep::RemoteName
                 | PickStep::RemoteUrl { .. }
+                | PickStep::StashMessage
         ) {
             self.items.clear();
             return;
@@ -371,6 +400,19 @@ impl BranchPicker {
                     to,
                 };
             }
+            PickStep::StashMessage => {
+                let include_untracked = matches!(
+                    self.purpose,
+                    PickPurpose::Stash {
+                        include_untracked: true
+                    }
+                );
+                let message = self.query.trim();
+                return PickOutcome::Stash {
+                    message: (!message.is_empty()).then(|| message.to_owned()),
+                    include_untracked,
+                };
+            }
             PickStep::RemoteName => {
                 let name = branch_name(&self.query);
                 if name.is_empty() {
@@ -442,6 +484,7 @@ impl BranchPicker {
                 PickPurpose::Delete => PickOutcome::Delete(item.name),
                 PickPurpose::ChooseRemote => PickOutcome::Remote(item.name),
                 PickPurpose::Merge => PickOutcome::Merge(item.name),
+                PickPurpose::Stash { .. } => PickOutcome::Stay,
                 PickPurpose::Rebase => PickOutcome::Rebase(item.name),
                 PickPurpose::RemoveRemote => PickOutcome::RemoveRemote(item.name),
                 PickPurpose::RenameRemote => {
@@ -471,6 +514,7 @@ impl BranchPicker {
                 PickPurpose::Delete => "Select a branch to delete".to_owned(),
                 PickPurpose::ChooseRemote => "Select a remote".to_owned(),
                 PickPurpose::Merge => "Select a branch to merge into the current one".to_owned(),
+                PickPurpose::Stash { .. } => String::new(),
                 PickPurpose::Rebase => "Select a branch to rebase the current one onto".to_owned(),
                 PickPurpose::RemoveRemote => "Select a remote to remove".to_owned(),
                 PickPurpose::RenameRemote => "Select a remote to rename".to_owned(),
@@ -478,6 +522,14 @@ impl BranchPicker {
             },
             PickStep::RemoteRenameTo { from } => format!("New name for remote {from}"),
             PickStep::RemoteName => "Remote name (for example origin)".to_owned(),
+            PickStep::StashMessage => match self.purpose {
+                PickPurpose::Stash {
+                    include_untracked: true,
+                } => {
+                    "Stash message, optional (untracked files included; Enter to stash)".to_owned()
+                }
+                _ => "Stash message, optional (Enter to stash)".to_owned(),
+            },
             PickStep::RemoteUrl { name } => format!("URL of {name} (https:// or git@\u{2026})"),
             PickStep::RenameTo { from } => format!("New name for {from}"),
             PickStep::PickFrom => "Select a ref to create the branch from".to_owned(),
@@ -554,6 +606,7 @@ pub fn render_picker(
         PickStep::NewName { .. } => Icon::Plus,
         PickStep::RenameTo { .. } | PickStep::RemoteRenameTo { .. } => Icon::Pencil,
         PickStep::RemoteName | PickStep::RemoteUrl { .. } => Icon::Globe,
+        PickStep::StashMessage => Icon::Download,
         _ => Icon::GitBranch,
     };
     p.icon(

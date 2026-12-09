@@ -24,6 +24,8 @@ pub enum ScmSection {
     Staged,
     /// Working tree vs index, untracked and conflicts included.
     Changes,
+    /// The repo's stash entries.
+    Stashes,
 }
 
 impl ScmSection {
@@ -32,6 +34,7 @@ impl ScmSection {
             Self::Merge => "Merge Changes",
             Self::Staged => "Staged Changes",
             Self::Changes => "Changes",
+            Self::Stashes => "Stashes",
         }
     }
 
@@ -76,6 +79,8 @@ pub enum ScmTarget {
     Sync,
     /// The merge/rebase banner (Continue, Abort, Merge, Rebase).
     Operation,
+    /// A stash row's button.
+    Stash(u32, StashAction),
 }
 
 /// What the panel knows about the repository.
@@ -97,6 +102,52 @@ pub enum ScmRow {
     },
     /// `index` into `RepoChanges::files`; `staged` says which side.
     File { index: usize, staged: bool },
+    /// Stash entry `stash@{index}`.
+    Stash { index: u32 },
+    /// File `file` of the expanded stash `stash`.
+    StashFile { stash: u32, file: u32 },
+}
+
+/// A button of a hovered stash row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StashAction {
+    Apply,
+    Pop,
+    Drop,
+}
+
+/// The Stashes section's rows (after the changes): its header and each
+/// entry, with the files of the expanded ones (when listed already).
+pub fn stash_rows(
+    stashes: &[crate::git::StashInfo],
+    collapsed: &HashSet<ScmSection>,
+    expanded: &HashSet<u32>,
+    files: &HashMap<u32, Vec<String>>,
+) -> Vec<ScmRow> {
+    if stashes.is_empty() {
+        return Vec::new();
+    }
+    let is_collapsed = collapsed.contains(&ScmSection::Stashes);
+    let mut out = vec![ScmRow::Header {
+        section: ScmSection::Stashes,
+        count: stashes.len(),
+        collapsed: is_collapsed,
+    }];
+    if is_collapsed {
+        return out;
+    }
+    for s in stashes {
+        out.push(ScmRow::Stash { index: s.index });
+        if expanded.contains(&s.index)
+            && let Some(list) = files.get(&s.index)
+        {
+            out.extend((0..list.len()).map(|f| ScmRow::StashFile {
+                stash: s.index,
+                file: u32::try_from(f).unwrap_or(u32::MAX),
+            }));
+        }
+    }
+    out
 }
 
 /// A file row that survives refreshes: its path and side.
@@ -146,6 +197,7 @@ pub fn rows(files: &[FileChange], filter: &str, collapsed: &HashSet<ScmSection>)
                 ScmSection::Merge => conflict(f),
                 ScmSection::Staged => f.staged.is_some(),
                 ScmSection::Changes => f.unstaged.is_some() && !conflict(f),
+                ScmSection::Stashes => false,
             })
             .map(|(i, _)| i)
             .collect();
@@ -178,7 +230,7 @@ pub fn file_keys(rows: &[ScmRow], files: &[FileChange]) -> Vec<RowKey> {
                 path: f.path.clone(),
                 staged,
             }),
-            ScmRow::Header { .. } => None,
+            ScmRow::Header { .. } | ScmRow::Stash { .. } | ScmRow::StashFile { .. } => None,
         })
         .collect()
 }
@@ -210,6 +262,10 @@ pub struct ScmPanel {
     pub cursor: Option<RowKey>,
     /// Commit message drafts per repo root (in memory only).
     pub drafts: HashMap<PathBuf, message::MessageBox>,
+    /// Stash entries opened to show their files.
+    pub stash_expanded: HashSet<u32>,
+    /// Files of the stash entries listed so far.
+    pub stash_files: HashMap<u32, Vec<String>>,
 }
 
 impl ScmPanel {
@@ -304,7 +360,7 @@ impl ScmPanel {
             ScmRow::File { index, staged } => {
                 staged == cursor.staged && files.get(index).is_some_and(|f| f.path == cursor.path)
             }
-            ScmRow::Header { .. } => false,
+            _ => false,
         }) else {
             return;
         };
@@ -551,6 +607,30 @@ mod tests {
             _ => None,
         });
         assert_eq!(changes_count, Some(3), "the conflict is not repeated");
+    }
+
+    #[test]
+    fn stash_rows_expand_with_their_files() {
+        let stash = |index| crate::git::StashInfo {
+            index,
+            message: format!("s{index}"),
+            time: 0,
+        };
+        let stashes = [stash(0), stash(1)];
+        let mut expanded = HashSet::new();
+        let mut files = HashMap::new();
+        assert_eq!(stash_rows(&[], &HashSet::new(), &expanded, &files), []);
+        assert_eq!(
+            stash_rows(&stashes, &HashSet::new(), &expanded, &files).len(),
+            3
+        );
+        expanded.insert(1);
+        files.insert(1, vec!["a".to_owned(), "b".to_owned()]);
+        let r = stash_rows(&stashes, &HashSet::new(), &expanded, &files);
+        assert_eq!(r[3], ScmRow::StashFile { stash: 1, file: 0 });
+        assert_eq!(r.len(), 5);
+        let collapsed = HashSet::from([ScmSection::Stashes]);
+        assert_eq!(stash_rows(&stashes, &collapsed, &expanded, &files).len(), 1);
     }
 
     #[test]

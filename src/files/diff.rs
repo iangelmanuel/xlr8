@@ -47,6 +47,9 @@ pub enum DiffMode {
     Unstaged,
     /// Index against `HEAD`.
     Staged,
+    /// What stash `index` changed: its base against the stash (untracked
+    /// files from its third parent) (SPEC 17).
+    Stash { index: u32 },
 }
 
 impl DiffMode {
@@ -57,7 +60,13 @@ impl DiffMode {
             DiffMode::All => "All",
             DiffMode::Unstaged => "Unstaged",
             DiffMode::Staged => "Staged",
+            DiffMode::Stash { .. } => "Stash",
         }
+    }
+
+    /// Whether the view offers the All / Unstaged / Staged switch.
+    pub fn selectable(self) -> bool {
+        !matches!(self, DiffMode::Stash { .. })
     }
 }
 
@@ -418,6 +427,15 @@ pub fn load(
             git_side(repo_root, &format!("HEAD:{head_path}"))?,
             git_side(repo_root, &format!(":{path}"))?,
         ),
+        DiffMode::Stash { index } => {
+            let stash = format!("stash@{{{index}}}");
+            let new = match git_side(repo_root, &format!("{stash}:{path}"))? {
+                Some(bytes) => Some(bytes),
+                // An untracked file of the stash: its third parent.
+                None => git_side(repo_root, &format!("{stash}^3:{path}"))?,
+            };
+            (git_side(repo_root, &format!("{stash}^1:{path}"))?, new)
+        }
     };
     let size = |s: &Side| s.as_ref().map_or(0, |b| b.len() as u64);
     let largest = size(&old).max(size(&new));

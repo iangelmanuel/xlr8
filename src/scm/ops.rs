@@ -123,6 +123,25 @@ pub enum ScmOp {
     },
     /// `git add` of conflicted files the user resolved.
     MarkResolved(Vec<PathBuf>),
+    /// `git stash push` (untracked files too with `include_untracked`).
+    StashPush {
+        message: Option<String>,
+        include_untracked: bool,
+    },
+    /// `git stash apply` (or `pop`) of `stash@{index}`; conflicts answer
+    /// [`ScmError::Conflicts`] (a pop then keeps the entry).
+    StashApply {
+        index: u32,
+        pop: bool,
+    },
+    /// `git stash drop stash@{index}`.
+    StashDrop {
+        index: u32,
+    },
+    /// The files of `stash@{index}` (answers [`ScmReply::StashFiles`]).
+    StashFiles {
+        index: u32,
+    },
     /// `git branch -m from to`.
     RenameBranch {
         from: String,
@@ -186,6 +205,11 @@ pub enum ScmReply {
     },
     /// Undo Last Commit found the commit on a remote branch: ask first.
     ConfirmUndoPublished,
+    /// The files a stash changed (untracked ones included), repo-relative.
+    StashFiles {
+        index: u32,
+        files: Vec<String>,
+    },
 }
 
 /// What `scm-worker` runs: `op` on the repo at `repo` (its root).
@@ -287,6 +311,7 @@ pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<Scm
             .map(|()| ScmReply::Done),
         ScmOp::Sync => remote::sync(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
+        ScmOp::StashFiles { index } => stash_files(repo, *index),
         _ => run_simple(repo, op).map(|()| ScmReply::Done),
     }
 }
@@ -427,6 +452,44 @@ fn checkout(repo: &Path, target: &str, mode: CheckoutMode) -> Result<(), ScmErro
     Ok(())
 }
 
+/// The files of `stash@{index}`, untracked ones included (git 2.32+;
+/// older gits list the tracked ones).
+fn stash_files(repo: &Path, index: u32) -> Result<ScmReply, ScmError> {
+    let stash = format!("stash@{{{index}}}");
+    let show = |extra: &[&str]| {
+        GitCmd::new(repo)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "stash",
+                "show",
+                "--name-only",
+                "-z",
+            ])
+            .args(extra)
+            .arg(&stash)
+            .read_only()
+            .timeout(LOCAL_TIMEOUT)
+            .run()
+    };
+    let mut out = show(&["--include-untracked"]);
+    if !out.success() {
+        out = show(&[]);
+    }
+    if !out.success() {
+        return result_of(out).map(|()| ScmReply::Done);
+    }
+    let mut files: Vec<String> = out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf8_lossy(e).into_owned())
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(ScmReply::StashFiles { index, files })
+}
+
 /// The merge or rebase in progress in `repo`.
 fn operation(repo: &Path) -> Option<crate::git::RepoOperation> {
     let dir = GitCmd::new(repo)
@@ -484,6 +547,26 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
         ScmOp::RenameRemote { from, to } => git(repo, &["remote", "rename", from, to]),
         ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
         ScmOp::Checkout { target, mode } => checkout(repo, target, *mode),
+        ScmOp::StashPush {
+            message,
+            include_untracked,
+        } => {
+            let mut args = vec!["stash", "push"];
+            if *include_untracked {
+                args.push("--include-untracked");
+            }
+            if let Some(message) = message.as_deref().filter(|m| !m.trim().is_empty()) {
+                args.extend(["-m", message]);
+            }
+            git(repo, &args)
+        }
+        ScmOp::StashApply { index, pop } => {
+            let stash = format!("stash@{{{index}}}");
+            let verb = if *pop { "pop" } else { "apply" };
+            stop_on_conflicts(repo, git(repo, &["stash", verb, &stash]))
+        }
+        ScmOp::StashDrop { index } => git(repo, &["stash", "drop", &format!("stash@{{{index}}}")]),
+        ScmOp::StashFiles { .. } => Ok(()),
         ScmOp::Merge { branch } => {
             stop_on_conflicts(repo, git(repo, &["merge", "--no-edit", branch]))
         }
@@ -1473,6 +1556,96 @@ mod tests {
         assert!(operation(repo.path()).is_none());
         let log = repo.git(&["log", "--format=%s"]);
         assert!(log.starts_with("ours\ntheirs\n"), "{log}");
+    }
+
+    #[test]
+    fn stash_push_list_files_pop_and_drop() {
+        let Some(repo) = TempRepo::new("ops-stash") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        let list = || {
+            repo.git(&["stash", "list", "--format=%gs"])
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        repo.write("a.txt", "edited\n");
+        run(
+            repo.path(),
+            &ScmOp::StashPush {
+                message: Some("first".to_owned()),
+                include_untracked: false,
+            },
+        )
+        .expect("stash");
+        repo.write("u.txt", "untracked\n");
+        run(
+            repo.path(),
+            &ScmOp::StashPush {
+                message: None,
+                include_untracked: true,
+            },
+        )
+        .expect("stash untracked");
+        assert!(!repo.path().join("u.txt").exists());
+        assert_eq!(list().len(), 2);
+        assert!(list()[1].ends_with("first"));
+
+        let files = run(repo.path(), &ScmOp::StashFiles { index: 0 }).expect("files");
+        assert!(
+            matches!(&files, ScmReply::StashFiles { index: 0, files } if files.contains(&"u.txt".to_owned())),
+            "{files:?}"
+        );
+
+        // Pop the latest: the untracked file is back, one entry left.
+        run(
+            repo.path(),
+            &ScmOp::StashApply {
+                index: 0,
+                pop: true,
+            },
+        )
+        .expect("pop");
+        assert!(repo.path().join("u.txt").is_file());
+        assert_eq!(list().len(), 1);
+        // Apply keeps the entry; drop removes it.
+        run(
+            repo.path(),
+            &ScmOp::StashApply {
+                index: 0,
+                pop: false,
+            },
+        )
+        .expect("apply");
+        assert_eq!(list().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.txt")).expect("read"),
+            "edited\n"
+        );
+        run(repo.path(), &ScmOp::StashDrop { index: 0 }).expect("drop");
+        assert!(list().is_empty());
+    }
+
+    #[test]
+    fn stash_diff_shows_the_stashed_change() {
+        use crate::files::diff::{DiffMode, load};
+        let Some(repo) = TempRepo::new("ops-stash-diff") else {
+            return;
+        };
+        repo.write("a.txt", "one\n");
+        repo.commit_all("base");
+        repo.write("a.txt", "two\n");
+        repo.write("n.txt", "new\n");
+        repo.git(&["stash", "push", "-q", "--include-untracked"]);
+        let tracked = load(repo.path(), "a.txt", None, DiffMode::Stash { index: 0 }).expect("diff");
+        assert_eq!(&*tracked.old_text, "one\n");
+        assert_eq!(&*tracked.new_text, "two\n");
+        let untracked =
+            load(repo.path(), "n.txt", None, DiffMode::Stash { index: 0 }).expect("diff");
+        assert_eq!(&*untracked.old_text, "");
+        assert_eq!(&*untracked.new_text, "new\n");
     }
 
     #[test]

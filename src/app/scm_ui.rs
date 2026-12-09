@@ -16,6 +16,7 @@ use super::files_ui::{FileMenu, FileMenuAction};
 use super::{App, Prompt};
 use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::config::SmartCommit;
+use crate::files::diff::DiffMode;
 use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
@@ -28,6 +29,7 @@ use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
+use crate::ui::scm::StashAction;
 use crate::ui::scm::branch_picker::{self, BranchPicker, PickOutcome, PickPurpose};
 use crate::ui::scm::message::BoxKey;
 use crate::ui::scm::{
@@ -104,6 +106,10 @@ pub(super) enum ScmMenuAction {
     RemoteRename,
     MergeInto,
     RebaseOnto,
+    StashPush,
+    StashPushUntracked,
+    StashApplyLatest,
+    StashPopLatest,
     AcceptOurs,
     AcceptTheirs,
     MarkResolved,
@@ -143,6 +149,8 @@ pub(super) enum ScmConfirm {
     ForcePush { remote: Option<String> },
     /// Remove remote `name`.
     RemoveRemote { name: String },
+    /// Drop `stash@{index}`.
+    DropStash { index: u32 },
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -420,6 +428,29 @@ impl App {
             items.push(scm("Sync", Some(Icon::RotateCw), ScmMenuAction::Sync));
             items.push(
                 scm(
+                    "Stash\u{2026}",
+                    Some(Icon::Download),
+                    ScmMenuAction::StashPush,
+                )
+                .group(),
+            );
+            items.push(scm(
+                "Stash (Include Untracked)\u{2026}",
+                None,
+                ScmMenuAction::StashPushUntracked,
+            ));
+            items.push(scm(
+                "Apply Latest Stash",
+                None,
+                ScmMenuAction::StashApplyLatest,
+            ));
+            items.push(scm(
+                "Pop Latest Stash",
+                Some(Icon::ArrowDown),
+                ScmMenuAction::StashPopLatest,
+            ));
+            items.push(
+                scm(
                     "Remote: Add\u{2026}",
                     Some(Icon::Globe),
                     ScmMenuAction::RemoteAdd,
@@ -678,6 +709,21 @@ impl App {
                     ScmOp::RenameBranch { from, to },
                     "Renaming branch\u{2026}",
                     "Rename Branch",
+                    ScmTarget::Panel,
+                );
+            }
+            PickOutcome::Stash {
+                message,
+                include_untracked,
+            } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::StashPush {
+                        message,
+                        include_untracked,
+                    },
+                    "Stashing\u{2026}",
+                    "Stash",
                     ScmTarget::Panel,
                 );
             }
@@ -1060,6 +1106,83 @@ impl App {
             .collect()
     }
 
+    /// A click on a stash row: opens or closes its files (listed the
+    /// first time).
+    pub(super) fn scm_stash_click(&mut self, index: u32) {
+        let panel = &mut self.sidebar.scm;
+        if !panel.stash_expanded.remove(&index) {
+            panel.stash_expanded.insert(index);
+            if !panel.stash_files.contains_key(&index) {
+                self.scm_submit(
+                    ScmOp::StashFiles { index },
+                    "Reading stash\u{2026}",
+                    "Read Stash",
+                    ScmTarget::Panel,
+                );
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Apply, Pop or Drop (asks first) of `stash@{index}`.
+    pub(super) fn scm_stash_action(&mut self, index: u32, action: StashAction) {
+        let target = ScmTarget::Stash(index, action);
+        match action {
+            StashAction::Apply => self.scm_submit(
+                ScmOp::StashApply { index, pop: false },
+                "Applying stash\u{2026}",
+                "Apply Stash",
+                target,
+            ),
+            StashAction::Pop => self.scm_submit(
+                ScmOp::StashApply { index, pop: true },
+                "Popping stash\u{2026}",
+                "Pop Stash",
+                target,
+            ),
+            StashAction::Drop => {
+                self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                    title: format!("Drop stash@{{{index}}}?"),
+                    message: Some("Its changes are lost. This can't be undone.".to_owned()),
+                    warning: None,
+                    buttons: vec![
+                        DialogButton::new("Drop", ButtonKind::Danger),
+                        DialogButton::new("Cancel", ButtonKind::Secondary),
+                    ],
+                    cancel: 1,
+                    dont_ask: None,
+                    purpose: ScmConfirm::DropStash { index },
+                }));
+                self.schedule_redraw();
+            }
+        }
+    }
+
+    /// A file of an expanded stash: its diff against the stash's base.
+    pub(super) fn scm_stash_file_click(&mut self, stash: u32, file: u32) {
+        let Some(root) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
+            return;
+        };
+        let Some(path) = self
+            .sidebar
+            .scm
+            .stash_files
+            .get(&stash)
+            .and_then(|f| f.get(file as usize))
+            .cloned()
+        else {
+            return;
+        };
+        self.open_diff(root, path, None, DiffMode::Stash { index: stash }, None);
+    }
+
+    /// The stash list changed: listed files and opened entries start over
+    /// (the indices moved).
+    pub(super) fn scm_stashes_changed(&mut self) {
+        self.sidebar.scm.stash_expanded.clear();
+        self.sidebar.scm.stash_files.clear();
+    }
+
     /// Continue or Abort of the merge/rebase banner.
     pub(super) fn scm_continue(&mut self, abort: bool) {
         if abort {
@@ -1287,6 +1410,12 @@ impl App {
                 },
                 remote,
             ),
+            ScmConfirm::DropStash { index } => self.scm_submit(
+                ScmOp::StashDrop { index },
+                "Dropping stash\u{2026}",
+                "Drop Stash",
+                ScmTarget::Stash(index, StashAction::Drop),
+            ),
             ScmConfirm::RemoveRemote { name } => self.scm_submit(
                 ScmOp::RemoveRemote { name },
                 "Removing remote\u{2026}",
@@ -1364,6 +1493,9 @@ impl App {
                     .entry(repo.to_path_buf())
                     .or_default();
                 draft.set_text(message);
+            }
+            Ok(ScmReply::StashFiles { index, files }) => {
+                self.sidebar.scm.stash_files.insert(*index, files.clone());
             }
             Ok(ScmReply::ConfirmUndoPublished) => {
                 self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
@@ -1638,6 +1770,10 @@ impl App {
         {
             return;
         }
+        let stashes = |i: &Option<crate::git::RepoInfo>| i.as_ref().map(|i| i.stashes.clone());
+        if stashes(&self.repo_info) != stashes(&info) {
+            self.scm_stashes_changed();
+        }
         self.repo_info = info;
     }
 
@@ -1819,6 +1955,17 @@ impl App {
             | ScmMenuAction::BranchDelete
             | ScmMenuAction::MergeInto
             | ScmMenuAction::RebaseOnto => return self.open_branch_picker_for(action),
+            ScmMenuAction::StashPush | ScmMenuAction::StashPushUntracked => {
+                let untracked = action == ScmMenuAction::StashPushUntracked;
+                self.prompt =
+                    Prompt::BranchPicker(Box::new(BranchPicker::stash_message(untracked)));
+                self.schedule_redraw();
+                return;
+            }
+            ScmMenuAction::StashApplyLatest => {
+                return self.scm_stash_action(0, StashAction::Apply);
+            }
+            ScmMenuAction::StashPopLatest => return self.scm_stash_action(0, StashAction::Pop),
             _ => {}
         }
         let Some((index, staged)) = change else {
@@ -1868,7 +2015,11 @@ impl App {
             | ScmMenuAction::RemoteRemove
             | ScmMenuAction::RemoteRename
             | ScmMenuAction::MergeInto
-            | ScmMenuAction::RebaseOnto => {}
+            | ScmMenuAction::RebaseOnto
+            | ScmMenuAction::StashPush
+            | ScmMenuAction::StashPushUntracked
+            | ScmMenuAction::StashApplyLatest
+            | ScmMenuAction::StashPopLatest => {}
             ScmMenuAction::AcceptOurs | ScmMenuAction::AcceptTheirs => {
                 let (side, row) = if action == ScmMenuAction::AcceptOurs {
                     (ConflictSide::Ours, ScmRowAction::AcceptOurs)

@@ -841,7 +841,11 @@ fn render_header(
             }
             right -= gap * 3.0;
         }
-        for m in DiffMode::ALL.iter().rev().filter(|_| !tiny) {
+        for m in DiffMode::ALL
+            .iter()
+            .rev()
+            .filter(|_| !tiny && mode.selectable())
+        {
             right = compact_text(
                 p,
                 ui,
@@ -888,7 +892,7 @@ fn render_header(
             hit.tooltip = Some(format!("Show {} ({alt})", label.to_lowercase()));
         }
         right -= gap;
-        for m in DiffMode::ALL.iter().rev() {
+        for m in DiffMode::ALL.iter().rev().filter(|_| mode.selectable()) {
             let w = button_width(p, m.label(), false);
             right -= w;
             let kind = if *m == mode {
