@@ -35,6 +35,8 @@ pub enum PasteTarget {
     InputEditor,
     /// The config.json page of the settings screen (SPEC 10).
     SettingsJson,
+    /// The Source Control commit message box (SPEC 17).
+    ScmMessage,
     /// `paste_or_literal` (Ctrl+V): the PTY, or `^V` when the clipboard
     /// has no text (an empty [`UserEvent::Paste`]).
     PtyOrLiteral,

@@ -288,6 +288,10 @@ pub struct SidebarParams<'a> {
     pub changes: ScmView<'a>,
     /// The Source Control list has the keyboard.
     pub scm_focused: bool,
+    /// The commit message box has the keyboard.
+    pub scm_message_focused: bool,
+    /// The focused terminal's branch, for the message box's placeholder.
+    pub scm_branch: Option<&'a str>,
     /// Buttons of the Source Control panel whose operation is running.
     pub scm_busy: &'a [super::scm::ScmTarget],
     /// Changed files: the badge of the Changes switcher icon.
@@ -605,6 +609,8 @@ pub fn render_panel(
                 ui_state,
                 area.intersect(clip),
                 params.scm_focused,
+                params.scm_message_focused,
+                params.scm_branch,
                 params.scm_busy,
                 now,
                 hits,
@@ -850,6 +856,8 @@ pub fn render_explorer_float(
             ui_state,
             area,
             params.scm_focused,
+            params.scm_message_focused,
+            params.scm_branch,
             params.scm_busy,
             now,
             hits,

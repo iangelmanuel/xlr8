@@ -19,7 +19,7 @@ use std::thread;
 
 use winit::event_loop::EventLoopProxy;
 
-use self::ops::{ScmError, ScmOp, ScmRequest};
+use self::ops::{ScmError, ScmOp, ScmReply, ScmRequest};
 use crate::event::UserEvent;
 
 /// Handle to the `scm-worker` thread.
@@ -38,7 +38,7 @@ impl ScmWorker {
 
     fn spawn_with<E>(mut emit: E) -> Self
     where
-        E: FnMut(u64, PathBuf, Result<(), ScmError>) + Send + 'static,
+        E: FnMut(u64, PathBuf, Result<ScmReply, ScmError>) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<ScmRequest>();
         let spawned = thread::Builder::new()
@@ -95,9 +95,9 @@ mod tests {
 
         let wait = || rx.recv_timeout(Duration::from_secs(30)).expect("ScmDone");
         let (id, done_repo, result) = wait();
-        assert_eq!((id, &done_repo, result), (first, &root, Ok(())));
+        assert_eq!((id, &done_repo, result), (first, &root, Ok(ScmReply::Done)));
         let (id, _, result) = wait();
-        assert_eq!((id, result), (second, Ok(())));
+        assert_eq!((id, result), (second, Ok(ScmReply::Done)));
         let (id, _, result) = wait();
         assert_eq!(id, third);
         assert!(matches!(result, Err(ScmError::Git { .. })), "{result:?}");

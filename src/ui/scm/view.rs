@@ -16,10 +16,150 @@ use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::widgets::{self, Painter};
 
+use super::message;
 use super::{
     RowKey, ScmPanel, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, ScmView,
     row_id, rows, stat_label,
 };
+
+/// A square button showing `text` (a glyph the icon font lacks, like `…`).
+#[allow(clippy::too_many_arguments)]
+fn text_button(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    text: &str,
+    id: WidgetId,
+    tip: &str,
+    clip: Rect,
+) {
+    let t = *p.tokens();
+    let hovered = ui_state.hovered == Some(id);
+    if hovered {
+        let tint = p.fg(StateAlpha::HOVER);
+        p.rect(rect, tint, None, p.s(RADIUS_MD), clip);
+    }
+    let color = if hovered {
+        rgba(t.accent, 1.0)
+    } else {
+        rgba(t.text_muted, 1.0)
+    };
+    let shaped = p.styled(text, LABEL_STRONG, None);
+    p.emit_centered_y(
+        &shaped,
+        rect.x + ((rect.w - shaped.width) * 0.5).floor(),
+        rect.y,
+        rect.h,
+        color,
+        clip,
+    );
+    hits.push(HitRegion {
+        id,
+        rect: rect.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip: Some(tip.to_owned()),
+        enabled: true,
+    });
+}
+
+/// The split Commit button: `Commit` (disabled without a message) and
+/// `▾` with the other commit kinds. A spinner while a commit runs.
+#[allow(clippy::too_many_arguments)]
+fn commit_button(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    enabled: bool,
+    busy: bool,
+    clip: Rect,
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_MD);
+    let arrow_w = rect.h;
+    let main = Rect::new(rect.x, rect.y, (rect.w - arrow_w - 1.0).max(0.0), rect.h);
+    let arrow = Rect::new(main.right() + 1.0, rect.y, arrow_w, rect.h);
+    let fill = if enabled || busy {
+        rgba(t.accent, 1.0)
+    } else {
+        rgba(t.accent, 0.4)
+    };
+    p.rect(rect, fill, None, radius, clip);
+    let on = rgba(t.on_accent, if enabled || busy { 1.0 } else { 0.6 });
+    for (part, id) in [
+        (main, WidgetId::ScmCommit),
+        (arrow, WidgetId::ScmCommitMenu),
+    ] {
+        let active = id == WidgetId::ScmCommitMenu || enabled;
+        if active && ui_state.hovered == Some(id) {
+            p.rect(
+                part,
+                rgba(t.on_accent, StateAlpha::HOVER * 2.0),
+                None,
+                radius,
+                clip,
+            );
+        }
+    }
+    // The divider between the two parts.
+    p.rect(
+        Rect::new(
+            main.right(),
+            rect.y + p.s(SPACE[1]),
+            1.0,
+            rect.h - p.s(SPACE[1]) * 2.0,
+        ),
+        rgba(t.on_accent, 0.35),
+        None,
+        0.0,
+        clip,
+    );
+    let icon_px = p.s(ICON_SM);
+    let label = p.styled("Commit", LABEL_STRONG, None);
+    let content_w = icon_px + p.s(SPACE[2]) + label.width;
+    let x = main.x + ((main.w - content_w) * 0.5).floor().max(p.s(SPACE[2]));
+    let icon_slot = Rect::new(x, main.y, icon_px, main.h);
+    if busy {
+        widgets::spinner(p, icon_slot, icon_px * 0.8, on, clip, now);
+    } else {
+        p.icon(Icon::Check, icon_slot, icon_px, on, clip);
+    }
+    p.emit_centered_y(
+        &label,
+        icon_slot.right() + p.s(SPACE[2]),
+        main.y,
+        main.h,
+        on,
+        clip,
+    );
+    p.icon(
+        Icon::ChevronDown,
+        arrow,
+        icon_px,
+        rgba(t.on_accent, 1.0),
+        clip,
+    );
+    hits.push(HitRegion {
+        id: WidgetId::ScmCommit,
+        rect: main.intersect(clip),
+        cursor: if enabled {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::NotAllowed
+        },
+        tooltip: (!enabled).then(|| "Message required".to_owned()),
+        enabled: enabled && !busy,
+    });
+    hits.push(HitRegion {
+        id: WidgetId::ScmCommitMenu,
+        rect: arrow.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip: Some("More commit actions".to_owned()),
+        enabled: !busy,
+    });
+}
 
 /// A small icon button of a hovered row: the icon, or a spinner while
 /// `busy`. Registers its hit region (on top of the row's).
@@ -73,6 +213,8 @@ pub(crate) fn render_scm(
     ui_state: &UiState,
     area: Rect,
     focused: bool,
+    message_focused: bool,
+    branch: Option<&str>,
     busy: &[ScmTarget],
     now: Instant,
     hits: &mut Vec<HitRegion>,
@@ -133,19 +275,67 @@ pub(crate) fn render_scm(
         rgba(t.text_muted, 1.0),
         area,
     );
+    // `…`: the panel's menu (Undo Last Commit, Show Git Output…).
+    let more = Rect::new(refresh.x - btn, header.y, btn, btn);
+    text_button(
+        p,
+        ui_state,
+        hits,
+        more,
+        "\u{2026}",
+        WidgetId::ScmMore,
+        "More Actions\u{2026}",
+        area,
+    );
     let name_x = icon_slot.right() + p.s(SPACE[2]);
-    let name_w = (refresh.x - p.s(SPACE[1]) - name_x).max(0.0);
+    let name_w = (more.x - p.s(SPACE[1]) - name_x).max(0.0);
     if name_w > 4.0 {
         let shaped = p.styled(&name, LABEL_STRONG, Some(name_w));
         let fg = p.fg(1.0);
         p.emit_centered_y(&shaped, name_x, header.y, header.h, fg, area);
     }
 
+    // The message box and the split Commit button.
+    let draft = state.drafts.entry(changes.repo_root.clone()).or_default();
+    let (_, line_h) = message::line_height(p);
+    let box_h = message::box_height(p, draft, line_h);
+    let box_rect = Rect::new(header.x, header.bottom() + p.s(SPACE[2]), header.w, box_h);
+    let shortcut = if cfg!(target_os = "macos") {
+        "Cmd+Enter"
+    } else {
+        "Ctrl+Enter"
+    };
+    let placeholder = match branch {
+        Some(branch) => format!("Message ({shortcut} to commit on \u{201c}{branch}\u{201d})"),
+        None => format!("Message ({shortcut} to commit)"),
+    };
+    message::render(p, draft, box_rect, &placeholder, message_focused, hits);
+    let mut y = box_rect.bottom();
+    if draft.required {
+        let shaped = p.styled("Message required", CAPTION, Some(header.w));
+        y += p.s(SPACE[1]);
+        p.emit(&shaped, header.x, y, rgba(t.error, 1.0), area);
+        y += shaped.height;
+    }
+    let can_commit = !draft.text().trim().is_empty();
+    let commit_rect = Rect::new(header.x, y + p.s(SPACE[2]), header.w, p.s(CONTROL_H));
+    commit_button(
+        p,
+        ui_state,
+        hits,
+        commit_rect,
+        can_commit,
+        busy.contains(&ScmTarget::Commit),
+        area,
+        now,
+    );
+
+    let list_top = commit_rect.bottom() + p.s(SPACE[2]);
     let list = Rect::new(
         area.x,
-        header.bottom() + p.s(SPACE[1]),
+        list_top,
         area.w,
-        (area.bottom() - header.bottom() - p.s(SPACE[1])).max(0.0),
+        (area.bottom() - list_top).max(0.0),
     );
     state.list_rect = list;
     if changes.files.is_empty() {

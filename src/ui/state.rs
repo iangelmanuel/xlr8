@@ -153,6 +153,14 @@ pub enum WidgetId {
     ScmSectionHeader(super::scm::ScmSection),
     /// «Refresh» of the Source Control repo header.
     ScmRefresh,
+    /// `…` of the Source Control repo header: the panel's menu.
+    ScmMore,
+    /// The commit message box.
+    ScmMessageBox,
+    /// The main part of the split Commit button.
+    ScmCommit,
+    /// `▾` of the split Commit button.
+    ScmCommitMenu,
     /// A button of a hovered Source Control file row (`scm::row_id`).
     ScmRowAction(u32, super::scm::ScmRowAction),
     /// A button of a hovered Source Control section header.

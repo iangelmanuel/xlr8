@@ -149,7 +149,7 @@ pub enum UserEvent {
     ScmDone {
         id: u64,
         repo: PathBuf,
-        result: Result<(), crate::scm::ops::ScmError>,
+        result: Result<crate::scm::ops::ScmReply, crate::scm::ops::ScmError>,
     },
     /// The git worker listed the changes of the repo containing `root`
     /// (SPEC 13); `None` outside a repository.

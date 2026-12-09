@@ -14,6 +14,9 @@ use super::output::RunEnd;
 /// Time limit of a local operation.
 pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Time limit of a commit: hooks (linters, tests) may take a while.
+pub const COMMIT_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Wait before the one retry when another git holds `index.lock`.
 pub const INDEX_LOCK_RETRY: Duration = Duration::from_millis(500);
 
@@ -32,6 +35,32 @@ pub enum ScmOp {
     DiscardAll,
     /// «Add to .gitignore»: appends each path, anchored to the root.
     Ignore(Vec<PathBuf>),
+    /// `git commit` with `message` (read from stdin, so it is kept as
+    /// typed); `amend` with an empty message keeps the last one
+    /// (`--no-edit`); `stage_all` runs `git add -A` first (smart commit).
+    Commit {
+        message: String,
+        amend: bool,
+        stage_all: bool,
+    },
+    /// `git reset --soft HEAD~1` (the first commit: HEAD is deleted, the
+    /// index stays). Unless `confirmed`, a commit already on a remote branch
+    /// answers [`ScmReply::ConfirmUndoPublished`] and changes nothing.
+    UndoLastCommit {
+        confirmed: bool,
+    },
+}
+
+/// What a successful operation answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScmReply {
+    Done,
+    /// Undo Last Commit: the undone commit's message, for the message box.
+    Undone {
+        message: String,
+    },
+    /// Undo Last Commit found the commit on a remote branch: ask first.
+    ConfirmUndoPublished,
 }
 
 /// What `scm-worker` runs: `op` on the repo at `repo` (its root).
@@ -76,8 +105,71 @@ impl fmt::Display for ScmError {
 pub const LOCKED_MESSAGE: &str = "Another git process is running in this repository (index.lock exists). Try again when it ends.";
 
 /// Runs `op` in `repo`.
-pub fn run(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
+pub fn run(repo: &Path, op: &ScmOp) -> Result<ScmReply, ScmError> {
     match op {
+        ScmOp::Commit {
+            message,
+            amend,
+            stage_all,
+        } => commit(repo, message, *amend, *stage_all).map(|()| ScmReply::Done),
+        ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
+        _ => run_simple(repo, op).map(|()| ScmReply::Done),
+    }
+}
+
+/// `git commit` (see [`ScmOp::Commit`]).
+fn commit(repo: &Path, message: &str, amend: bool, stage_all: bool) -> Result<(), ScmError> {
+    if stage_all {
+        git(repo, &["add", "-A"])?;
+    }
+    let mut cmd = GitCmd::new(repo).arg("commit").timeout(COMMIT_TIMEOUT);
+    if amend {
+        cmd = cmd.arg("--amend");
+    }
+    cmd = if amend && message.trim().is_empty() {
+        cmd.arg("--no-edit")
+    } else {
+        cmd.args(["-F", "-"]).stdin(message.as_bytes().to_vec())
+    };
+    run_cmd(&cmd)
+}
+
+/// `git reset --soft HEAD~1`, or the first commit's HEAD deleted; answers
+/// the undone message.
+fn undo_last_commit(repo: &Path, confirmed: bool) -> Result<ScmReply, ScmError> {
+    let read = |args: &[&str]| {
+        GitCmd::new(repo)
+            .args(args)
+            .read_only()
+            .timeout(LOCAL_TIMEOUT)
+            .run()
+    };
+    let message = read(&["log", "-1", "--format=%B"]);
+    if !message.success() {
+        return result_of(message).map(|()| ScmReply::Done);
+    }
+    if !confirmed {
+        let remotes = read(&["branch", "-r", "--contains", "HEAD"]);
+        if remotes.success() && !remotes.stdout_text().trim().is_empty() {
+            return Ok(ScmReply::ConfirmUndoPublished);
+        }
+    }
+    let has_parent = read(&["rev-parse", "--verify", "-q", "HEAD~1"]).success();
+    if has_parent {
+        git(repo, &["reset", "--soft", "HEAD~1"])?;
+    } else {
+        // The first commit: the branch becomes unborn, the index stays.
+        git(repo, &["update-ref", "-d", "HEAD"])?;
+    }
+    Ok(ScmReply::Undone {
+        message: message.stdout_text().trim_end().to_owned(),
+    })
+}
+
+/// The operations that answer nothing but success.
+fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
+    match op {
+        ScmOp::Commit { .. } | ScmOp::UndoLastCommit { .. } => Ok(()),
         ScmOp::Stage(paths) => git_paths(repo, &["add", "-A"], paths),
         ScmOp::Unstage(paths) => {
             if has_head(repo) {
@@ -509,6 +601,145 @@ mod tests {
         let a = std::fs::read_to_string(repo.path().join("a.txt")).expect("read");
         assert_eq!(a, "a\n");
         assert!(!repo.path().join("u.txt").exists());
+    }
+
+    fn commit_op(message: &str, amend: bool, stage_all: bool) -> ScmOp {
+        ScmOp::Commit {
+            message: message.to_owned(),
+            amend,
+            stage_all,
+        }
+    }
+
+    #[test]
+    fn commit_keeps_the_exact_message() {
+        let Some(repo) = TempRepo::new("ops-commit") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.git(&["add", "a.txt"]);
+        let message = "feat: first\n\n- body line\n-- not an option";
+        run(repo.path(), &commit_op(message, false, false)).expect("commit");
+        assert_eq!(repo.git(&["log", "-1", "--format=%B"]).trim_end(), message);
+        assert!(repo.staged().is_empty());
+    }
+
+    #[test]
+    fn smart_commit_stages_everything_first() {
+        let Some(repo) = TempRepo::new("ops-commit-all") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.write("b.txt", "b\n");
+        run(repo.path(), &commit_op("all", false, true)).expect("commit");
+        let files = repo.git(&["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn amend_with_and_without_a_message() {
+        let Some(repo) = TempRepo::new("ops-amend") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("original");
+        let first = repo.git(&["rev-parse", "HEAD"]);
+
+        // Without a message: same message, new hash (the new file is in).
+        repo.write("b.txt", "b\n");
+        repo.git(&["add", "b.txt"]);
+        run(repo.path(), &commit_op("  ", true, false)).expect("amend");
+        let second = repo.git(&["rev-parse", "HEAD"]);
+        assert_ne!(first, second);
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%B"]).trim_end(),
+            "original"
+        );
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+
+        run(repo.path(), &commit_op("reworded", true, false)).expect("amend");
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%B"]).trim_end(),
+            "reworded"
+        );
+    }
+
+    #[test]
+    fn undo_last_commit_returns_its_message_and_keeps_changes_staged() {
+        let Some(repo) = TempRepo::new("ops-undo") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.write("b.txt", "b\n");
+        repo.git(&["add", "b.txt"]);
+        run(repo.path(), &commit_op("add b\n\nwith body", false, false)).expect("commit");
+
+        let reply = run(repo.path(), &ScmOp::UndoLastCommit { confirmed: false }).expect("undo");
+        assert_eq!(
+            reply,
+            ScmReply::Undone {
+                message: "add b\n\nwith body".to_owned()
+            }
+        );
+        assert_eq!(repo.staged(), ["b.txt"]);
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "base");
+
+        // The first commit too: the branch is unborn again, files staged.
+        let reply = run(repo.path(), &ScmOp::UndoLastCommit { confirmed: false }).expect("undo");
+        assert_eq!(
+            reply,
+            ScmReply::Undone {
+                message: "base".to_owned()
+            }
+        );
+        assert_eq!(repo.staged(), ["a.txt", "b.txt"]);
+        assert!(!has_head(repo.path()));
+    }
+
+    #[test]
+    fn undo_of_a_published_commit_asks_first() {
+        let Some(repo) = TempRepo::new("ops-undo-pub") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.write("b.txt", "b\n");
+        repo.commit_all("published");
+        // A remote-tracking ref at HEAD, as after a push.
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let reply = run(repo.path(), &ScmOp::UndoLastCommit { confirmed: false }).expect("ask");
+        assert_eq!(reply, ScmReply::ConfirmUndoPublished);
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "published");
+        let reply = run(repo.path(), &ScmOp::UndoLastCommit { confirmed: true }).expect("undo");
+        assert!(matches!(reply, ScmReply::Undone { .. }));
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "base");
+    }
+
+    #[test]
+    fn failing_pre_commit_hook_blocks_and_is_logged() {
+        let Some(repo) = TempRepo::new("ops-hook") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.git(&["add", "a.txt"]);
+        let hook = repo.path().join(".git").join("hooks").join("pre-commit");
+        std::fs::create_dir_all(hook.parent().expect("hooks dir")).expect("mkdir");
+        std::fs::write(&hook, "#!/bin/sh\necho xlr8-hook-said-no >&2\nexit 1\n").expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let err = run(repo.path(), &commit_op("blocked", false, false)).expect_err("hook");
+        assert!(
+            matches!(&err, ScmError::Git { stderr, .. } if stderr.contains("xlr8-hook-said-no"))
+        );
+        assert!(!has_head(repo.path()), "no commit was made");
+        let logged = crate::scm::output::entries()
+            .into_iter()
+            .any(|e| e.output.contains("xlr8-hook-said-no"));
+        assert!(logged, "the hook's output is in Git Output");
     }
 
     #[test]

@@ -14,16 +14,19 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
 use super::files_ui::{FileMenu, FileMenuAction};
 use super::{App, Prompt};
+use crate::clipboard::{ClipboardKind, PasteTarget};
+use crate::config::SmartCommit;
 use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
-use crate::scm::ops::{ScmError, ScmOp};
+use crate::scm::ops::{ScmError, ScmOp, ScmReply};
 use crate::scm::output;
 use crate::ui::anim::AnimKey;
 use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
+use crate::ui::scm::message::BoxKey;
 use crate::ui::scm::{
     ClickMode, RowKey, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, file_keys,
     row_of_id, rows,
@@ -48,6 +51,7 @@ pub(super) struct PendingScm {
     verb: &'static str,
     /// The button that spins meanwhile.
     pub(super) target: ScmTarget,
+    follow: ScmFollow,
 }
 
 /// Source Control items of a row's context menu.
@@ -57,6 +61,18 @@ pub(super) enum ScmMenuAction {
     Unstage,
     Discard,
     AddToGitignore,
+    Commit,
+    CommitAmend,
+    UndoLastCommit,
+    ShowGitOutput,
+}
+
+/// What a successful operation does besides refreshing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ScmFollow {
+    None,
+    /// A commit: the repo's message box empties.
+    ClearDraft(PathBuf),
 }
 
 /// What answering a Source Control question does.
@@ -64,6 +80,10 @@ pub(super) enum ScmMenuAction {
 pub(super) enum ScmConfirm {
     /// Discard these working tree changes (`DiscardAll` for all).
     Discard { op: ScmOp, target: ScmTarget },
+    /// «No staged changes. Stage all and commit?» (`smart_commit: "ask"`).
+    SmartCommit { message: String },
+    /// Undo a commit that is already on a remote branch.
+    UndoPublished,
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -144,6 +164,18 @@ impl App {
         verb: &'static str,
         target: ScmTarget,
     ) {
+        self.scm_submit_then(op, label, verb, target, ScmFollow::None);
+    }
+
+    /// [`Self::scm_submit`] with something to do when it succeeds.
+    fn scm_submit_then(
+        &mut self,
+        op: ScmOp,
+        label: &'static str,
+        verb: &'static str,
+        target: ScmTarget,
+        follow: ScmFollow,
+    ) {
         let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
             return;
         };
@@ -153,7 +185,198 @@ impl App {
             label,
             verb,
             target,
+            follow,
         });
+        self.schedule_redraw();
+    }
+
+    /// The message box of the panel's repo.
+    fn scm_draft_mut(&mut self) -> Option<&mut crate::ui::scm::message::MessageBox> {
+        let root = self.changes.as_ref()?.repo_root.clone();
+        Some(self.sidebar.scm.drafts.entry(root).or_default())
+    }
+
+    /// Commit (or Commit (Amend)) with the message box's text.
+    /// An empty message is refused («Message required»), except for an
+    /// amend, which keeps the last message. With nothing staged,
+    /// `source_control.smart_commit` decides.
+    pub(super) fn scm_commit(&mut self, amend: bool) {
+        let Some(changes) = &self.changes else {
+            return;
+        };
+        let repo = changes.repo_root.clone();
+        let staged = changes.files.iter().any(|f| f.staged.is_some());
+        let any = !changes.files.is_empty();
+        if self
+            .scm_pending
+            .iter()
+            .any(|p| p.target == ScmTarget::Commit)
+        {
+            return;
+        }
+        let Some(draft) = self.scm_draft_mut() else {
+            return;
+        };
+        let message = draft.text().to_owned();
+        if message.trim().is_empty() && !amend {
+            draft.required = true;
+            self.prompt = Prompt::ScmMessage;
+            self.schedule_redraw();
+            return;
+        }
+        if amend || staged {
+            self.scm_send_commit(repo, message, amend, false);
+            return;
+        }
+        if !any {
+            self.push_toast(ToastKind::Info, "Nothing to commit".to_owned());
+            return;
+        }
+        match self.settings.config.source_control.smart_commit {
+            SmartCommit::Always => self.scm_send_commit(repo, message, false, true),
+            SmartCommit::Never => self.push_toast(
+                ToastKind::Warning,
+                "No staged changes to commit. Stage them first.".to_owned(),
+            ),
+            SmartCommit::Ask => {
+                self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                    title: "No staged changes. Stage all and commit?".to_owned(),
+                    message: Some(
+                        "Every change, untracked files included, goes into the commit.".to_owned(),
+                    ),
+                    warning: None,
+                    buttons: vec![
+                        DialogButton::new("Yes", ButtonKind::Primary),
+                        DialogButton::new("Always", ButtonKind::Secondary),
+                        DialogButton::new("Cancel", ButtonKind::Secondary),
+                    ],
+                    cancel: 2,
+                    dont_ask: None,
+                    purpose: ScmConfirm::SmartCommit { message },
+                }));
+                self.schedule_redraw();
+            }
+        }
+    }
+
+    fn scm_send_commit(&mut self, repo: PathBuf, message: String, amend: bool, stage_all: bool) {
+        let label = if amend {
+            "Amending\u{2026}"
+        } else {
+            "Committing\u{2026}"
+        };
+        let verb = if amend { "Commit (Amend)" } else { "Commit" };
+        self.scm_submit_then(
+            ScmOp::Commit {
+                message,
+                amend,
+                stage_all,
+            },
+            label,
+            verb,
+            ScmTarget::Commit,
+            ScmFollow::ClearDraft(repo),
+        );
+    }
+
+    /// Undo Last Commit (asks first when the commit is on a remote).
+    fn scm_undo_last_commit(&mut self, confirmed: bool) {
+        self.scm_submit(
+            ScmOp::UndoLastCommit { confirmed },
+            "Undoing last commit\u{2026}",
+            "Undo Last Commit",
+            ScmTarget::Commit,
+        );
+    }
+
+    /// `▾` of the Commit button or `…` of the repo header: their menu
+    /// below the button.
+    pub(super) fn open_scm_menu(&mut self, from: crate::ui::state::WidgetId) {
+        let Some(root) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
+            return;
+        };
+        let Some(button) = self.ui_state.rect_of(from) else {
+            return;
+        };
+        let anchor = Rect::new(button.x, button.bottom(), button.w, 0.0);
+        let scm = |label: &str, icon: Option<Icon>, action| {
+            MenuItem::new(label.to_owned(), icon, FileMenuAction::Scm(action))
+        };
+        let mut items = vec![
+            scm("Commit", Some(Icon::Check), ScmMenuAction::Commit),
+            scm("Commit (Amend)", None, ScmMenuAction::CommitAmend),
+        ];
+        if from == crate::ui::state::WidgetId::ScmMore {
+            items.push(
+                scm(
+                    "Undo Last Commit",
+                    Some(Icon::RotateCcw),
+                    ScmMenuAction::UndoLastCommit,
+                )
+                .group(),
+            );
+            items.push(
+                scm(
+                    "Show Git Output",
+                    Some(Icon::SquareTerminal),
+                    ScmMenuAction::ShowGitOutput,
+                )
+                .group(),
+            );
+        }
+        let relative = root.display().to_string();
+        self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
+            menu: ContextMenu::new(items, anchor),
+            path: root,
+            relative,
+            is_dir: true,
+            change: None,
+            from_tree: false,
+            line: None,
+            editors: Vec::new(),
+            tab: None,
+        }));
+        self.schedule_redraw();
+    }
+
+    /// A press in the message box: the keyboard and the cursor go there.
+    pub(super) fn scm_message_press(&mut self, pos: [f32; 2]) {
+        let extend = Mods::from_winit(&self.modifiers).shift();
+        self.prompt = Prompt::ScmMessage;
+        if let Some(draft) = self.scm_draft_mut() {
+            draft.pointer(pos[0], pos[1], extend);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Keys while the message box has the keyboard.
+    pub(super) fn scm_message_key(&mut self, event: &KeyEvent) {
+        if event.state != winit::event::ElementState::Pressed {
+            return;
+        }
+        let mods = Mods::from_winit(&self.modifiers);
+        let text = event.text.as_ref().map(|t| t.to_string());
+        let Some(draft) = self.scm_draft_mut() else {
+            self.prompt = Prompt::None;
+            return;
+        };
+        match draft.key(&event.logical_key, text.as_deref(), mods) {
+            BoxKey::Redraw => {}
+            BoxKey::Commit => self.scm_commit(false),
+            BoxKey::Copy(text) => self.clipboard.store(ClipboardKind::Clipboard, text),
+            BoxKey::Paste => self
+                .clipboard
+                .load(ClipboardKind::Clipboard, PasteTarget::ScmMessage),
+            BoxKey::Leave => self.prompt = Prompt::None,
+        }
+        self.schedule_redraw();
+    }
+
+    /// Clipboard text for the message box.
+    pub(super) fn scm_message_paste(&mut self, text: &str) {
+        if let Some(draft) = self.scm_draft_mut() {
+            draft.paste(text);
+        }
         self.schedule_redraw();
     }
 
@@ -238,6 +461,21 @@ impl App {
         // The list gets the keyboard back.
         self.prompt = Prompt::ScmList;
         self.schedule_redraw();
+        // «Always» of the smart commit question: stage and commit from
+        // now on without asking.
+        if button == 1
+            && let ScmConfirm::SmartCommit { message } = &dialog.purpose
+        {
+            self.set_config_value(
+                "source_control.smart_commit",
+                serde_json::Value::String("always".to_owned()),
+            );
+            self.settings.config.source_control.smart_commit = SmartCommit::Always;
+            if let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) {
+                self.scm_send_commit(repo, message.clone(), false, true);
+            }
+            return;
+        }
         if button != 0 {
             return;
         }
@@ -253,6 +491,12 @@ impl App {
                 }
                 self.scm_submit(op, "Discarding\u{2026}", "Discard", target);
             }
+            ScmConfirm::SmartCommit { message } => {
+                if let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) {
+                    self.scm_send_commit(repo, message, false, true);
+                }
+            }
+            ScmConfirm::UndoPublished => self.scm_undo_last_commit(true),
         }
     }
 
@@ -291,12 +535,49 @@ impl App {
     /// `UserEvent::ScmDone`: the spinner stops, a failure shows a toast
     /// with «Show Output», and every status and the changes list refresh
     /// now (forced, skipping the cache).
-    pub(super) fn on_scm_done(&mut self, id: u64, repo: &Path, result: Result<(), ScmError>) {
+    pub(super) fn on_scm_done(&mut self, id: u64, repo: &Path, result: Result<ScmReply, ScmError>) {
         let pending = self
             .scm_pending
             .iter()
             .position(|p| p.id == id)
             .map(|i| self.scm_pending.remove(i));
+        match &result {
+            Ok(ScmReply::Done) => {
+                if let Some(ScmFollow::ClearDraft(root)) = pending.as_ref().map(|p| &p.follow)
+                    && let Some(draft) = self.sidebar.scm.drafts.get_mut(root)
+                {
+                    draft.clear();
+                }
+            }
+            Ok(ScmReply::Undone { message }) => {
+                let draft = self
+                    .sidebar
+                    .scm
+                    .drafts
+                    .entry(repo.to_path_buf())
+                    .or_default();
+                draft.set_text(message);
+            }
+            Ok(ScmReply::ConfirmUndoPublished) => {
+                self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                    title: "Undo a pushed commit?".to_owned(),
+                    message: Some(
+                        "The last commit is already on a remote branch. Undoing it here \
+                         rewrites your branch; pushing again will need a force push."
+                            .to_owned(),
+                    ),
+                    warning: None,
+                    buttons: vec![
+                        DialogButton::new("Undo Commit", ButtonKind::Danger),
+                        DialogButton::new("Cancel", ButtonKind::Secondary),
+                    ],
+                    cancel: 1,
+                    dont_ask: None,
+                    purpose: ScmConfirm::UndoPublished,
+                }));
+            }
+            Err(_) => {}
+        }
         if let Err(err) = &result {
             log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());
             let verb = pending.as_ref().map_or("Git operation", |p| p.verb);
@@ -503,6 +784,14 @@ impl App {
     /// A Source Control item of a row's context menu: on the selection
     /// when the row is selected.
     pub(super) fn scm_menu_action(&mut self, action: ScmMenuAction, change: Option<(usize, bool)>) {
+        // The Commit button's and the header's items: not about a row.
+        match action {
+            ScmMenuAction::Commit => return self.scm_commit(false),
+            ScmMenuAction::CommitAmend => return self.scm_commit(true),
+            ScmMenuAction::UndoLastCommit => return self.scm_undo_last_commit(false),
+            ScmMenuAction::ShowGitOutput => return self.open_git_output(),
+            _ => {}
+        }
         let Some((index, staged)) = change else {
             return;
         };
@@ -527,6 +816,10 @@ impl App {
                 let target = ScmTarget::Row(key, ScmRowAction::Discard);
                 self.scm_request_discard(&targets, false, target);
             }
+            ScmMenuAction::Commit
+            | ScmMenuAction::CommitAmend
+            | ScmMenuAction::UndoLastCommit
+            | ScmMenuAction::ShowGitOutput => {}
             ScmMenuAction::AddToGitignore => {
                 let paths = Self::scm_paths(&targets);
                 self.scm_submit(

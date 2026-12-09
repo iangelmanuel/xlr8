@@ -39,7 +39,11 @@ impl App {
         self.dock.set_open(SidebarSection::Files, true);
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree
+                | Prompt::ScmList
+                | Prompt::ScmMessage
+                | Prompt::SidebarSearch
+                | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }

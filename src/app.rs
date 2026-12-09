@@ -3751,6 +3751,20 @@ impl App {
             self.prompt = Prompt::None;
             self.schedule_redraw();
         }
+        // A press in the commit message box places its cursor and gives it
+        // the keyboard; a press elsewhere takes the keyboard from it.
+        if pressed && button == MouseButton::Left {
+            let on_box = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id)
+                == Some(WidgetId::ScmMessageBox);
+            if on_box {
+                self.scm_message_press(pos);
+                return;
+            }
+        }
+        if pressed && matches!(self.prompt, Prompt::ScmMessage) {
+            self.prompt = Prompt::None;
+            self.schedule_redraw();
+        }
         // The Source Control list keeps it only for presses on its rows.
         if pressed
             && matches!(self.prompt, Prompt::ScmList)
@@ -4227,6 +4241,10 @@ impl App {
                                 self.scm_section_action(action);
                             }
                             WidgetId::ToastAction(id) => self.toast_action(id),
+                            WidgetId::ScmCommit => self.scm_commit(false),
+                            WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
+                                self.open_scm_menu(clicked);
+                            }
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
@@ -4829,6 +4847,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::ScmList) {
             self.scm_list_key(event, event_loop);
+            return;
+        }
+        if matches!(self.prompt, Prompt::ScmMessage) {
+            self.scm_message_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::Palette(_)) {
@@ -5903,6 +5925,8 @@ enum Prompt {
     FilesTree,
     /// The Source Control file list has the keyboard (SPEC 17).
     ScmList,
+    /// The commit message box has the keyboard (SPEC 17).
+    ScmMessage,
     /// A context menu of a Files or Changes row (SPEC 13).
     ContextMenu(Box<files_ui::FileMenu>),
     /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
@@ -6426,6 +6450,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Paste(PasteTarget::PtyOrLiteral, text) => self.request_paste(text),
+            UserEvent::Paste(PasteTarget::ScmMessage, text) => self.scm_message_paste(&text),
             UserEvent::Paste(PasteTarget::SettingsJson, text) => {
                 if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
                     json.paste(&text, Instant::now());
@@ -8264,6 +8289,10 @@ impl ApplicationHandler<UserEvent> for App {
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
+                                scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
+                                scm_branch: git_status
+                                    .filter(|g| !g.detached)
+                                    .map(|g| g.branch.as_str()),
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,
@@ -8391,6 +8420,10 @@ impl ApplicationHandler<UserEvent> for App {
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
+                                scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
+                                scm_branch: git_status
+                                    .filter(|g| !g.detached)
+                                    .map(|g| g.branch.as_str()),
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,

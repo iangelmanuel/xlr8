@@ -5,9 +5,11 @@
 //! This module holds the panel state and its row/selection model; [`view`]
 //! draws it.
 
+pub mod message;
 pub mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::git::{FileChange, RepoChanges};
 use crate::ui::layout::Rect;
@@ -61,6 +63,8 @@ pub enum ScmTarget {
     Section(ScmSection, ScmSectionAction),
     /// The panel as a whole (context menu, palette).
     Panel,
+    /// The Commit button (any commit kind, Undo Last Commit).
+    Commit,
 }
 
 /// What the panel knows about the repository.
@@ -194,6 +198,8 @@ pub struct ScmPanel {
     pub anchor: Option<RowKey>,
     /// The keyboard row.
     pub cursor: Option<RowKey>,
+    /// Commit message drafts per repo root (in memory only).
+    pub drafts: HashMap<PathBuf, message::MessageBox>,
 }
 
 impl ScmPanel {

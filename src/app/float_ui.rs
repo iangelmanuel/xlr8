@@ -95,7 +95,7 @@ impl App {
         self.explorer_float_open = false;
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::ScmList | Prompt::FloatSearch
+            Prompt::FilesTree | Prompt::ScmList | Prompt::ScmMessage | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }

@@ -164,7 +164,11 @@ impl App {
         }
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree
+                | Prompt::ScmList
+                | Prompt::ScmMessage
+                | Prompt::SidebarSearch
+                | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }
@@ -198,11 +202,14 @@ impl App {
         }
         let focused_here = self.sidebar.section == section
             || (section == SidebarSection::Files
-                && matches!(self.prompt, Prompt::FilesTree | Prompt::ScmList));
+                && matches!(
+                    self.prompt,
+                    Prompt::FilesTree | Prompt::ScmList | Prompt::ScmMessage
+                ));
         if focused_here
             && matches!(
                 self.prompt,
-                Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch
+                Prompt::FilesTree | Prompt::ScmList | Prompt::ScmMessage | Prompt::SidebarSearch
             )
         {
             self.prompt = Prompt::None;
@@ -227,7 +234,11 @@ impl App {
         self.sidebar.section = section;
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree
+                | Prompt::ScmList
+                | Prompt::ScmMessage
+                | Prompt::SidebarSearch
+                | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }
