@@ -15,6 +15,9 @@ use super::patch::{HunkAction, HunkRange, apply_hunk};
 /// Time limit of a local operation.
 pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Time limit of a network operation (fetch, pull, push, clone, publish).
+pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Time limit of a commit: hooks (linters, tests) may take a while.
 pub const COMMIT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -63,6 +66,22 @@ pub enum ScmOp {
         name: String,
         from: Option<String>,
         checkout: bool,
+    },
+    /// `git branch -m from to`.
+    RenameBranch {
+        from: String,
+        to: String,
+    },
+    /// `git branch -d` (`-D` with `force`). Without `force`, a branch that
+    /// is not merged answers [`ScmError::NotFullyMerged`].
+    DeleteBranch {
+        name: String,
+        force: bool,
+    },
+    /// `git push -u <remote> <name>`: the branch gets its upstream.
+    PublishBranch {
+        name: String,
+        remote: String,
     },
     /// `git reset --soft HEAD~1` (the first commit: HEAD is deleted, the
     /// index stays). Unless `confirmed`, a commit already on a remote branch
@@ -120,6 +139,8 @@ pub enum ScmError {
     HunkMismatch,
     /// A checkout would overwrite local changes: the dialog asks.
     WouldOverwrite,
+    /// `git branch -d` refused: the branch has commits merged nowhere.
+    NotFullyMerged,
     /// The operation stopped on conflicts; they show in Merge Changes.
     Conflicts,
 }
@@ -143,6 +164,7 @@ impl fmt::Display for ScmError {
                 f.write_str("Your local changes would be overwritten by checkout")
             }
             Self::Conflicts => f.write_str("Conflicts: resolve them in Merge Changes"),
+            Self::NotFullyMerged => f.write_str("The branch is not fully merged"),
         }
     }
 }
@@ -317,6 +339,21 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
         ScmOp::Commit { .. } | ScmOp::UndoLastCommit { .. } => Ok(()),
         ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
         ScmOp::Checkout { target, mode } => checkout(repo, target, *mode),
+        ScmOp::RenameBranch { from, to } => git(repo, &["branch", "-m", from, to]),
+        ScmOp::DeleteBranch { name, force } => {
+            let flag = if *force { "-D" } else { "-d" };
+            match git(repo, &["branch", flag, name]) {
+                Err(ScmError::Git { stderr, .. }) if stderr.contains("not fully merged") => {
+                    Err(ScmError::NotFullyMerged)
+                }
+                other => other,
+            }
+        }
+        ScmOp::PublishBranch { name, remote } => run_cmd(
+            &GitCmd::new(repo)
+                .args(["push", "-u", remote.as_str(), name.as_str()])
+                .timeout(NETWORK_TIMEOUT),
+        ),
         ScmOp::CreateBranch {
             name,
             from,
@@ -1041,6 +1078,65 @@ mod tests {
         )
         .expect("migrate");
         assert_eq!(stash_count(repo.path()), 1, "the older stash stays");
+    }
+
+    #[test]
+    fn rename_delete_and_publish_branches() {
+        let Some(repo) = TempRepo::new("ops-branch-admin") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.git(&["branch", "old"]);
+        run(
+            repo.path(),
+            &ScmOp::RenameBranch {
+                from: "old".to_owned(),
+                to: "new".to_owned(),
+            },
+        )
+        .expect("rename");
+        let list = repo.git(&["branch", "--format=%(refname:short)"]);
+        assert!(list.contains("new") && !list.contains("old"), "{list}");
+
+        // Merged: deleted without force.
+        let delete = |name: &str, force| ScmOp::DeleteBranch {
+            name: name.to_owned(),
+            force,
+        };
+        run(repo.path(), &delete("new", false)).expect("delete merged");
+
+        // Not merged: refused, then forced.
+        repo.git(&["switch", "-q", "-c", "work"]);
+        repo.write("b.txt", "b\n");
+        repo.commit_all("unmerged");
+        repo.git(&["switch", "-q", "main"]);
+        let err = run(repo.path(), &delete("work", false)).expect_err("not merged");
+        assert_eq!(err, ScmError::NotFullyMerged);
+        run(repo.path(), &delete("work", true)).expect("force");
+        assert!(!repo.git(&["branch"]).contains("work"));
+
+        // Publish to a bare remote: the upstream is set.
+        let bare = repo.path().with_extension("remote.git");
+        let _ = std::fs::remove_dir_all(&bare);
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&bare)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok);
+        repo.git(&["remote", "add", "origin", &bare.to_string_lossy()]);
+        run(
+            repo.path(),
+            &ScmOp::PublishBranch {
+                name: "main".to_owned(),
+                remote: "origin".to_owned(),
+            },
+        )
+        .expect("publish");
+        let upstream = repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]);
+        assert_eq!(upstream.trim(), "origin/main");
+        let _ = std::fs::remove_dir_all(&bare);
     }
 
     #[test]

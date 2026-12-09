@@ -4255,6 +4255,7 @@ impl App {
                             WidgetId::ToastAction(id) => self.toast_action(id),
                             WidgetId::ScmCommit => self.scm_commit(false),
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
+                            WidgetId::ScmSync => self.scm_sync_click(),
                             WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
                                 self.open_scm_menu(clicked);
                             }

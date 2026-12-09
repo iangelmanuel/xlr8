@@ -41,6 +41,17 @@ pub struct PickItem {
     pub current: bool,
 }
 
+/// What the picker is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickPurpose {
+    /// Checkout (with the «Create…» entries).
+    Checkout,
+    /// «Branch: Rename…»: a local branch, then its new name.
+    Rename,
+    /// «Branch: Delete…»: a local branch other than the current one.
+    Delete,
+}
+
 /// Where the picker is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickStep {
@@ -50,6 +61,8 @@ pub enum PickStep {
     PickFrom,
     /// Typing the new branch's name (`from`: its base, HEAD when `None`).
     NewName { from: Option<String> },
+    /// Typing the new name of branch `from`.
+    RenameTo { from: String },
 }
 
 /// What accepting a row asks for.
@@ -62,10 +75,16 @@ pub enum PickOutcome {
         name: String,
         from: Option<String>,
     },
+    Rename {
+        from: String,
+        to: String,
+    },
+    Delete(String),
 }
 
 #[derive(Debug, Clone)]
 pub struct BranchPicker {
+    pub purpose: PickPurpose,
     pub step: PickStep,
     pub query: String,
     /// Every ref (no fixed entries).
@@ -145,6 +164,7 @@ impl BranchPicker {
             });
         }
         let mut picker = Self {
+            purpose: PickPurpose::Checkout,
             step: PickStep::Pick,
             query: String::new(),
             refs,
@@ -158,17 +178,46 @@ impl BranchPicker {
         picker
     }
 
+    /// «Branch: Create…» (`from_ref: false`: straight to the name) or
+    /// «Branch: Create from…» (the base first).
+    pub fn create(info: &RepoInfo, now: i64, from_ref: bool) -> Self {
+        let mut picker = Self::new(info, now);
+        picker.step = if from_ref {
+            PickStep::PickFrom
+        } else {
+            PickStep::NewName { from: None }
+        };
+        picker.refilter();
+        picker
+    }
+
+    /// The local branches only, for [`PickPurpose::Rename`] or
+    /// [`PickPurpose::Delete`] (which leaves the current one out).
+    pub fn for_branches(info: &RepoInfo, now: i64, purpose: PickPurpose) -> Self {
+        let mut picker = Self::new(info, now);
+        picker.purpose = purpose;
+        picker.refs.retain(|r| {
+            r.kind == PickKind::Local && !(purpose == PickPurpose::Delete && r.current)
+        });
+        picker.refilter();
+        picker
+    }
+
     /// The rows for the query: fixed entries first (in [`PickStep::Pick`]),
     /// then the matching refs, best first (ties keep their order).
     pub fn refilter(&mut self) {
         self.selected = 0;
         self.scroll = 0;
-        if let PickStep::NewName { .. } = self.step {
+        if matches!(
+            self.step,
+            PickStep::NewName { .. } | PickStep::RenameTo { .. }
+        ) {
             self.items.clear();
             return;
         }
         let mut items = Vec::new();
-        if self.step == PickStep::Pick {
+        let fixed = self.step == PickStep::Pick && self.purpose == PickPurpose::Checkout;
+        if fixed {
             items.push(PickItem {
                 kind: PickKind::CreateBranch,
                 name: "Create new branch\u{2026}".to_owned(),
@@ -193,7 +242,7 @@ impl BranchPicker {
         scored.sort_by_key(|&(s, i)| (-s, i));
         items.extend(scored.into_iter().map(|(_, i)| self.refs[i].clone()));
         // With a query, the first ref is selected (not «Create…»).
-        if !self.query.trim().is_empty() && items.len() > 2 && self.step == PickStep::Pick {
+        if !self.query.trim().is_empty() && items.len() > 2 && fixed {
             self.selected = 2;
         }
         self.items = items;
@@ -227,6 +276,10 @@ impl BranchPicker {
         if self.step == PickStep::Pick {
             return false;
         }
+        if self.purpose != PickPurpose::Checkout && !matches!(self.step, PickStep::RenameTo { .. })
+        {
+            return false;
+        }
         self.step = PickStep::Pick;
         self.query.clear();
         self.refilter();
@@ -235,6 +288,16 @@ impl BranchPicker {
 
     /// `Enter` (or a click) on the selected row.
     pub fn accept(&mut self) -> PickOutcome {
+        if let PickStep::RenameTo { from } = &self.step {
+            let to = branch_name(&self.query);
+            if to.is_empty() || &to == from {
+                return PickOutcome::Stay;
+            }
+            return PickOutcome::Rename {
+                from: from.clone(),
+                to,
+            };
+        }
         if let PickStep::NewName { from } = &self.step {
             let name = branch_name(&self.query);
             if name.is_empty() {
@@ -269,14 +332,29 @@ impl BranchPicker {
                 self.refilter();
                 PickOutcome::Stay
             }
-            _ => PickOutcome::Checkout(item.name),
+            _ => match self.purpose {
+                PickPurpose::Checkout => PickOutcome::Checkout(item.name),
+                PickPurpose::Delete => PickOutcome::Delete(item.name),
+                PickPurpose::Rename => {
+                    // The new name starts as the old one.
+                    self.query = item.name.clone();
+                    self.step = PickStep::RenameTo { from: item.name };
+                    self.refilter();
+                    PickOutcome::Stay
+                }
+            },
         }
     }
 
     /// Placeholder of the search field.
     fn placeholder(&self) -> String {
         match &self.step {
-            PickStep::Pick => "Select a branch or tag to checkout".to_owned(),
+            PickStep::Pick => match self.purpose {
+                PickPurpose::Checkout => "Select a branch or tag to checkout".to_owned(),
+                PickPurpose::Rename => "Select a branch to rename".to_owned(),
+                PickPurpose::Delete => "Select a branch to delete".to_owned(),
+            },
+            PickStep::RenameTo { from } => format!("New name for {from}"),
             PickStep::PickFrom => "Select a ref to create the branch from".to_owned(),
             PickStep::NewName { from: None } => {
                 "Branch name (Enter to create and checkout)".to_owned()
@@ -349,6 +427,7 @@ pub fn render_picker(
     let icon_px = p.s(ICON_MD);
     let field_icon = match picker.step {
         PickStep::NewName { .. } => Icon::Plus,
+        PickStep::RenameTo { .. } => Icon::Pencil,
         _ => Icon::GitBranch,
     };
     p.icon(
@@ -558,6 +637,41 @@ mod tests {
         );
         assert!(picker.back());
         assert!(!picker.back());
+    }
+
+    #[test]
+    fn rename_and_delete_pick_local_branches() {
+        let mut picker = BranchPicker::for_branches(&info(), 1_000, PickPurpose::Delete);
+        let names: Vec<&str> = picker.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["feature/login"],
+            "not the current one, no remotes or tags"
+        );
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Delete("feature/login".to_owned())
+        );
+
+        let mut picker = BranchPicker::for_branches(&info(), 1_000, PickPurpose::Rename);
+        assert_eq!(picker.items.len(), 2);
+        picker.type_text("feat");
+        assert_eq!(picker.accept(), PickOutcome::Stay);
+        assert_eq!(picker.query, "feature/login");
+        assert_eq!(picker.accept(), PickOutcome::Stay, "same name: nothing");
+        picker.backspace();
+        picker.type_text("n page");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Rename {
+                from: "feature/login".to_owned(),
+                to: "feature/login-page".to_owned()
+            }
+        );
+        let mut picker = BranchPicker::create(&info(), 1_000, false);
+        assert_eq!(picker.step, PickStep::NewName { from: None });
+        picker.type_text("x");
+        assert!(matches!(picker.accept(), PickOutcome::Create { .. }));
     }
 
     #[test]

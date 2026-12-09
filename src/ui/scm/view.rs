@@ -288,8 +288,62 @@ pub(crate) fn render_scm(
         "More Actions\u{2026}",
         area,
     );
-    // `↓N ↑M` of the branch against its upstream, left of `…`.
+    // `↓N ↑M` of the branch against its upstream, left of `…`; without an
+    // upstream, «Publish Branch».
     let mut right = more.x - p.s(SPACE[1]);
+    let publishable = info.is_some_and(|i| {
+        i.upstream.is_none() && matches!(i.head, HeadState::Branch(_)) && !i.remotes.is_empty()
+    });
+    if publishable {
+        let shaped = p.styled("Publish Branch", CAPTION, None);
+        let w = (shaped.width + icon_px + p.s(SPACE[2]) * 3.0).ceil();
+        let rect = Rect::new(
+            right - w,
+            header.y + p.s(SPACE[1]),
+            w,
+            header.h - p.s(SPACE[1]) * 2.0,
+        );
+        let hovered = ui_state.hovered == Some(WidgetId::ScmSync);
+        let spinning = busy.contains(&ScmTarget::Sync);
+        p.rect(
+            rect,
+            if hovered {
+                p.fg(StateAlpha::HOVER)
+            } else {
+                [0.0; 4]
+            },
+            Some(rgba(t.border, 1.0)),
+            p.s(RADIUS_MD),
+            area,
+        );
+        let slot = Rect::new(rect.x + p.s(SPACE[2]), rect.y, icon_px, rect.h);
+        let color = if hovered {
+            rgba(t.accent, 1.0)
+        } else {
+            p.fg(0.9)
+        };
+        if spinning {
+            widgets::spinner(p, slot, icon_px * 0.8, color, area, now);
+        } else {
+            p.icon(Icon::Upload, slot, icon_px, color, area);
+        }
+        p.emit_centered_y(
+            &shaped,
+            slot.right() + p.s(SPACE[2]),
+            rect.y,
+            rect.h,
+            color,
+            area,
+        );
+        hits.push(HitRegion {
+            id: WidgetId::ScmSync,
+            rect,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some("Publish this branch to the remote and track it".to_owned()),
+            enabled: !spinning,
+        });
+        right = rect.x - p.s(SPACE[2]);
+    }
     if let Some(info) = info.filter(|i| i.upstream.is_some()) {
         let text = format!("\u{2193}{} \u{2191}{}", info.behind, info.ahead);
         let shaped = p.styled(&text, CAPTION, None);

@@ -66,6 +66,8 @@ pub enum ScmTarget {
     Panel,
     /// The Commit button (any commit kind, Undo Last Commit).
     Commit,
+    /// The sync button (Publish Branch, and Sync from SPEC 17 step 12).
+    Sync,
 }
 
 /// What the panel knows about the repository.

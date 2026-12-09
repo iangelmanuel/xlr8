@@ -27,7 +27,7 @@ use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
-use crate::ui::scm::branch_picker::{self, BranchPicker, PickOutcome};
+use crate::ui::scm::branch_picker::{self, BranchPicker, PickOutcome, PickPurpose};
 use crate::ui::scm::message::BoxKey;
 use crate::ui::scm::{
     ClickMode, RowKey, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, file_keys,
@@ -67,6 +67,11 @@ pub(super) enum ScmMenuAction {
     CommitAmend,
     UndoLastCommit,
     ShowGitOutput,
+    BranchCreate,
+    BranchCreateFrom,
+    BranchRename,
+    BranchDelete,
+    BranchPublish,
 }
 
 /// What a successful operation does besides refreshing.
@@ -78,6 +83,9 @@ pub(super) enum ScmFollow {
     /// A checkout to this target: if it would overwrite local changes, the
     /// dialog offers Stash & Checkout and Migrate Changes.
     Checkout(String),
+    /// Deleting this branch: if it is not merged, the dialog offers to
+    /// force it.
+    DeleteBranch(String),
 }
 
 /// What answering a Source Control question does.
@@ -91,6 +99,8 @@ pub(super) enum ScmConfirm {
     UndoPublished,
     /// The checkout to `target` would overwrite local changes.
     CheckoutClash { target: String },
+    /// Branch `name` is not merged: delete it anyway (`-D`).
+    ForceDelete { name: String },
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -330,6 +340,34 @@ impl App {
         if from == crate::ui::state::WidgetId::ScmMore {
             items.push(
                 scm(
+                    "Branch: Create\u{2026}",
+                    Some(Icon::GitBranch),
+                    ScmMenuAction::BranchCreate,
+                )
+                .group(),
+            );
+            items.push(scm(
+                "Branch: Create from\u{2026}",
+                None,
+                ScmMenuAction::BranchCreateFrom,
+            ));
+            items.push(scm(
+                "Branch: Rename\u{2026}",
+                Some(Icon::Pencil),
+                ScmMenuAction::BranchRename,
+            ));
+            items.push(scm(
+                "Branch: Delete\u{2026}",
+                Some(Icon::Trash),
+                ScmMenuAction::BranchDelete,
+            ));
+            items.push(scm(
+                "Branch: Publish",
+                Some(Icon::Upload),
+                ScmMenuAction::BranchPublish,
+            ));
+            items.push(
+                scm(
                     "Undo Last Commit",
                     Some(Icon::RotateCcw),
                     ScmMenuAction::UndoLastCommit,
@@ -526,6 +564,19 @@ impl App {
                 self.prompt = Prompt::None;
                 self.scm_checkout(target, CheckoutMode::Plain);
             }
+            PickOutcome::Rename { from, to } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::RenameBranch { from, to },
+                    "Renaming branch\u{2026}",
+                    "Rename Branch",
+                    ScmTarget::Panel,
+                );
+            }
+            PickOutcome::Delete(name) => {
+                self.prompt = Prompt::None;
+                self.scm_delete_branch(name, false);
+            }
             PickOutcome::Create { name, from } => {
                 self.prompt = Prompt::None;
                 self.scm_submit(
@@ -540,6 +591,109 @@ impl App {
                 );
             }
         }
+        self.schedule_redraw();
+    }
+
+    fn scm_delete_branch(&mut self, name: String, force: bool) {
+        self.scm_submit_then(
+            ScmOp::DeleteBranch {
+                name: name.clone(),
+                force,
+            },
+            "Deleting branch\u{2026}",
+            "Delete Branch",
+            ScmTarget::Panel,
+            ScmFollow::DeleteBranch(name),
+        );
+    }
+
+    /// The remote Publish (and Push without upstream) uses: `origin`, else
+    /// the only remote. `None` without remotes, or with several and no
+    /// `origin` (a toast says what to do).
+    fn scm_default_remote(&mut self) -> Option<String> {
+        let remotes: Vec<String> = self
+            .repo_info
+            .as_ref()
+            .map(|i| i.remotes.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default();
+        match remotes.as_slice() {
+            [] => {
+                self.push_toast(
+                    ToastKind::Warning,
+                    "This repository has no remote. Add one first.".to_owned(),
+                );
+                None
+            }
+            [only] => Some(only.clone()),
+            many if many.iter().any(|r| r == "origin") => Some("origin".to_owned()),
+            _ => {
+                self.push_toast(
+                    ToastKind::Warning,
+                    "Several remotes and no origin: choose one with Publish in the \
+                     terminal (git push -u <remote> <branch>)."
+                        .to_owned(),
+                );
+                None
+            }
+        }
+    }
+
+    /// «Publish Branch»: `git push -u <remote> <branch>` of the current
+    /// branch.
+    pub(super) fn scm_publish_branch(&mut self) {
+        let Some(name) = self.repo_info.as_ref().and_then(|i| match &i.head {
+            crate::git::HeadState::Branch(b) => Some(b.clone()),
+            _ => None,
+        }) else {
+            self.push_toast(
+                ToastKind::Warning,
+                "Publish needs a branch with at least one commit".to_owned(),
+            );
+            return;
+        };
+        let Some(remote) = self.scm_default_remote() else {
+            return;
+        };
+        self.scm_submit(
+            ScmOp::PublishBranch { name, remote },
+            "Publishing\u{2026}",
+            "Publish Branch",
+            ScmTarget::Sync,
+        );
+    }
+
+    /// The header's sync button: «Publish Branch» without an upstream
+    /// (Sync with one arrives with the remote operations).
+    pub(super) fn scm_sync_click(&mut self) {
+        let has_upstream = self
+            .repo_info
+            .as_ref()
+            .is_some_and(|i| i.upstream.is_some());
+        if !has_upstream {
+            self.scm_publish_branch();
+        }
+    }
+
+    /// The branch picker for one of the `…` › Branch items.
+    fn open_branch_picker_for(&mut self, action: ScmMenuAction) {
+        let Some(info) = &self.repo_info else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let picker = match action {
+            ScmMenuAction::BranchCreate => BranchPicker::create(info, now, false),
+            ScmMenuAction::BranchCreateFrom => BranchPicker::create(info, now, true),
+            ScmMenuAction::BranchRename => {
+                BranchPicker::for_branches(info, now, PickPurpose::Rename)
+            }
+            ScmMenuAction::BranchDelete => {
+                BranchPicker::for_branches(info, now, PickPurpose::Delete)
+            }
+            _ => return,
+        };
+        self.prompt = Prompt::BranchPicker(Box::new(picker));
         self.schedule_redraw();
     }
 
@@ -724,6 +878,7 @@ impl App {
             ScmConfirm::CheckoutClash { target } => {
                 self.scm_checkout(target, CheckoutMode::StashFirst);
             }
+            ScmConfirm::ForceDelete { name } => self.scm_delete_branch(name, true),
         }
     }
 
@@ -828,6 +983,28 @@ impl App {
                 },
             }));
             self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
+        }
+        if let (Err(ScmError::NotFullyMerged), Some(ScmFollow::DeleteBranch(name))) =
+            (&result, pending.as_ref().map(|p| &p.follow))
+        {
+            self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                title: format!("Delete \u{201c}{name}\u{201d} anyway?"),
+                message: Some(
+                    "The branch is not fully merged: its commits that are on no other \
+                     branch will be lost."
+                        .to_owned(),
+                ),
+                warning: None,
+                buttons: vec![
+                    DialogButton::new("Delete Branch", ButtonKind::Danger),
+                    DialogButton::new("Cancel", ButtonKind::Secondary),
+                ],
+                cancel: 1,
+                dont_ask: None,
+                purpose: ScmConfirm::ForceDelete { name: name.clone() },
+            }));
             self.schedule_redraw();
             return;
         }
@@ -1074,6 +1251,11 @@ impl App {
             ScmMenuAction::CommitAmend => return self.scm_commit(true),
             ScmMenuAction::UndoLastCommit => return self.scm_undo_last_commit(false),
             ScmMenuAction::ShowGitOutput => return self.open_git_output(),
+            ScmMenuAction::BranchPublish => return self.scm_publish_branch(),
+            ScmMenuAction::BranchCreate
+            | ScmMenuAction::BranchCreateFrom
+            | ScmMenuAction::BranchRename
+            | ScmMenuAction::BranchDelete => return self.open_branch_picker_for(action),
             _ => {}
         }
         let Some((index, staged)) = change else {
@@ -1103,7 +1285,12 @@ impl App {
             ScmMenuAction::Commit
             | ScmMenuAction::CommitAmend
             | ScmMenuAction::UndoLastCommit
-            | ScmMenuAction::ShowGitOutput => {}
+            | ScmMenuAction::ShowGitOutput
+            | ScmMenuAction::BranchCreate
+            | ScmMenuAction::BranchCreateFrom
+            | ScmMenuAction::BranchRename
+            | ScmMenuAction::BranchDelete
+            | ScmMenuAction::BranchPublish => {}
             ScmMenuAction::AddToGitignore => {
                 let paths = Self::scm_paths(&targets);
                 self.scm_submit(
