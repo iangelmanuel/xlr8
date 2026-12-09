@@ -7,6 +7,7 @@
 //! for PTY output and no key or click reaches it. Closed, it costs nothing:
 //! `App` holds `Option<SettingsState>` and drops it on close.
 
+pub mod ai_page;
 pub mod color_picker;
 pub mod controls;
 pub mod fields;
@@ -96,6 +97,12 @@ pub enum SettingsButton {
     RescanEditors,
     /// `Clear saved session` on the Session page (SPEC 14).
     ClearSavedSession,
+    /// Source Control page (SPEC 17): save the typed API key.
+    AiKeySave,
+    /// Remove the API key from the keyring.
+    AiKeyRemove,
+    /// A minimal request with the key and the model.
+    AiTest,
 }
 
 /// Destructive buttons waiting for their second click.
@@ -174,6 +181,14 @@ pub enum SettingsAction {
     Paste,
     /// Detect the external editors again (SPEC 13).
     RescanEditors,
+    /// The model picker opened: load OpenRouter's list (SPEC 17).
+    NeedModels,
+    /// Save this API key in the keyring.
+    SaveApiKey(String),
+    /// Remove the API key from the keyring.
+    RemoveApiKey,
+    /// «Test» with this model.
+    TestAi(String),
 }
 
 /// Result of an input event on the settings screen.
@@ -279,6 +294,8 @@ pub struct SettingsState {
     pub import_preview: Option<(PathBuf, crate::config::transfer::ImportPreview)>,
     /// The config.json page (created when it is first shown).
     pub json: Option<json_page::JsonPage>,
+    /// OpenRouter: key status, typed key, model list and picker, test.
+    pub ai: ai_page::AiSettings,
 }
 
 impl SettingsState {
@@ -314,6 +331,7 @@ impl SettingsState {
             export_stats: false,
             import_preview: None,
             json: None,
+            ai: ai_page::AiSettings::default(),
         }
     }
 
@@ -321,6 +339,7 @@ impl SettingsState {
     pub fn select_page(&mut self, page: SettingsPage) -> bool {
         self.dropdown = None;
         self.font_picker = None;
+        self.ai.picker = None;
         self.confirm = None;
         self.capture = None;
         self.kb_conflict = None;
@@ -349,6 +368,7 @@ impl SettingsState {
     pub fn scroll_by(&mut self, delta: f32) -> bool {
         self.dropdown = None;
         self.font_picker = None;
+        self.ai.picker = None;
         let next = (self.scroll + delta).clamp(0.0, self.max_scroll);
         if (next - self.scroll).abs() < 0.5 {
             return false;
@@ -551,6 +571,10 @@ pub fn render_settings(
     }
     if let (Some(picker), Some(fonts)) = (&mut state.font_picker, &state.fonts) {
         font_picker::draw_font_picker(&mut p, ui_state, hits, picker, fonts, viewport);
+    }
+    let models = state.ai.models.clone();
+    if let Some(picker) = &mut state.ai.picker {
+        ai_page::draw_model_picker(&mut p, ui_state, hits, picker, models.as_ref(), viewport);
     }
 }
 

@@ -11,6 +11,7 @@ use crate::input::Mods;
 use crate::ui::layout::Rect;
 use crate::ui::state::WidgetId;
 
+use super::ai_page;
 use super::controls::{
     self, ControlPart, DropdownState, EditOutcome, LineEdit, format_number, number_value,
     parse_number, slider_value, step_float, step_int, text_value,
@@ -191,6 +192,12 @@ impl SettingsState {
             out.redraw = true;
             return true;
         }
+        // The API key stays a draft until Save (never in the config).
+        if id == WidgetId::SettingsField(ai_page::KEY_FIELD) {
+            self.ai.key_draft = edit.text;
+            out.redraw = true;
+            return true;
+        }
         if let WidgetId::SettingsField(i) | WidgetId::SettingsPart(i, _) = id
             && profiles::owns(i)
         {
@@ -248,6 +255,32 @@ impl SettingsState {
     ) -> Outcome {
         let mut out = Outcome::default();
         let id = hit.map(|(id, _)| id);
+
+        // An open model picker (SPEC 17) takes the click the same way.
+        if let Some(picker) = self.ai.picker.take() {
+            match id {
+                Some(WidgetId::SettingsPart(owner, ControlPart::Option(i)))
+                    if owner == picker.field =>
+                {
+                    let models = self.ai_models();
+                    let rows = picker.rows(&models);
+                    if let Some(model) = rows
+                        .get(i as usize)
+                        .and_then(|r| ai_page::row_id(r, &models))
+                    {
+                        self.emit_field(owner as usize, Value::String(model), &mut out);
+                    }
+                }
+                Some(WidgetId::SettingsPart(owner, ControlPart::Filter))
+                    if owner == picker.field =>
+                {
+                    self.ai.picker = Some(picker);
+                }
+                _ => {}
+            }
+            out.redraw = true;
+            return out;
+        }
 
         // An open font picker takes the click: pick a family, keep the
         // filter, or close.
@@ -380,6 +413,10 @@ impl SettingsState {
                 | SettingsButton::ResetAll),
             ) => transfer::press_button(self, button, &mut out),
             WidgetId::SettingsButton(button) => self.press_button(button, &mut out),
+            WidgetId::SettingsField(i) if ai_page::owns(i) => {
+                let draft = self.ai.key_draft.clone();
+                self.start_edit(WidgetId::SettingsField(i), draft, &mut out);
+            }
             WidgetId::SettingsField(i) if transfer::owns(i) => transfer::press(self, i, &mut out),
             WidgetId::SettingsField(i) if keybindings::owns(i) => {
                 keybindings::press(self, i, &mut out);
@@ -419,6 +456,40 @@ impl SettingsState {
                 out.actions.push(SettingsAction::Perform(Action::OpenStats));
             }
             SettingsButton::RescanEditors => out.actions.push(SettingsAction::RescanEditors),
+            SettingsButton::AiKeySave => {
+                // The field may still be in edit: its text is the key.
+                let typed = match self.edit.take() {
+                    Some((WidgetId::SettingsField(ai_page::KEY_FIELD), edit)) => edit.text,
+                    other => {
+                        self.edit = other;
+                        self.ai.key_draft.clone()
+                    }
+                };
+                self.ai.key_draft.clear();
+                if !typed.trim().is_empty() {
+                    self.ai.key_status = None;
+                    out.actions.push(SettingsAction::SaveApiKey(typed));
+                }
+            }
+            SettingsButton::AiKeyRemove => {
+                self.ai.key_draft.clear();
+                self.ai.key_status = None;
+                out.actions.push(SettingsAction::RemoveApiKey);
+            }
+            SettingsButton::AiTest => {
+                let model = value_at(&self.values, "source_control.ai.model")
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if model.is_empty() {
+                    self.ai.test = Some(Err("Choose a model first".to_owned()));
+                } else if !self.ai.testing {
+                    self.ai.testing = true;
+                    self.ai.test = None;
+                    out.actions.push(SettingsAction::TestAi(model));
+                }
+            }
             SettingsButton::ClearHistory => {
                 self.two_step(ConfirmTarget::ClearHistory, Action::ClearHistory, out)
             }
@@ -474,6 +545,19 @@ impl SettingsState {
             FieldKind::Int { .. } | FieldKind::Float { .. } => {
                 self.start_edit(WidgetId::SettingsField(i), format_number(&current), out);
             }
+            FieldKind::AiModel => {
+                let mut picker = ai_page::ModelPicker::new(i, rect);
+                if let Some(id) = current.as_str() {
+                    picker.filter = super::controls::LineEdit::new(id);
+                    let n = picker.rows(&self.ai_models()).len();
+                    picker.filter_changed(n);
+                }
+                if self.ai.models.is_none() {
+                    out.actions.push(SettingsAction::NeedModels);
+                }
+                self.ai.picker = Some(picker);
+                out.redraw = true;
+            }
             FieldKind::FontFamily => {
                 let mut picker = font_picker::FontPicker::new(i, rect, current.as_str());
                 match &self.fonts {
@@ -501,6 +585,14 @@ impl SettingsState {
                 out.redraw = true;
             }
             FieldKind::ReadOnly | FieldKind::Composite => {}
+        }
+    }
+
+    /// The model list (empty until loaded).
+    fn ai_models(&self) -> std::sync::Arc<Vec<crate::ai::models::ModelInfo>> {
+        match &self.ai.models {
+            Some(Ok(models)) => std::sync::Arc::clone(models),
+            _ => std::sync::Arc::new(Vec::new()),
         }
     }
 
@@ -647,6 +739,38 @@ impl SettingsState {
             }
             return Some(out);
         }
+        let models = self.ai_models();
+        if let Some(picker) = &mut self.ai.picker {
+            let n = picker.rows(&models).len();
+            let mut out = Outcome::redraw();
+            match key {
+                Key::Named(NamedKey::ArrowDown) => picker.move_by(1, n),
+                Key::Named(NamedKey::ArrowUp) => picker.move_by(-1, n),
+                Key::Named(NamedKey::PageDown) => picker.move_by(10, n),
+                Key::Named(NamedKey::PageUp) => picker.move_by(-10, n),
+                Key::Named(NamedKey::Enter) => {
+                    let field = picker.field;
+                    let rows = picker.rows(&models);
+                    let model = rows
+                        .get(picker.highlighted)
+                        .and_then(|r| ai_page::row_id(r, &models));
+                    self.ai.picker = None;
+                    if let Some(model) = model {
+                        self.emit_field(field as usize, Value::String(model), &mut out);
+                    }
+                }
+                Key::Named(NamedKey::Escape | NamedKey::Tab) => self.ai.picker = None,
+                _ => match picker.filter.handle_key(key, text, mods) {
+                    EditOutcome::Changed => {
+                        let n = picker.rows(&models).len();
+                        picker.filter_changed(n);
+                    }
+                    EditOutcome::Moved => {}
+                    _ => out.redraw = false,
+                },
+            }
+            return Some(out);
+        }
         if let Some(picker) = &mut self.font_picker {
             let families = self.fonts.clone().unwrap_or_default();
             let n = picker.options(&families).len();
@@ -764,6 +888,18 @@ impl SettingsState {
     /// Mouse wheel over the open font picker scrolls its list. Returns
     /// `None` when the picker is closed or the pointer is elsewhere.
     pub fn wheel_picker(&mut self, rows: isize, x: f32, y: f32) -> Option<bool> {
+        if self
+            .ai
+            .picker
+            .as_ref()
+            .is_some_and(|m| m.rect.contains(x, y))
+        {
+            let n = {
+                let models = self.ai_models();
+                self.ai.picker.as_ref().map_or(0, |m| m.rows(&models).len())
+            };
+            return self.ai.picker.as_mut().map(|m| m.scroll(rows, n));
+        }
         let picker = self.font_picker.as_mut()?;
         if !picker.rect.contains(x, y) {
             return None;

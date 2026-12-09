@@ -85,6 +85,7 @@ use crate::ui::settings::{Outcome, PageContext, SettingsAction, SettingsState, r
 use crate::ui::sidebar::{self, SidebarParams, SidebarSection, SidebarState, SidebarTabItem};
 use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
+mod ai_ui;
 mod bench_files;
 mod browser_ui;
 mod diff_ui;
@@ -359,6 +360,9 @@ pub struct App {
     /// `settings-worker`: every settings-screen read/write of config.json
     /// and themes (SPEC 10). `None` without a config directory or in bench.
     settings_worker: Option<SettingsWorker>,
+    /// OpenRouter requests (SPEC 17), started the first time they are
+    /// needed.
+    ai_worker: Option<crate::ai::worker::AiWorker>,
     /// The settings screen (SPEC 10); `None` while closed (no cost).
     settings_ui: Option<SettingsState>,
     /// `HistoryLoaded` arrived; before that, recorded commands are also kept
@@ -775,6 +779,7 @@ impl App {
             session_meta_dirty: false,
             session_meta_sent_at: None,
             settings_worker,
+            ai_worker: None,
             settings_ui: None,
             history_loaded: false,
             preload_records: Vec::new(),
@@ -1286,6 +1291,8 @@ impl App {
             None => {
                 let values = serde_json::to_value(&self.settings.config).unwrap_or_default();
                 self.settings_ui = Some(SettingsState::new(page, now, values));
+                // Where the OpenRouter key comes from (the keyring may block).
+                self.ai_send(crate::ai::worker::AiJob::KeyStatus);
                 // Gallery cards and theme names, read off the UI thread.
                 if let Some(worker) = &self.settings_worker {
                     worker.send(SettingsJob::LoadThemes);
@@ -1579,6 +1586,18 @@ impl App {
                     self.send_settings_job(SettingsJob::OpenConfigFolder)
                 }
                 SettingsAction::RescanEditors => self.detect_editors(true),
+                SettingsAction::NeedModels => {
+                    self.ai_send(crate::ai::worker::AiJob::Models { force: false });
+                }
+                SettingsAction::SaveApiKey(text) => {
+                    if let Some(key) = crate::ai::secret::ApiKey::new(&text) {
+                        self.ai_send(crate::ai::worker::AiJob::SaveKey(key));
+                    }
+                }
+                SettingsAction::RemoveApiKey => self.ai_send(crate::ai::worker::AiJob::DeleteKey),
+                SettingsAction::TestAi(model) => {
+                    self.ai_send(crate::ai::worker::AiJob::Test { model });
+                }
                 SettingsAction::NeedFonts => {
                     // The font database is already in memory; listing it
                     // happens once per run, when the picker first opens.
@@ -6724,7 +6743,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
             UserEvent::ScmCloneFolder { url, dir } => self.scm_clone_into(url, dir),
             // The Settings page and the generator use it (SPEC 17, steps 23–24).
-            UserEvent::Ai(reply) => log::debug!("ai: {reply:?}"),
+            UserEvent::Ai(reply) => self.on_ai_reply(reply),
             UserEvent::RepoInfoUpdated {
                 generation,
                 root,

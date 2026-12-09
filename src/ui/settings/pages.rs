@@ -35,6 +35,8 @@ pub fn render_page(
     let mut y = area.y;
     if state.page == SettingsPage::Session {
         y += render_session(p, ui, hits, state, area.x, y, area.w, clip);
+    } else if state.page == SettingsPage::SourceControl {
+        y += render_source_control(p, ui, hits, state, area.x, y, area.w, clip);
     } else {
         y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
     }
@@ -166,6 +168,70 @@ fn render_session(
         if title == "Restore" {
             y += clear_session_button(p, ui, hits, state, x, y, w, clip) + gap;
         }
+    }
+    y - y0
+}
+
+/// Settings › Source Control (SPEC 17): the panel's options, then the AI
+/// section with the model, the API key block and the AI options. Returns
+/// the height used.
+#[allow(clippy::too_many_arguments)]
+fn render_source_control(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &mut SettingsState,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let gap = p.s(SPACE[5]);
+    let mut y = y0;
+    let heading = |p: &mut Painter, title: &str, icon: Icon, y: &mut f32| {
+        let shaped = p.styled(title, TITLE, Some(w));
+        let icon_px = p.s(ICON_MD);
+        p.icon(
+            icon,
+            Rect::new(x, *y, icon_px, shaped.height),
+            icon_px,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        p.emit(&shaped, x + icon_px + p.s(SPACE[2]), *y, p.fg(1.0), clip);
+        *y += shaped.height + p.s(SPACE[4]);
+    };
+    let field = |p: &mut Painter,
+                 hits: &mut Vec<HitRegion>,
+                 state: &mut SettingsState,
+                 path: &str,
+                 y: &mut f32| {
+        for (i, f) in fields_of(SettingsPage::SourceControl) {
+            if f.path == path {
+                *y += render_field(p, ui, hits, state, i as u16, f, x, *y, w, clip) + gap;
+            }
+        }
+    };
+    heading(p, "Source Control", Icon::GitBranch, &mut y);
+    for path in [
+        "source_control.auto_fetch_minutes",
+        "source_control.confirm_discard",
+        "source_control.smart_commit",
+        "source_control.graph_page_size",
+    ] {
+        field(p, hits, state, path, &mut y);
+    }
+    y += p.s(SPACE[4]);
+    heading(p, "AI commit messages (OpenRouter)", Icon::Chart, &mut y);
+    field(p, hits, state, "source_control.ai.model", &mut y);
+    y += super::ai_page::render_key_block(p, ui, hits, state, x, y, w, clip) + gap;
+    for path in [
+        "source_control.ai.max_diff_kb",
+        "source_control.ai.recent_commits",
+        "source_control.ai.system_prompt",
+    ] {
+        field(p, hits, state, path, &mut y);
     }
     y - y0
 }
@@ -339,11 +405,23 @@ pub fn render_field(
             rect,
             value.as_str().unwrap_or_default(),
             edit,
-            "System default",
+            if field.path == "source_control.ai.system_prompt" {
+                "Bundled prompt (Conventional Commits in English)"
+            } else {
+                "System default"
+            },
             false,
             WidgetId::SettingsField(id),
             clip,
         ),
+        FieldKind::AiModel => {
+            let open = state.ai.picker.as_ref().is_some_and(|m| m.field == id);
+            let label = value
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Choose a model");
+            controls::draw_dropdown(p, ui, hits, rect, label, open, id, clip);
+        }
         FieldKind::ReadOnly => {
             let t = p.text(
                 &controls::format_number(&value),

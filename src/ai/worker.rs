@@ -11,6 +11,8 @@ use winit::event_loop::EventLoopProxy;
 
 use super::AiError;
 use super::models::{self, ModelInfo};
+use super::openrouter;
+use super::secret::{self, ApiKey, KeyStatus, KeyringStore, SecretStore};
 use crate::event::UserEvent;
 
 /// What `ai-worker` is asked to do.
@@ -18,6 +20,14 @@ use crate::event::UserEvent;
 pub enum AiJob {
     /// The model list (`force`: skip the 24 h cache).
     Models { force: bool },
+    /// Where the API key comes from (the keyring can block: here).
+    KeyStatus,
+    /// Saves the key in the keyring.
+    SaveKey(ApiKey),
+    /// Removes the key from the keyring.
+    DeleteKey,
+    /// Settings' «Test» with `model`.
+    Test { model: String },
 }
 
 /// What `ai-worker` answers.
@@ -25,6 +35,10 @@ pub enum AiJob {
 pub enum AiReply {
     /// The model list, and whether it came from the cache.
     Models(Result<(Vec<ModelInfo>, bool), AiError>),
+    /// The key's status, and the error of a save/remove that failed.
+    KeyStatus(KeyStatus, Option<String>),
+    /// «Test»: the model that answered.
+    Test(Result<String, AiError>),
 }
 
 /// Handle to the `ai-worker` thread (started the first time it is needed).
@@ -55,6 +69,37 @@ impl AiWorker {
                         continue;
                     }
                     match job {
+                        AiJob::KeyStatus => {
+                            let env = secret::env_key();
+                            emit(AiReply::KeyStatus(
+                                secret::status(&KeyringStore, env.as_deref()),
+                                None,
+                            ));
+                        }
+                        AiJob::SaveKey(key) => {
+                            let error = KeyringStore.set(&key).err();
+                            let env = secret::env_key();
+                            emit(AiReply::KeyStatus(
+                                secret::status(&KeyringStore, env.as_deref()),
+                                error,
+                            ));
+                        }
+                        AiJob::DeleteKey => {
+                            let error = KeyringStore.delete().err();
+                            let env = secret::env_key();
+                            emit(AiReply::KeyStatus(
+                                secret::status(&KeyringStore, env.as_deref()),
+                                error,
+                            ));
+                        }
+                        AiJob::Test { model } => {
+                            let env = secret::env_key();
+                            let result = match secret::resolve(&KeyringStore, env.as_deref()) {
+                                None => Err(AiError::NoKey),
+                                Some((key, _)) => openrouter::test(&key, &model),
+                            };
+                            emit(AiReply::Test(result));
+                        }
                         AiJob::Models { force } => {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
@@ -82,16 +127,15 @@ impl AiWorker {
         }
     }
 
-    /// Queues `job`, cancelling the one running.
+    /// Queues `job`. Only a new generation cancels the one running.
     pub fn send(&mut self, job: AiJob) {
-        self.current.store(true, Ordering::Release);
-        self.current = Arc::new(AtomicBool::new(false));
         if self.tx.send((job, Arc::clone(&self.current))).is_err() {
             log::warn!("ai-worker is gone");
         }
     }
 
     /// Cancels the running job.
+    #[allow(dead_code)] // the generator's spinner (SPEC 17, step 24)
     pub fn cancel(&self) {
         self.current.store(true, Ordering::Release);
     }

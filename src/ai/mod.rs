@@ -2,11 +2,9 @@
 //! ([`secret`]), the model list ([`models`]) and the `ai-worker` thread
 //! that does the network work ([`worker`]).
 
-#[allow(dead_code)] // used by Settings and the generator (SPEC 17, steps 23–24)
 pub mod models;
-#[allow(dead_code)] // used by Settings and the generator (SPEC 17, steps 23–24)
+pub mod openrouter;
 pub mod secret;
-#[allow(dead_code)] // used by Settings and the generator (SPEC 17, steps 23–24)
 pub mod worker;
 
 /// Why an OpenRouter request failed.

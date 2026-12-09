@@ -4,10 +4,11 @@
 //! control.
 
 use crate::config::{
-    EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,
-    LONG_COMMAND_SECS_RANGE, PADDING_RANGE, SCROLLBACK_RANGE, SESSION_CLOSE_TIMEOUT_RANGE,
-    SESSION_MAX_LINES_RANGE, SESSION_MAX_SAVE_DELAY_RANGE, SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE,
-    WEIGHT_RANGE,
+    AI_MAX_DIFF_KB_RANGE, AI_RECENT_COMMITS_RANGE, AUTO_FETCH_MINUTES_RANGE,
+    EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, GRAPH_PAGE_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE,
+    LINE_HEIGHT_RANGE, LONG_COMMAND_SECS_RANGE, PADDING_RANGE, SCROLLBACK_RANGE,
+    SESSION_CLOSE_TIMEOUT_RANGE, SESSION_MAX_LINES_RANGE, SESSION_MAX_SAVE_DELAY_RANGE,
+    SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE, WEIGHT_RANGE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,6 +22,8 @@ pub enum SettingsPage {
     Files,
     /// Restore, closing, browser preview and notifications (SPEC 14).
     Session,
+    /// Source Control and AI commit messages (SPEC 17).
+    SourceControl,
     Keybindings,
     History,
     ConfigJson,
@@ -29,7 +32,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Pages in the order of the category column.
-    pub const ALL: [SettingsPage; 11] = [
+    pub const ALL: [SettingsPage; 12] = [
         SettingsPage::Appearance,
         SettingsPage::Themes,
         SettingsPage::Terminal,
@@ -37,6 +40,7 @@ impl SettingsPage {
         SettingsPage::Layout,
         SettingsPage::Files,
         SettingsPage::Session,
+        SettingsPage::SourceControl,
         SettingsPage::Keybindings,
         SettingsPage::History,
         SettingsPage::ConfigJson,
@@ -52,6 +56,7 @@ impl SettingsPage {
             SettingsPage::Layout => "Layout",
             SettingsPage::Files => "Files",
             SettingsPage::Session => "Session",
+            SettingsPage::SourceControl => "Source Control",
             SettingsPage::Keybindings => "Keybindings",
             SettingsPage::History => "History",
             SettingsPage::ConfigJson => "config.json",
@@ -76,7 +81,6 @@ pub enum FieldKind {
     },
     Choice(&'static [&'static str]),
     Text,
-    #[allow(dead_code)] // Part of the SPEC 10 model; no current key is an optional text.
     OptText, // empty = null
     FontFamily,
     Theme,
@@ -84,6 +88,7 @@ pub enum FieldKind {
     Editor,    // external_editor.preferred: auto, detected editors, custom
     ReadOnly,  // version
     Composite, // profiles, keybindings: handled by their own page
+    AiModel,   // source_control.ai.model: the OpenRouter model picker
 }
 
 pub struct FieldDesc {
@@ -452,6 +457,63 @@ pub static FIELDS: &[FieldDesc] = &[
         help: "Notify when a command that ran at least this many seconds finishes (clamped to 0..=3600); 0 turns it off.",
         kind: int(LONG_COMMAND_SECS_RANGE, 1),
     },
+    // Source Control (SPEC 17)
+    FieldDesc {
+        path: "source_control.auto_fetch_minutes",
+        page: SourceControl,
+        label: "Automatic fetch (min)",
+        help: "Minutes between automatic fetches while the window is focused (clamped to 0..=1440); 0 turns it off.",
+        kind: int(AUTO_FETCH_MINUTES_RANGE, 5),
+    },
+    FieldDesc {
+        path: "source_control.confirm_discard",
+        page: SourceControl,
+        label: "Confirm discards",
+        help: "Ask before discarding changes.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "source_control.smart_commit",
+        page: SourceControl,
+        label: "Commit with nothing staged",
+        help: "Committing with nothing staged: \"ask\", \"always\" (stage everything and commit) or \"never\" (show an error).",
+        kind: Choice(&["ask", "always", "never"]),
+    },
+    FieldDesc {
+        path: "source_control.graph_page_size",
+        page: SourceControl,
+        label: "Graph page size",
+        help: "Commits loaded per page in the Graph section (clamped to 50..=2000).",
+        kind: int(GRAPH_PAGE_SIZE_RANGE, 50),
+    },
+    FieldDesc {
+        path: "source_control.ai.model",
+        page: SourceControl,
+        label: "Model",
+        help: "OpenRouter model id (`\"vendor/model\"`); empty disables the button.",
+        kind: AiModel,
+    },
+    FieldDesc {
+        path: "source_control.ai.max_diff_kb",
+        page: SourceControl,
+        label: "Largest diff sent (KB)",
+        help: "Largest diff sent, in KB (clamped to 4..=512); a longer diff is cut and the full file list is added.",
+        kind: int(AI_MAX_DIFF_KB_RANGE, 4),
+    },
+    FieldDesc {
+        path: "source_control.ai.recent_commits",
+        page: SourceControl,
+        label: "Recent commits as style guide",
+        help: "Recent commit subjects sent as a style guide (clamped to 0..=50).",
+        kind: int(AI_RECENT_COMMITS_RANGE, 1),
+    },
+    FieldDesc {
+        path: "source_control.ai.system_prompt",
+        page: SourceControl,
+        label: "System prompt",
+        help: "System prompt; `null` uses the bundled one.",
+        kind: OptText,
+    },
     // Keybindings
     FieldDesc {
         path: "keybindings",
@@ -589,11 +651,6 @@ mod tests {
     fn every_config_leaf_has_exactly_one_field() {
         let leaves = schema_leaves();
         for path in leaves.keys() {
-            // The Settings › Source Control page arrives in SPEC 17 step 23;
-            // this exemption goes away with it.
-            if path.starts_with("source_control.") {
-                continue;
-            }
             let n = FIELDS.iter().filter(|f| f.path == path).count();
             assert_eq!(n, 1, "config key `{path}` needs exactly one FieldDesc");
         }
