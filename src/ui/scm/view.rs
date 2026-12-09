@@ -240,41 +240,49 @@ pub(crate) fn render_scm(
                     c,
                     clip,
                 );
-                // Its action left of the count, while hovered (or running).
-                let action = match section {
+                // Its actions left of the count, while hovered (or running),
+                // right to left.
+                let actions: &[(ScmSectionAction, Icon, &str)] = match section {
                     ScmSection::Staged => {
-                        (ScmSectionAction::UnstageAll, Icon::Minus, "Unstage All")
+                        &[(ScmSectionAction::Unstage, Icon::Minus, "Unstage All")]
                     }
-                    ScmSection::Changes => (ScmSectionAction::StageAll, Icon::Plus, "Stage All"),
+                    ScmSection::Changes => &[
+                        (ScmSectionAction::Stage, Icon::Plus, "Stage All"),
+                        (ScmSectionAction::Discard, Icon::RotateCcw, "Discard All"),
+                    ],
                 };
-                let action_id = WidgetId::ScmSectionAction(section, action.0);
-                let section_busy = busy.contains(&ScmTarget::Section(section));
+                let section_busy = busy
+                    .iter()
+                    .any(|b| matches!(b, ScmTarget::Section(s, _) if *s == section));
                 let header_hovered = matches!(
                     ui_state.hovered,
-                    Some(h) if h == id || h == action_id
+                    Some(h) if h == id
+                        || matches!(h, WidgetId::ScmSectionAction(s, _) if s == section)
                 );
                 let mut title_right = pill.x - gap;
                 if count > 0 && (header_hovered || section_busy) {
                     let size = rect.h - p.s(SPACE[1]);
-                    let slot = Rect::new(
-                        pill.x - p.s(SPACE[1]) - size,
-                        rect.y + ((rect.h - size) * 0.5).floor(),
-                        size,
-                        size,
-                    );
-                    row_button(
-                        p,
-                        ui_state,
-                        hits,
-                        slot,
-                        action.1,
-                        action_id,
-                        action.2,
-                        section_busy,
-                        clip,
-                        now,
-                    );
-                    title_right = slot.x - gap;
+                    let mut x = pill.x - p.s(SPACE[1]);
+                    for &(action, icon, tip) in actions {
+                        x -= size;
+                        let slot =
+                            Rect::new(x, rect.y + ((rect.h - size) * 0.5).floor(), size, size);
+                        let spin = busy.contains(&ScmTarget::Section(section, action));
+                        row_button(
+                            p,
+                            ui_state,
+                            hits,
+                            slot,
+                            icon,
+                            WidgetId::ScmSectionAction(section, action),
+                            tip,
+                            spin,
+                            clip,
+                            now,
+                        );
+                        x -= p.s(SPACE[1]);
+                    }
+                    title_right = x - gap;
                 }
                 let title_w = (title_right - title_x).max(0.0);
                 if title_w > 4.0 {
@@ -302,7 +310,9 @@ pub(crate) fn render_scm(
             tooltip: Some(file.path.clone()),
             enabled: true,
         });
-        let row_busy = busy.iter().any(|b| *b == ScmTarget::Row(key.clone()));
+        let row_busy = busy
+            .iter()
+            .any(|b| matches!(b, ScmTarget::Row(k, _) if *k == key));
         let row_hovered = matches!(
             ui_state.hovered,
             Some(WidgetId::ScmFile(h) | WidgetId::ScmRowAction(h, _)) if h == rid
@@ -348,20 +358,25 @@ pub(crate) fn render_scm(
             right = slot_x - gap;
         }
         if row_hovered || row_busy {
-            // Buttons instead of `+N −M`: stage/unstage, then open file.
+            // Buttons instead of `+N −M`, right to left: stage/unstage,
+            // discard (unstaged only), open file.
             let size = rect.h - p.s(SPACE[1]);
             let y = rect.y + ((rect.h - size) * 0.5).floor();
-            let (side, side_icon, side_tip) = if staged {
-                (ScmRowAction::Unstage, Icon::Minus, "Unstage Changes")
+            let actions: &[(ScmRowAction, Icon, &str)] = if staged {
+                &[
+                    (ScmRowAction::Unstage, Icon::Minus, "Unstage Changes"),
+                    (ScmRowAction::OpenFile, Icon::FileText, "Open File"),
+                ]
             } else {
-                (ScmRowAction::Stage, Icon::Plus, "Stage Changes")
+                &[
+                    (ScmRowAction::Stage, Icon::Plus, "Stage Changes"),
+                    (ScmRowAction::Discard, Icon::RotateCcw, "Discard Changes"),
+                    (ScmRowAction::OpenFile, Icon::FileText, "Open File"),
+                ]
             };
-            for (action, icon, tip) in [
-                (side, side_icon, side_tip),
-                (ScmRowAction::OpenFile, Icon::FileText, "Open File"),
-            ] {
+            for &(action, icon, tip) in actions {
                 right -= size;
-                let spin = row_busy && action == side;
+                let spin = busy.contains(&ScmTarget::Row(key.clone(), action));
                 row_button(
                     p,
                     ui_state,

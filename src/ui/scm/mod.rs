@@ -39,24 +39,26 @@ impl ScmSection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScmRowAction {
     OpenFile,
+    Discard,
     Stage,
     Unstage,
 }
 
-/// A button shown on a hovered section header.
+/// A button shown on a hovered section header: on all of its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScmSectionAction {
-    StageAll,
-    UnstageAll,
+    Stage,
+    Unstage,
+    Discard,
 }
 
 /// What a running operation was started from: that button shows a spinner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScmTarget {
-    /// A file row's button (or the keyboard on it).
-    Row(RowKey),
+    /// A file row's button (or the keyboard or menu on it).
+    Row(RowKey, ScmRowAction),
     /// A section header's button.
-    Section(ScmSection),
+    Section(ScmSection, ScmSectionAction),
     /// The panel as a whole (context menu, palette).
     Panel,
 }

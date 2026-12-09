@@ -2442,6 +2442,10 @@ impl App {
             self.close_dialog_key(event, event_loop);
             return;
         }
+        if matches!(self.prompt, Prompt::ScmConfirm(_)) {
+            self.scm_confirm_key(event);
+            return;
+        }
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
@@ -3671,6 +3675,20 @@ impl App {
                     .map(|h| h.id);
                 if let Some(WidgetId::CloseDialogButton(button)) = hit {
                     self.close_dialog_button(button, event_loop);
+                }
+            }
+            return;
+        }
+        // So does a Source Control question (SPEC 17).
+        if matches!(self.prompt, Prompt::ScmConfirm(_)) {
+            if pressed && button == MouseButton::Left {
+                let hit = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if let Some(WidgetId::ConfirmButton(button)) = hit {
+                    self.scm_confirm_button(button);
                 }
             }
             return;
@@ -5889,6 +5907,8 @@ enum Prompt {
     ContextMenu(Box<files_ui::FileMenu>),
     /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
     CloseConfirm(crate::ui::close_dialog::CloseDialog),
+    /// A Source Control question (SPEC 17): discard, and later the others.
+    ScmConfirm(Box<crate::ui::confirm_dialog::ConfirmDialog<scm_ui::ScmConfirm>>),
     /// The Browser menu (SPEC 14).
     BrowserMenu(crate::ui::browser_menu::BrowserMenu),
     /// The built-in browser's address field (SPEC 14).
@@ -8684,6 +8704,23 @@ impl ApplicationHandler<UserEvent> for App {
                         ui_scale,
                     );
                     crate::ui::close_dialog::render(
+                        &mut p,
+                        &self.ui_state,
+                        &mut hits,
+                        viewport,
+                        dialog,
+                    );
+                }
+                if let Prompt::ScmConfirm(dialog) = &self.prompt {
+                    self.ui_draw.finish_layer();
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    crate::ui::confirm_dialog::render(
                         &mut p,
                         &self.ui_state,
                         &mut hits,

@@ -15,10 +15,12 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use super::files_ui::{FileMenu, FileMenuAction};
 use super::{App, Prompt};
 use crate::files::document;
+use crate::git::ChangeKind;
 use crate::input::Mods;
 use crate::scm::ops::{ScmError, ScmOp};
 use crate::scm::output;
 use crate::ui::anim::AnimKey;
+use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -28,6 +30,7 @@ use crate::ui::scm::{
 };
 use crate::ui::toast::{ToastAction, ToastKind};
 use crate::ui::viewer::{FileView, TabView};
+use crate::ui::widgets::ButtonKind;
 
 /// Frame interval of the spinners while an operation runs.
 pub(super) const SPINNER_FRAME: Duration = Duration::from_millis(80);
@@ -52,7 +55,39 @@ pub(super) struct PendingScm {
 pub(super) enum ScmMenuAction {
     Stage,
     Unstage,
+    Discard,
     AddToGitignore,
+}
+
+/// What answering a Source Control question does.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ScmConfirm {
+    /// Discard these working tree changes (`DiscardAll` for all).
+    Discard { op: ScmOp, target: ScmTarget },
+}
+
+/// The discard dialog's title, message and warning for `files` changed
+/// files of which `untracked` are untracked (`name`: the file when only
+/// one), or for everything (`all`).
+pub(super) fn discard_texts(
+    all: bool,
+    files: usize,
+    untracked: usize,
+    name: Option<&str>,
+) -> (String, String, Option<String>) {
+    let title = match (all, files, name) {
+        (true, _, _) => "Discard all changes?".to_owned(),
+        (false, 1, Some(name)) => format!("Discard changes in \u{201c}{name}\u{201d}?"),
+        (false, n, _) => format!("Discard changes in {n} files?"),
+    };
+    let message = "This can't be undone.".to_owned();
+    let warning = match (files, untracked) {
+        (_, 0) => None,
+        (1, 1) => Some("This file is untracked and will be deleted permanently.".to_owned()),
+        (_, 1) => Some("1 untracked file will be deleted permanently.".to_owned()),
+        (_, n) => Some(format!("{n} untracked files will be deleted permanently.")),
+    };
+    (title, message, warning)
 }
 
 impl App {
@@ -120,6 +155,123 @@ impl App {
             target,
         });
         self.schedule_redraw();
+    }
+
+    /// Discards `keys` (their unstaged side; staged rows are left alone),
+    /// or everything with `all`, after the confirmation when
+    /// `source_control.confirm_discard` asks for it.
+    fn scm_request_discard(&mut self, keys: &[RowKey], all: bool, target: ScmTarget) {
+        let Some(changes) = &self.changes else {
+            return;
+        };
+        let unstaged: Vec<&crate::git::FileChange> = changes
+            .files
+            .iter()
+            .filter(|f| f.unstaged.is_some())
+            .filter(|f| all || keys.iter().any(|k| !k.staged && k.path == f.path))
+            .collect();
+        if unstaged.is_empty() {
+            return;
+        }
+        let untracked = unstaged
+            .iter()
+            .filter(|f| f.unstaged == Some(ChangeKind::Untracked))
+            .count();
+        let name = (unstaged.len() == 1).then(|| {
+            let path = unstaged[0].path.as_str();
+            path.rsplit_once('/').map_or(path, |(_, n)| n).to_owned()
+        });
+        let count = unstaged.len();
+        let op = if all {
+            ScmOp::DiscardAll
+        } else {
+            ScmOp::Discard(unstaged.iter().map(|f| PathBuf::from(&f.path)).collect())
+        };
+        if !self.settings.config.source_control.confirm_discard {
+            self.scm_submit(op, "Discarding\u{2026}", "Discard", target);
+            return;
+        }
+        let (title, message, warning) = discard_texts(all, count, untracked, name.as_deref());
+        let label = if all { "Discard All" } else { "Discard" };
+        self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+            title,
+            message: Some(message),
+            warning,
+            buttons: vec![
+                DialogButton::new(label, ButtonKind::Danger),
+                DialogButton::new("Cancel", ButtonKind::Secondary),
+            ],
+            cancel: 1,
+            dont_ask: Some(false),
+            purpose: ScmConfirm::Discard { op, target },
+        }));
+        self.schedule_redraw();
+    }
+
+    /// Writes `value` at `path` of `config.json` (through `settings-worker`).
+    fn set_config_value(&mut self, path: &str, value: serde_json::Value) {
+        let patch = crate::config::patch::ConfigPatch::Set {
+            path: crate::config::patch::parse_path(path),
+            value,
+        };
+        match &self.settings_worker {
+            Some(worker) => worker.send(crate::ui::settings::worker::SettingsJob::Patch(patch)),
+            None => log::warn!("no config directory; {path} not saved"),
+        }
+    }
+
+    /// A button of the open Source Control question (`0` confirms).
+    pub(super) fn scm_confirm_button(&mut self, button: u8) {
+        if button == confirm_dialog::DONT_ASK {
+            if let Prompt::ScmConfirm(dialog) = &mut self.prompt {
+                dialog.toggle_dont_ask();
+            }
+            self.schedule_redraw();
+            return;
+        }
+        if button == confirm_dialog::SURFACE {
+            return;
+        }
+        let Prompt::ScmConfirm(dialog) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+            return;
+        };
+        // The list gets the keyboard back.
+        self.prompt = Prompt::ScmList;
+        self.schedule_redraw();
+        if button != 0 {
+            return;
+        }
+        let dont_ask = dialog.dont_ask();
+        match dialog.purpose {
+            ScmConfirm::Discard { op, target } => {
+                if dont_ask {
+                    self.set_config_value(
+                        "source_control.confirm_discard",
+                        serde_json::Value::Bool(false),
+                    );
+                    self.settings.config.source_control.confirm_discard = false;
+                }
+                self.scm_submit(op, "Discarding\u{2026}", "Discard", target);
+            }
+        }
+    }
+
+    /// Keys of the open question: `Enter` confirms, `Esc` cancels, `Space`
+    /// toggles `Don't ask again`.
+    pub(super) fn scm_confirm_key(&mut self, event: &KeyEvent) {
+        if event.state != winit::event::ElementState::Pressed {
+            return;
+        }
+        let Prompt::ScmConfirm(dialog) = &self.prompt else {
+            return;
+        };
+        let cancel = dialog.cancel;
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => self.scm_confirm_button(0),
+            Key::Named(NamedKey::Escape) => self.scm_confirm_button(cancel),
+            Key::Named(NamedKey::Space) => self.scm_confirm_button(confirm_dialog::DONT_ASK),
+            _ => {}
+        }
     }
 
     fn scm_stage(&mut self, keys: &[RowKey], target: ScmTarget) {
@@ -216,11 +368,15 @@ impl App {
             }
             ScmRowAction::Stage => {
                 let targets = self.scm_targets(&key);
-                self.scm_stage(&targets, ScmTarget::Row(key));
+                self.scm_stage(&targets, ScmTarget::Row(key, action));
             }
             ScmRowAction::Unstage => {
                 let targets = self.scm_targets(&key);
-                self.scm_unstage(&targets, ScmTarget::Row(key));
+                self.scm_unstage(&targets, ScmTarget::Row(key, action));
+            }
+            ScmRowAction::Discard => {
+                let targets = self.scm_targets(&key);
+                self.scm_request_discard(&targets, false, ScmTarget::Row(key, action));
             }
         }
     }
@@ -228,18 +384,22 @@ impl App {
     /// A button of a hovered section header.
     pub(super) fn scm_section_action(&mut self, action: ScmSectionAction) {
         match action {
-            ScmSectionAction::StageAll => self.scm_submit(
+            ScmSectionAction::Stage => self.scm_submit(
                 ScmOp::StageAll,
                 "Staging…",
                 "Stage All",
-                ScmTarget::Section(ScmSection::Changes),
+                ScmTarget::Section(ScmSection::Changes, action),
             ),
-            ScmSectionAction::UnstageAll => self.scm_submit(
+            ScmSectionAction::Unstage => self.scm_submit(
                 ScmOp::UnstageAll,
                 "Unstaging…",
                 "Unstage All",
-                ScmTarget::Section(ScmSection::Staged),
+                ScmTarget::Section(ScmSection::Staged, action),
             ),
+            ScmSectionAction::Discard => {
+                let target = ScmTarget::Section(ScmSection::Changes, action);
+                self.scm_request_discard(&[], true, target);
+            }
         }
     }
 
@@ -271,19 +431,29 @@ impl App {
             return;
         };
         let (index, staged) = row_of_id(id);
-        let side = if staged {
-            MenuItem::new(
-                "Unstage",
-                Some(Icon::Minus),
-                FileMenuAction::Scm(ScmMenuAction::Unstage),
-            )
-        } else {
-            MenuItem::new(
-                "Stage",
-                Some(Icon::Plus),
-                FileMenuAction::Scm(ScmMenuAction::Stage),
-            )
-        };
+        let mut side = vec![
+            if staged {
+                MenuItem::new(
+                    "Unstage",
+                    Some(Icon::Minus),
+                    FileMenuAction::Scm(ScmMenuAction::Unstage),
+                )
+            } else {
+                MenuItem::new(
+                    "Stage",
+                    Some(Icon::Plus),
+                    FileMenuAction::Scm(ScmMenuAction::Stage),
+                )
+            }
+            .group(),
+        ];
+        if !staged {
+            side.push(MenuItem::new(
+                "Discard Changes",
+                Some(Icon::RotateCcw),
+                FileMenuAction::Scm(ScmMenuAction::Discard),
+            ));
+        }
         self.detect_editors(false);
         let editor = format!("Open in {}", self.editor_name());
         let mut items = vec![
@@ -298,7 +468,9 @@ impl App {
                 Some(Icon::ExternalLink),
                 FileMenuAction::OpenInEditor,
             ),
-            side.group(),
+        ];
+        items.extend(side);
+        items.extend([
             MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath).group(),
             MenuItem::new("Copy relative path", None, FileMenuAction::CopyRelativePath),
             MenuItem::new(
@@ -312,7 +484,7 @@ impl App {
                 None,
                 FileMenuAction::Scm(ScmMenuAction::AddToGitignore),
             ),
-        ];
+        ]);
         let editors = self.open_with_items(false, &mut items);
         self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
             menu: ContextMenu::new(items, anchor),
@@ -345,8 +517,16 @@ impl App {
         let key = RowKey { path, staged };
         let targets = self.scm_targets(&key);
         match action {
-            ScmMenuAction::Stage => self.scm_stage(&targets, ScmTarget::Row(key)),
-            ScmMenuAction::Unstage => self.scm_unstage(&targets, ScmTarget::Row(key)),
+            ScmMenuAction::Stage => {
+                self.scm_stage(&targets, ScmTarget::Row(key, ScmRowAction::Stage));
+            }
+            ScmMenuAction::Unstage => {
+                self.scm_unstage(&targets, ScmTarget::Row(key, ScmRowAction::Unstage));
+            }
+            ScmMenuAction::Discard => {
+                let target = ScmTarget::Row(key, ScmRowAction::Discard);
+                self.scm_request_discard(&targets, false, target);
+            }
             ScmMenuAction::AddToGitignore => {
                 let paths = Self::scm_paths(&targets);
                 self.scm_submit(
@@ -399,10 +579,20 @@ impl App {
                 if let Some((cursor, _)) = cursor_index {
                     let targets = self.scm_targets(&cursor);
                     if cursor.staged {
-                        self.scm_unstage(&targets, ScmTarget::Row(cursor));
+                        let target = ScmTarget::Row(cursor, ScmRowAction::Unstage);
+                        self.scm_unstage(&targets, target);
                     } else {
-                        self.scm_stage(&targets, ScmTarget::Row(cursor));
+                        let target = ScmTarget::Row(cursor, ScmRowAction::Stage);
+                        self.scm_stage(&targets, target);
                     }
+                }
+                None
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some((cursor, _)) = cursor_index {
+                    let targets = self.scm_targets(&cursor);
+                    let target = ScmTarget::Row(cursor, ScmRowAction::Discard);
+                    self.scm_request_discard(&targets, false, target);
                 }
                 None
             }
@@ -515,5 +705,38 @@ impl App {
             }
         }
         self.schedule_redraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discard_texts;
+
+    #[test]
+    fn discard_dialog_texts() {
+        let (title, message, warning) = discard_texts(false, 1, 0, Some("a.rs"));
+        assert_eq!(title, "Discard changes in \u{201c}a.rs\u{201d}?");
+        assert_eq!(message, "This can't be undone.");
+        assert_eq!(warning, None);
+
+        let (_, _, warning) = discard_texts(false, 1, 1, Some("new.txt"));
+        assert_eq!(
+            warning.as_deref(),
+            Some("This file is untracked and will be deleted permanently.")
+        );
+
+        let (title, _, warning) = discard_texts(false, 3, 2, None);
+        assert_eq!(title, "Discard changes in 3 files?");
+        assert_eq!(
+            warning.as_deref(),
+            Some("2 untracked files will be deleted permanently.")
+        );
+
+        let (title, _, warning) = discard_texts(true, 5, 1, None);
+        assert_eq!(title, "Discard all changes?");
+        assert_eq!(
+            warning.as_deref(),
+            Some("1 untracked file will be deleted permanently.")
+        );
     }
 }

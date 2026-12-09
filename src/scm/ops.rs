@@ -2,6 +2,7 @@
 //! on `scm-worker` with the git CLI (hooks, signing and credential helpers
 //! behave as in the user's terminal).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -22,8 +23,13 @@ pub enum ScmOp {
     /// Paths relative to the repo root.
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
+    /// Reverts the working tree changes of these paths to the index;
+    /// untracked ones are deleted for good.
+    Discard(Vec<PathBuf>),
     StageAll,
     UnstageAll,
+    /// Every working tree change reverted, every untracked file deleted.
+    DiscardAll,
     /// «Add to .gitignore»: appends each path, anchored to the root.
     Ignore(Vec<PathBuf>),
 }
@@ -83,6 +89,14 @@ pub fn run(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
         }
         ScmOp::StageAll => git(repo, &["add", "-A"]),
         ScmOp::Ignore(paths) => append_gitignore(repo, paths),
+        ScmOp::Discard(paths) => {
+            if paths.is_empty() {
+                Ok(())
+            } else {
+                discard(repo, Some(paths))
+            }
+        }
+        ScmOp::DiscardAll => discard(repo, None),
         ScmOp::UnstageAll => {
             if has_head(repo) {
                 git(repo, &["reset", "-q"])
@@ -152,6 +166,83 @@ fn ignore_pattern(rel: &str) -> String {
         out.push_str("\\ ");
     }
     out
+}
+
+/// Discards the working tree changes of `paths` (all when `None`):
+/// tracked files go back to their index version (`git restore
+/// --worktree`), untracked ones are deleted with their emptied folders.
+/// Conflicted files are left for the merge flow.
+fn discard(repo: &Path, paths: Option<&[PathBuf]>) -> Result<(), ScmError> {
+    let unmerged: Vec<PathBuf> = ls_files(repo, &["--unmerged"], paths)?;
+    let changed: Vec<PathBuf> = ls_files(repo, &["--modified", "--deleted"], paths)?
+        .into_iter()
+        .filter(|p| !unmerged.contains(p))
+        .fold(Vec::new(), |mut acc, p| {
+            if !acc.contains(&p) {
+                acc.push(p);
+            }
+            acc
+        });
+    let untracked = ls_files(repo, &["--others", "--exclude-standard"], paths)?;
+    if !changed.is_empty() {
+        git_paths(repo, &["restore", "--worktree"], &changed)?;
+    }
+    for rel in untracked {
+        let path = repo.join(&rel);
+        if path.is_dir() {
+            // A nested repository: never deleted from here.
+            continue;
+        }
+        std::fs::remove_file(&path).map_err(|err| ScmError::Git {
+            code: -1,
+            stderr: format!("cannot delete {}: {err}", rel.display()),
+        })?;
+        // Folders left empty go too, up to the repo root.
+        let mut dir = path.parent();
+        while let Some(d) = dir {
+            if d == repo || std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    Ok(())
+}
+
+/// `git ls-files -z <flags>` of the whole repo, kept to `paths` (all when
+/// `None`; `ls-files` takes no pathspec file): repo-relative paths, each
+/// once. `--unmerged` lines (`mode oid stage<TAB>path`) give their path.
+fn ls_files(
+    repo: &Path,
+    flags: &[&str],
+    paths: Option<&[PathBuf]>,
+) -> Result<Vec<PathBuf>, ScmError> {
+    let out = GitCmd::new(repo)
+        .args(["-c", "core.quotepath=false", "ls-files", "-z"])
+        .args(flags)
+        .read_only()
+        .timeout(LOCAL_TIMEOUT)
+        .run();
+    if !out.success() {
+        return result_of(out).map(|()| Vec::new());
+    }
+    let wanted: Option<HashSet<String>> =
+        paths.map(|paths| paths.iter().map(|p| path_bytes(p)).collect());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let text = String::from_utf8_lossy(entry);
+        let rel = match text.split_once('\t') {
+            Some((_, path)) if flags.contains(&"--unmerged") => path,
+            _ => text.as_ref(),
+        };
+        let rel = rel.trim_end_matches('/');
+        if wanted.as_ref().is_some_and(|w| !w.contains(rel)) || !seen.insert(rel.to_owned()) {
+            continue;
+        }
+        found.push(PathBuf::from(rel));
+    }
+    Ok(found)
 }
 
 /// `true` when `HEAD` points at a commit (not an unborn branch).
@@ -349,6 +440,75 @@ mod tests {
             }
         );
         let _ = std::fs::remove_file(&lock);
+    }
+
+    #[test]
+    fn discard_reverts_selected_files_and_deletes_untracked() {
+        let Some(repo) = TempRepo::new("ops-discard") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.write("b.txt", "b\n");
+        repo.write("gone.txt", "g\n");
+        repo.commit_all("base");
+        repo.write("a.txt", "a changed\n");
+        repo.write("b.txt", "b changed\n");
+        repo.remove("gone.txt");
+        repo.write("new/dir/u.txt", "untracked\n");
+        // A staged change survives a discard of the working tree.
+        repo.write("s.txt", "staged\n");
+        repo.git(&["add", "s.txt"]);
+        repo.write("s.txt", "staged then edited\n");
+
+        let paths = vec![
+            PathBuf::from("a.txt"),
+            PathBuf::from("gone.txt"),
+            PathBuf::from("new/dir/u.txt"),
+            PathBuf::from("s.txt"),
+        ];
+        run(repo.path(), &ScmOp::Discard(paths)).expect("discard");
+        let read = |rel: &str| std::fs::read_to_string(repo.path().join(rel)).ok();
+        assert_eq!(read("a.txt").as_deref(), Some("a\n"));
+        assert_eq!(read("b.txt").as_deref(), Some("b changed\n"));
+        assert_eq!(read("gone.txt").as_deref(), Some("g\n"));
+        assert_eq!(read("s.txt").as_deref(), Some("staged\n"));
+        assert!(!repo.path().join("new").exists(), "emptied folders go too");
+        assert_eq!(repo.staged(), ["s.txt"]);
+    }
+
+    #[test]
+    fn discard_all_cleans_the_working_tree_but_keeps_ignored_and_staged() {
+        let Some(repo) = TempRepo::new("ops-discard-all") else {
+            return;
+        };
+        repo.write(".gitignore", "*.log\n");
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.write("a.txt", "changed\n");
+        repo.write("u.txt", "untracked\n");
+        repo.write("keep.log", "ignored\n");
+        repo.write("st.txt", "staged\n");
+        repo.git(&["add", "st.txt"]);
+
+        run(repo.path(), &ScmOp::DiscardAll).expect("discard all");
+        let status = repo.git(&["status", "--porcelain", "--untracked-files=all"]);
+        assert_eq!(status, "A  st.txt\n");
+        assert!(repo.path().join("keep.log").is_file());
+    }
+
+    #[test]
+    fn discard_works_before_the_first_commit() {
+        let Some(repo) = TempRepo::new("ops-discard-unborn") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.git(&["add", "a.txt"]);
+        repo.write("a.txt", "edited\n");
+        repo.write("u.txt", "u\n");
+        run(repo.path(), &ScmOp::DiscardAll).expect("discard all");
+        let a = std::fs::read_to_string(repo.path().join("a.txt")).expect("read");
+        assert_eq!(a, "a\n");
+        assert!(!repo.path().join("u.txt").exists());
     }
 
     #[test]

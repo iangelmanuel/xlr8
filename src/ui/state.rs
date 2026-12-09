@@ -85,6 +85,8 @@ pub enum WidgetId {
     BlockRerun(u64),
     /// `Close`, `Cancel` or `Don't ask again` of the close dialog (SPEC 14).
     CloseDialogButton(u8),
+    /// A button (or `Don't ask again`) of a confirmation dialog (SPEC 17).
+    ConfirmButton(u8),
     /// A URL of the Browser menu, most recent first (SPEC 14).
     BrowserMenuItem(u16),
     /// `Open port…` of the Browser menu.
