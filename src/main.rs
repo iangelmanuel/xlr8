@@ -34,6 +34,7 @@ mod pointer;
 mod ports;
 mod renderer;
 mod restore;
+mod scm;
 mod scroll;
 mod search;
 mod session;

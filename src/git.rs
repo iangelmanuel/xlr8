@@ -4,12 +4,11 @@
 //! The same thread also lists branches for completion (SPEC 09:
 //! `git for-each-ref`) per repo root, and the per-file changes of a repo
 //! for the file explorer (SPEC 13: `git status --porcelain=v2 -z` and
-//! `git diff --numstat -z`, 5 s timeout).
+//! `git diff --numstat -z`, 5 s timeout). Every command goes through the
+//! common runner of SPEC 17 (`scm::exec`) and is logged in Git Output.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -19,6 +18,8 @@ use std::time::{Duration, Instant};
 use winit::event_loop::EventLoopProxy;
 
 use crate::event::UserEvent;
+use crate::scm::exec::GitCmd;
+use crate::scm::output::RunEnd;
 
 /// Debounce window after a trigger before spawning `git`.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -32,13 +33,6 @@ const CHANGES_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Untracked files up to this size have their lines counted (`+N`).
 const UNTRACKED_COUNT_MAX: u64 = 5 * 1024 * 1024;
-
-/// Poll interval while waiting for a `git` subprocess with a timeout.
-const POLL_STEP: Duration = Duration::from_millis(10);
-
-/// Windows process creation flag that suppresses console window flashes.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Repository status snapshot shown in the status bar and sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,66 +488,18 @@ enum GitRun {
     Failed,
 }
 
+/// Runs a read-only `git` through the common runner (SPEC 17): no prompts,
+/// time limit with kill, logged in Git Output.
 fn run_git_outcome(cwd: &Path, args: &[&str], timeout: Duration) -> GitRun {
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            log::debug!("git {:?} spawn failed: {err}", args);
-            return GitRun::Failed;
-        }
-    };
-
-    // Drain stdout on a helper thread so large diffs never block on a full pipe.
-    let Some(mut stdout) = child.stdout.take() else {
-        return GitRun::Failed;
-    };
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    log::debug!("git {:?} timed out after {:?}", args, timeout);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                thread::sleep(POLL_STEP);
-            }
-            Err(err) => {
-                log::debug!("git {:?} wait failed: {err}", args);
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-
-    let bytes = reader.join().unwrap_or_default();
-    match status {
-        None => GitRun::Failed,
-        Some(status) if status.success() => GitRun::Ok(bytes),
-        Some(_) => GitRun::Exited,
+    let out = GitCmd::new(cwd)
+        .args(args)
+        .timeout(timeout)
+        .read_only()
+        .run();
+    match out.end {
+        RunEnd::Exited(0) => GitRun::Ok(out.stdout),
+        RunEnd::Exited(_) => GitRun::Exited,
+        RunEnd::SpawnFailed(_) | RunEnd::TimedOut | RunEnd::Cancelled => GitRun::Failed,
     }
 }
 
@@ -808,6 +754,7 @@ fn parse_numstat(stdout: &str) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::AtomicUsize;
 
     #[test]
