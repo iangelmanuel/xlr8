@@ -23,7 +23,8 @@ use crate::input::Mods;
 use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::files::panel::{
-    FilesHeaderAction, InlineEdit, InlineEditKind, PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand,
+    DRAG_EXPAND_DELAY, FileDrag, FilesHeaderAction, InlineEdit, InlineEditKind, PathIndex,
+    SHELL_INTEGRATION_DOCS, TreeCommand,
 };
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -2091,5 +2092,134 @@ impl App {
             FsOpKind::CreateDir | FsOpKind::Duplicate | FsOpKind::Delete { .. } => {}
         }
         self.schedule_redraw();
+    }
+
+    // -----------------------------------------------------------------------
+    // Drag & drop in the Files tree (SPEC 18)
+    // -----------------------------------------------------------------------
+
+    /// Begins a potential drag on a left mouse press over `WidgetId::FileRow(node)`.
+    pub(super) fn files_drag_start(&mut self, node: NodeId, pos: [f32; 2]) {
+        if node == ROOT
+            || self.sidebar.files.filtering()
+            || self.sidebar.files.inline_edit.is_some()
+        {
+            return;
+        }
+        let Some((name, is_dir)) = self.sidebar.files.tree.as_ref().and_then(|t| {
+            let n = t.node(node)?;
+            Some((n.name.clone(), matches!(n.kind, NodeKind::Dir { .. })))
+        }) else {
+            return;
+        };
+        self.sidebar.files.drag = Some(FileDrag {
+            source: node,
+            name,
+            is_dir,
+            start: pos,
+            pos,
+            active: false,
+            target_dir: None,
+            hover_expand: None,
+        });
+    }
+
+    /// Updates an in-progress Files tree drag on cursor motion. Returns `true`
+    /// while the drag is active and consumes cursor motion.
+    pub(super) fn files_drag_move(&mut self, pos: [f32; 2], threshold: f32) -> bool {
+        let Some(drag) = &mut self.sidebar.files.drag else {
+            return false;
+        };
+        drag.pos = pos;
+        if !drag.active {
+            let dx = pos[0] - drag.start[0];
+            let dy = pos[1] - drag.start[1];
+            if dx.hypot(dy) < threshold {
+                return false;
+            }
+            drag.active = true;
+        }
+        let source = drag.source;
+        let list_rect = self.sidebar.files.list_rect;
+        let inside_list = list_rect.contains(pos[0], pos[1]);
+        let hit_id = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+        let hovered_row = match hit_id {
+            Some(WidgetId::FileRow(n)) => Some(n),
+            _ => None,
+        };
+        let target_dir = if inside_list {
+            self.sidebar.files.resolve_drop_target(source, hovered_row)
+        } else {
+            None
+        };
+        let now = std::time::Instant::now();
+        let can_expand = hovered_row.filter(|&folder| {
+            inside_list && self.sidebar.files.can_auto_expand_on_drag(source, folder)
+        });
+        if let Some(drag) = &mut self.sidebar.files.drag {
+            drag.target_dir = target_dir;
+            match (can_expand, drag.hover_expand) {
+                (Some(folder), Some((prev, _))) if prev == folder => {}
+                (Some(folder), _) => drag.hover_expand = Some((folder, now)),
+                (None, _) => drag.hover_expand = None,
+            }
+        }
+        self.schedule_redraw();
+        true
+    }
+
+    /// Completes a Files drag on left mouse release. Returns `true` if a drag
+    /// was active (so the release does not also trigger a normal row click).
+    pub(super) fn files_drag_finish(&mut self) -> bool {
+        let Some(drag) = self.sidebar.files.drag.take() else {
+            return false;
+        };
+        if !drag.active {
+            return false;
+        }
+        if let Some(dest_dir) = drag.target_dir
+            && let Some((source_path, dest_path)) = self
+                .sidebar
+                .files
+                .tree
+                .as_ref()
+                .map(|t| (t.path(drag.source), t.path(dest_dir)))
+        {
+            let request = self.next_files_op_id();
+            self.send_fs_request(FsRequest::MovePath {
+                request,
+                source: source_path,
+                dest_dir: dest_path,
+            });
+        }
+        self.schedule_redraw();
+        true
+    }
+
+    /// Auto-expands a hovered closed folder after [`DRAG_EXPAND_DELAY`] during
+    /// an active drag, and returns the next wakeup instant (or `None` when idle).
+    pub(super) fn files_drag_tick(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let (folder, since) = self
+            .sidebar
+            .files
+            .drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| d.hover_expand)?;
+        let due = since + DRAG_EXPAND_DELAY;
+        if now < due {
+            return Some(due);
+        }
+        if let Some(drag) = &mut self.sidebar.files.drag {
+            drag.hover_expand = None;
+        }
+        let cmd = self.sidebar.files.expand(folder);
+        self.run_tree_command(cmd);
+        self.sync_watch();
+        self.schedule_redraw();
+        None
     }
 }

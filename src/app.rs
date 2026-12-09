@@ -1344,6 +1344,7 @@ impl App {
         self.panel_resizing = None;
         self.tab_drag = None;
         self.sidebar_tab_drag = None;
+        self.sidebar.files.drag = None;
         self.ui_state.pressed = None;
         match &mut self.settings_ui {
             Some(state) => {
@@ -2589,6 +2590,14 @@ impl App {
             self.files_confirm_key(event);
             return;
         }
+        if event.state == ElementState::Pressed
+            && event.logical_key == Key::Named(NamedKey::Escape)
+            && self.sidebar.files.drag.as_ref().is_some_and(|d| d.active)
+        {
+            self.sidebar.files.drag = None;
+            self.schedule_redraw();
+            return;
+        }
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
@@ -3543,6 +3552,9 @@ impl App {
                 return;
             }
         }
+        if self.files_drag_move([position.x as f32, position.y as f32], drag_threshold) {
+            return;
+        }
         if self.viewer_dragging {
             self.viewer_drag([position.x as f32, position.y as f32]);
             return;
@@ -4326,6 +4338,7 @@ impl App {
                                 });
                             }
                         }
+                        Some(WidgetId::FileRow(node)) => self.files_drag_start(node, pos),
                         Some(WidgetId::ViewerText) => self.viewer_press(pos),
                         Some(WidgetId::InputEditor) => {
                             if let Some(tab) = self.tabs.active_mut() {
@@ -4410,7 +4423,8 @@ impl App {
                     return;
                 }
                 let was_dragging = self.tab_drag.take().is_some_and(|d| d.active)
-                    || self.sidebar_tab_drag.take().is_some_and(|d| d.active);
+                    || self.sidebar_tab_drag.take().is_some_and(|d| d.active)
+                    || self.files_drag_finish();
                 if self.ui_state.pressed.is_some() || was_dragging {
                     if let Some(clicked) = self.ui_state.on_mouse_up(pos)
                         && !was_dragging
@@ -7172,6 +7186,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_git_output();
         let spinner_at = (!self.scm_pending.is_empty()).then_some(now + scm_ui::SPINNER_FRAME);
         let auto_fetch_at = self.auto_fetch_tick(now);
+        let files_drag_at = self.files_drag_tick(now);
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
@@ -7196,6 +7211,7 @@ impl ApplicationHandler<UserEvent> for App {
             background_at,
             spinner_at,
             auto_fetch_at,
+            files_drag_at,
         ]
         .into_iter()
         .flatten()

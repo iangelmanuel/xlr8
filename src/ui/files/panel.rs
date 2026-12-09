@@ -8,14 +8,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
 
 use crate::config::theme::ResolvedUiTokens;
 use crate::files::tree::{DirState, FileTree, FlatRow, GitBadge, NodeId, NodeKind, ROOT};
 use crate::ui::design::{
-    CAPTION, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, RADIUS_SM, ROW_COMPACT_H, SPACE, StateAlpha,
+    CAPTION, Elevation, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, RADIUS_SM, ROW_COMPACT_H, SPACE,
+    StateAlpha,
 };
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
@@ -248,6 +249,32 @@ fn next_char_boundary(s: &str, byte: usize) -> usize {
         .map_or(s.len(), |c| byte + c.len_utf8())
 }
 
+/// Hover duration over a closed folder before auto-expanding during a drag.
+pub const DRAG_EXPAND_DELAY: Duration = Duration::from_millis(500);
+
+/// Active drag-and-drop state inside the Files tree (SPEC 18).
+#[derive(Debug, Clone)]
+pub struct FileDrag {
+    /// Node being dragged (never `ROOT`).
+    pub source: NodeId,
+    /// Display name of the dragged entry (for the ghost row).
+    pub name: String,
+    /// Whether the dragged entry is a folder.
+    pub is_dir: bool,
+    /// Pointer position at mouse down.
+    pub start: [f32; 2],
+    /// Current pointer position in physical pixels.
+    pub pos: [f32; 2],
+    /// `true` once the pointer moved past the drag activation threshold.
+    pub active: bool,
+    /// Validated destination folder (`ROOT` for empty list space), or `None`
+    /// when outside the list or dropping here is disallowed (cycle / no-op).
+    pub target_dir: Option<NodeId>,
+    /// Closed folder currently hovered and when the hover began, for
+    /// auto-expansion after [`DRAG_EXPAND_DELAY`].
+    pub hover_expand: Option<(NodeId, Instant)>,
+}
+
 /// UI state of the Files section.
 #[derive(Debug, Default)]
 pub struct FilesPanel {
@@ -260,6 +287,8 @@ pub struct FilesPanel {
     pub cursor: Option<NodeId>,
     /// Active inline create/rename field in the tree (SPEC 18).
     pub inline_edit: Option<InlineEdit>,
+    /// Active drag-and-drop state in the tree (SPEC 18).
+    pub drag: Option<FileDrag>,
     /// Text of the sidebar search field while Files is the active section.
     pub filter: String,
     pub scroll_y: f32,
@@ -333,6 +362,7 @@ impl FilesPanel {
         self.rows.clear();
         self.cursor = None;
         self.inline_edit = None;
+        self.drag = None;
         self.scroll_y = 0.0;
     }
 
@@ -341,8 +371,84 @@ impl FilesPanel {
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
         self.expand_order.clear();
+        self.drag = None;
         self.refresh_rows();
         self.scroll_y = 0.0;
+    }
+
+    /// Whether `source` can be moved into `dest_dir`: blocks moving a folder
+    /// into itself or any descendant, and rejects moving an entry into its
+    /// current parent (no-op).
+    pub fn is_valid_drop_target(&self, source: NodeId, dest_dir: NodeId) -> bool {
+        let Some(tree) = &self.tree else {
+            return false;
+        };
+        if source == ROOT || source == dest_dir {
+            return false;
+        }
+        let Some(src) = tree.node(source) else {
+            return false;
+        };
+        if src.parent == Some(dest_dir) {
+            return false;
+        }
+        if dest_dir != ROOT && !self.is_dir(dest_dir) {
+            return false;
+        }
+        if matches!(src.kind, NodeKind::Dir { .. }) {
+            let mut cur = Some(dest_dir);
+            while let Some(id) = cur {
+                if id == source {
+                    return false;
+                }
+                cur = tree.node(id).and_then(|n| n.parent);
+            }
+        }
+        true
+    }
+
+    /// Resolves the target directory node for a drop onto `hovered_row`
+    /// (`None` means empty list space → `ROOT`): folders drop into themselves,
+    /// files drop into their parent folder. Returns `None` if moving `source`
+    /// there is invalid (cycle or already in that folder).
+    pub fn resolve_drop_target(
+        &self,
+        source: NodeId,
+        hovered_row: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let tree = self.tree.as_ref()?;
+        let candidate = match hovered_row {
+            None => ROOT,
+            Some(node) if self.is_dir(node) => node,
+            Some(node) => tree.node(node).and_then(|n| n.parent).unwrap_or(ROOT),
+        };
+        self.is_valid_drop_target(source, candidate)
+            .then_some(candidate)
+    }
+
+    /// Whether `folder` is a closed directory that can safely be auto-expanded
+    /// while dragging `source` over it (not `source` itself or a descendant).
+    pub fn can_auto_expand_on_drag(&self, source: NodeId, folder: NodeId) -> bool {
+        let Some(tree) = &self.tree else {
+            return false;
+        };
+        if folder == ROOT
+            || folder == source
+            || !self.is_dir(folder)
+            || self.expanded.contains(&folder)
+        {
+            return false;
+        }
+        if self.is_dir(source) {
+            let mut cur = Some(folder);
+            while let Some(id) = cur {
+                if id == source {
+                    return false;
+                }
+                cur = tree.node(id).and_then(|n| n.parent);
+            }
+        }
+        true
     }
 
     /// The filter has text: the section lists matching paths, not the tree.
@@ -905,6 +1011,24 @@ pub(crate) fn render_files(
     if row_h <= 0.0 {
         return;
     }
+    let active_drag = state.drag.as_ref().filter(|d| d.active).cloned();
+    if let Some(drag) = &active_drag
+        && drag.target_dir == Some(ROOT)
+    {
+        let inset = Rect::new(
+            list.x + pad * 0.5,
+            list.y + 1.0,
+            (list.w - pad).max(0.0),
+            (list.h - 2.0).max(0.0),
+        );
+        p.rect(
+            inset,
+            rgba(t.accent_soft, 0.35),
+            Some(rgba(t.focus, 0.9)),
+            p.s(RADIUS_MD),
+            list,
+        );
+    }
     let first = (state.scroll_y / row_h).floor() as usize;
     let visible = (list.h / row_h).ceil() as usize + 1;
     let indent = p.s(SPACE[4]);
@@ -961,19 +1085,32 @@ pub(crate) fn render_files(
             continue;
         };
         let id = WidgetId::FileRow(row.node);
+        let is_drag_source = active_drag.as_ref().is_some_and(|d| d.source == row.node);
+        let is_drop_target = active_drag
+            .as_ref()
+            .is_some_and(|d| d.target_dir == Some(row.node));
         let selected = state.cursor == Some(row.node);
-        if selected && focused {
+        if is_drop_target {
+            p.rect(
+                rect,
+                rgba(t.accent_soft, 0.9),
+                Some(rgba(t.focus, 1.0)),
+                p.s(RADIUS_MD),
+                list,
+            );
+        } else if selected && focused {
             p.rect(rect, rgba(t.accent_soft, 1.0), None, p.s(RADIUS_MD), list);
         } else if selected {
             let tint = p.fg(StateAlpha::SELECTED);
             p.rect(rect, tint, None, p.s(RADIUS_MD), list);
-        } else {
+        } else if active_drag.is_none() {
             let hover = ui_state.hover_t(id, now);
             if hover > 0.001 {
                 let tint = p.fg(StateAlpha::HOVER * hover);
                 p.rect(rect, tint, None, p.s(RADIUS_MD), list);
             }
         }
+        let row_alpha = if is_drag_source { 0.45 } else { 1.0 };
 
         let (icon, tooltip, name_color) = match &node.kind {
             NodeKind::Dir { state: dir, .. } => {
@@ -1005,11 +1142,11 @@ pub(crate) fn render_files(
             }
         };
         let icon_slot = Rect::new(x0 + chevron_w + gap * 0.5, rect.y, icon_px, rect.h);
-        p.file_icon(icon, icon_slot, icon_px, 1.0, clip);
+        p.file_icon(icon, icon_slot, icon_px, row_alpha, clip);
         let name_x = icon_slot.right() + gap;
         let mut name_right = rect.right() - p.s(SPACE[2]);
         if let Some(badge) = node.git {
-            let color = rgba(badge_color(&t, badge), 1.0);
+            let color = rgba(badge_color(&t, badge), row_alpha);
             if matches!(node.kind, NodeKind::Dir { .. }) {
                 // A folder: a dot in the color of its most severe change.
                 let dot = p.s(SPACE[2]).max(4.0);
@@ -1031,7 +1168,9 @@ pub(crate) fn render_files(
         let name_w = (name_right - name_x).max(0.0);
         if name_w > 4.0 {
             let shaped = p.styled(&node.name, LABEL, Some(name_w));
-            p.emit_centered_y(&shaped, name_x, rect.y, rect.h, name_color, clip);
+            let mut color = name_color;
+            color[3] *= row_alpha;
+            p.emit_centered_y(&shaped, name_x, rect.y, rect.h, color, clip);
         }
         hits.push(HitRegion {
             id,
@@ -1041,6 +1180,56 @@ pub(crate) fn render_files(
             enabled: true,
         });
     }
+
+    if let Some(drag) = &active_drag {
+        render_drag_ghost(p, drag, area, row_h, icon_px, gap);
+    }
+}
+
+/// Draws the dimmed floating ghost row following the pointer during a drag.
+fn render_drag_ghost(
+    p: &mut Painter,
+    drag: &FileDrag,
+    bounds: Rect,
+    row_h: f32,
+    icon_px: f32,
+    gap: f32,
+) {
+    let t = *p.tokens();
+    let pad_x = p.s(SPACE[3]);
+    let max_label_w = (bounds.w * 0.75 - pad_x * 2.0 - icon_px - gap).max(32.0);
+    let label = p.styled(&drag.name, LABEL, Some(max_label_w));
+    let ghost_w = (pad_x * 2.0 + icon_px + gap + label.width).min((bounds.w - 8.0).max(40.0));
+    let gx = (drag.pos[0] + p.s(SPACE[3])).clamp(
+        bounds.x + 2.0,
+        (bounds.right() - ghost_w - 2.0).max(bounds.x + 2.0),
+    );
+    let gy = (drag.pos[1] - row_h * 0.5).clamp(
+        bounds.y + 2.0,
+        (bounds.bottom() - row_h - 2.0).max(bounds.y + 2.0),
+    );
+    let ghost = Rect::new(gx.round(), gy.round(), ghost_w.round(), row_h.round());
+    let mut style = p.design.elevation(Elevation::Overlay);
+    style.surface[3] = 0.9;
+    if drag.target_dir.is_some() {
+        style.border = rgba(t.focus, 0.9);
+    }
+    p.surface(ghost, &style, p.s(RADIUS_MD), bounds);
+    let icon = if drag.is_dir {
+        folder_icon_named(&drag.name, false)
+    } else {
+        file_icon(&drag.name)
+    };
+    let icon_slot = Rect::new(ghost.x + pad_x, ghost.y, icon_px, ghost.h);
+    p.file_icon(icon, icon_slot, icon_px, 0.85, ghost);
+    p.emit_centered_y(
+        &label,
+        icon_slot.right() + gap,
+        ghost.y,
+        ghost.h,
+        p.fg(0.85),
+        ghost,
+    );
 }
 
 /// Draws the inline create/rename text input row with a live file/folder icon.
@@ -1587,5 +1776,39 @@ mod tests {
         assert!(p.expanded.is_empty());
         assert!(p.expand_order.is_empty());
         assert_eq!(p.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn drop_target_blocks_cycles_and_same_parent_and_resolves_root() {
+        let mut p = panel();
+        let a = id(&p, "a");
+        let b = id(&p, "b");
+        let c = id(&p, "c.txt");
+        p.expand(a);
+        let tree = p.tree.as_mut().unwrap();
+        tree.begin_load(a);
+        tree.apply_listing(a, Ok(vec![entry("sub", true), entry("inner.rs", false)]), 0);
+        p.refresh_rows();
+        let sub = id(&p, "a/sub");
+        let inner = id(&p, "a/inner.rs");
+
+        // Moving folder `a` into itself or its descendant `a/sub` is blocked.
+        assert!(!p.is_valid_drop_target(a, a));
+        assert!(!p.is_valid_drop_target(a, sub));
+        assert!(!p.can_auto_expand_on_drag(a, sub));
+        // Moving `a` into `ROOT` (its current parent) is a no-op -> rejected.
+        assert!(!p.is_valid_drop_target(a, ROOT));
+        // Moving `a` into sibling `b` is valid, and `b` can auto-expand.
+        assert!(p.is_valid_drop_target(a, b));
+        assert!(p.can_auto_expand_on_drag(a, b));
+
+        // Dropping `a/inner.rs` onto empty space targets `ROOT`.
+        assert_eq!(p.resolve_drop_target(inner, None), Some(ROOT));
+        // Dropping `a/inner.rs` onto sibling file `c.txt` targets `c.txt`'s parent (`ROOT`).
+        assert_eq!(p.resolve_drop_target(inner, Some(c)), Some(ROOT));
+        // Dropping `c.txt` onto `a/inner.rs` targets `a`.
+        assert_eq!(p.resolve_drop_target(c, Some(inner)), Some(a));
+        // Dropping `a/inner.rs` onto `a` (already its parent) is rejected.
+        assert_eq!(p.resolve_drop_target(inner, Some(a)), None);
     }
 }

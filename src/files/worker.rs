@@ -66,7 +66,6 @@ pub enum FsRequest {
     /// Duplicates a file or folder in place; answered as `FsOpDone`.
     DuplicatePath { request: u64, source: PathBuf },
     /// Moves a file or folder into `dest_dir`; answered as `FsOpDone`.
-    #[allow(dead_code)]
     MovePath {
         request: u64,
         source: PathBuf,
