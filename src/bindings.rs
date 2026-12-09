@@ -97,11 +97,23 @@ pub enum Action {
     TogglePanel,
     /// A new group of windows with one terminal (v0.17.0).
     NewGroup,
+    /// Source Control (SPEC 17), no default shortcut: commit the message
+    /// box.
+    GitCommit,
+    /// The branch picker.
+    GitCheckout,
+    /// Pull, then push.
+    GitSync,
+    GitFetch,
+    /// The AI commit message.
+    GitGenerateMessage,
+    /// The Git Output window.
+    GitOutput,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 47;
+    pub const COUNT: usize = 53;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -152,6 +164,12 @@ impl Action {
         Action::ReopenClosedTab,
         Action::TogglePanel,
         Action::NewGroup,
+        Action::GitCommit,
+        Action::GitCheckout,
+        Action::GitSync,
+        Action::GitFetch,
+        Action::GitGenerateMessage,
+        Action::GitOutput,
     ];
 
     /// Name in `config.json`.
@@ -204,6 +222,12 @@ impl Action {
             Action::ReopenClosedTab => "reopen_closed_tab",
             Action::TogglePanel => "toggle_panel",
             Action::NewGroup => "new_group",
+            Action::GitCommit => "git_commit",
+            Action::GitCheckout => "git_checkout",
+            Action::GitSync => "git_sync",
+            Action::GitFetch => "git_fetch",
+            Action::GitGenerateMessage => "git_generate_message",
+            Action::GitOutput => "git_output",
         }
     }
 
@@ -258,6 +282,12 @@ impl Action {
             Action::ReopenClosedTab => "Reopen Closed Terminal",
             Action::TogglePanel => "Toggle Tools Panel",
             Action::NewGroup => "New Group",
+            Action::GitCommit => "Git: Commit",
+            Action::GitCheckout => "Git: Checkout to\u{2026}",
+            Action::GitSync => "Git: Sync",
+            Action::GitFetch => "Git: Fetch",
+            Action::GitGenerateMessage => "Git: Generate Commit Message",
+            Action::GitOutput => "Show Git Output",
         }
     }
 
@@ -602,6 +632,14 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         },
         Some((ch('b'), primary_single.with(ModMask::ALT))),
         Some((ch('g'), secondary)),
+        // SPEC 17: git_commit, git_checkout, git_sync, git_fetch,
+        // git_generate_message, git_output (configurable, none by default).
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     ]
 }
 
@@ -1102,8 +1140,8 @@ mod tests {
             );
             // SPEC 09: open_stats, pause_history, clear_history and
             // reset_stats have no default shortcut; nor clear_saved_session
-            // (SPEC 14).
-            let unbound = 5;
+            // (SPEC 14); nor the six git_* actions (SPEC 17).
+            let unbound = 11;
             let expected = match platform {
                 // copy_or_interrupt and paste_or_literal are None on macOS.
                 Platform::Macos => Action::COUNT - unbound - 2,

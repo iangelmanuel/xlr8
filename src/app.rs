@@ -1105,7 +1105,13 @@ impl App {
                 Action::ToggleFiles => Icon::Folder,
                 Action::OpenBrowser => Icon::Globe,
                 Action::OpenInEditor => Icon::FileCode,
-                Action::OpenChanges => Icon::GitBranch,
+                Action::OpenChanges
+                | Action::GitCommit
+                | Action::GitCheckout
+                | Action::GitSync
+                | Action::GitFetch
+                | Action::GitGenerateMessage
+                | Action::GitOutput => Icon::GitBranch,
                 Action::ClearSavedSession => Icon::History,
                 Action::Copy | Action::CopyOrInterrupt => Icon::Copy,
                 Action::Paste | Action::PasteOrLiteral => Icon::Copy,
@@ -1140,6 +1146,15 @@ impl App {
             shortcut: None,
             icon: Icon::Settings,
         });
+        for command in crate::ui::palette::GitCommand::ALL {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Git(command),
+                category: "Action",
+                title: command.title().to_owned(),
+                shortcut: None,
+                icon: Icon::GitBranch,
+            });
+        }
         for command in FilesCommand::ALL {
             entries.push(PaletteEntry {
                 kind: PaletteKind::Files(command),
@@ -1270,6 +1285,7 @@ impl App {
                 }
             }
             PaletteKind::Browser(command) => self.browser_command(command),
+            PaletteKind::Git(command) => self.git_command(command),
         }
     }
 
@@ -5710,6 +5726,15 @@ impl App {
             }
             Action::OpenChanges => {
                 self.open_changes();
+                true
+            }
+            Action::GitCommit
+            | Action::GitCheckout
+            | Action::GitSync
+            | Action::GitFetch
+            | Action::GitGenerateMessage
+            | Action::GitOutput => {
+                self.git_action(action);
                 true
             }
             Action::ClearSavedSession => {

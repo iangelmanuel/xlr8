@@ -21,7 +21,7 @@ in `config.json`.
 | `select_tab_9` | `Ctrl+9` | `Cmd+9` | Jump to the last tab (when 9 or more tabs are open) |
 | `rename_tab` | `F2` | `Cmd+Shift+R` | Rename the active tab inline (`Enter` saves, `Esc` cancels, empty restores automatic title) |
 | `toggle_sidebar` | `Ctrl+B` | `Cmd+B` | Show or hide the Sessions panel (in `"both"` and `"sidebar"` layout modes). In a full-screen app (tmux, vim) the key goes to the app |
-| `toggle_panel` | `Ctrl+Alt+B` | `Cmd+Option+B` | Show or hide the tools panel (Changes, Files and Browser) on its last tab |
+| `toggle_panel` | `Ctrl+Alt+B` | `Cmd+Option+B` | Show or hide the tools panel (Source Control, Files and Browser) on its last tab |
 | `zoom_in` | `Ctrl+=` | `Cmd+=` | Zoom the whole interface and the terminal font for this session (not saved; the browser page keeps its own zoom) |
 | `zoom_out` | `Ctrl+-` | `Cmd+-` | Zoom out the interface and the terminal font |
 | `zoom_reset` | `Ctrl+0` | `Cmd+0` | Back to `font.size` |
@@ -53,6 +53,38 @@ in `config.json`.
 | `clear_history` | *(none)* | *(none)* | Empty the history (palette, asks for a second `Enter`) |
 | `reset_stats` | *(none)* | *(none)* | Reset the usage statistics (palette, asks for a second `Enter`) |
 
+### Source Control
+
+These actions have no default combination; set one in `keybindings` (or in
+Settings › Keybindings). They are also in the palette.
+
+| Action (`config.json`) | Windows / Linux | macOS | Description |
+| --- | --- | --- | --- |
+| `git_commit` | — | — | Commit the message box (`Git: Commit`) |
+| `git_checkout` | — | — | Open the branch picker (`Git: Checkout to…`) |
+| `git_sync` | — | — | Pull, then push (`Git: Sync`); publishes a branch without upstream |
+| `git_fetch` | — | — | Fetch the default remote (`Git: Fetch`) |
+| `git_generate_message` | — | — | Write the commit message with the OpenRouter model (`Git: Generate Commit Message`) |
+| `git_output` | — | — | Open the Git Output window (`Show Git Output`) |
+
+Palette-only: `Git: Commit (Amend)`, `Git: Undo Last Commit`, `Git: Create
+Branch…`, `Git: Pull`, `Git: Push`, `Git: Stash`, `Git: Pop Latest Stash`,
+`Git: Initialize Repository`, `Git: Clone…`, `Git: Publish Repository`.
+
+Inside the panel (fixed keys):
+
+| Key (Windows / Linux) | macOS | Where | What it does |
+| --- | --- | --- | --- |
+| `Ctrl+Enter` | `Cmd+Enter` | Message box | Commit (only there) |
+| `Ctrl+Z` | `Cmd+Z` | Message box | Undo (brings back the text an AI message replaced) |
+| `Esc` / `Tab` | `Esc` / `Tab` | Message box | Back to the terminal |
+| `↑` / `↓` (`Shift` extends) | same | File list | Move the selection |
+| `Enter` | `Enter` | File list | Open the diff (a conflicted file opens with its markers) |
+| `Space` | `Space` | File list | Stage or unstage the row (the selection when it is selected) |
+| `Delete` | `Delete` | File list | Discard (asks first) |
+| `Shift+F10` / menu key | same | File list | The row's menu |
+| `Ctrl+click` / `Shift+click` | `Cmd+click` / `Shift+click` | File list | Toggle / extend the selection |
+
 ### Settings
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
@@ -64,7 +96,7 @@ in `config.json`.
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
 | `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | Show the tools panel on its Files tab and focus the tree; closes it when it already shows Files |
-| `open_changes` | `Ctrl+Shift+X` | `Cmd+Shift+X` | Show the tools panel on its Changes tab; closes it when it already shows Changes |
+| `open_changes` | `Ctrl+Shift+X` | `Cmd+Shift+X` | Show the tools panel on its Source Control tab; closes it when it already shows Source Control |
 | `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | With a file view open, open that file in the external editor at the top visible line (or the selection's); otherwise open the active tab's folder |
 
 Inside the file and diff view these keys are fixed (not in `keybindings`, like the
@@ -105,7 +137,7 @@ else in xlr8 gives the keyboard back to the terminal.
 
 The palette has the `Browser: …` commands (Float / Dock, Reload, Open
 DevTools, Next Viewport, Zoom In/Out/Reset, Copy URL, Open Page in System
-Browser, Clear Data and Reload) and `Files: Float / Dock Files and Changes`.
+Browser, Clear Data and Reload) and `Files: Float / Dock Files and Source Control`.
 
 With `browser.embedded: false`, in the Browser menu: `↑`/`↓` move, `Enter`
 opens the selected URL (or the typed port), digits go to `Open port…`,

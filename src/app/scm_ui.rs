@@ -1367,6 +1367,82 @@ impl App {
         self.schedule_redraw();
     }
 
+    /// Whether the panel knows its repo; if not, it opens on Source Control
+    /// (the repo loads) and a toast asks to run the command again.
+    fn scm_repo_ready(&mut self) -> bool {
+        if self.changes.is_some() && self.repo_info.is_some() {
+            return true;
+        }
+        if !(self.tools_visible() && self.tools_tab == crate::ui::sidebar::ToolsTab::Changes) {
+            self.open_tools(crate::ui::sidebar::ToolsTab::Changes);
+        }
+        let message = if self.changes_answered && self.changes.is_none() {
+            "Not a git repository: initialize or clone one in Source Control"
+        } else {
+            "Source Control is reading the repository: run the command again"
+        };
+        self.push_toast(ToastKind::Info, message.to_owned());
+        false
+    }
+
+    /// A Source Control action (shortcut or palette, SPEC 17).
+    pub(super) fn git_action(&mut self, action: crate::bindings::Action) {
+        use crate::bindings::Action;
+        if action == Action::GitOutput {
+            return self.open_git_output();
+        }
+        if !self.scm_repo_ready() {
+            return;
+        }
+        match action {
+            Action::GitCommit => self.scm_commit(false),
+            Action::GitCheckout => self.open_branch_picker(),
+            Action::GitSync => self.scm_sync(),
+            Action::GitFetch => self.scm_fetch(false, false),
+            Action::GitGenerateMessage => self.ai_generate(),
+            _ => {}
+        }
+    }
+
+    /// A palette-only Source Control command (SPEC 17).
+    pub(super) fn git_command(&mut self, command: crate::ui::palette::GitCommand) {
+        use crate::ui::palette::GitCommand;
+        match command {
+            GitCommand::InitRepository => return self.scm_init(),
+            GitCommand::Clone => return self.scm_clone(),
+            _ => {}
+        }
+        if !self.scm_repo_ready() {
+            return;
+        }
+        match command {
+            GitCommand::CommitAmend => self.scm_commit(true),
+            GitCommand::UndoLastCommit => self.scm_undo_last_commit(false),
+            GitCommand::CreateBranch => self.open_branch_picker_for(ScmMenuAction::BranchCreate),
+            GitCommand::Pull => self.scm_remote_op(RemoteNeed::Pull { rebase: false }),
+            GitCommand::Push => self.scm_remote_op(RemoteNeed::Push {
+                force_with_lease: false,
+            }),
+            GitCommand::Stash => {
+                self.prompt = Prompt::BranchPicker(Box::new(BranchPicker::stash_message(false)));
+                self.schedule_redraw();
+            }
+            GitCommand::PopLatestStash => {
+                let has = self
+                    .repo_info
+                    .as_ref()
+                    .is_some_and(|i| !i.stashes.is_empty());
+                if has {
+                    self.scm_stash_action(0, StashAction::Pop);
+                } else {
+                    self.push_toast(ToastKind::Info, "No stash to pop".to_owned());
+                }
+            }
+            GitCommand::PublishRepository => self.scm_publish_repo(),
+            GitCommand::InitRepository | GitCommand::Clone => {}
+        }
+    }
+
     /// «Initialize Repository»: `git init` in the focused terminal's folder.
     pub(super) fn scm_init(&mut self) {
         let Some(dir) = self.active_tab().and_then(|t| t.cwd.clone()) else {

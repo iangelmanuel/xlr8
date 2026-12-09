@@ -40,6 +40,54 @@ pub enum PaletteKind {
     OpenPort,
     /// Built-in browser and floating panel commands (SPEC 14).
     Browser(BrowserCommand),
+    /// Source Control commands without an action of their own (SPEC 17).
+    Git(GitCommand),
+}
+
+/// Palette-only Source Control commands (SPEC 17); the others are
+/// actions (`git_commit`, `git_checkout`…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitCommand {
+    CommitAmend,
+    UndoLastCommit,
+    CreateBranch,
+    Pull,
+    Push,
+    Stash,
+    PopLatestStash,
+    InitRepository,
+    Clone,
+    PublishRepository,
+}
+
+impl GitCommand {
+    pub const ALL: [GitCommand; 10] = [
+        GitCommand::CommitAmend,
+        GitCommand::UndoLastCommit,
+        GitCommand::CreateBranch,
+        GitCommand::Pull,
+        GitCommand::Push,
+        GitCommand::Stash,
+        GitCommand::PopLatestStash,
+        GitCommand::InitRepository,
+        GitCommand::Clone,
+        GitCommand::PublishRepository,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            GitCommand::CommitAmend => "Git: Commit (Amend)",
+            GitCommand::UndoLastCommit => "Git: Undo Last Commit",
+            GitCommand::CreateBranch => "Git: Create Branch\u{2026}",
+            GitCommand::Pull => "Git: Pull",
+            GitCommand::Push => "Git: Push",
+            GitCommand::Stash => "Git: Stash",
+            GitCommand::PopLatestStash => "Git: Pop Latest Stash",
+            GitCommand::InitRepository => "Git: Initialize Repository",
+            GitCommand::Clone => "Git: Clone\u{2026}",
+            GitCommand::PublishRepository => "Git: Publish Repository",
+        }
+    }
 }
 
 /// Palette-only commands of the built-in browser and the floating panels
