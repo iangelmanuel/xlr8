@@ -48,6 +48,20 @@
     "chip_background": "#121212",
     "chip_text": "#d4d4d4",
     "chrome": "#000000",
-    "scrim": "#000000"
+    "scrim": "#000000",
+    "syntax": {
+      "comment": "#8f8f8f",
+      "string": "#62c073",
+      "number": "#52a8ff",
+      "keyword": "#f75f8f",
+      "function": "#bf7af0",
+      "type": "#52a8ff",
+      "parameter": "#ff990a",
+      "tag": "#62c073",
+      "property": "#52a8ff",
+      "operator": "#f75f8f",
+      "punctuation": "#a1a1a1",
+      "heading": "#52a8ff"
+    }
   }
 }

@@ -47,6 +47,20 @@
     "accent_soft": "#ededed",
     "chip_background": "#f5f5f5",
     "chip_text": "#2b2b2b",
-    "chrome": "#ffffff"
+    "chrome": "#ffffff",
+    "syntax": {
+      "comment": "#666666",
+      "string": "#067a6e",
+      "number": "#0068d6",
+      "keyword": "#d11a61",
+      "function": "#7820bc",
+      "type": "#0068d6",
+      "parameter": "#a35200",
+      "tag": "#067a6e",
+      "property": "#0068d6",
+      "operator": "#d11a61",
+      "punctuation": "#666666",
+      "heading": "#0068d6"
+    }
   }
 }

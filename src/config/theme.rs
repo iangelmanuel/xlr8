@@ -344,8 +344,9 @@ pub struct UiTokens {
     pub syntax: Option<SyntaxTokens>,
 }
 
-/// Syntax highlighting colors (SPEC 13). A missing color comes from the
-/// theme's ANSI palette (see [`resolve_ui`]).
+/// Syntax highlighting colors (SPEC 13, extended in SPEC 18). A missing color
+/// comes from the theme's ANSI palette or another syntax token (see
+/// [`resolve_ui`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SyntaxTokens {
@@ -370,7 +371,16 @@ pub struct SyntaxTokens {
     /// Parameters and attribute names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter: Option<Rgb>,
-    /// Punctuation and operators.
+    /// HTML, XML and JSX tag names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<Rgb>,
+    /// Object properties and key names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<Rgb>,
+    /// Language operators (`+`, `==`, `=>`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<Rgb>,
+    /// Punctuation and delimiters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punctuation: Option<Rgb>,
     /// Markup headings (drawn bold).
@@ -386,7 +396,7 @@ impl SyntaxTokens {
 }
 
 /// JSON keys of [`SyntaxTokens`], in field order.
-pub const SYNTAX_KEYS: [&str; 9] = [
+pub const SYNTAX_KEYS: [&str; 12] = [
     "comment",
     "string",
     "number",
@@ -394,6 +404,9 @@ pub const SYNTAX_KEYS: [&str; 9] = [
     "function",
     "type",
     "parameter",
+    "tag",
+    "property",
+    "operator",
     "punctuation",
     "heading",
 ];
@@ -408,6 +421,9 @@ pub struct ResolvedSyntax {
     pub function: Rgb,
     pub r#type: Rgb,
     pub parameter: Rgb,
+    pub tag: Rgb,
+    pub property: Rgb,
+    pub operator: Rgb,
     pub punctuation: Rgb,
     pub heading: Rgb,
 }
@@ -484,6 +500,9 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 /// | `syntax.function` | ANSI blue (4) |
 /// | `syntax.type` | ANSI cyan (6) |
 /// | `syntax.parameter` | ANSI bright red (9) |
+/// | `syntax.tag` | `syntax.string` |
+/// | `syntax.property` | `syntax.parameter` |
+/// | `syntax.operator` | `syntax.punctuation` |
 /// | `syntax.punctuation` | `foreground` at 80 % (`mix(background, foreground, 0.8)`) |
 /// | `syntax.heading` | ANSI blue (4) |
 pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
@@ -548,17 +567,23 @@ pub fn resolve_ui(theme: &Theme) -> ResolvedUiTokens {
 fn resolve_syntax(theme: &Theme) -> ResolvedSyntax {
     let s = theme.ui.syntax.unwrap_or_default();
     let a = &theme.ansi;
+    let string = s.string.unwrap_or(a.green);
+    let parameter = s.parameter.unwrap_or(a.bright_red);
+    let punctuation = s
+        .punctuation
+        .unwrap_or_else(|| mix(theme.background, theme.foreground, 0.8));
     ResolvedSyntax {
         comment: s.comment.unwrap_or(theme.ui.text_muted),
-        string: s.string.unwrap_or(a.green),
+        string,
         number: s.number.unwrap_or(a.yellow),
         keyword: s.keyword.unwrap_or(a.magenta),
         function: s.function.unwrap_or(a.blue),
         r#type: s.r#type.unwrap_or(a.cyan),
-        parameter: s.parameter.unwrap_or(a.bright_red),
-        punctuation: s
-            .punctuation
-            .unwrap_or_else(|| mix(theme.background, theme.foreground, 0.8)),
+        parameter,
+        tag: s.tag.unwrap_or(string),
+        property: s.property.unwrap_or(parameter),
+        operator: s.operator.unwrap_or(punctuation),
+        punctuation,
         heading: s.heading.unwrap_or(a.blue),
     }
 }
@@ -864,6 +889,9 @@ fn syntax_tokens(r: &mut Reader<'_>, ui: &Map<String, Value>) -> Option<SyntaxTo
         function: opt_color(r, obj, "function", p),
         r#type: opt_color(r, obj, "type", p),
         parameter: opt_color(r, obj, "parameter", p),
+        tag: opt_color(r, obj, "tag", p),
+        property: opt_color(r, obj, "property", p),
+        operator: opt_color(r, obj, "operator", p),
         punctuation: opt_color(r, obj, "punctuation", p),
         heading: opt_color(r, obj, "heading", p),
     };
@@ -1227,8 +1255,65 @@ pub(crate) mod tests {
         assert_eq!(s.function, Rgb(0, 0, 0xaa));
         assert_eq!(s.r#type, Rgb(0, 0xaa, 0xaa));
         assert_eq!(s.parameter, Rgb(0xff, 0x55, 0x55));
+        assert_eq!(s.tag, s.string);
+        assert_eq!(s.property, s.parameter);
+        assert_eq!(s.operator, s.punctuation);
         assert_eq!(s.punctuation, Rgb(0xcc, 0xcc, 0xcc));
         assert_eq!(s.heading, Rgb(0, 0, 0xaa));
+    }
+
+    #[test]
+    fn vercel_docs_syntax_palette_applies_only_to_xlr8_dark_and_light() {
+        let dark = resolve_ui(&Theme::base(Variant::Dark)).syntax;
+        assert_eq!(dark.comment.to_string(), "#8f8f8f");
+        assert_eq!(dark.string.to_string(), "#62c073");
+        assert_eq!(dark.number.to_string(), "#52a8ff");
+        assert_eq!(dark.keyword.to_string(), "#f75f8f");
+        assert_eq!(dark.function.to_string(), "#bf7af0");
+        assert_eq!(dark.r#type.to_string(), "#52a8ff");
+        assert_eq!(dark.parameter.to_string(), "#ff990a");
+        assert_eq!(dark.tag.to_string(), "#62c073");
+        assert_eq!(dark.property.to_string(), "#52a8ff");
+        assert_eq!(dark.operator.to_string(), "#f75f8f");
+        assert_eq!(dark.punctuation.to_string(), "#a1a1a1");
+        assert_eq!(dark.heading.to_string(), "#52a8ff");
+
+        let light = resolve_ui(&Theme::base(Variant::Light)).syntax;
+        assert_eq!(light.comment.to_string(), "#666666");
+        assert_eq!(light.string.to_string(), "#067a6e");
+        assert_eq!(light.number.to_string(), "#0068d6");
+        assert_eq!(light.keyword.to_string(), "#d11a61");
+        assert_eq!(light.function.to_string(), "#7820bc");
+        assert_eq!(light.r#type.to_string(), "#0068d6");
+        assert_eq!(light.parameter.to_string(), "#a35200");
+        assert_eq!(light.tag.to_string(), "#067a6e");
+        assert_eq!(light.property.to_string(), "#0068d6");
+        assert_eq!(light.operator.to_string(), "#d11a61");
+        assert_eq!(light.punctuation.to_string(), "#666666");
+        assert_eq!(light.heading.to_string(), "#0068d6");
+
+        // All other bundled themes keep their existing palette without ui.syntax overrides.
+        for (name, json) in BUNDLED {
+            let theme = parse_clean(json);
+            if matches!(*name, "xlr8 Dark" | "xlr8 Light") {
+                assert!(theme.ui.syntax.is_some(), "{name} should define ui.syntax");
+            } else {
+                assert_eq!(theme.ui.syntax, None, "{name} should not define ui.syntax");
+            }
+        }
+    }
+
+    #[test]
+    fn user_theme_without_new_syntax_tokens_derives_them_without_warnings() {
+        let theme = parse_clean(
+            r##"{ "name": "Legacy", "ui": { "syntax": {
+                "string": "#11aa22", "parameter": "#cc8800", "punctuation": "#778899"
+            } } }"##,
+        );
+        let s = resolve_ui(&theme).syntax;
+        assert_eq!(s.tag, Rgb(0x11, 0xaa, 0x22));
+        assert_eq!(s.property, Rgb(0xcc, 0x88, 0x00));
+        assert_eq!(s.operator, Rgb(0x77, 0x88, 0x99));
     }
 
     #[test]

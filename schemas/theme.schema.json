@@ -537,6 +537,39 @@
           ],
           "description": "Parameters and attribute names."
         },
+        "tag": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "HTML, XML and JSX tag names."
+        },
+        "property": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Object properties and key names."
+        },
+        "operator": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Language operators (`+`, `==`, `=>`…)."
+        },
         "punctuation": {
           "anyOf": [
             {
@@ -546,7 +579,7 @@
               "type": "null"
             }
           ],
-          "description": "Punctuation and operators."
+          "description": "Punctuation and delimiters."
         },
         "heading": {
           "anyOf": [
@@ -560,7 +593,7 @@
           "description": "Markup headings (drawn bold)."
         }
       },
-      "description": "Syntax highlighting colors (SPEC 13). A missing color comes from the theme's ANSI palette (see [`resolve_ui`])."
+      "description": "Syntax highlighting colors (SPEC 13, extended in SPEC 18). A missing color comes from the theme's ANSI palette or another syntax token (see [`resolve_ui`])."
     }
   }
 }

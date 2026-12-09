@@ -50,6 +50,9 @@ pub enum SyntaxColor {
     Function,
     Type,
     Parameter,
+    Tag,
+    Property,
+    Operator,
     Punctuation,
     Heading,
     Plain,
@@ -134,8 +137,12 @@ fn table() -> &'static [(Scope, SyntaxColor)] {
             ("entity.name.class", Type),
             ("variable.parameter", Parameter),
             ("entity.other.attribute-name", Parameter),
+            ("entity.name.tag", Tag),
+            ("variable.other.property", Property),
+            ("support.type.property-name", Property),
+            ("meta.object-literal.key", Property),
+            ("keyword.operator", Operator),
             ("punctuation", Punctuation),
-            ("keyword.operator", Punctuation),
             ("markup.heading", Heading),
         ]
         .into_iter()
@@ -503,7 +510,20 @@ mod tests {
         let root = |s| Scope::new(s).unwrap();
         assert_eq!(
             color_of(&[root("keyword.operator.rust")]),
-            SyntaxColor::Punctuation
+            SyntaxColor::Operator
+        );
+        assert_eq!(color_of(&[root("entity.name.tag.html")]), SyntaxColor::Tag);
+        assert_eq!(
+            color_of(&[root("variable.other.property.js")]),
+            SyntaxColor::Property
+        );
+        assert_eq!(
+            color_of(&[root("support.type.property-name.json")]),
+            SyntaxColor::Property
+        );
+        assert_eq!(
+            color_of(&[root("meta.object-literal.key.ts")]),
+            SyntaxColor::Property
         );
         assert_eq!(color_of(&[root("source.rust")]), SyntaxColor::Plain);
     }

@@ -134,6 +134,47 @@ mod tests {
     }
 
     #[test]
+    fn vercel_docs_syntax_tokens_pass_aa_contrast() {
+        for variant in [
+            crate::config::theme::Variant::Dark,
+            crate::config::theme::Variant::Light,
+        ] {
+            let theme = Theme::base(variant);
+            let s = resolve_ui(&theme).syntax;
+            let bg = theme.background;
+            let tokens = [
+                ("comment", s.comment),
+                ("string", s.string),
+                ("number", s.number),
+                ("keyword", s.keyword),
+                ("function", s.function),
+                ("type", s.r#type),
+                ("parameter", s.parameter),
+                ("tag", s.tag),
+                ("property", s.property),
+                ("operator", s.operator),
+                ("punctuation", s.punctuation),
+                ("heading", s.heading),
+            ];
+            let mut failures = Vec::new();
+            for (name, color) in tokens {
+                let ratio = contrast_ratio(color, bg);
+                if ratio < AA_TEXT {
+                    failures.push(format!(
+                        "{} syntax.{name} ({color} on {bg}) = {ratio:.2}",
+                        theme.name
+                    ));
+                }
+            }
+            assert!(
+                failures.is_empty(),
+                "syntax tokens below {AA_TEXT}:1:\n{}",
+                failures.join("\n")
+            );
+        }
+    }
+
+    #[test]
     fn luminance_matches_known_values() {
         assert_eq!(relative_luminance(Rgb(0, 0, 0)), 0.0);
         assert!((relative_luminance(Rgb(0xff, 0xff, 0xff)) - 1.0).abs() < 1e-6);

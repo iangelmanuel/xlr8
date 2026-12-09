@@ -1617,12 +1617,14 @@ impl App {
                 }
                 SettingsAction::ThemeFile(op) => {
                     let job = match op {
-                        ThemeFileOp::Write { file, theme } => {
-                            SettingsJob::WriteTheme { file, theme }
-                        }
-                        ThemeFileOp::Rename { from, theme } => {
-                            SettingsJob::RenameTheme { from, theme }
-                        }
+                        ThemeFileOp::Write { file, theme } => SettingsJob::WriteTheme {
+                            file,
+                            theme: *theme,
+                        },
+                        ThemeFileOp::Rename { from, theme } => SettingsJob::RenameTheme {
+                            from,
+                            theme: *theme,
+                        },
                         ThemeFileOp::Delete(file) => SettingsJob::DeleteTheme(file),
                     };
                     match &self.settings_worker {

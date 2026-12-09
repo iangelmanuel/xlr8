@@ -39,8 +39,8 @@ pub enum ThemeAction {
 /// File operations the gallery asks `settings-worker` for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThemeFileOp {
-    Write { file: PathBuf, theme: Theme },
-    Rename { from: PathBuf, theme: Theme },
+    Write { file: PathBuf, theme: Box<Theme> },
+    Rename { from: PathBuf, theme: Box<Theme> },
     Delete(PathBuf),
 }
 
@@ -120,7 +120,7 @@ pub fn press_action(
             out.actions
                 .push(SettingsAction::ThemeFile(ThemeFileOp::Write {
                     file,
-                    theme,
+                    theme: Box::new(theme),
                 }));
             // The copy opens in the editor.
             super::theme_editor::open(state, i + 1);
@@ -201,7 +201,7 @@ pub fn commit_rename(
     out.actions
         .push(SettingsAction::ThemeFile(ThemeFileOp::Rename {
             from,
-            theme,
+            theme: Box::new(theme),
         }));
     if was_active {
         patch_theme(state, &new, out);

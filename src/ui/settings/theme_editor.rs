@@ -119,7 +119,7 @@ fn changed(state: &mut SettingsState, out: &mut Outcome) {
     out.actions
         .push(SettingsAction::ThemeFile(ThemeFileOp::Write {
             file,
-            theme,
+            theme: Box::new(theme),
         }));
     out.redraw = true;
 }
@@ -334,7 +334,7 @@ pub fn commit(
             out.actions
                 .push(SettingsAction::ThemeFile(ThemeFileOp::Rename {
                     from,
-                    theme,
+                    theme: Box::new(theme),
                 }));
             if was_active {
                 state.emit_patch(

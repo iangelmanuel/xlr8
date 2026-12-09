@@ -67,7 +67,7 @@ pub const CHANNEL_MAX: [f32; 3] = [360.0, 1.0, 1.0];
 pub const CHANNEL_NAMES: [&str; 3] = ["H", "S", "V"];
 
 /// Number of editable colors of a theme.
-pub const COLOR_COUNT: usize = 59;
+pub const COLOR_COUNT: usize = 62;
 /// Index of the first optional `ui` token (SPEC 12).
 const FIRST_OPTIONAL_UI: usize = 36;
 /// Index of the first SPEC 13 diff token (`ui.diff_added_bg`).
@@ -163,8 +163,11 @@ pub fn fallback(t: &Theme, i: usize) -> Option<Rgb> {
         54 => r.syntax.function,
         55 => r.syntax.r#type,
         56 => r.syntax.parameter,
-        57 => r.syntax.punctuation,
-        58 => r.syntax.heading,
+        57 => r.syntax.tag,
+        58 => r.syntax.property,
+        59 => r.syntax.operator,
+        60 => r.syntax.punctuation,
+        61 => r.syntax.heading,
         _ => return None,
     })
 }
@@ -179,8 +182,11 @@ fn syntax_slot(s: &mut SyntaxTokens, i: usize) -> Option<&mut Option<Rgb>> {
         4 => &mut s.function,
         5 => &mut s.r#type,
         6 => &mut s.parameter,
-        7 => &mut s.punctuation,
-        8 => &mut s.heading,
+        7 => &mut s.tag,
+        8 => &mut s.property,
+        9 => &mut s.operator,
+        10 => &mut s.punctuation,
+        11 => &mut s.heading,
         _ => return None,
     })
 }
@@ -475,14 +481,17 @@ mod tests {
         assert_eq!(color_section(49), "Diff");
         assert_eq!(color_key(50), "ui.syntax.comment");
         assert_eq!(color_key(55), "ui.syntax.type");
-        assert_eq!(color_key(58), "ui.syntax.heading");
-        assert_eq!(color_section(58), "Syntax");
+        assert_eq!(color_key(57), "ui.syntax.tag");
+        assert_eq!(color_key(58), "ui.syntax.property");
+        assert_eq!(color_key(59), "ui.syntax.operator");
+        assert_eq!(color_key(61), "ui.syntax.heading");
+        assert_eq!(color_section(61), "Syntax");
     }
 
     #[test]
     fn syntax_colors_unset_leave_no_syntax_object() {
         let mut t = Theme::base(Variant::Dark);
-        assert_eq!(t.ui.syntax, None);
+        t.ui.syntax = None;
         set(&mut t, 53, Some(Rgb(1, 2, 3)));
         assert_eq!(t.ui.syntax.and_then(|s| s.keyword), Some(Rgb(1, 2, 3)));
         assert_eq!(fallback(&t, 53), Some(Rgb(1, 2, 3)));
@@ -522,6 +531,9 @@ mod tests {
                 "ui.syntax.function",
                 "ui.syntax.type",
                 "ui.syntax.parameter",
+                "ui.syntax.tag",
+                "ui.syntax.property",
+                "ui.syntax.operator",
                 "ui.syntax.punctuation",
                 "ui.syntax.heading",
             ]
