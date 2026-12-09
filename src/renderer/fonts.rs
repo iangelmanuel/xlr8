@@ -1048,10 +1048,10 @@ mod tests {
     }
 
     #[test]
-    fn default_font_params_match_v0_4_0() {
+    fn default_font_params_match_v0_19_0() {
         let p = FontParams::default();
         assert_eq!(p.family, None);
-        assert_eq!((p.size, p.line_height), (16.0, 1.3));
+        assert_eq!((p.size, p.line_height), (17.0, 1.3));
         assert_eq!((p.weight, p.bold_weight), (400, 700));
     }
 

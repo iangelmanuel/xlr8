@@ -251,6 +251,10 @@ pub struct SettingsState {
     pub focus_visible: bool,
     /// Scrollable page area of the last frame.
     pub content_rect: Rect,
+    /// The whole screen of the last frame (the terminals' place, between
+    /// the side panels): clicks and the wheel outside it go to the rest of
+    /// the window.
+    pub area: Rect,
     /// When the screen was opened, until its first frame is presented (for
     /// the `settings opened in N ms` log).
     pub opened_at: Option<Instant>,
@@ -308,6 +312,7 @@ impl SettingsState {
             focus: None,
             focus_visible: false,
             content_rect: Rect::default(),
+            area: Rect::default(),
             opened_at: Some(now),
             values,
             edit: None,
@@ -391,7 +396,8 @@ fn hit(hits: &mut Vec<HitRegion>, id: WidgetId, rect: Rect, cursor: CursorIcon) 
     });
 }
 
-/// Draws the settings screen over the whole `viewport`.
+/// Draws the settings screen over `viewport`: the terminals' place, between
+/// the side panels, as the Stats view (v0.19.0).
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings(
     state: &mut SettingsState,
@@ -407,8 +413,10 @@ pub fn render_settings(
 ) {
     if viewport.w <= 0.0 || viewport.h <= 0.0 {
         state.content_rect = Rect::default();
+        state.area = Rect::default();
         return;
     }
+    state.area = viewport;
     out.finish_layer();
     let mut p = Painter::new(renderer, text_cache, out, theme, scale);
     let t = *p.tokens();
@@ -535,7 +543,8 @@ pub fn render_settings(
     let inner_w = p
         .s(SETTINGS_CONTENT_MAX_W)
         .min((content.w - pad * 2.0).max(0.0));
-    let x0 = content.x + pad;
+    // Centered in the page area, as the Stats view is (v0.19.0).
+    let x0 = content.x + ((content.w - inner_w) * 0.5).floor().max(pad);
     let start_y = content.y + p.s(SPACE[6]) - state.scroll;
     let searching = !state.search.trim().is_empty();
     let title = if searching {

@@ -59,6 +59,7 @@ pub fn render_tooltip(
     text_cache: &mut TextCache,
     out: &mut UiDrawList,
 ) {
+    let cursor = ui_state.cursor_pos;
     let Some((region, alpha)) = ui_state.active_tooltip(now) else {
         return;
     };
@@ -73,7 +74,14 @@ pub fn render_tooltip(
     let mut p = widgets::Painter::new(renderer, text_cache, out, theme, scale);
     let gap = p.s(design::SPACE[2] + design::SPACE[1]);
     let margin = p.s(design::SPACE[3]);
-    widgets::tooltip(&mut p, &text, alpha, viewport, |w, h| {
-        place_tooltip(anchor, w, h, gap, margin, viewport)
+    // A list row is much wider than tall: a tip centered under the whole
+    // row read as the next row being hovered. It hangs from the pointer.
+    let pointer_h = p.s(design::SPACE[5]);
+    let row = anchor.w > anchor.h * 3.0;
+    widgets::tooltip(&mut p, &text, alpha, viewport, |w, h| match cursor {
+        Some([x, y]) if row => {
+            place_tooltip(Rect::new(x, y, w, pointer_h), w, h, 0.0, margin, viewport)
+        }
+        _ => place_tooltip(anchor, w, h, gap, margin, viewport),
     });
 }

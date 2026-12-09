@@ -10,13 +10,14 @@ use crate::ui::sidebar::{SidebarSection, ToolsTab};
 impl App {
     /// Whether the tools panel is on screen.
     pub(super) fn tools_visible(&self) -> bool {
-        self.panel_visible(SidebarSection::Files)
+        // In a window of its own it shows too (v0.19.0).
+        self.panel_visible(SidebarSection::Files) || self.tools_detached()
     }
 
     /// Opens or closes the tools panel on `tab`: closes it when it shows
     /// that tab already, else opens it there.
     pub(super) fn toggle_tools(&mut self, tab: ToolsTab) {
-        if self.tools_visible() && self.tools_tab == tab {
+        if self.tools_visible() && self.tools_tab == tab && !self.tools_detached() {
             self.close_panel(SidebarSection::Files);
         } else {
             self.open_tools(tab);
@@ -26,15 +27,23 @@ impl App {
     /// `toggle_panel` (`Ctrl+Alt+B`) and the top bar's button: the tools
     /// panel on its last tab, or closed.
     pub(super) fn toggle_tools_panel(&mut self) {
-        if self.tools_visible() {
+        if self.tools_visible() && !self.tools_detached() {
             self.close_panel(SidebarSection::Files);
         } else {
+            // Closed, or in its own window (which comes to the front).
             self.open_tools(self.tools_tab);
         }
     }
 
     /// Shows the tools panel on `tab`. Files gets the keyboard.
     pub(super) fn open_tools(&mut self, tab: ToolsTab) {
+        use super::detach_ui::DetachKind;
+        // The panel in a window of its own (v0.19.0): the browser brings it
+        // back to the main window; any other tab shows there.
+        let detached = self.solo.is_none() && self.tools_detached();
+        if detached && tab == ToolsTab::Browser {
+            self.request_detach(DetachKind::Tools);
+        }
         self.tools_tab = tab;
         self.dock.set_open(SidebarSection::Files, true);
         if matches!(
@@ -67,6 +76,17 @@ impl App {
         self.sync_layout_anims();
         self.mark_session_dirty();
         self.schedule_redraw();
+        if detached
+            && tab != ToolsTab::Browser
+            && let Some(index) = self.detached_of(DetachKind::Tools)
+        {
+            // Its keyboard focus is in that window.
+            if !matches!(self.prompt, Prompt::None) {
+                self.prompt_ctx = Some(DetachKind::Tools);
+            }
+            self.detached[index].focus();
+            self.detached[index].request_redraw();
+        }
     }
 
     /// Keeps the browser shown exactly while the tools panel shows its

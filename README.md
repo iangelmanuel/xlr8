@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.18.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.19.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,7 +16,10 @@
 
 ## Status
 
-`v0.18.0`: a full Source Control panel (stage by file or hunk, commit,
+`v0.19.0`: terminals, files, diffs and the tools panel in windows of
+their own (another monitor too, docked back by dragging them onto xlr8),
+Settings in the terminals' place, a closer default zoom and a round of fixes;
+a full Source Control panel (stage by file or hunk, commit,
 branches, sync, stashes, merges and rebases, tags, remotes, a commit graph,
 publishing to GitHub and AI commit messages through OpenRouter); terminals
 side by side in a mosaic of rounded windows, organized
@@ -38,6 +41,10 @@ own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
 
+- **Windows of their own (v0.19):** the picture-in-picture button in the
+  header of a terminal, a file or diff window or the tools panel moves it to a
+  separate system window; the same button, its close button or dropping it on
+  the «Drop here to dock» zone of the main window brings it back.
 - **Source Control (v0.18):** the tools panel's Source Control tab
   (`Ctrl+Shift+X`) manages the focused terminal's repository with the git
   command line (hooks, signing and credential helpers as in your terminal):

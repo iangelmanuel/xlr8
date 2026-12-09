@@ -29,8 +29,15 @@ impl App {
     /// The windows of the mosaic, in order: the active group's, or the
     /// maximized one.
     pub(super) fn visible_panes(&self) -> Vec<TabId> {
+        // A detached window shows its tab alone (v0.19.0).
+        match self.solo {
+            Some(super::detach_ui::DetachKind::Tab(id)) => return vec![id],
+            Some(super::detach_ui::DetachKind::Tools) => return Vec::new(),
+            None => {}
+        }
         if let Some(id) = self.mosaic.maximized
             && self.tabs.get(id).is_some()
+            && !self.is_detached(id)
         {
             return vec![id];
         }
@@ -38,7 +45,7 @@ impl App {
         self.tabs
             .tabs()
             .iter()
-            .filter(|t| Some(t.group) == group)
+            .filter(|t| Some(t.group) == group && !self.is_detached(t.id))
             .map(|t| t.id)
             .collect()
     }
@@ -108,6 +115,7 @@ impl App {
             dock,
             0.0,
             dock_right_logical,
+            self.solo.is_none(),
         );
         let eff = ui_scale * window_scale;
         let area = Self::mosaic_area(work, surface_w, surface_h, eff);
@@ -126,6 +134,7 @@ impl App {
                 dock,
                 editor_height_px,
                 dock_right_logical,
+                self.solo.is_none(),
             );
         };
         content_insets(content, surface_w, surface_h, editor_height_px)
@@ -149,6 +158,7 @@ impl App {
             dock,
             0.0,
             self.dock_right_logical,
+            self.solo.is_none(),
         )
     }
 
@@ -170,6 +180,8 @@ impl App {
             .tabs
             .tabs()
             .iter()
+            // Each window sizes its own tabs (v0.19.0).
+            .filter(|tab| self.tab_in_context(tab.id))
             .map(|tab| {
                 let insets = match panes.iter().find(|p| p.id == tab.id) {
                     Some(p) => {
@@ -205,6 +217,8 @@ impl App {
     /// A press on a part of a window.
     pub(super) fn pane_press(&mut self, id: TabId, part: PanePart, pos: [f32; 2]) {
         match part {
+            // Alone in its own window there is nowhere to move it to.
+            PanePart::Header if self.solo.is_some() => self.focus_pane(id),
             PanePart::Header => {
                 self.focus_pane(id);
                 let frame = self
@@ -223,7 +237,7 @@ impl App {
                 });
             }
             PanePart::Body => self.focus_pane(id),
-            PanePart::Maximize | PanePart::Close => {}
+            PanePart::Maximize | PanePart::Close | PanePart::Detach => {}
         }
     }
 
@@ -232,6 +246,9 @@ impl App {
         match part {
             PanePart::Close => self.pending_closes.push(id),
             PanePart::Maximize => self.toggle_maximize(id),
+            PanePart::Detach => {
+                self.request_detach(super::detach_ui::DetachKind::Tab(id));
+            }
             PanePart::Header | PanePart::Body => {}
         }
         self.schedule_redraw();

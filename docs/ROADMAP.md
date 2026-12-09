@@ -23,6 +23,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 15 | Rediseño visual: temas negro/blanco, paneles laterales, barra superior, logos oficiales, vista de Stats con tareas de IA | v0.16.0 | Implementado |
 | 16 | Mosaico de terminales, grupos, ventanas de archivo y diff, panel de herramientas, gestión de sesiones | v0.17.0 | Implementado |
 | 17 | Control de versiones integrado: stage por archivo y hunk, commit, ramas, sync, stash, merge/rebase, tags, remotos, grafo, publicar en GitHub, mensaje con IA (OpenRouter) | v0.18.0 | Implementado |
+| — | Sin spec ([registro](../specs/registro-sin-spec.md)): ventanas propias (terminales, archivos, diff y panel de herramientas), Configuración en el sitio de los terminales, zoom por defecto, fixes de UI | v0.19.0 | Implementado |
 | 18 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
@@ -36,6 +37,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Tests intermitentes con carga | `session_runs_without_a_window_and_reports_exit` ("no PtyExited within 10 s"), `live_git_repo_tracks_commits_edits_untracked_and_branches`, `pty_ctrl_c_interrupts_the_command` (espera fija de 500 ms antes de `Ctrl+C`) y `pty_close_leaves_no_orphans` fallan a veces con `cargo test` en paralelo en Windows; solos o con `--test-threads=4` pasan (visto en SPEC 11, 12 y 14). `close_interrupt_stops_ping` (SPEC 14) ya repite el `Ctrl+C` como el cierre real. Revisar sus tiempos de espera. |
 | Cmd+Q en macOS sin cierre seguro | El menú por defecto de winit sale sin `CloseRequested`, así que Cmd+Q se salta el cierre seguro de SPEC 14 (el botón rojo sí lo usa). Interceptar `applicationShouldTerminate`. |
 | Capturas de SPEC 14 | `docs/images/spec-14/` (sesión restaurada con separador y bloque interrumpido, navegador integrado acoplado y flotante con un servidor de Vite, Files flotante, franja de cierre, página Session; xlr8 Dark y Light) pendientes de tomar a mano. |
+| Probar las ventanas propias en Linux y macOS | v0.19.0 compila y pasa los tests en Windows, pero las ventanas propias no se probaron a mano antes de publicar; en Linux (X11/Wayland) y macOS solo compila en CI. Revisar la zona de soltar (Wayland no da la posición de las ventanas, así que allí solo se acoplan con el botón o cerrándolas). |
 | Probar el navegador integrado en Linux (X11) y macOS | Implementado y compilado en Windows; la parte Linux (GTK y su bucle) y macOS solo se comprueba en CI (SPEC 14). |
 
 ## Después de 1.0

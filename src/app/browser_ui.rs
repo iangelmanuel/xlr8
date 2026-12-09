@@ -459,7 +459,11 @@ impl App {
     /// An overlay covers the page: the native view, drawn above xlr8's
     /// surface, hides meanwhile.
     fn web_covered(&self, page: Rect) -> bool {
-        if self.settings_ui.is_some() {
+        // Settings cover the terminals only (v0.19.0): a browser docked
+        // beside them stays.
+        if let Some(state) = &self.settings_ui
+            && (state.area.is_empty() || !state.area.intersect(page).is_empty())
+        {
             return true;
         }
         let menu = match &self.prompt {

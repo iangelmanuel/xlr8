@@ -155,7 +155,9 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             font: FontConfig::default(),
-            ui_scale: 1.0,
+            // One zoom step over the 0.18 look (font 16, scale 1.0): the
+            // new zoom 0 (v0.19.0).
+            ui_scale: 1.05,
             padding: 4.0,
             cursor: CursorConfig::default(),
             ui: UiConfig::default(),
@@ -210,7 +212,7 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             family: None,
-            size: 16.0,
+            size: 17.0,
             line_height: 1.3,
             weight: 400,
             bold_weight: 700,
@@ -2282,7 +2284,7 @@ mod tests {
     fn defaults_match_v0_4_0() {
         let d = Config::default();
         // SPEC 12: larger default text (was 15 at 1.2).
-        assert_eq!(d.font.size, 16.0);
+        assert_eq!(d.font.size, 17.0);
         assert_eq!(d.font.line_height, 1.3);
         assert_eq!(d.padding, 4.0);
         assert_eq!(d.scrollback_lines, 10_000);
@@ -2319,7 +2321,7 @@ mod tests {
     fn wrong_type_uses_field_default_and_keeps_the_rest() {
         let (cfg, warnings) =
             parse(r#"{ "font": { "size": "big", "line_height": 1.5 }, "padding": 8 }"#);
-        assert_eq!(cfg.font.size, 16.0);
+        assert_eq!(cfg.font.size, 17.0);
         assert_eq!(cfg.font.line_height, 1.5);
         assert_eq!(cfg.padding, 8.0);
         assert_eq!(warnings.len(), 1);

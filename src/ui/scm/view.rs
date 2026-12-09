@@ -7,7 +7,8 @@ use winit::window::CursorIcon;
 
 use crate::files::tree::GitBadge;
 use crate::ui::design::{
-    CAPTION, CONTROL_H, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE, StateAlpha,
+    CAPTION, CONTROL_H, ICON_MD, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE,
+    StateAlpha, TITLE,
 };
 use crate::ui::files::file_icons::{FileIcon, file_icon};
 use crate::ui::files::panel::badge_color;
@@ -270,9 +271,9 @@ fn ai_button(
         rgba(t.accent, 0.85)
     };
     if *state == AiButton::Generating {
-        widgets::spinner(p, rect, p.s(ICON_SM) * 0.8, color, clip, now);
+        widgets::spinner(p, rect, p.s(ICON_MD) * 0.8, color, clip, now);
     } else {
-        let shaped = p.styled("\u{2726}", LABEL_STRONG, None);
+        let shaped = p.styled("\u{2726}", TITLE, None);
         p.emit_centered_y(
             &shaped,
             rect.x + ((rect.w - shaped.width) * 0.5).floor(),
@@ -866,7 +867,8 @@ pub(crate) fn render_scm(
     // The message box and the split Commit button.
     let draft = state.drafts.entry(changes.repo_root.clone()).or_default();
     // The AI button inside the box, top right (a spinner while it runs).
-    let ai_btn = p.s(CONTROL_H) - p.s(SPACE[1]) * 2.0;
+    // A full control (v0.19.0): smaller, it was easy to miss.
+    let ai_btn = p.s(CONTROL_H);
     message::layout(p, draft, header.w, ai_btn + p.s(SPACE[1]));
     let box_h = message::box_height(p, draft);
     let box_rect = Rect::new(header.x, top + p.s(SPACE[2]), header.w, box_h);

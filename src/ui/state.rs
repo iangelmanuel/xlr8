@@ -262,7 +262,41 @@ impl UiState {
 
     /// Replaces the hit regions with those emitted during the latest layout
     /// pass (in draw order: topmost regions last).
-    pub fn set_hits(&mut self, hits: Vec<HitRegion>) {
+    ///
+    /// The hover follows the new layout: a list that scrolled, reordered or
+    /// grew under a still pointer would otherwise keep lighting the widget
+    /// that used to be there (often the row below). Returns whether the
+    /// hovered widget changed, so the caller can draw once more.
+    pub fn set_hits(&mut self, hits: Vec<HitRegion>, now: Instant) -> bool {
+        self.hits = hits;
+        let Some(pos) = self.cursor_pos else {
+            return false;
+        };
+        let hit = self.hit_test(pos[0], pos[1]).cloned();
+        let new_hovered = hit.as_ref().map(|h| h.id);
+        if new_hovered == self.hovered {
+            return false;
+        }
+        if let Some(old) = self.hovered {
+            self.anims
+                .set_target(AnimKey::Hover(old), 0.0, Duration::ZERO, now);
+        }
+        if let Some(id) = new_hovered
+            && hit.as_ref().is_some_and(|h| h.enabled)
+        {
+            self.anims
+                .set_target(AnimKey::Hover(id), 1.0, Duration::ZERO, now);
+        }
+        self.hovered = new_hovered;
+        self.hover_since = new_hovered.map(|_| now);
+        self.anims
+            .set_target(AnimKey::TooltipFade, 0.0, Duration::ZERO, now);
+        true
+    }
+
+    /// Replaces the hit regions without touching the hover (tests).
+    #[cfg(test)]
+    pub fn set_hits_for_test(&mut self, hits: Vec<HitRegion>) {
         self.hits = hits;
     }
 
@@ -444,7 +478,7 @@ mod tests {
     fn hit_test_prefers_topmost_region_and_tracks_click() {
         let mut ui = UiState::new();
         let now = Instant::now();
-        ui.set_hits(vec![
+        ui.set_hits_for_test(vec![
             region(
                 WidgetId::StatusCwd,
                 Rect::new(0.0, 0.0, 100.0, 30.0),
@@ -473,7 +507,7 @@ mod tests {
     fn disabled_widget_shows_default_cursor_and_does_not_click() {
         let mut ui = UiState::new();
         let now = Instant::now();
-        ui.set_hits(vec![region(
+        ui.set_hits_for_test(vec![region(
             WidgetId::TopbarAction(TopbarAction::Settings),
             Rect::new(10.0, 4.0, 26.0, 26.0),
             false,
@@ -515,7 +549,7 @@ mod tests {
         let interval = Duration::from_millis(16);
         assert_eq!(ui.next_frame_at(t0, interval), None);
 
-        ui.set_hits(vec![region(
+        ui.set_hits_for_test(vec![region(
             WidgetId::StatusCwd,
             Rect::new(0.0, 0.0, 100.0, 26.0),
             false,

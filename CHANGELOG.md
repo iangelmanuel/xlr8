@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-09
+
+Windows of their own, a bigger default zoom, Settings in the terminals' place and a round of fixes, released without a spec (see [`specs/registro-sin-spec.md`](specs/registro-sin-spec.md)).
+
+### Added
+
+- **Windows of their own:** a terminal, a file or diff window, or the tools panel (Source Control and Files) moves to a separate system window with the new button in its header (picture-in-picture icon, «Open in a new window»). It can go anywhere, another monitor too, and keeps working as in the main window. It comes back with the same button («Return to the main window»), its own close button, or by dragging it onto the main window: while it moves, a «Drop here to dock» zone shows there. The last window of the main window stays in it; the browser stays in the main window (its tab brings the tools panel back). Detached windows are not saved with the session: they come back docked.
+
+### Changed
+
+- **Default zoom one step closer:** `font.size` is now 17 (was 16) and `ui_scale` 1.05 (was 1.0), what `Ctrl+=` gave before; that is the new zoom 0 (`Ctrl+0`). A `config.json` that sets either keeps its value.
+- **Settings take the terminals' place,** as the Stats view does: the top bar, the side panels and the status line stay visible and usable (a click there closes Settings and goes on). The page content is centered at any width. The top bar's Settings button opens and closes them.
+- The AI commit message button (`✦`) in Source Control is a full-size control with a larger glyph.
+- «Open in editor» in file and diff windows uses a pencil icon (the pop-out arrow read as «new window»).
+- Tooltips of list rows (Source Control and Files) hang from the pointer instead of being centered under the whole row.
+
+### Fixed
+
+- Closing Settings with its X closed xlr8: with custom window decorations the window's close button reached below the title bar, over the Settings close button.
+- Hover highlights stayed on the widget that used to be under a still pointer when a list scrolled, reordered or grew (often lighting the row below the one clicked); the hover now follows the new layout on the next frame.
+- The built-in browser reloaded whenever a terminal opened, the layout changed or a window was resized: the console repainting a server's URL after a resize was taken as the server restarting. URLs printed within 2 s of a resize no longer count as a restart.
+- Side panels sometimes could not be resized and their edge showed no accent: a scrollbar along the same edge (the list's or the terminal's, even a hidden one) took the pointer. Resize handles (panel edges, the docked browser's, the gutters between terminals, the commit graph's) now come first.
+
 ## [0.18.0] - 2026-12-09
 
 Integrated source control ([SPEC 17](specs/17-control-de-versiones-integrado.md)).
@@ -564,7 +587,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/iangelmanuel/xlr8/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/iangelmanuel/xlr8/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/iangelmanuel/xlr8/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...v0.16.0

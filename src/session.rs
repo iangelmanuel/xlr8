@@ -259,6 +259,9 @@ pub struct TermSession {
     size: TermSize,
     /// The PTY was resized since the last [`TermSession::take_resized`].
     resized: AtomicBool,
+    /// When the PTY was last resized: the console repaints its screen then
+    /// (ConPTY reprints every line), which is not new output.
+    resized_at: Option<Instant>,
     tab_id: TabId,
     /// Saved session (SPEC 14): told about resizes (the reflow invalidates
     /// the converted lines).
@@ -397,6 +400,7 @@ impl TermSession {
             win32_input,
             size,
             resized: AtomicBool::new(false),
+            resized_at: None,
             tab_id,
             save: resize_sink,
         })
@@ -434,6 +438,7 @@ impl TermSession {
             win32_input: Arc::new(AtomicBool::new(false)),
             size,
             resized: AtomicBool::new(false),
+            resized_at: None,
             tab_id,
             save: None,
         }
@@ -507,6 +512,7 @@ impl TermSession {
         log::debug!("resize to {}x{}", size.cols, size.rows);
         self.size = size;
         self.resized.store(true, Ordering::Relaxed);
+        self.resized_at = Some(Instant::now());
         self.term.lock().resize(size);
         if let Some(save) = &self.save {
             save.resized(self.tab_id);
@@ -524,6 +530,13 @@ impl TermSession {
     /// drops the oldest lines.
     pub fn set_options(&self, settings: &settings::Config) {
         self.term.lock().set_options(term_config(settings));
+    }
+
+    /// Whether the PTY was resized less than `window` before `now`: output
+    /// read meanwhile may be the console repainting its screen.
+    pub fn resized_within(&self, now: Instant, window: std::time::Duration) -> bool {
+        self.resized_at
+            .is_some_and(|at| now.saturating_duration_since(at) < window)
     }
 
     /// Whether the PTY was resized since the last call (and clears it).

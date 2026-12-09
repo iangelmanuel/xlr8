@@ -151,10 +151,16 @@ pub struct SidebarState {
 impl SidebarState {
     /// Forgets last frame's rectangles; the panels drawn this frame set
     /// them again.
-    pub fn begin_frame(&mut self) {
+    /// Per-frame rectangles of the Sessions panel, cleared before a frame.
+    pub fn begin_sessions_frame(&mut self) {
         self.item_rects.clear();
         self.panel_rect = Rect::default();
         self.list_rect = Rect::default();
+    }
+
+    /// Per-frame rectangles of the tools panel, cleared by the window that
+    /// draws it (its own one while detached, v0.19.0).
+    pub fn begin_tools_frame(&mut self) {
         self.files.list_rect = Rect::default();
         self.scm.list_rect = Rect::default();
     }
@@ -300,6 +306,9 @@ pub struct SidebarParams<'a> {
     pub changes_count: usize,
     /// `Some`: the tools panel, on this tab (its header shows the tabs).
     pub tools: Option<ToolsTab>,
+    /// The tools panel is in a window of its own (v0.19.0): its close
+    /// button brings it back, no move or detach button.
+    pub detached: bool,
     /// Shortcut labels of the tools tabs, for their tooltips.
     pub tools_tips: [&'a str; 3],
     /// Listening local servers: the badge of the Browser tab.
@@ -405,35 +414,54 @@ pub fn render_panel(
         icon_px,
         WidgetId::PanelClose(dock_section),
         false,
-        Some(if params.tools.is_some() {
+        Some(if params.detached {
+            "Return to the main window".to_owned()
+        } else if params.tools.is_some() {
             "Close panel".to_owned()
         } else {
             format!("Close {}", section.title())
         }),
         clip,
     );
-    let other = params.side.other();
-    let mv = hrow.next_right(btn, btn);
-    widgets::bar_button(
-        p,
-        ui_state,
-        hits,
-        mv,
-        match other {
-            DockSide::Left => Icon::PanelLeft,
-            DockSide::Right => Icon::PanelRight,
-        },
-        icon_px,
-        WidgetId::PanelMove(dock_section),
-        false,
-        Some(match other {
-            DockSide::Left => "Move to the left".to_owned(),
-            DockSide::Right => "Move to the right".to_owned(),
-        }),
-        clip,
-    );
-    if params.tools.is_some() {
-        // No float: the tools stay together in their panel.
+    if !params.detached {
+        let other = params.side.other();
+        let mv = hrow.next_right(btn, btn);
+        widgets::bar_button(
+            p,
+            ui_state,
+            hits,
+            mv,
+            match other {
+                DockSide::Left => Icon::PanelLeft,
+                DockSide::Right => Icon::PanelRight,
+            },
+            icon_px,
+            WidgetId::PanelMove(dock_section),
+            false,
+            Some(match other {
+                DockSide::Left => "Move to the left".to_owned(),
+                DockSide::Right => "Move to the right".to_owned(),
+            }),
+            clip,
+        );
+    }
+    if params.detached {
+        // Its own window: the close button brings it back.
+    } else if params.tools.is_some() {
+        // Into a window of its own (v0.19.0).
+        let detach = hrow.next_right(btn, btn);
+        widgets::bar_button(
+            p,
+            ui_state,
+            hits,
+            detach,
+            Icon::PictureInPicture,
+            icon_px,
+            WidgetId::SidebarDetach,
+            false,
+            Some("Open in a new window".to_owned()),
+            clip,
+        );
     } else if section != SidebarSection::Sessions {
         let detach = hrow.next_right(btn, btn);
         widgets::bar_button(

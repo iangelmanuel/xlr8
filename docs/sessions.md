@@ -208,6 +208,26 @@ brings one to the front. The browser's page is a native view, so it always
 covers what is under it: when the explorer is in front and overlaps it, the
 page hides until the browser is clicked.
 
+## Windows of their own
+
+A terminal, a file or diff window, or the tools panel (Source Control and
+Files) can leave xlr8's window for a separate system window (v0.19.0): the
+picture-in-picture button in its header («Open in a new window»). Move it
+anywhere, another monitor too; it works as in the main window (its shortcuts,
+search, history search and context menus included). The palette, Settings,
+Stats and the session menus open in the main window, which comes to the front.
+
+It comes back with the same button («Return to the main window»), with its own
+close button, or by dragging it onto the main window: while it moves, a «Drop
+here to dock» zone shows in the middle of the terminals, and letting go with
+its title bar over it docks it. Choosing a detached session in the main
+window's list brings its window to the front.
+
+The main window always keeps one window of its own; the built-in browser
+stays in the main window (the Browser tab of a detached tools panel brings
+the panel back). Detached windows are not saved: after a restart they are
+docked again.
+
 ## Notifications
 
 When something happens in a tab you are not looking at (another tab, or the

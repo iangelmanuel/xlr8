@@ -38,6 +38,8 @@ pub enum PanePart {
     Body,
     Maximize,
     Close,
+    /// Into a window of its own, or back into the main one (v0.19.0).
+    Detach,
 }
 
 /// A gutter between columns (`row: None`) or between two rows of a column.
@@ -267,6 +269,9 @@ pub struct PaneItem<'a> {
     pub maximized: bool,
     /// No header (a file or diff window): only the border.
     pub bare: bool,
+    /// The detach button: `Some(false)` moves the window to one of its
+    /// own, `Some(true)` brings it back (v0.19.0).
+    pub detach: Option<bool>,
 }
 
 /// Draws the card of a window at `frame`: the border (`accent` when
@@ -364,6 +369,21 @@ pub fn render_frame(
         );
     };
     button(p, Icon::Close, PanePart::Close, "Close");
+    match item.detach {
+        Some(true) => button(
+            p,
+            Icon::PictureInPicture,
+            PanePart::Detach,
+            "Return to the main window",
+        ),
+        Some(false) => button(
+            p,
+            Icon::PictureInPicture,
+            PanePart::Detach,
+            "Open in a new window",
+        ),
+        None => {}
+    }
     if item.can_maximize || item.maximized {
         let tip = if item.maximized {
             "Restore"

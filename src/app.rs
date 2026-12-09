@@ -88,6 +88,7 @@ use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 mod ai_ui;
 mod bench_files;
 mod browser_ui;
+mod detach_ui;
 mod diff_ui;
 mod files_ui;
 mod float_ui;
@@ -399,6 +400,21 @@ pub struct App {
     float_drag: Option<crate::ui::float::FloatDrag>,
     /// The floating panel drawn on top.
     float_front: crate::ui::float::PanelKind,
+    /// Windows of their own (v0.19.0): a tab or the tools panel each.
+    detached: Vec<detach_ui::Detached>,
+    /// The detached window whose context is swapped in (`None`: the main
+    /// window's).
+    solo: Option<detach_ui::DetachKind>,
+    /// The window the open prompt and completion popup belong to (`None`:
+    /// the main one).
+    prompt_ctx: Option<detach_ui::DetachKind>,
+    /// Windows to detach or dock after the current event.
+    pending_detach: Vec<detach_ui::DetachKind>,
+    /// Bumped when the theme or the font changes: detached renderers catch
+    /// up at their next use.
+    render_gen: u64,
+    /// The generation the main window's renderer has.
+    main_render_gen: u64,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -774,6 +790,12 @@ impl App {
             explorer_float_rect: Rect::default(),
             float_drag: None,
             float_front: crate::ui::float::PanelKind::Browser,
+            detached: Vec::new(),
+            solo: None,
+            prompt_ctx: None,
+            pending_detach: Vec::new(),
+            render_gen: 0,
+            main_render_gen: 0,
             notify_worker: None,
             notify_limit: crate::notifications::RateLimit::default(),
             ports_enabled: Arc::new(std::sync::atomic::AtomicBool::new(detect_ports)),
@@ -835,7 +857,7 @@ impl App {
         match section {
             SidebarSection::Sessions => self.layout_mode != LayoutMode::Tabs,
             SidebarSection::Files | SidebarSection::Changes => {
-                self.explorer_mode == crate::ui::float::PanelMode::Docked
+                self.explorer_mode == crate::ui::float::PanelMode::Docked && !self.tools_detached()
             }
         }
     }
@@ -859,6 +881,13 @@ impl App {
     /// Animated physical widths of the left and right panels at `now`.
     fn dock_px(&self, surface_w: u32, eff_scale: f32, now: Instant) -> (f32, f32) {
         use crate::ui::dock::DockSide;
+        // A detached window has no side panels; the tools panel's window is
+        // its panel.
+        match self.solo {
+            Some(detach_ui::DetachKind::Tools) => return (0.0, surface_w as f32),
+            Some(detach_ui::DetachKind::Tab(_)) => return (0.0, 0.0),
+            None => {}
+        }
         let px = |key, side| {
             let target = self.dock_target_logical(side, surface_w, eff_scale);
             (self.ui_state.anims.value(key, target, now) * eff_scale)
@@ -1270,6 +1299,7 @@ impl App {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_theme(&self.settings.theme);
                 }
+                self.renderers_changed();
                 self.schedule_redraw();
             }
             PaletteKind::SettingsPage(page) => self.open_settings(page),
@@ -1552,6 +1582,7 @@ impl App {
                         if let Some(renderer) = &mut self.renderer {
                             renderer.set_theme(&self.settings.theme);
                         }
+                        self.renderers_changed();
                         self.schedule_redraw();
                     }
                 }
@@ -1761,6 +1792,7 @@ impl App {
     /// (`dock` = left and right panels, physical), the docked browser, the
     /// status line and the built-in input editor, clamped so the terminal
     /// viewport keeps at least 1×1 px.
+    #[allow(clippy::too_many_arguments)]
     fn chrome_insets(
         ui_scale: f32,
         window_scale: f32,
@@ -1769,10 +1801,20 @@ impl App {
         dock: (f32, f32),
         editor_height_px: f32,
         dock_right_logical: f32,
+        bars: bool,
     ) -> ViewportInsets {
         let eff = ui_scale * window_scale;
-        let top = topbar::height_px(eff);
-        let bottom = statusbar::height_px(eff) + editor_height_px.max(0.0);
+        // A detached window (v0.19.0) has no top bar, status line or
+        // docked browser.
+        let (top, bottom) = if bars {
+            (
+                topbar::height_px(eff),
+                statusbar::height_px(eff) + editor_height_px.max(0.0),
+            )
+        } else {
+            (0.0, editor_height_px.max(0.0))
+        };
+        let dock_right_logical = if bars { dock_right_logical } else { 0.0 };
         let max_h = (surface_h as f32 - 1.0).max(0.0);
         let top_clamped = top.min(max_h);
         let bottom_clamped = bottom.min((max_h - top_clamped).max(0.0));
@@ -1895,6 +1937,8 @@ impl App {
         cfg!(not(target_os = "macos"))
             && self.settings.config.window.decorations == Decorations::Custom
             && !self.chrome_fallback
+            // Detached windows keep the system's title bar.
+            && self.solo.is_none()
     }
 
     /// Window buttons of the custom title bar this frame.
@@ -1943,6 +1987,22 @@ impl App {
         );
     }
 
+    /// Whether `pos` is on a resize handle (a side panel's edge, the docked
+    /// browser's, a gutter between terminals, the commit graph's): they
+    /// take the pointer before the scrollbars that share their edge.
+    fn resize_handle_at(&self, pos: [f32; 2]) -> bool {
+        use crate::ui::browser_panel::BrowserPart;
+        matches!(
+            self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
+            Some(
+                WidgetId::PanelResize(_)
+                    | WidgetId::Browser(BrowserPart::Resize)
+                    | WidgetId::MosaicGutter(_)
+                    | WidgetId::ScmGraphResize
+            )
+        )
+    }
+
     /// What a point is for the custom decorations (`None` without them).
     fn chrome_hit(&self, pos: [f32; 2]) -> ChromeHit {
         if !self.custom_chrome() {
@@ -1953,7 +2013,12 @@ impl App {
         };
         let [w, h] = renderer.surface_size();
         let full = Rect::new(0.0, 0.0, w as f32, h as f32);
-        let bar = Rect::new(0.0, 0.0, w as f32, renderer.insets().top);
+        // The title bar only: the renderer's insets are the focused
+        // terminal's content, whose top sits below its window header, and
+        // would stretch the window buttons over whatever is below the bar
+        // (the Settings close button closed the app).
+        let top = topbar::height_px(self.effective_ui_scale()).min(h as f32);
+        let bar = Rect::new(0.0, 0.0, w as f32, top);
         chrome::hit_test((pos[0], pos[1]), full, bar, window.is_maximized())
     }
 
@@ -2251,6 +2316,9 @@ impl App {
                 * r.scale();
             self.dock_px(r.surface_size()[0], eff, Instant::now())
         });
+        if diff.font || diff.theme {
+            self.renderers_changed();
+        }
         let config = &self.settings.config;
         let mut resized = false;
         if let Some(renderer) = &mut self.renderer {
@@ -2288,6 +2356,7 @@ impl App {
                     sb_w,
                     ed_h,
                     self.dock_right_logical,
+                    self.solo.is_none(),
                 );
                 resized |= renderer.set_insets(insets);
                 self.text_cache.clear();
@@ -2516,6 +2585,20 @@ impl App {
         }
         if !matches!(self.prompt, Prompt::None) {
             self.prompt_key(event, event_loop);
+            return;
+        }
+        // The tools panel's own window (v0.19.0): only shortcuts; no key
+        // reaches the main window's terminal from there.
+        if self.solo_tools() {
+            let mods = Mods::from_winit(&self.modifiers);
+            if event.state == ElementState::Pressed
+                && let Some(action) = self
+                    .settings
+                    .keymap
+                    .lookup(&event.key_without_modifiers(), mods)
+            {
+                self.perform(action, event_loop);
+            }
             return;
         }
         // The file viewer's own keys come before the keymap; the rest of
@@ -3029,6 +3112,7 @@ impl App {
             return;
         }
         self.font_zoom = zoom;
+        self.renderers_changed();
         let params = self.font_params();
         let padding = self.settings.config.padding;
         let resized = self
@@ -3298,10 +3382,14 @@ impl App {
             self.set_scroll_offset(target, offset);
             return;
         }
-        if self.scrollbars.hover(px, py) {
+        // A panel's resize handle wins over a scrollbar along the same
+        // edge (the list's or the terminal's, even a hidden one).
+        let on_handle = self.resize_handle_at([px, py]);
+        if !on_handle && self.scrollbars.hover(px, py) {
             self.schedule_redraw();
         }
-        if self.scrollbars.over(px, py)
+        if !on_handle
+            && self.scrollbars.over(px, py)
             && !matches!(self.chrome_hit([px, py]), ChromeHit::Resize(_))
         {
             if self.ui_state.on_cursor_leave(now) {
@@ -3527,7 +3615,7 @@ impl App {
             self.schedule_redraw();
         }
         if self.settings_ui.is_some() {
-            // The settings screen covers the window: no terminal hover.
+            // The settings screen covers the terminals: no terminal hover.
             self.pointer_over_chrome = true;
             if let Some(window) = &self.window {
                 window.set_cursor(if ui_out.over_ui {
@@ -3704,6 +3792,7 @@ impl App {
             if pressed {
                 let on_border = matches!(self.chrome_hit(pos), ChromeHit::Resize(_));
                 if !on_border
+                    && !self.resize_handle_at(pos)
                     && let Some((target, offset)) =
                         self.scrollbars.press(pos[0], pos[1], Instant::now())
                 {
@@ -3718,8 +3807,22 @@ impl App {
                 return;
             }
         }
-        if self.settings_ui.is_some() {
-            // The custom title bar stays live above the settings screen.
+        // Settings take the terminals' place (v0.19.0): a press elsewhere
+        // (a panel, a session, the top bar) closes them and goes on as
+        // usual; their own top bar button toggles them on release.
+        if let Some(state) = &self.settings_ui
+            && !state.area.contains(pos[0], pos[1])
+        {
+            if pressed {
+                let hit = self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id);
+                if hit != Some(WidgetId::TopbarAction(TopbarAction::Settings))
+                    && !self.close_settings()
+                {
+                    return;
+                }
+            }
+        } else if self.settings_ui.is_some() {
+            // Resize borders stay live along the screen's edges.
             if button == MouseButton::Left && self.custom_chrome() {
                 let hit = self.chrome_hit(pos);
                 if hit != ChromeHit::None {
@@ -4216,8 +4319,7 @@ impl App {
                 }
                 if self.in_chrome_bars(pos[0], pos[1]) {
                     #[cfg(target_os = "macos")]
-                    if let Some(renderer) = &self.renderer
-                        && pos[1] < renderer.insets().top
+                    if pos[1] < topbar::height_px(self.effective_ui_scale())
                         && let Some(window) = &self.window
                     {
                         let _ = window.drag_window();
@@ -4284,6 +4386,15 @@ impl App {
                             WidgetId::TopbarAction(TopbarAction::Tools) => {
                                 self.toggle_tools_panel();
                             }
+                            WidgetId::ToolsTab(tab)
+                                if self.solo_tools()
+                                    && tab == crate::ui::sidebar::ToolsTab::Browser =>
+                            {
+                                // The browser stays in the main window: the
+                                // panel goes back there with it.
+                                self.tools_tab = tab;
+                                self.request_detach(detach_ui::DetachKind::Tools);
+                            }
                             WidgetId::ToolsTab(tab) => {
                                 if tab == crate::ui::sidebar::ToolsTab::Browser
                                     && !self.browser_embedded()
@@ -4318,6 +4429,9 @@ impl App {
                                 self.open_cwd_menu(anchor);
                             }
                             WidgetId::PanelMove(section) => self.move_panel(section),
+                            WidgetId::PanelClose(_) if self.solo_tools() => {
+                                self.request_detach(detach_ui::DetachKind::Tools);
+                            }
                             WidgetId::PanelClose(section) => self.close_panel(section),
                             WidgetId::SidebarSectionTab(section) => {
                                 self.select_sidebar_section(section);
@@ -4368,7 +4482,11 @@ impl App {
                             WidgetId::DiffFold(row) => self.expand_diff_fold(row),
                             WidgetId::DiffHunk(hunk, action) => self.scm_hunk_action(hunk, action),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
-                                self.perform(Action::OpenSettings, event_loop);
+                                if self.settings_ui.is_some() {
+                                    self.close_settings();
+                                } else {
+                                    self.perform(Action::OpenSettings, event_loop);
+                                }
                             }
 
                             WidgetId::Browser(part) => self.browser_click(part),
@@ -4377,7 +4495,9 @@ impl App {
                                 self.prompt = Prompt::FloatSearch;
                                 self.schedule_redraw();
                             }
-                            WidgetId::SidebarDetach => self.toggle_explorer_float(),
+                            WidgetId::SidebarDetach => {
+                                self.request_detach(detach_ui::DetachKind::Tools);
+                            }
                             WidgetId::TabClose(id) | WidgetId::SidebarTabClose(id) => {
                                 self.request_close_tab(id, event_loop)
                             }
@@ -4609,7 +4729,9 @@ impl App {
         let px = self.pointer.position.x as f32;
         let py = self.pointer.position.y as f32;
         let line = (40.0 * self.effective_ui_scale()).round();
-        if let Some(state) = &mut self.settings_ui {
+        if let Some(state) = &mut self.settings_ui
+            && state.area.contains(px, py)
+        {
             let rows = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y.signum() as isize * 3,
                 MouseScrollDelta::PixelDelta(p) => {
@@ -5856,6 +5978,10 @@ impl App {
                 true
             }
             Action::OpenStats => {
+                // Both take the terminals' place: one at a time.
+                if !self.close_settings() {
+                    return true;
+                }
                 self.completion = None;
                 self.start_ai_scan();
                 self.prompt = Prompt::Stats(StatsPanelState::default());
@@ -6241,6 +6367,7 @@ impl ApplicationHandler<UserEvent> for App {
             sb_w,
             0.0,
             self.dock_right_logical,
+            self.solo.is_none(),
         );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
@@ -6370,6 +6497,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        // Output of a tab with a window of its own, and a paste for one,
+        // are handled in that window (v0.19.0).
+        if let Some(index) = self.detached_route(&event) {
+            self.in_detached(index, |app| app.user_event(event_loop, event));
+            return;
+        }
+        if self.solo.is_none() && !matches!(event, UserEvent::PtyOutput(_)) {
+            // Titles, git, highlights…: what a detached window shows may
+            // change too.
+            self.redraw_detached();
+        }
         if matches!(
             event,
             UserEvent::CommandLogChanged(_)
@@ -6981,6 +7119,8 @@ impl ApplicationHandler<UserEvent> for App {
         let shutdown_at = self.shutdown_tick(now, event_loop);
         let background_at = self.background_close_tick(now);
         let scrollbar_at = self.scrollbars.next_hide(now);
+        self.run_pending_detach(event_loop);
+        let detached_at = self.detached_tick(now);
         let next = [
             self.redraw_at,
             blink_at,
@@ -7011,6 +7151,8 @@ impl ApplicationHandler<UserEvent> for App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         };
+        // Detached windows (v0.19.0) wake the loop too.
+        let pump_at = [pump_at, detached_at].into_iter().flatten().min();
         match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;
@@ -7024,7 +7166,58 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A window of its own (v0.19.0) handles its events in its context.
+        if self.solo.is_none() && self.window.as_ref().is_some_and(|w| w.id() != id) {
+            if let Some(index) = self.detached_index(id) {
+                self.detached_event(index, event_loop, event);
+            }
+            return;
+        }
+        if self.solo.is_some() {
+            self.handle_window_event(event_loop, event);
+            return;
+        }
+        self.input_in(None, &event);
+        if self.main_render_gen != self.render_gen {
+            // A zoom or theme change made in a detached window.
+            self.main_render_gen = self.render_gen;
+            self.catch_up_renderer();
+        }
+        if matches!(event, WindowEvent::RedrawRequested) && self.prompt_ctx.is_some() {
+            // A detached window's prompt is not drawn here.
+            let prompt = std::mem::replace(&mut self.prompt, Prompt::None);
+            let completion = self.completion.take();
+            self.handle_window_event(event_loop, event);
+            if matches!(self.prompt, Prompt::None) {
+                self.prompt = prompt;
+            }
+            if self.completion.is_none() {
+                self.completion = completion;
+            }
+            return;
+        }
+        let input = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+        );
+        self.handle_window_event(event_loop, event);
+        // A session with a window of its own chosen here (the sessions
+        // list, the next-tab shortcut): its window comes to the front.
+        if input
+            && let Some(active) = self.tabs.active_id()
+            && let Some(index) = self.detached_of(detach_ui::DetachKind::Tab(active))
+        {
+            self.detached[index].focus();
+            self.fix_main_active();
+        }
+        self.run_pending_detach(event_loop);
+    }
+}
+
+impl App {
+    /// The events of the window whose context is swapped in.
+    fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         // What the saved session holds changes with the window and with
         // what the user does (tabs, sidebar, folders, views: SPEC 14).
         if matches!(
@@ -7201,6 +7394,7 @@ impl ApplicationHandler<UserEvent> for App {
                     sb_w_px,
                     0.0,
                     self.dock_right_logical,
+                    self.solo.is_none(),
                 );
                 let insets_changed = self.renderer.as_mut().is_some_and(|r| r.set_insets(insets));
                 if insets_changed && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
@@ -7254,12 +7448,19 @@ impl ApplicationHandler<UserEvent> for App {
                 let (left_panels, right_panels) = {
                     use crate::ui::dock::DockSide;
                     let window_w = surface_w as f32 / ui_scale.max(0.1);
-                    (
-                        self.dock
-                            .visible(DockSide::Left, window_w, |s| self.dock_shown(s)),
-                        self.dock
-                            .visible(DockSide::Right, window_w, |s| self.dock_shown(s)),
-                    )
+                    match self.solo {
+                        // The tools panel's own window: the panel fills it.
+                        Some(detach_ui::DetachKind::Tools) => {
+                            (Vec::new(), vec![(SidebarSection::Files, window_w)])
+                        }
+                        Some(detach_ui::DetachKind::Tab(_)) => (Vec::new(), Vec::new()),
+                        None => (
+                            self.dock
+                                .visible(DockSide::Left, window_w, |s| self.dock_shown(s)),
+                            self.dock
+                                .visible(DockSide::Right, window_w, |s| self.dock_shown(s)),
+                        ),
+                    }
                 };
                 let right_panels_px = sb_w_px.1;
                 let tabs_visible = self.show_tabs();
@@ -7283,7 +7484,9 @@ impl ApplicationHandler<UserEvent> for App {
                     .round()
                     .max(8.0);
                 // The browser panel and the floating explorer (SPEC 14).
-                let browser_shown = self.browser.open && self.browser_embedded();
+                // The browser stays in the main window (v0.19.0).
+                let browser_shown =
+                    self.solo.is_none() && self.browser.open && self.browser_embedded();
                 let browser_servers = if browser_shown {
                     self.browser_servers()
                 } else {
@@ -7305,11 +7508,22 @@ impl ApplicationHandler<UserEvent> for App {
                 // renderer is borrowed.
                 let pane_ids = self.visible_panes();
                 let pane_headers = self.pane_headers(&pane_ids, self.effective_ui_scale());
+                // The detach button of each window (v0.19.0).
+                let detach_of = |id: TabId| {
+                    if self.solo.is_some() {
+                        Some(true)
+                    } else {
+                        self.can_detach(id).then_some(false)
+                    }
+                };
+                let pane_detach: Vec<(TabId, Option<bool>)> =
+                    pane_ids.iter().map(|&id| (id, detach_of(id))).collect();
                 let viewer_window = |tab: &Tab| {
                     tab.is_viewer().then(|| crate::ui::viewer::ViewerWindow {
                         id: tab.id,
                         maximized: self.mosaic.maximized == Some(tab.id),
                         can_maximize: pane_ids.len() > 1,
+                        detach: detach_of(tab.id),
                     })
                 };
                 let focused_window = self.tabs.active().and_then(viewer_window);
@@ -7349,6 +7563,15 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let pane_drag = self.pane_drag.filter(|d| d.active);
                 let drag_active = pane_drag.is_some();
+                // The tools panel's own window draws no terminal.
+                let tools_solo = self.solo_tools();
+                let tools_away = self.solo.is_none() && self.tools_detached();
+                // A detached window moving: where dropping it docks it.
+                let drop_zone = if self.solo.is_none() {
+                    self.drop_zone()
+                } else {
+                    None
+                };
                 let gutter_drag = self.dragged_gutter();
                 let pane_titles: Vec<(TabId, String)> = pane_ids
                     .iter()
@@ -7368,7 +7591,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                renderer.set_suppress_native_grid(blocks_active || viewer_on || drag_active);
+                renderer.set_suppress_native_grid(
+                    blocks_active || viewer_on || drag_active || tools_solo,
+                );
                 let bell_visible = self.tabs.active().is_some_and(|tab| tab.bell.visible(now));
                 renderer.set_bell(bell_visible);
                 self.ui_draw.clear();
@@ -7385,7 +7610,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let hovered_widget = self.ui_state.hovered;
                 let copied_widget = self.copied_feedback.map(|(id, _)| id);
 
-                if drag_active {
+                if drag_active || tools_solo {
                     // While a window is dragged every window is drawn by
                     // the mosaic, so the dragged one can follow the pointer.
                 } else if viewer_on {
@@ -8192,6 +8417,10 @@ impl ApplicationHandler<UserEvent> for App {
                             can_maximize: pane_ids.len() > 1,
                             maximized: self.mosaic.maximized == Some(id),
                             bare: tab.is_viewer(),
+                            detach: pane_detach
+                                .iter()
+                                .find(|(d, _)| *d == id)
+                                .and_then(|(_, d)| *d),
                         };
                         let mut p = Painter::new(
                             renderer,
@@ -8301,19 +8530,21 @@ impl ApplicationHandler<UserEvent> for App {
                         .unwrap_or_default();
                     snap.set_button(max);
                 }
-                topbar::render_topbar(
-                    &topbar_params,
-                    &mut self.tab_bar,
-                    &mut self.ui_state,
-                    &self.settings.theme,
-                    viewport.w,
-                    work_insets.top,
-                    ui_scale,
-                    renderer,
-                    &mut self.text_cache,
-                    &mut self.ui_draw,
-                    &mut hits,
-                );
+                if self.solo.is_none() {
+                    topbar::render_topbar(
+                        &topbar_params,
+                        &mut self.tab_bar,
+                        &mut self.ui_state,
+                        &self.settings.theme,
+                        viewport.w,
+                        work_insets.top,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
                 let tab_cwds: Vec<Option<String>> = self
                     .tabs
                     .tabs()
@@ -8390,7 +8621,14 @@ impl ApplicationHandler<UserEvent> for App {
                 // The side panels (v0.16.0): left ones from the window's
                 // left edge, right ones from its right edge, each side
                 // clipped to its animated width.
-                self.sidebar.begin_frame();
+                // The tools panel's rectangles belong to its own window
+                // while it has one (v0.19.0).
+                if self.solo.is_none() {
+                    self.sidebar.begin_sessions_frame();
+                }
+                if !tools_away {
+                    self.sidebar.begin_tools_frame();
+                }
                 self.panel_rects.clear();
                 {
                     use crate::ui::dock::DockSide;
@@ -8467,6 +8705,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                                 tools: (section == SidebarSection::Files).then_some(self.tools_tab),
+                                detached: self.solo == Some(detach_ui::DetachKind::Tools),
                                 tools_tips: [
                                     tools_tips[0].as_str(),
                                     tools_tips[1].as_str(),
@@ -8497,30 +8736,32 @@ impl ApplicationHandler<UserEvent> for App {
                     (viewport.w - work_insets.left - work_insets.right).max(0.0),
                     statusbar_h_px,
                 );
-                statusbar::render_statusbar(
-                    active_profile,
-                    profile_name,
-                    cwd_path,
-                    self.home_dir.as_deref(),
-                    git_status,
-                    self.scm_pending
-                        .iter()
-                        .find(|p| !p.label.is_empty())
-                        .map(|p| {
-                            (
-                                p.label,
-                                self.scm_pending.iter().any(|p| p.network.is_some()),
-                            )
-                        }),
-                    &self.settings.theme,
-                    status_rect,
-                    ui_scale,
-                    renderer,
-                    &mut self.text_cache,
-                    &mut self.ui_draw,
-                    &mut hits,
-                    self.ui_state.hovered,
-                );
+                if self.solo.is_none() {
+                    statusbar::render_statusbar(
+                        active_profile,
+                        profile_name,
+                        cwd_path,
+                        self.home_dir.as_deref(),
+                        git_status,
+                        self.scm_pending
+                            .iter()
+                            .find(|p| !p.label.is_empty())
+                            .map(|p| {
+                                (
+                                    p.label,
+                                    self.scm_pending.iter().any(|p| p.network.is_some()),
+                                )
+                            }),
+                        &self.settings.theme,
+                        status_rect,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                        self.ui_state.hovered,
+                    );
+                }
                 // The browser panel (docked under the floats) and the
                 // floating panels, the front one last (SPEC 14).
                 self.browser_layout = Default::default();
@@ -8610,6 +8851,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                                 tools: None,
+                                detached: false,
                                 tools_tips: ["", "", ""],
                                 servers_count: 0,
                                 new_group_tip: "",
@@ -8644,18 +8886,15 @@ impl ApplicationHandler<UserEvent> for App {
                     Self::draw_shutdown_strip(&mut p, viewport, statusbar_h_px, busy.len());
                 }
                 if let Some(state) = &mut self.settings_ui {
-                    // With custom decorations the title bar stays visible
-                    // (it moves, resizes and closes the window).
-                    let settings_area = if window_buttons.is_some() {
-                        Rect::new(
-                            0.0,
-                            work_insets.top,
-                            viewport.w,
-                            (viewport.h - work_insets.top).max(0.0),
-                        )
-                    } else {
-                        viewport
-                    };
+                    // The terminals' place, between the side panels, as the
+                    // Stats view (v0.19.0): the top bar, the panels and the
+                    // status line stay in use.
+                    let settings_area = Rect::new(
+                        work_insets.left,
+                        work_insets.top,
+                        (viewport.w - work_insets.left - work_insets.right).max(0.0),
+                        (viewport.h - work_insets.top - work_insets.bottom).max(0.0),
+                    );
                     render_settings(
                         state,
                         &settings_ctx,
@@ -8684,24 +8923,26 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scrollbars
                         .draw(&mut p, ScrollTarget::Settings, content, metrics, now);
                 }
-                render_toasts(
-                    &self.toasts,
-                    &self.ui_state,
-                    &self.settings.theme,
-                    Rect::new(
-                        0.0,
-                        0.0,
-                        (viewport.w - work_insets.right).max(1.0),
-                        viewport.h,
-                    ),
-                    work_insets.bottom,
-                    ui_scale,
-                    now,
-                    renderer,
-                    &mut self.text_cache,
-                    &mut self.ui_draw,
-                    &mut hits,
-                );
+                if self.solo.is_none() {
+                    render_toasts(
+                        &self.toasts,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        Rect::new(
+                            0.0,
+                            0.0,
+                            (viewport.w - work_insets.right).max(1.0),
+                            viewport.h,
+                        ),
+                        work_insets.bottom,
+                        ui_scale,
+                        now,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
+                }
                 if let Prompt::BrowserMenu(menu) = &mut self.prompt {
                     let urls = self
                         .tabs
@@ -8960,7 +9201,44 @@ impl ApplicationHandler<UserEvent> for App {
                     ui_scale,
                     now,
                 );
-                self.ui_state.set_hits(hits);
+                if let Some((zone, hot)) = drop_zone {
+                    self.ui_draw.finish_layer();
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    let t = *p.tokens();
+                    let fill = if hot {
+                        crate::ui::layout::rgba(t.accent_soft, 1.0)
+                    } else {
+                        crate::ui::layout::rgba(t.surface, 0.92)
+                    };
+                    let line = if hot {
+                        crate::ui::layout::rgba(t.accent, 1.0)
+                    } else {
+                        crate::ui::layout::rgba(t.border, 1.0)
+                    };
+                    let radius = p.s(crate::ui::design::RADIUS_LG);
+                    p.rect(zone, fill, Some(line), radius, viewport);
+                    let label = p.styled(
+                        "Drop here to dock",
+                        crate::ui::design::LABEL_STRONG,
+                        Some(zone.w),
+                    );
+                    let fg = p.fg(1.0);
+                    p.emit_centered_y(
+                        &label,
+                        zone.x + ((zone.w - label.width) * 0.5).floor(),
+                        zone.y,
+                        zone.h,
+                        fg,
+                        viewport,
+                    );
+                }
+                let hover_moved = self.ui_state.set_hits(hits, now);
                 crate::ui::render_tooltip(
                     &mut self.ui_state,
                     &self.settings.theme,
@@ -8975,7 +9253,14 @@ impl ApplicationHandler<UserEvent> for App {
                     log::error!("GPU out of memory, exiting");
                     event_loop.exit();
                 }
-                self.after_present(event_loop);
+                if self.solo.is_none() {
+                    self.after_present(event_loop);
+                }
+                if hover_moved {
+                    // The layout moved under a still pointer: draw the hover
+                    // where it is now.
+                    self.schedule_redraw();
+                }
                 if let Some(opened) = self.settings_ui.as_mut().and_then(|s| s.opened_at.take()) {
                     log::debug!(
                         "settings opened in {} ms",

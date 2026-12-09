@@ -1010,7 +1010,7 @@ mod tests {
             patches(&out),
             [ConfigPatch::Set {
                 path: parse_path("font.size"),
-                value: json!(16.5)
+                value: json!(17.5)
             }]
         );
         let out = press(&mut s, WidgetId::SettingsPart(size, ControlPart::Reset));
@@ -1020,7 +1020,7 @@ mod tests {
                 path: parse_path("font.size")
             }]
         );
-        assert_eq!(value_at(&s.values, "font.size"), &json!(16.0));
+        assert_eq!(value_at(&s.values, "font.size"), &json!(17.0));
         // At the top of the range nothing is written.
         let weight = field("font.weight");
         set_local(&mut s.values, &parse_path("font.weight"), json!(900));

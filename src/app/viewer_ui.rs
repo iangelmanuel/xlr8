@@ -545,6 +545,12 @@ impl App {
             }
             return;
         }
+        if action == ViewerAction::Detach {
+            if let Some(id) = self.tabs.active_id() {
+                self.request_detach(super::detach_ui::DetachKind::Tab(id));
+            }
+            return;
+        }
         let Some(path) = self
             .active_tab()
             .and_then(|t| t.view.path())
@@ -553,7 +559,7 @@ impl App {
             return;
         };
         match action {
-            ViewerAction::Maximize => {}
+            ViewerAction::Maximize | ViewerAction::Detach => {}
             ViewerAction::Close => self.close_viewer(),
             ViewerAction::CopyPath | ViewerAction::Reveal
                 if self

@@ -15,6 +15,10 @@ use crate::ui::browser_menu::{BrowserMenu, openable, port_url};
 use crate::ui::state::{TopbarAction, WidgetId};
 use crate::ui::toast::ToastKind;
 
+/// How long after a resize a URL printed again is taken as the console's
+/// repaint and not as a server restart.
+const RESIZE_REPAINT: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl App {
     /// The detection for a new tab's reader; `None` with `--bench`.
     pub(super) fn port_scanner(&self, tab: TabId) -> Option<PortScanner> {
@@ -47,6 +51,11 @@ impl App {
         let Some(entry) = self.tabs.get_mut(tab) else {
             return;
         };
+        // A resize makes the console repaint its screen (ConPTY reprints
+        // every line): a URL already on screen comes back without any
+        // restart, and reloading the page then flashed it each time a
+        // terminal opened or the layout changed.
+        let repaint = entry.session.resized_within(now, RESIZE_REPAINT);
         if entry.ports.detected(url, port, now) {
             self.probe(Probe {
                 tab,
@@ -54,7 +63,7 @@ impl App {
                 ipv6,
                 retries: PROBE_RETRIES,
             });
-        } else {
+        } else if !repaint {
             // Printed again while it listened: a restart (`--watch`,
             // nodemon, `cargo watch`). The built-in browser reloads once it
             // answers (SPEC 14).

@@ -174,6 +174,8 @@ pub enum ViewerAction {
     ToggleLayout,
     /// Shows the window alone in the mosaic (or all of them again).
     Maximize,
+    /// Into a window of its own, or back into the main one (v0.19.0).
+    Detach,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -557,6 +559,8 @@ pub struct ViewerWindow {
     pub id: crate::event::TabId,
     pub maximized: bool,
     pub can_maximize: bool,
+    /// See [`super::mosaic::PaneItem::detach`].
+    pub detach: Option<bool>,
 }
 
 /// What the shared header shows.
@@ -749,6 +753,19 @@ fn render_header(
         "Find (Ctrl+F)"
     };
     let mut buttons = vec![(ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned())];
+    match params.window.and_then(|w| w.detach) {
+        Some(true) => buttons.push((
+            ViewerAction::Detach,
+            Icon::PictureInPicture,
+            "Return to the main window".to_owned(),
+        )),
+        Some(false) => buttons.push((
+            ViewerAction::Detach,
+            Icon::PictureInPicture,
+            "Open in a new window".to_owned(),
+        )),
+        None => {}
+    }
     if let Some(window) = params.window.filter(|w| w.can_maximize || w.maximized) {
         let tip = if window.maximized {
             "Restore"
@@ -762,7 +779,8 @@ fn render_header(
             (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
             (
                 ViewerAction::OpenInEditor,
-                Icon::ExternalLink,
+                // Not the pop-out arrow: that read as «new window».
+                Icon::Pencil,
                 format!("Open in {}", params.editor_name),
             ),
         ]);
