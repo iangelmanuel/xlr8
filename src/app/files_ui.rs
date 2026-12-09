@@ -162,7 +162,7 @@ impl App {
         }
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }
@@ -195,8 +195,14 @@ impl App {
             self.sync_tools_browser();
         }
         let focused_here = self.sidebar.section == section
-            || (section == SidebarSection::Files && matches!(self.prompt, Prompt::FilesTree));
-        if focused_here && matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
+            || (section == SidebarSection::Files
+                && matches!(self.prompt, Prompt::FilesTree | Prompt::ScmList));
+        if focused_here
+            && matches!(
+                self.prompt,
+                Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch
+            )
+        {
             self.prompt = Prompt::None;
         }
         self.sync_watch();
@@ -219,7 +225,7 @@ impl App {
         self.sidebar.section = section;
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }
@@ -524,6 +530,7 @@ impl App {
         panel.set_badges(badges);
         self.changes = changes;
         self.changes_answered = true;
+        self.scm_changes_arrived();
         // Without a watcher, the git triggers (end of a command, focus, cd)
         // also refresh the shown folders.
         if self.files_watch_failed {
@@ -784,8 +791,8 @@ impl App {
                     _ => None,
                 }
             }
-            WidgetId::ChangeRow(id) => {
-                let (index, _) = crate::ui::files::changes::row_of_id(id);
+            WidgetId::ScmFile(id) => {
+                let (index, _) = crate::ui::scm::row_of_id(id);
                 self.changes.as_ref().and_then(|c| {
                     let f = c.files.get(index)?;
                     Some((c.repo_root.join(&f.path), f.path.clone(), false))
@@ -799,7 +806,7 @@ impl App {
         // «Open diff» when the file has changes: the row's own side in
         // Changes, else the first side it changed on.
         let change = match row {
-            WidgetId::ChangeRow(id) => Some(crate::ui::files::changes::row_of_id(id)),
+            WidgetId::ScmFile(id) => Some(crate::ui::scm::row_of_id(id)),
             _ if is_dir => None,
             _ => self.change_of(&path),
         };

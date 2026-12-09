@@ -87,7 +87,7 @@ impl BrowserCommand {
             BrowserCommand::CopyUrl => "Browser: Copy URL",
             BrowserCommand::OpenExternal => "Browser: Open Page in System Browser",
             BrowserCommand::ClearData => "Browser: Clear Data and Reload",
-            BrowserCommand::FloatExplorer => "Files: Float / Dock Files and Changes",
+            BrowserCommand::FloatExplorer => "Files: Float / Dock Files and Source Control",
         }
     }
 

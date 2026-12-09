@@ -253,7 +253,7 @@ impl Action {
             Action::ZoomReset => "Reset Zoom",
             Action::ClearScreen => "Clear Screen",
             Action::ClearBlocks => "Clear Blocks",
-            Action::OpenChanges => "Changes",
+            Action::OpenChanges => "Source Control",
             Action::ClearSavedSession => "Clear Saved Session",
             Action::ReopenClosedTab => "Reopen Closed Terminal",
             Action::TogglePanel => "Toggle Tools Panel",

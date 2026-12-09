@@ -17,11 +17,12 @@ use super::design::{
     ACTIVITY_DOT, CAPTION, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD, RADIUS_SM,
     SIDEBAR_ITEM_H, SPACE, StateAlpha,
 };
-use super::files::changes::{self, ChangesPanel, ChangesView};
 use super::files::panel::{self, FilesPanel};
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
 use super::primitives::UiDrawList;
+use super::scm::view::render_scm;
+use super::scm::{ScmPanel, ScmView};
 use super::state::{HitRegion, UiState, WidgetId};
 use super::text::TextCache;
 use super::text::UiFont;
@@ -68,7 +69,7 @@ impl SidebarSection {
         match self {
             SidebarSection::Sessions => "Sessions",
             SidebarSection::Files => "Files",
-            SidebarSection::Changes => "Changes",
+            SidebarSection::Changes => "Source Control",
         }
     }
 
@@ -96,7 +97,7 @@ impl ToolsTab {
 
     pub fn title(self) -> &'static str {
         match self {
-            ToolsTab::Changes => "Changes",
+            ToolsTab::Changes => "Source Control",
             ToolsTab::Files => "Files",
             ToolsTab::Browser => "Browser",
         }
@@ -127,8 +128,8 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// The Files section (SPEC 13).
     pub files: FilesPanel,
-    /// The Changes section (SPEC 13).
-    pub changes: ChangesPanel,
+    /// The Source Control panel (SPEC 17; Changes until v0.17.0).
+    pub scm: ScmPanel,
     /// Text of the search field while Changes is the active section.
     pub changes_filter: String,
     /// Text of the search field in Sessions: sessions whose title, cwd or
@@ -155,7 +156,7 @@ impl SidebarState {
         self.panel_rect = Rect::default();
         self.list_rect = Rect::default();
         self.files.list_rect = Rect::default();
-        self.changes.list_rect = Rect::default();
+        self.scm.list_rect = Rect::default();
     }
 
     /// The search text of the active section (each section keeps its own).
@@ -283,8 +284,10 @@ pub struct SidebarParams<'a> {
     pub sections: &'a [SidebarSection],
     /// The Files tree has the keyboard.
     pub files_focused: bool,
-    /// What the Changes section shows.
-    pub changes: ChangesView<'a>,
+    /// What the Source Control panel shows.
+    pub changes: ScmView<'a>,
+    /// The Source Control list has the keyboard.
+    pub scm_focused: bool,
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
     /// `Some`: the tools panel, on this tab (its header shows the tabs).
@@ -434,7 +437,7 @@ pub fn render_panel(
             icon_px,
             WidgetId::SidebarDetach,
             false,
-            Some("Float Files and Changes".to_owned()),
+            Some("Float Files and Source Control".to_owned()),
             clip,
         );
     } else {
@@ -560,7 +563,7 @@ pub fn render_panel(
         let placeholder = match section {
             SidebarSection::Sessions => "Search sessions",
             SidebarSection::Files => "Filter files",
-            SidebarSection::Changes => "Filter changes",
+            SidebarSection::Changes => "Filter source control",
         };
         widgets::field_text(
             p,
@@ -592,13 +595,14 @@ pub fn render_panel(
             render_sessions(p, params, state, ui_state, area, clip, hits);
         }
         SidebarSection::Changes => {
-            changes::render_changes(
+            render_scm(
                 p,
-                &mut state.changes,
+                &mut state.scm,
                 params.changes,
                 &state.changes_filter,
                 ui_state,
                 area.intersect(clip),
+                params.scm_focused,
                 now,
                 hits,
             );
@@ -754,7 +758,7 @@ pub fn render_explorer_float(
 ) {
     use super::float::{self, PanelKind};
     state.files.list_rect = Rect::default();
-    state.changes.list_rect = Rect::default();
+    state.scm.list_rect = Rect::default();
     let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
     let p = &mut painter;
     let t = *p.tokens();
@@ -806,7 +810,7 @@ pub fn render_explorer_float(
             search_rect.h,
         );
         let placeholder = if state.section == SidebarSection::Changes {
-            "Filter changes"
+            "Filter source control"
         } else {
             "Filter files"
         };
@@ -835,13 +839,14 @@ pub fn render_explorer_float(
         (content.bottom() - top - p.s(SPACE[2])).max(0.0),
     );
     if state.section == SidebarSection::Changes {
-        changes::render_changes(
+        render_scm(
             p,
-            &mut state.changes,
+            &mut state.scm,
             params.changes,
             &state.changes_filter,
             ui_state,
             area,
+            params.scm_focused,
             now,
             hits,
         );

@@ -1,4 +1,4 @@
-//! The tools panel (v0.17.0): Changes, Files and the built-in browser as
+//! The tools panel (v0.17.0): Source Control (Changes until v0.17.0), Files and the built-in browser as
 //! tabs of one side panel (kept in the dock under `Files`). `Ctrl+Shift+X`,
 //! `Ctrl+Shift+E` and `Ctrl+Shift+B` open it on their tab (or close it when
 //! it already shows that tab); `Ctrl+Alt+B` shows or hides it.
@@ -39,7 +39,7 @@ impl App {
         self.dock.set_open(SidebarSection::Files, true);
         if matches!(
             self.prompt,
-            Prompt::FilesTree | Prompt::SidebarSearch | Prompt::FloatSearch
+            Prompt::FilesTree | Prompt::ScmList | Prompt::SidebarSearch | Prompt::FloatSearch
         ) {
             self.prompt = Prompt::None;
         }
@@ -53,6 +53,9 @@ impl App {
                 if self.sidebar.files.cursor.is_none() {
                     self.sidebar.files.move_cursor(1);
                 }
+            } else if section == SidebarSection::Changes {
+                // Source Control gets the keyboard (SPEC 17).
+                self.prompt = Prompt::ScmList;
             }
         }
         self.sync_tools_browser();

@@ -93,7 +93,10 @@ impl App {
     /// Hides the floating explorer (it stays floating for next time).
     pub(super) fn close_explorer_float(&mut self) {
         self.explorer_float_open = false;
-        if matches!(self.prompt, Prompt::FilesTree | Prompt::FloatSearch) {
+        if matches!(
+            self.prompt,
+            Prompt::FilesTree | Prompt::ScmList | Prompt::FloatSearch
+        ) {
             self.prompt = Prompt::None;
         }
         self.float_drag = None;

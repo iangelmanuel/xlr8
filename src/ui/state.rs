@@ -143,8 +143,12 @@ pub enum WidgetId {
     FilesRepoRoot,
     /// Shell integration docs link of the Files empty state.
     FilesDocsLink,
-    /// A file row of the Changes section (`changes::row_id`).
-    ChangeRow(u32),
+    /// A file row of the Source Control panel (`scm::row_id`, SPEC 17).
+    ScmFile(u32),
+    /// The header of a Source Control section: folds it.
+    ScmSectionHeader(super::scm::ScmSection),
+    /// «Refresh» of the Source Control repo header.
+    ScmRefresh,
     /// A filter result of the Files section (index in its results).
     FileHit(u32),
     /// An item of the open context menu (SPEC 13).

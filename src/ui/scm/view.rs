@@ -1,0 +1,313 @@
+//! Drawing of the Source Control panel (SPEC 17): the repo header, the
+//! collapsible sections and the virtualized file rows.
+
+use std::time::Instant;
+
+use winit::window::CursorIcon;
+
+use crate::files::tree::GitBadge;
+use crate::ui::design::{
+    CAPTION, CONTROL_H, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE, StateAlpha,
+};
+use crate::ui::files::file_icons::{FileIcon, file_icon};
+use crate::ui::files::panel::badge_color;
+use crate::ui::icons::Icon;
+use crate::ui::layout::{Rect, rgba};
+use crate::ui::state::{HitRegion, UiState, WidgetId};
+use crate::ui::widgets::{self, Painter};
+
+use super::{RowKey, ScmPanel, ScmRow, ScmView, row_id, rows, stat_label};
+
+/// Paints the panel into `area` (below the tools panel's search field).
+/// `focused`: the list has the keyboard.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_scm(
+    p: &mut Painter,
+    state: &mut ScmPanel,
+    view: ScmView<'_>,
+    filter: &str,
+    ui_state: &UiState,
+    area: Rect,
+    focused: bool,
+    now: Instant,
+    hits: &mut Vec<HitRegion>,
+) {
+    let t = *p.tokens();
+    state.list_rect = Rect::default();
+    state.row_h = p.s(ROW_COMPACT_H);
+    if area.h <= 0.0 || area.w <= 0.0 {
+        return;
+    }
+    let changes = match view {
+        ScmView::Unknown => return,
+        ScmView::NotRepo => {
+            widgets::empty_state(
+                p,
+                area,
+                Icon::GitBranch,
+                "Not a git repository",
+                "Source control shows up in a folder under git",
+            );
+            return;
+        }
+        ScmView::Repo(changes) => changes,
+    };
+
+    // Repo header: the root folder's name and Refresh.
+    let pad = p.s(SPACE[2]);
+    let header = Rect::new(
+        area.x + pad,
+        area.y,
+        (area.w - pad * 2.0).max(0.0),
+        p.s(CONTROL_H),
+    );
+    let icon_px = p.s(ICON_SM);
+    let btn = header.h;
+    let refresh = Rect::new(header.right() - btn, header.y, btn, btn);
+    widgets::bar_button(
+        p,
+        ui_state,
+        hits,
+        refresh,
+        Icon::RotateCw,
+        icon_px,
+        WidgetId::ScmRefresh,
+        false,
+        Some("Refresh".to_owned()),
+        area,
+    );
+    let name = changes.repo_root.file_name().map_or_else(
+        || changes.repo_root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let icon_slot = Rect::new(header.x + p.s(SPACE[1]), header.y, icon_px, header.h);
+    p.icon(
+        Icon::Folder,
+        icon_slot,
+        icon_px,
+        rgba(t.text_muted, 1.0),
+        area,
+    );
+    let name_x = icon_slot.right() + p.s(SPACE[2]);
+    let name_w = (refresh.x - p.s(SPACE[1]) - name_x).max(0.0);
+    if name_w > 4.0 {
+        let shaped = p.styled(&name, LABEL_STRONG, Some(name_w));
+        let fg = p.fg(1.0);
+        p.emit_centered_y(&shaped, name_x, header.y, header.h, fg, area);
+    }
+
+    let list = Rect::new(
+        area.x,
+        header.bottom() + p.s(SPACE[1]),
+        area.w,
+        (area.bottom() - header.bottom() - p.s(SPACE[1])).max(0.0),
+    );
+    state.list_rect = list;
+    if changes.files.is_empty() {
+        widgets::empty_state(
+            p,
+            list,
+            Icon::Success,
+            "Working tree clean",
+            "Nothing changed since the last commit",
+        );
+        return;
+    }
+    let rows = rows(&changes.files, filter, &state.collapsed);
+    if !filter.trim().is_empty() && !rows.iter().any(|r| matches!(r, ScmRow::File { .. })) {
+        widgets::empty_state(
+            p,
+            list,
+            Icon::Search,
+            "No match",
+            "No changed path contains this text",
+        );
+        return;
+    }
+
+    let row_h = state.row_h;
+    state.max_scroll = (rows.len() as f32 * row_h - list.h).max(0.0);
+    state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
+    let first = (state.scroll_y / row_h).floor() as usize;
+    let visible = (list.h / row_h).ceil() as usize + 1;
+    let row_w = (list.w - pad * 2.0).max(0.0);
+    let gap = p.s(SPACE[2]);
+    let badge_w = p.s(ICON_SM);
+    let ansi = p.theme.ansi.to_array();
+    let radius = p.s(RADIUS_MD);
+    for (i, row) in rows.iter().enumerate().skip(first).take(visible) {
+        let rect = Rect::new(
+            list.x + pad,
+            list.y + i as f32 * row_h - state.scroll_y,
+            row_w,
+            row_h,
+        );
+        let clip = rect.intersect(list);
+        if clip.is_empty() {
+            continue;
+        }
+        let inner_x = rect.x + p.s(SPACE[1]);
+        let (index, staged) = match *row {
+            ScmRow::Header {
+                section,
+                count,
+                collapsed,
+            } => {
+                let id = WidgetId::ScmSectionHeader(section);
+                let hover = ui_state.hover_t(id, now);
+                if hover > 0.001 {
+                    let tint = p.fg(StateAlpha::HOVER * hover);
+                    p.rect(rect, tint, None, radius, list);
+                }
+                let chevron = if collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let slot = Rect::new(inner_x, rect.y, icon_px, rect.h);
+                p.icon(chevron, slot, icon_px, rgba(t.text_muted, 1.0), clip);
+                let title_x = slot.right() + p.s(SPACE[1]);
+                // Count pill on the right.
+                let count_text = count.to_string();
+                let shaped = p.styled(&count_text, CAPTION, None);
+                let pill_h = p.s(CAPTION.line_height);
+                let pill_w = (shaped.width + p.s(SPACE[3])).max(pill_h);
+                let pill = Rect::new(
+                    rect.right() - p.s(SPACE[1]) - pill_w,
+                    rect.y + ((rect.h - pill_h) * 0.5).floor(),
+                    pill_w,
+                    pill_h,
+                );
+                p.rect(pill, p.fg(StateAlpha::SELECTED), None, pill_h * 0.5, clip);
+                let c = p.fg(0.8);
+                p.emit_centered_y(
+                    &shaped,
+                    pill.x + ((pill.w - shaped.width) * 0.5).floor(),
+                    pill.y,
+                    pill.h,
+                    c,
+                    clip,
+                );
+                let title_w = (pill.x - gap - title_x).max(0.0);
+                if title_w > 4.0 {
+                    let shaped = p.styled(section.title(), LABEL_STRONG, Some(title_w));
+                    let fg = p.fg(0.85);
+                    p.emit_centered_y(&shaped, title_x, rect.y, rect.h, fg, clip);
+                }
+                hits.push(HitRegion {
+                    id,
+                    rect: clip,
+                    cursor: CursorIcon::Pointer,
+                    tooltip: None,
+                    enabled: true,
+                });
+                continue;
+            }
+            ScmRow::File { index, staged } => (index, staged),
+        };
+        let Some(file) = changes.files.get(index) else {
+            continue;
+        };
+        let key = RowKey {
+            path: file.path.clone(),
+            staged,
+        };
+        let id = WidgetId::ScmFile(row_id(index, staged));
+        if state.is_selected(&key) {
+            let fill = if focused {
+                rgba(t.accent_soft, 1.0)
+            } else {
+                p.fg(StateAlpha::SELECTED)
+            };
+            p.rect(rect, fill, None, radius, list);
+        } else {
+            let hover = ui_state.hover_t(id, now);
+            if hover > 0.001 {
+                let tint = p.fg(StateAlpha::HOVER * hover);
+                p.rect(rect, tint, None, radius, list);
+            }
+        }
+        if focused && state.cursor.as_ref() == Some(&key) {
+            p.rect(rect, [0.0; 4], Some(rgba(t.accent, 1.0)), radius, list);
+        }
+
+        let (kind, stat) = if staged {
+            (file.staged, file.staged_stat)
+        } else {
+            (file.unstaged, file.unstaged_stat)
+        };
+        // Status letter at the far right, `+N −M` before it.
+        let mut right = rect.right() - p.s(SPACE[2]);
+        if let Some(kind) = kind {
+            let badge = GitBadge::of(kind);
+            let letter = p.styled(badge.letter(), LABEL_STRONG, None);
+            let slot_x = right - badge_w;
+            let lx = slot_x + ((badge_w - letter.width) * 0.5).floor();
+            p.emit_centered_y(
+                &letter,
+                lx,
+                rect.y,
+                rect.h,
+                rgba(badge_color(&t, badge), 1.0),
+                clip,
+            );
+            right = slot_x - gap;
+        }
+        let (plus, minus) = stat_label(stat);
+        for (text, color) in [(minus, t.git_deleted), (plus, t.git_added)] {
+            if let Some(text) = text {
+                let shaped = p.styled(&text, CAPTION, None);
+                right -= shaped.width;
+                p.emit_centered_y(&shaped, right, rect.y, rect.h, rgba(color, 1.0), clip);
+                right -= p.s(SPACE[1]);
+            }
+        }
+
+        // Type icon, name, then its folder dimmed.
+        let (dir, name) = file
+            .path
+            .rsplit_once('/')
+            .map_or(("", file.path.as_str()), |(d, n)| (d, n));
+        let FileIcon { icon, ansi: color } = file_icon(name);
+        let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
+        let icon_x = inner_x;
+        p.icon(
+            icon,
+            Rect::new(icon_x, rect.y, icon_px, rect.h),
+            icon_px,
+            rgba(icon_color, 1.0),
+            clip,
+        );
+        let name_x = icon_x + icon_px + gap;
+        let avail = (right - gap - name_x).max(0.0);
+        if avail > 4.0 {
+            let shaped = p.styled(name, LABEL, Some(avail));
+            let fg = p.fg(0.9);
+            p.emit_centered_y(&shaped, name_x, rect.y, rect.h, fg, clip);
+            let dir_x = name_x + shaped.width + gap;
+            let dir_w = right - gap - dir_x;
+            let dir_text = match &file.old_path {
+                Some(old) if staged => format!("{old} \u{2192}"),
+                _ => dir.to_owned(),
+            };
+            if dir_w > p.s(SPACE[5]) && !dir_text.is_empty() {
+                let shaped = p.styled(&dir_text, CAPTION, Some(dir_w));
+                p.emit_centered_y(
+                    &shaped,
+                    dir_x,
+                    rect.y,
+                    rect.h,
+                    rgba(t.text_muted, 1.0),
+                    clip,
+                );
+            }
+        }
+        hits.push(HitRegion {
+            id,
+            rect: clip,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(file.path.clone()),
+            enabled: true,
+        });
+    }
+}

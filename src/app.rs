@@ -69,7 +69,6 @@ use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
 use crate::ui::chrome::{self, ChromeHit, WindowButton};
 use crate::ui::completion_popup::{CompletionPopup, render_completion_popup};
 use crate::ui::design;
-use crate::ui::files::changes::ChangesView;
 use crate::ui::history_search::{HistorySearchState, render_history_search};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -77,6 +76,7 @@ use crate::ui::motion::{OverlayKind, OverlayMotion};
 use crate::ui::palette::{self, FilesCommand, PaletteEntry, PaletteKind, PaletteState};
 use crate::ui::primitives::UiDrawList;
 use crate::ui::profile_menu::{self, ProfileMenuState};
+use crate::ui::scm::ScmView;
 use crate::ui::scrollbars::{ScrollTarget, Scrollbars, row_for_offset, row_metrics};
 use crate::ui::settings::fields::SettingsPage;
 use crate::ui::settings::themes::ThemeFileOp;
@@ -94,6 +94,7 @@ mod float_ui;
 mod mosaic_ui;
 mod notify_ui;
 mod ports_ui;
+mod scm_ui;
 mod session_ui;
 mod shutdown_ui;
 mod tabs_ui;
@@ -3738,6 +3739,17 @@ impl App {
             self.prompt = Prompt::None;
             self.schedule_redraw();
         }
+        // The Source Control list keeps it only for presses on its rows.
+        if pressed
+            && matches!(self.prompt, Prompt::ScmList)
+            && !matches!(
+                self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
+                Some(WidgetId::ScmFile(_) | WidgetId::ScmSectionHeader(_) | WidgetId::ScmRefresh)
+            )
+        {
+            self.prompt = Prompt::None;
+            self.schedule_redraw();
+        }
         // Likewise the Files tree keeps the keyboard only for presses on it.
         if pressed
             && matches!(self.prompt, Prompt::FilesTree)
@@ -3911,7 +3923,7 @@ impl App {
             && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
             && matches!(
                 hit.id,
-                WidgetId::FileRow(_) | WidgetId::FileHit(_) | WidgetId::ChangeRow(_)
+                WidgetId::FileRow(_) | WidgetId::FileHit(_) | WidgetId::ScmFile(_)
             )
         {
             let anchor = Rect::new(pos[0], pos[1], 0.0, 0.0);
@@ -4185,10 +4197,11 @@ impl App {
                             }
                             WidgetId::FileRow(node) => self.files_click(node),
                             WidgetId::FileHit(i) => self.files_hit_click(i as usize),
-                            WidgetId::ChangeRow(id) => {
-                                let (index, staged) = crate::ui::files::changes::row_of_id(id);
-                                self.open_change(index, staged);
+                            WidgetId::ScmFile(id) => self.scm_file_click(id),
+                            WidgetId::ScmSectionHeader(section) => {
+                                self.scm_toggle_section(section);
                             }
+                            WidgetId::ScmRefresh => self.scm_refresh(),
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
@@ -4520,8 +4533,8 @@ impl App {
             };
             let moved = if self.sidebar.files.list_rect.contains(px, py) {
                 self.sidebar.files.scroll_by(shift_px)
-            } else if self.sidebar.changes.list_rect.contains(px, py) {
-                self.sidebar.changes.scroll_by(shift_px)
+            } else if self.sidebar.scm.list_rect.contains(px, py) {
+                self.sidebar.scm.scroll_by(shift_px)
             } else {
                 false
             };
@@ -4551,13 +4564,13 @@ impl App {
             }
             return;
         }
-        if self.sidebar.changes.list_rect.contains(px, py) {
+        if self.sidebar.scm.list_rect.contains(px, py) {
             let scale = self.effective_ui_scale();
             let shift_px = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
                 MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
             };
-            if self.sidebar.changes.scroll_by(shift_px) {
+            if self.sidebar.scm.scroll_by(shift_px) {
                 self.schedule_redraw();
             }
             return;
@@ -4787,6 +4800,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::FilesTree) {
             self.files_tree_key(event, event_loop);
+            return;
+        }
+        if matches!(self.prompt, Prompt::ScmList) {
+            self.scm_list_key(event, event_loop);
             return;
         }
         if matches!(self.prompt, Prompt::Palette(_)) {
@@ -5089,8 +5106,11 @@ impl App {
                 self.prompt = Prompt::FilesTree;
                 self.schedule_redraw();
             }
-            Key::Named(NamedKey::Enter) if section == SidebarSection::Changes => {
-                self.prompt = Prompt::None;
+            Key::Named(NamedKey::Enter | NamedKey::ArrowDown)
+                if section == SidebarSection::Changes =>
+            {
+                // The keyboard moves to the Source Control list.
+                self.prompt = Prompt::ScmList;
                 self.schedule_redraw();
             }
             Key::Named(NamedKey::Enter) => {
@@ -5856,6 +5876,8 @@ enum Prompt {
     SidebarSearch,
     /// The Files tree has the keyboard (SPEC 13).
     FilesTree,
+    /// The Source Control file list has the keyboard (SPEC 17).
+    ScmList,
     /// A context menu of a Files or Changes row (SPEC 13).
     ContextMenu(Box<files_ui::FileMenu>),
     /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
@@ -6989,7 +7011,7 @@ impl ApplicationHandler<UserEvent> for App {
                     nav.push(NavButton {
                         action: TopbarAction::Tools,
                         icon: Icon::PanelRight,
-                        tooltip: label(Action::TogglePanel, "Changes, Files and Browser"),
+                        tooltip: label(Action::TogglePanel, "Source Control, Files and Browser"),
                         active: self.tools_visible(),
                         badge: 0,
                     });
@@ -8206,10 +8228,11 @@ impl ApplicationHandler<UserEvent> for App {
                                     && self.sidebar.section == section,
                                 sections: sidebar_sections,
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 changes: match (&self.changes, self.changes_answered) {
-                                    (_, false) => ChangesView::Unknown,
-                                    (None, true) => ChangesView::NotRepo,
-                                    (Some(changes), true) => ChangesView::Repo(changes),
+                                    (_, false) => ScmView::Unknown,
+                                    (None, true) => ScmView::NotRepo,
+                                    (Some(changes), true) => ScmView::Repo(changes),
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                                 tools: (section == SidebarSection::Files).then_some(self.tools_tab),
@@ -8328,10 +8351,11 @@ impl ApplicationHandler<UserEvent> for App {
                                 search_focused: matches!(self.prompt, Prompt::FloatSearch),
                                 sections: &[SidebarSection::Files, SidebarSection::Changes],
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 changes: match (&self.changes, self.changes_answered) {
-                                    (_, false) => ChangesView::Unknown,
-                                    (None, true) => ChangesView::NotRepo,
-                                    (Some(changes), true) => ChangesView::Repo(changes),
+                                    (_, false) => ScmView::Unknown,
+                                    (None, true) => ScmView::NotRepo,
+                                    (Some(changes), true) => ScmView::Repo(changes),
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
                                 tools: None,
