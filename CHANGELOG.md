@@ -7,9 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-08
+
+Terminals side by side, a tools panel and session management ([SPEC 16](specs/16-mosaico-grupos-y-panel-de-herramientas.md)).
+
+### Added
+
+- **Mosaic:** the active group's terminals show at once, tiled like a tiling window manager (one fills the area, two sit side by side, three are one tall and two stacked, four a 2×2 grid, then `⌈√n⌉` columns). Each window is a rounded card with a hairline border, a gap to the next one and a header with the tool's logo, its title, maximize and close; the focused one has a lighter grey border, the same grey that marks where a dragged window lands. Windows not focused show their blocks and their input editor. A click on a window focuses it; a click between the windows gives the focus to the app (the keyboard goes to no terminal and `close_tab` closes the last opened window). Drag a window by its header to move it: it follows the pointer faded while the others slide to show where it lands. Drag the gutters between windows to resize columns and rows. Every theme draws it with its own tokens.
+- **Groups:** terminals live in groups («Group A», «Group B»…); the mosaic shows the active group. `Ctrl+Shift+T` opens a terminal in the active group, `Ctrl+Shift+G` (`new_group`) a new group with one terminal. The Sessions panel lists each group under its header (a chevron, its name and its count in a pill, the shown group on a soft tint; `+` on hover adds a terminal to it; a click shows it; right click: New terminal, Close group) and has a «New group» button. Groups are saved with the session.
+- **Files and diffs in their own window:** opening a file or a change opens a window next to the terminal instead of covering it: one file window and one diff window per group, so opening another file (or diff) replaces what it shows. Its viewer bar is its header (drag it to move the window): as compact as a terminal window's (small icons, the diff modes as plain text, parts hidden when the window is narrow), with maximize and close; `Esc` closes it. Inside a window the diff shows one line number column. It runs no process.
+- **Tools panel:** Changes, Files and the built-in browser are tabs of one side panel (like a code editor's views), moved together to the left or the right and resized together (up to 960 px, a page needs room). `Ctrl+Shift+X` Changes, `Ctrl+Shift+E` Files, `Ctrl+Shift+B` Browser (each closes the panel when it already shows that tab), `Ctrl+Alt+B` (`toggle_panel`) shows or hides the panel; `Ctrl+B` still shows or hides Sessions. The top bar keeps Sessions, the tools panel, Stats and Settings.
+- **`reopen_closed_tab`** (`Ctrl+Alt+T`, `Cmd+Shift+T` on macOS): the last closed terminal comes back at its place with its profile, folder, name and output (up to 2,000 lines, the last 10 closed terminals); its program is not restarted.
+- **Session context menu:** right click on a session (Sessions row or top tab): Rename, Duplicate, Restart, Move up / down, Copy path, Open folder, Close, Close others.
+- **Status line:** a click on the folder opens it in the file manager; the chevron next to it opens «Open with»: the file manager, copy path and every installed editor that opens folders. File menus (Files, Changes, the viewer) list every installed editor too.
+- **More editors detected:** Windsurf, Antigravity, Notepad++, Kate, GNOME Text Editor / gedit and Notepad.
+- **Antigravity logo:** `agy` and `antigravity` show Google Antigravity's logo and name.
+
+### Changed
+
+- `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom the whole interface with the terminal font (the browser page keeps its own zoom).
+- `behavior.copy_on_select` is on by default.
+- Settings › Profiles shows each shell's logo, as the sessions do.
+- The top tabs are more compact (24 px high, 84–164 px wide).
+- Dragging a session (Sessions panel or top tabs) moves it under the pointer, faded, and the others slide; the slot follows the dragged row's center.
+- The side panels together may take up to 80 % of the window (was 70 %).
+- `open_changes` moves to `Ctrl+Shift+X` (`Cmd+Shift+X`) and toggles the Changes tab; `new_tab` / `close_tab` are «New Terminal» / «Close Terminal» in the palette.
+
+### Removed
+
+- Floating Files/Changes and the floating or right-docked browser: they live in the tools panel (a saved floating layout opens docked).
+
+### Fixed
+
+- Icons sit in the exact center of their button backgrounds (bars, headers, close buttons, tabs, toasts, menus): an icon is centered by its drawn pixels, not by the icon font's box.
+
 ## [0.16.0] - 2026-12-06
 
-Visual redesign, without a spec (recorded in [`specs/registro-sin-spec.md`](specs/registro-sin-spec.md)).
+Visual redesign ([SPEC 15](specs/15-rediseno-visual-paneles-laterales-y-stats.md), written after the release).
 
 ### Added
 
@@ -502,7 +536,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/iangelmanuel/xlr8/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/iangelmanuel/xlr8/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/iangelmanuel/xlr8/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/iangelmanuel/xlr8/compare/v0.13.1...v0.14.0

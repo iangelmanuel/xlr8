@@ -109,7 +109,7 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `theme` | string | `"xlr8 Dark"` | a theme `name` | Active theme, case-insensitive. An unknown name falls back to xlr8 Dark with a warning. See [themes](themes.md). |
 | `default_profile` | string or `null` | `null` | a profile `name` | Shell profile launched at startup, case-insensitive; `null` uses the platform default. `--profile` overrides it. See [profiles](#profiles). |
 | `profiles` | array of objects | `[]` | see below | Custom shell profiles, overrides for detected profiles, or hidden profiles. See [profiles](#profiles). |
-| `behavior.copy_on_select` | boolean | `false` | | Copy the selection to the clipboard when you release the mouse button (every OS; on Linux PRIMARY is set as always). |
+| `behavior.copy_on_select` | boolean | `true` | | Copy the selection to the clipboard when you release the mouse button (every OS; on Linux PRIMARY is set as always). |
 | `behavior.paste_warn_multiline` | boolean | `true` | | Ask before pasting several lines into an app without bracketed paste. |
 | `behavior.option_as_meta` | string | `"none"` | `"none"`, `"both"`, `"left"`, `"right"` | Which Option keys act as Alt/Meta. macOS only; ignored elsewhere. |
 | `behavior.word_separators` | string | see below | any characters | Characters that end a word on double-click selection. `" "` selects `a/b.c` whole. |

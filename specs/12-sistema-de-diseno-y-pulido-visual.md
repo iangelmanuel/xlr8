@@ -492,7 +492,7 @@ pub struct BenchReport {
 - **No:** exportar `state.json`. Es estado de la máquina, no preferencias.
 - **Sí:** estados vacíos con icono Lucide y mensaje. Sin imágenes: el toolkit no tiene primitiva de imágenes (ROADMAP de SPEC 06).
 - **Sí:** una scrollbar en `widgets.rs` para todo. Hoy hay una en `renderer/overlay.rs` y ninguna en las listas.
-- **Sí:** `--bench typing` y `first_frame_ms`. Los criterios de latencia y arranque necesitan una medida reproducible; SPEC 15 la reutiliza.
+- **Sí:** `--bench typing` y `first_frame_ms`. Los criterios de latencia y arranque necesitan una medida reproducible; SPEC 17 (release 1.0) la reutiliza.
 - **No:** animar el cambio de contenido de pestaña. Un fundido cruzado obliga a dibujar dos grids; basta con el indicador deslizante.
 - **Sí (heredadas de SPEC 11):** fuente de UI del sistema sin fuente embebida; `ui { animations }` y `window { decorations }` con `ui_scale` en la raíz.
 

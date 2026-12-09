@@ -145,7 +145,7 @@ Prioridad de xlr8: el hilo de UI no serializa, no escribe en disco, no comprueba
 - Notificaciones con `OSC 99` (kitty), sonido o acciones en la notificación.
 - Detectar puertos sin host en el texto (`Listening on port 3000`) o leyendo los sockets del SO.
 - Detectar el apagado o cierre de sesión del SO (`WM_ENDSESSION`, `NSApplicationWillTerminate`) para un guardado final; lo cubre el guardado periódico.
-- Registrar un AppUserModelID (Windows) o un bundle (macOS) para que las notificaciones lleven el nombre e icono de xlr8 (SPEC 15, empaquetado).
+- Registrar un AppUserModelID (Windows) o un bundle (macOS) para que las notificaciones lleven el nombre e icono de xlr8 (SPEC 17, empaquetado).
 
 ## Modelo de datos
 
@@ -723,7 +723,7 @@ pub struct SessionBenchReport {
 | `session.json`/`.ansi` contienen secretos impresos en la terminal                                   | Documentado en `docs/sessions.md` y en la página Session; «Clear Saved Session»; `max_lines_per_tab: 0` no guarda salida.      |
 | El reflow al restaurar con otro ancho descoloca los rangos de los bloques                           | Se guardan líneas lógicas y los rangos se traducen a `AbsLine` tras reinyectar con el `LineTracker`.                           |
 | Un proceso ignora ^C y deja hijos vivos tras matar el shell                                         | Cerrar el PTY manda `SIGHUP` (Unix) y desconecta la consola (Windows); el criterio comprueba con `ps`/administrador de tareas. |
-| Sin AppUserModelID ni bundle, las notificaciones salen con nombre e icono genéricos (Windows/macOS) | Aceptado en esta spec; el registro va con el empaquetado de SPEC 15. Se documenta en `docs/sessions.md`.                       |
+| Sin AppUserModelID ni bundle, las notificaciones salen con nombre e icono genéricos (Windows/macOS) | Aceptado en esta spec; el registro va con el empaquetado de SPEC 17. Se documenta en `docs/sessions.md`.                       |
 | El usuario tiene las notificaciones del SO desactivadas o Linux sin servidor de notificaciones      | Fallo registrado una vez en el log; siguen la insignia y `request_user_attention`.                                             |
 | Un servidor imprime la URL mucho antes de escuchar                                                  | 3 reintentos cada 500 ms y re-comprobación al abrir el menú y con `OSC 133;D`.                                                 |
 | El monitor guardado cambió de escala o ya no existe                                                 | Se guarda `scale_factor` y nombre; si no coincide, tamaño convertido y ventana centrada en el principal.                       |
@@ -744,6 +744,6 @@ pub struct SessionBenchReport {
 - Clic en la notificación, `OSC 99`, sonido o acciones en notificaciones.
 - Detección de puertos sin host o por los sockets del SO.
 - Guardado al apagar o cerrar sesión del SO.
-- Nombre e icono propios en las notificaciones (SPEC 15).
+- Nombre e icono propios en las notificaciones (SPEC 17).
 
 Cada uno de esos, si llega, va en su propia spec.

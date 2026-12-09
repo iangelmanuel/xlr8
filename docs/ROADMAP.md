@@ -20,7 +20,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 12 | Sistema de diseño y pulido visual: tokens, rediseño de todas las superficies, microinteracciones, decoraciones de ventana propias | v0.13.0 | Implementado |
 | 13 | Explorador de archivos, visor de código, diff de git y "Abrir en editor" | v0.14.0 | Implementado |
 | 14 | Sesiones persistentes, cierre seguro con ^C, navegador integrado (acoplado o flotante), Files/Changes flotantes, notificaciones | v0.15.0 | Implementado |
-| 15 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 15 | Rediseño visual: temas negro/blanco, paneles laterales, barra superior, logos oficiales, vista de Stats con tareas de IA | v0.16.0 | Implementado |
+| 16 | Mosaico de terminales, grupos, ventanas de archivo y diff, panel de herramientas, gestión de sesiones | v0.17.0 | Implementado |
+| 17 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 
@@ -41,11 +43,13 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Uso de IA de OpenCode en SQLite | Las versiones de OpenCode que guardan en `opencode.db` no se leen en Stats (SPEC 12 lee `storage/message`); requiere SQLite. |
 | Precios de modelos actualizables | Stats estima costes con una tabla de precios de lista en el código (SPEC 12); un archivo de precios o su descarga evitaría publicar una versión al cambiar precios. |
 | Uso de IA de más herramientas | Copilot CLI, Cursor, Aider y APIs directas no dejan registros que SPEC 12 lea. |
-| Identidad visual de xlr8 | Logo nuevo con recursos web y redes (v0.16.0, `assets/logo/`). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 15) y capturas actualizadas. |
+| Identidad visual de xlr8 | Logo nuevo con recursos web y redes (v0.16.0, `assets/logo/`). Faltan el `.desktop` de Linux, el bundle de macOS con `xlr8.icns` (SPEC 17) y capturas actualizadas. |
 | Logo de WSL y otros shells | Los perfiles WSL, Zsh y Fish muestran el icono genérico; faltan sus logos oficiales en `assets/brands/`. |
 | Disposición de paneles en `config.json` | En v0.16.0 el lado y ancho de cada panel se guardan con la sesión; no hay clave de configuración para fijarlos ni página en Settings. |
 | Redibujado parcial de la UI al teclear | SPEC 12 pedía que teclear en el editor repintara solo el editor; la UI es de modo inmediato y cada frame redibuja todas las superficies (la grid no se reconstruye). La latencia de tecla a present no empeoró (ver `docs/PERFORMANCE.md`). Requiere caché de capas por superficie. |
-| Splits (paneles) dentro de una pestaña | Requiere layout de varias grids por pestaña. |
+| Renombrar grupos y mover sesiones entre grupos | v0.17.0 nombra los grupos «Group A», «Group B»…; no se renombran ni se arrastra una sesión a otro grupo. |
+| Guardar los pesos del mosaico y las ventanas de archivo | v0.17.0 no guarda el tamaño de columnas y filas ni las ventanas de archivo/diff en `session.json`. |
+| Splits manuales dentro del mosaico | v0.17.0 hace mosaico automático; dividir a mano (horizontal/vertical) queda fuera. |
 | Stage/commit desde el panel de diff | Extiende SPEC 13 (también unstage y descartar). |
 | Editar archivos en el visor | SPEC 13 es de solo lectura (decisión cerrada); se edita en el editor externo. |
 | Crear, renombrar, mover y borrar archivos desde el árbol; arrastrar archivos a la terminal | Fuera de SPEC 13. |
@@ -69,7 +73,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Notificaciones `OSC 99` (kitty), sonido o acciones | Fuera de SPEC 14. |
 | Detectar puertos sin host (`Listening on port 3000`) o por los sockets del SO | Fuera de SPEC 14; `Open port…` cubre el caso. |
 | Guardado final al apagar o cerrar sesión del SO | Fuera de SPEC 14 (`WM_ENDSESSION`, `NSApplicationWillTerminate`); lo cubre el guardado periódico. |
-| Nombre e icono de xlr8 en las notificaciones | AppUserModelID en Windows y bundle en macOS, con el empaquetado de SPEC 15. |
+| Nombre e icono de xlr8 en las notificaciones | AppUserModelID en Windows y bundle en macOS, con el empaquetado de SPEC 17. |
 | Ligaduras y emoji a color | Medir el impacto en el rendimiento antes. |
 | Efectos de fondo del SO (Mica, acrylic, vibrancy) | Fuera de SPEC 12; solo si no cuestan rendimiento. |
 | Volver a leer la frecuencia del monitor al mover la ventana | SPEC 02 la lee solo al arrancar; al pasar a un monitor de otra frecuencia se mantiene el intervalo antiguo. |

@@ -16,7 +16,10 @@
 
 ## Status
 
-`v0.16.0`: a pure black, neutral grey interface with side panels you place
+`v0.17.0`: terminals side by side in a mosaic of rounded windows, organized
+in groups, files and diffs in their own window, one tools panel
+with Changes, Files and the browser as tabs, reopening closed terminals with
+their output, and session menus; a pure black, neutral grey interface with side panels you place
 at the left or the right, the tools' real logos and a Stats view; a terminal
 that remembers its tabs and their output, closes
 safely with `Ctrl+C`, previews your local servers in its own browser panel
@@ -32,6 +35,17 @@ own GPU UI toolkit, live git status, shell integration, automatic/custom
 shell profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
 
+- **Mosaic and tools panel (v0.17):** every terminal shows at once, tiled
+  automatically in rounded windows with a gap between them; click one to
+  focus it, drag its header to move it, drag the gutters to resize, maximize
+  it from its header. Terminals live in groups (`Ctrl+Shift+G` creates one;
+  the Sessions panel lists them). Files and diffs open in their own window
+  next to the terminal (one of each per group). Changes, Files and the browser are tabs of one side panel
+  (`Ctrl+Shift+X`, `Ctrl+Shift+E`, `Ctrl+Shift+B`; `Ctrl+Alt+B` shows or hides
+  it). `Ctrl+Alt+T` reopens the last closed terminal with its output; right
+  click a session to rename, duplicate, restart, move or close it; the status
+  line's folder opens the file manager and «Open with» lists your editors;
+  `Ctrl+=`/`Ctrl+-` zoom the whole interface.
 - **Visual redesign (v0.16):** xlr8 Dark is pure black (`#000000`) with
   neutral greys (no blue or warm tint), white text and the input in `#ffffff`,
   descriptions in a light grey; xlr8 Light is its exact counterpart. The top
@@ -248,13 +262,15 @@ Set `XLR8_PRESENT_MODE` to `mailbox`, `fifo` or `immediate` to force a present m
 
 | Action | Windows / Linux | macOS |
 | ------ | --------------- | ----- |
-| New tab / with profile | Ctrl+Shift+T / Ctrl+Shift+N | Cmd+T / Cmd+Shift+N |
-| Close tab | Ctrl+Shift+W (or middle click) | Cmd+W (or middle click) |
+| New terminal / with profile | Ctrl+Shift+T / Ctrl+Shift+N | Cmd+T / Cmd+Shift+N |
+| Close terminal | Ctrl+Shift+W (or middle click) | Cmd+W (or middle click) |
+| Reopen closed terminal | Ctrl+Alt+T | Cmd+Shift+T |
+| New group | Ctrl+Shift+G | Cmd+Shift+G |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–9 | Ctrl+1 .. Ctrl+9 | Cmd+1 .. Cmd+9 |
 | Rename tab | F2 (or double click) | Cmd+Shift+R (or double click) |
-| Sessions panel | Ctrl+B | Cmd+B |
-| Files / Changes panels | Ctrl+Shift+E / Ctrl+Shift+G | Cmd+Shift+E / Cmd+Shift+G |
+| Sessions panel / tools panel | Ctrl+B / Ctrl+Alt+B | Cmd+B / Cmd+Option+B |
+| Changes / Files / Browser tab | Ctrl+Shift+X / Ctrl+Shift+E / Ctrl+Shift+B | Cmd+Shift+X / Cmd+Shift+E / Cmd+Shift+B |
 | Open in the external editor | Ctrl+Shift+O | Cmd+Shift+O |
 | Viewer: find / go to line / close | Ctrl+F / Ctrl+G / Esc | Cmd+F / Cmd+L / Esc |
 | Diff: inline or side by side / next, previous hunk | Alt+V / F7, Shift+F7 | Option+V / F7, Shift+F7 |

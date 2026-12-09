@@ -10,17 +10,20 @@ in `config.json`.
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
-| `new_tab` | `Ctrl+Shift+T` | `Cmd+T` | Open a new tab with the default profile in the active tab's `cwd` |
+| `new_tab` | `Ctrl+Shift+T` | `Cmd+T` | Open a new terminal with the default profile in the active terminal's `cwd`, in the active group (a new window of the mosaic) |
+| `new_group` | `Ctrl+Shift+G` | `Cmd+Shift+G` | A new group with one terminal; the mosaic shows it |
 | `new_tab_with_profile` | `Ctrl+Shift+N` | `Cmd+Shift+N` | Open the profile selector menu |
-| `close_tab` | `Ctrl+Shift+W` | `Cmd+W` | Close the active tab (closes the window if it is the last tab) |
+| `close_tab` | `Ctrl+Shift+W` | `Cmd+W` | Close the focused window; with the app focused (a click between the windows), the last opened one. Closes xlr8 with the last terminal |
+| `reopen_closed_tab` | `Ctrl+Alt+T` | `Cmd+Shift+T` | Reopen the last closed terminal at its place, with its profile, folder, name and output (its program is not restarted) |
 | `next_tab` | `Ctrl+Tab` | `Ctrl+Tab` | Switch to the next tab (wraps around) |
 | `prev_tab` | `Ctrl+Shift+Tab` | `Ctrl+Shift+Tab` | Switch to the previous tab (wraps around) |
 | `select_tab_1` .. `select_tab_8` | `Ctrl+1` .. `Ctrl+8` | `Cmd+1` .. `Cmd+8` | Jump directly to tab 1–8 |
 | `select_tab_9` | `Ctrl+9` | `Cmd+9` | Jump to the last tab (when 9 or more tabs are open) |
 | `rename_tab` | `F2` | `Cmd+Shift+R` | Rename the active tab inline (`Enter` saves, `Esc` cancels, empty restores automatic title) |
-| `toggle_sidebar` | `Ctrl+B` | `Cmd+B` | Show or hide the left sidebar (in `"both"` and `"sidebar"` layout modes). In a full-screen app (tmux, vim) the key goes to the app |
-| `zoom_in` | `Ctrl+=` | `Cmd+=` | Larger terminal font for this session (not saved) |
-| `zoom_out` | `Ctrl+-` | `Cmd+-` | Smaller terminal font for this session |
+| `toggle_sidebar` | `Ctrl+B` | `Cmd+B` | Show or hide the Sessions panel (in `"both"` and `"sidebar"` layout modes). In a full-screen app (tmux, vim) the key goes to the app |
+| `toggle_panel` | `Ctrl+Alt+B` | `Cmd+Option+B` | Show or hide the tools panel (Changes, Files and Browser) on its last tab |
+| `zoom_in` | `Ctrl+=` | `Cmd+=` | Zoom the whole interface and the terminal font for this session (not saved; the browser page keeps its own zoom) |
+| `zoom_out` | `Ctrl+-` | `Cmd+-` | Zoom out the interface and the terminal font |
 | `zoom_reset` | `Ctrl+0` | `Cmd+0` | Back to `font.size` |
 | `open_palette` | `Ctrl+Shift+P` | `Cmd+Shift+P` | Open the fuzzy command palette (actions, tabs, profiles, themes) |
 
@@ -60,8 +63,8 @@ in `config.json`.
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
-| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | Show or hide the sidebar on its Files section and focus the tree (also with `layout.mode: "tabs"`) |
-| `open_changes` | `Ctrl+Shift+G` | `Cmd+Shift+G` | Open the sidebar on its Changes section and the diff of the first changed file; with no changes, only the section |
+| `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | Show the tools panel on its Files tab and focus the tree; closes it when it already shows Files |
+| `open_changes` | `Ctrl+Shift+X` | `Cmd+Shift+X` | Show the tools panel on its Changes tab; closes it when it already shows Changes |
 | `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | With a file view open, open that file in the external editor at the top visible line (or the selection's); otherwise open the active tab's folder |
 
 Inside the file and diff view these keys are fixed (not in `keybindings`, like the
@@ -87,7 +90,7 @@ The command palette also has `Open Folder in Editor`, `Reveal Current Folder` an
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
-| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Show or hide the built-in browser panel (like the top bar's Browser button); it opens on the active tab's local server, or with the address field ready. Works inside the page too. With `browser.embedded: false`: opens the detected server in the system browser, or a menu with `Open port…`. Palette: `Open Port or URL in Browser…` goes to the address field |
+| `open_browser` | `Ctrl+Shift+B` | `Cmd+Shift+B` | Show the tools panel on its Browser tab (or close it when it already shows the browser); it opens on the active terminal's local server, or with the address field ready. Works inside the page too. With `browser.embedded: false`: opens the detected server in the system browser, or a menu with `Open port…`. Palette: `Open Port or URL in Browser…` goes to the address field |
 | `clear_saved_session` | none | none | Delete the saved session (`session.json` and the saved output). The current tabs are saved again on the next change. Also in the palette (`Clear Saved Session`) |
 
 In the browser's address field: type a port (`3000`), a URL, a host or a
@@ -110,13 +113,33 @@ opens the selected URL (or the typed port), digits go to `Open port…`,
 
 ## Modal & mouse interactions
 
+- **Mosaic (v0.17.0):** the active group's terminals (and its file or diff
+  window) show side by side. A click on a window focuses it (lighter border); a click
+  between the windows gives the focus to the app: keys go to no terminal and
+  `close_tab` closes the last opened window. Drag a window by its header to
+  move it (it follows the pointer, faded, and the others slide); drag a gutter
+  between windows to resize; the header's buttons maximize (restore) and close.
+  Opening a file or a change opens its window (one for files, one for diffs
+  per group; another file replaces it); its viewer bar has maximize and
+  close, `Esc` closes it.
+- **Groups:** the Sessions panel lists each group under its header; a click
+  on the header shows the group, `+` on hover adds a terminal, right click
+  offers New terminal and Close group; the panel's group button (or
+  `Ctrl+Shift+G`) creates a group.
+- **Sessions:** right click on a session (Sessions row or top tab) for Rename,
+  Duplicate, Restart, Move up / down, Copy path, Open folder, Close and Close
+  others.
+- **Status line:** a click on the folder opens it in the file manager; the
+  chevron next to it opens «Open with» (file manager, copy path, the installed
+  editors).
+
 - **Command palette:** type to fuzzy-filter actions (with their current shortcut badge),
   open tabs, shell profiles and themes; `↑`/`↓` to navigate, `Enter` to run, `Esc` or
   click outside to close, mouse wheel to scroll.
 - **Tab bar & sidebar:**
   - Left click activates a tab; middle click or `×` closes it immediately.
   - Double click on a tab renames it inline (`Enter` commits, `Esc` cancels).
-  - Drag horizontally in the tab bar or vertically in the sidebar to reorder tabs.
+  - Drag horizontally in the tab bar or vertically in the sidebar to reorder tabs: the dragged one follows the pointer, faded, and the others slide.
   - Scroll with the mouse wheel over an overflowing tab bar or sidebar list.
   - Click `+` to open a default-profile tab; click `▾` or right-click `+` to pick a profile.
   - Drag the right edge of the sidebar to resize (`160..=480` px logical, up to 45 % of window width).

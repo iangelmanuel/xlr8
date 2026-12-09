@@ -54,8 +54,9 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | 12 | Sistema de diseño y pulido visual | v0.13.0 | 06–11 |
 | 13 | Explorador de archivos, visor de código y diff | v0.14.0 | 06, 07, 12 |
 | 14 | Sesiones persistentes, cierre seguro, navegador y notificaciones | v0.15.0 | 08, 09 |
-| — | Rediseño visual (sin spec, ver `specs/registro-sin-spec.md`) | v0.16.0 | 14 |
-| 15 | Release 1.0 multiplataforma | v1.0.0 | todas |
+| 15 | Rediseño visual, paneles laterales y vista de Stats | v0.16.0 | 09, 12, 13, 14 |
+| 16 | Mosaico de terminales, grupos y panel de herramientas | v0.17.0 | 13, 14, 15 |
+| 17 | Release 1.0 multiplataforma | v1.0.0 | todas |
 
 ## Cómo usar este archivo
 
@@ -495,7 +496,25 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.15.0, CHANGELOG,
 
 ---
 
-## SPEC 15 — Release 1.0 multiplataforma
+## SPEC 15 — Rediseño visual, paneles laterales y vista de Stats
+
+- **Versión:** v0.16.0 · **Depende de:** 09, 12, 13, 14
+- **Por qué:** que xlr8 se vea como un producto propio y sobrio, con las herramientas a mano en paneles y las métricas de IA a la vista.
+- **Resumen:** temas en negro y blanco puros, paneles laterales acoplables (Sessions, Files, Changes), barra superior de navegación, logos oficiales a color, Stats como vista con métricas de tareas de IA, `paste_or_literal` y logo nuevo.
+- **Escrita después de implementar:** se publicó sin spec y se documentó en `specs/15-rediseno-visual-paneles-laterales-y-stats.md` (Implementado).
+
+---
+
+## SPEC 16 — Mosaico de terminales, grupos y panel de herramientas
+
+- **Versión:** v0.17.0 · **Depende de:** 13, 14, 15
+- **Por qué:** trabajar con varios agentes a la vez exige verlos lado a lado, agruparlos y abrir archivos o diffs sin tapar la terminal.
+- **Resumen:** mosaico automático de terminales con arrastre y separadores, grupos, ventanas de archivo y diff, panel de herramientas (Changes, Files, Browser), recuperar la última terminal cerrada, menú contextual de sesión, «Open with» y iconos centrados en sus botones.
+- **Escrita después de implementar:** se hizo sin spec y se documentó en `specs/16-mosaico-grupos-y-panel-de-herramientas.md` (Implementado).
+
+---
+
+## SPEC 17 — Release 1.0 multiplataforma
 
 - **Versión:** v1.0.0 · **Depende de:** todas
 - **Por qué:** publicar el proyecto como open source presentable, con binarios para los 3 SO, documentación completa y sin regresiones de rendimiento.
@@ -504,7 +523,7 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.15.0, CHANGELOG,
 **Prompt:**
 
 ```text
-SPEC 15 de xlr8 — Release 1.0 multiplataforma. Versión objetivo v1.0.0. Depende de todas las specs anteriores.
+SPEC 17 de xlr8 — Release 1.0 multiplataforma. Versión objetivo v1.0.0. Depende de todas las specs anteriores.
 
 Contexto: xlr8 es una terminal open source en Rust, todo en uno, centrada en la velocidad, con un sistema de diseño propio, bloques, un editor propio, pestañas y menú lateral, temas JSON, git, explorador y visor de código, sesiones persistentes y vista previa en el navegador. Funciona en Windows, Linux y macOS. Falta convertirlo en una release pública y presentable.
 
@@ -521,7 +540,7 @@ Alcance:
 
 Fuera de alcance: autoactualización, firma de código y notarización de pago (documentarlas como trabajo futuro), y la publicación en gestores de paquetes (winget, Homebrew, AUR) como trabajo futuro.
 
-Criterios: el tag v1.0.0 genera automáticamente la release con binarios para los 3 SO; cada binario se instala y arranca en una máquina limpia; ningún benchmark empeora frente a la versión 0.15.0.
+Criterios: el tag v1.0.0 genera automáticamente la release con binarios para los 3 SO; cada binario se instala y arranca en una máquina limpia; ningún benchmark empeora frente a la versión 0.17.0.
 
 Al cerrar: versión 1.0.0 en Cargo.toml, CHANGELOG, README y ROADMAP.
 ```
