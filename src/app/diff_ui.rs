@@ -71,6 +71,8 @@ impl App {
         line: Option<u32>,
     ) {
         let path = repo_root.join(&rel);
+        // In a window of its own, next to the terminal (v0.17.0).
+        self.ensure_viewer_tab(true);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };

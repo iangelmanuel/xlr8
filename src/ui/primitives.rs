@@ -201,6 +201,37 @@ impl UiDrawList {
         }
     }
 
+    /// Draws the primitives between `from` and `to` again on top, faded
+    /// and moved by `(dx, dy)`, and hides the originals: an item being
+    /// dragged (v0.17.0).
+    pub fn lift(&mut self, from: DrawMark, to: DrawMark, alpha: f32, dx: f32, dy: f32) {
+        let snapshot = self.snapshot(from, to);
+        for r in &mut self.rects[from.rects..to.rects] {
+            fade_rect(r, 0.0, 0.0);
+        }
+        for g in &mut self.glyphs[from.glyphs..to.glyphs] {
+            fade_glyph(g, 0.0, 0.0);
+        }
+        self.finish_layer();
+        for (rects, glyphs) in &snapshot.layers {
+            for r in rects {
+                let mut r = *r;
+                fade_rect(&mut r, alpha, dy);
+                r.pos[0] += dx;
+                shift_clip_x(&mut r.clip, dx);
+                self.rects.push(r);
+            }
+            for g in glyphs {
+                let mut g = *g;
+                fade_glyph(&mut g, alpha, dy);
+                g.pos[0] += dx;
+                shift_clip_x(&mut g.clip, dx);
+                self.glyphs.push(g);
+            }
+            self.finish_layer();
+        }
+    }
+
     /// Copy of the layers drawn between `from` and `to`.
     pub fn snapshot(&self, from: DrawMark, to: DrawMark) -> DrawSnapshot {
         let layers = self.layers[from.layer..to.layer]
@@ -254,6 +285,12 @@ impl DrawSnapshot {
         self.layers
             .iter()
             .all(|(r, g)| r.is_empty() && g.is_empty())
+    }
+}
+
+fn shift_clip_x(clip: &mut [f32; 4], dx: f32) {
+    if clip[2] > 0.0 && clip[3] > 0.0 {
+        clip[0] += dx;
     }
 }
 

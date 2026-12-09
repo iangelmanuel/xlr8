@@ -44,6 +44,8 @@ impl App {
     /// Opens `path` in the active tab's viewer; the viewer gets the
     /// keyboard.
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        // In a window of its own, next to the terminal (v0.17.0).
+        self.ensure_viewer_tab(false);
         let relative = self.viewer_relative(&path);
         let request = self.request_file(path.clone(), false);
         let Some(tab) = self.active_tab_mut() else {
@@ -229,6 +231,12 @@ impl App {
 
     /// Back to the grid of the active tab (it gets the keyboard).
     pub(super) fn close_viewer(&mut self) {
+        // A file or diff window closes with its view.
+        if let Some(id) = self.active_tab().filter(|t| t.is_viewer()).map(|t| t.id) {
+            self.pending_closes.push(id);
+            self.schedule_redraw();
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -504,7 +512,7 @@ impl App {
         let (path, relative) = (view.path.clone(), view.relative.clone());
         self.detect_editors(false);
         let name = self.editor_name();
-        let items = vec![
+        let mut items = vec![
             MenuItem::new("Copy", Some(Icon::Copy), FileMenuAction::CopyText),
             MenuItem::new("Copy path:line", None, FileMenuAction::CopyPathLine),
             MenuItem::new(
@@ -514,6 +522,7 @@ impl App {
             )
             .group(),
         ];
+        let editors = self.open_with_items(false, &mut items);
         self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
             menu: ContextMenu::new(items, Rect::new(pos[0], pos[1], 0.0, 0.0)),
             path,
@@ -522,12 +531,20 @@ impl App {
             change: None,
             from_tree: false,
             line: Some(line),
+            editors,
+            tab: None,
         }));
         self.schedule_redraw();
     }
 
     /// A button of the header or of an empty state.
     pub(super) fn viewer_action(&mut self, action: ViewerAction) {
+        if action == ViewerAction::Maximize {
+            if let Some(id) = self.tabs.active_id() {
+                self.toggle_maximize(id);
+            }
+            return;
+        }
         let Some(path) = self
             .active_tab()
             .and_then(|t| t.view.path())
@@ -536,6 +553,7 @@ impl App {
             return;
         };
         match action {
+            ViewerAction::Maximize => {}
             ViewerAction::Close => self.close_viewer(),
             ViewerAction::CopyPath => self
                 .clipboard

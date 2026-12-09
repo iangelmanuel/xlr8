@@ -179,6 +179,9 @@ pub struct TabSnapshot {
     pub output_lines: u32,
     #[serde(default)]
     pub blocks: Vec<BlockSnapshot>,
+    /// The group (session) it belongs to, by name (v0.17.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 impl TabSnapshot {
@@ -437,6 +440,7 @@ mod tests {
                         top_row: 12,
                     }),
                     output_lines: 812,
+                    group: None,
                     blocks: vec![BlockSnapshot {
                         command: Some("npm run dev".to_owned()),
                         cwd: Some(PathBuf::from("C:/dev/app")),
@@ -462,6 +466,7 @@ mod tests {
                         top_line: 40,
                     }),
                     output_lines: 0,
+                    group: None,
                     blocks: vec![BlockSnapshot {
                         command: None,
                         cwd: None,

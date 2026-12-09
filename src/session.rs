@@ -402,6 +402,43 @@ impl TermSession {
         })
     }
 
+    /// A session without a PTY or a process (v0.17.0): the terminal of a
+    /// file or diff window, which never shows its grid. Writes go nowhere.
+    pub fn detached<N: SessionNotifier>(
+        tab_id: TabId,
+        size: TermSize,
+        notifier: N,
+        settings: &settings::Config,
+    ) -> Self {
+        let notifier = Notifier::new(notifier);
+        let writer: SharedWriter = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let term = Arc::new(FairMutex::new(Term::new(
+            term_config(settings),
+            &size,
+            EventProxy {
+                tab_id,
+                writer: Arc::clone(&writer),
+                notifier,
+            },
+        )));
+        Self {
+            term,
+            command_log: Arc::new(Mutex::new(CommandLog::new(None))),
+            log_pending: Arc::new(AtomicBool::new(false)),
+            writer,
+            master: None,
+            shell_pid: None,
+            exited: Arc::new(AtomicBool::new(false)),
+            killer: Box::new(NoChild),
+            output_pending: Arc::new(AtomicBool::new(false)),
+            win32_input: Arc::new(AtomicBool::new(false)),
+            size,
+            resized: AtomicBool::new(false),
+            tab_id,
+            save: None,
+        }
+    }
+
     /// Spawns a new session on a dedicated background thread (`tab-spawn`) so
     /// slow shell startups never block the UI thread. Delivers
     /// [`UserEvent::TabSpawned`] or [`UserEvent::TabSpawnFailed`] via
@@ -638,6 +675,20 @@ impl TermSession {
     pub fn close_pty(&mut self) {
         self.kill();
         self.master = None;
+    }
+}
+
+/// The killer of a [`TermSession::detached`]: there is no process.
+#[derive(Debug, Clone, Copy)]
+struct NoChild;
+
+impl ChildKiller for NoChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(NoChild)
     }
 }
 

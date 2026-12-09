@@ -15,11 +15,11 @@ impl App {
     /// Where floating panels may go, logical pixels: under the top bar,
     /// above the status line.
     pub(super) fn float_area_logical(&self) -> FloatRect {
-        let (w, h, win) = self.renderer.as_ref().map_or((1024.0, 640.0, 1.0), |r| {
+        let (w, h) = self.renderer.as_ref().map_or((1024.0, 640.0), |r| {
             let [w, h] = r.surface_size();
-            (w as f32, h as f32, r.scale())
+            (w as f32, h as f32)
         });
-        let eff = (self.settings.config.ui_scale * win).max(0.1);
+        let eff = self.effective_ui_scale().max(0.1);
         let top = topbar::height_px(eff) / eff;
         let bottom = statusbar::height_px(eff) / eff;
         FloatRect {
@@ -37,6 +37,16 @@ impl App {
 
     /// The sidebar's float button and the floating explorer's dock button.
     pub(super) fn toggle_explorer_float(&mut self) {
+        // Since v0.17.0 Files and Changes stay in the tools panel.
+        if self.explorer_mode == PanelMode::Docked {
+            let tab = if self.sidebar.section == SidebarSection::Changes {
+                crate::ui::sidebar::ToolsTab::Changes
+            } else {
+                crate::ui::sidebar::ToolsTab::Files
+            };
+            self.open_tools(tab);
+            return;
+        }
         match self.explorer_mode {
             PanelMode::Docked => {
                 if self.explorer_float.is_none() {

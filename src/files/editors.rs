@@ -24,6 +24,9 @@ pub struct EditorSpec {
     pub line_args: &'static [&'static str],
     /// Runs in a terminal: opened in a new xlr8 tab.
     pub terminal: bool,
+    /// Opens a folder (a project); text editors such as Notepad only
+    /// open files.
+    pub folders: bool,
 }
 
 /// Every known editor, in `"auto"` order.
@@ -34,6 +37,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["code"],
         line_args: &["-g", "{path}:{line}"],
         terminal: false,
+        folders: true,
     },
     EditorSpec {
         id: "cursor",
@@ -41,6 +45,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["cursor"],
         line_args: &["-g", "{path}:{line}"],
         terminal: false,
+        folders: true,
     },
     EditorSpec {
         id: "zed",
@@ -48,6 +53,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["zed", "zeditor"],
         line_args: &["{path}:{line}"],
         terminal: false,
+        folders: true,
     },
     EditorSpec {
         id: "sublime",
@@ -55,6 +61,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["subl"],
         line_args: &["{path}:{line}"],
         terminal: false,
+        folders: true,
     },
     EditorSpec {
         id: "jetbrains",
@@ -69,6 +76,55 @@ pub const SPECS: &[EditorSpec] = &[
         ],
         line_args: &["--line", "{line}", "{path}"],
         terminal: false,
+        folders: true,
+    },
+    EditorSpec {
+        id: "windsurf",
+        name: "Windsurf",
+        path_names: &["windsurf"],
+        line_args: &["-g", "{path}:{line}"],
+        terminal: false,
+        folders: true,
+    },
+    EditorSpec {
+        id: "antigravity",
+        name: "Antigravity",
+        path_names: &["antigravity"],
+        line_args: &["-g", "{path}:{line}"],
+        terminal: false,
+        folders: true,
+    },
+    EditorSpec {
+        id: "notepadpp",
+        name: "Notepad++",
+        path_names: &["notepad++"],
+        line_args: &["-n{line}", "{path}"],
+        terminal: false,
+        folders: false,
+    },
+    EditorSpec {
+        id: "kate",
+        name: "Kate",
+        path_names: &["kate"],
+        line_args: &["--line", "{line}", "{path}"],
+        terminal: false,
+        folders: true,
+    },
+    EditorSpec {
+        id: "gedit",
+        name: "Text Editor",
+        path_names: &["gnome-text-editor", "gedit"],
+        line_args: &["+{line}", "{path}"],
+        terminal: false,
+        folders: false,
+    },
+    EditorSpec {
+        id: "notepad",
+        name: "Notepad",
+        path_names: &["notepad"],
+        line_args: &["{path}"],
+        terminal: false,
+        folders: false,
     },
     EditorSpec {
         id: "nvim",
@@ -76,6 +132,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["nvim"],
         line_args: &["+{line}", "{path}"],
         terminal: true,
+        folders: true,
     },
     EditorSpec {
         id: "vim",
@@ -83,6 +140,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["vim"],
         line_args: &["+{line}", "{path}"],
         terminal: true,
+        folders: true,
     },
     EditorSpec {
         id: "helix",
@@ -90,6 +148,7 @@ pub const SPECS: &[EditorSpec] = &[
         path_names: &["hx"],
         line_args: &["{path}:{line}"],
         terminal: true,
+        folders: true,
     },
 ];
 
@@ -100,6 +159,8 @@ pub struct DetectedEditor {
     pub name: String,
     pub program: PathBuf,
     pub terminal: bool,
+    /// Can open a folder (see [`EditorSpec::folders`]).
+    pub folders: bool,
 }
 
 /// What to open.
@@ -184,6 +245,7 @@ pub fn detect_with(
                         name: jetbrains_name(script).to_owned(),
                         program,
                         terminal: false,
+                        folders: true,
                     });
                 }
             }
@@ -204,6 +266,7 @@ pub fn detect_with(
                 name: spec.name.to_owned(),
                 program,
                 terminal: spec.terminal,
+                folders: spec.folders,
             });
         }
     }
@@ -290,6 +353,12 @@ fn typical_files(
             }
             "zed" => out.push(local.map(|d| d.join(r"Programs\Zed\bin\zed.exe"))),
             "sublime" => out.push(program_files.map(|d| d.join(r"Sublime Text\subl.exe"))),
+            "windsurf" => out.push(local.map(|d| d.join(r"Programs\Windsurf\bin\windsurf.cmd"))),
+            "antigravity" => {
+                out.push(local.map(|d| d.join(r"Programs\Antigravity\bin\antigravity.cmd")))
+            }
+            "notepadpp" => out.push(program_files.map(|d| d.join(r"Notepad++\notepad++.exe"))),
+            "notepad" => out.push(var("SystemRoot").map(|d| d.join(r"System32\notepad.exe"))),
             _ => {}
         }
     } else if cfg!(target_os = "macos") {
@@ -304,6 +373,12 @@ fn typical_files(
             "zed" => out.push(app("/Applications/Zed.app/Contents/MacOS/cli")),
             "sublime" => out.push(app(
                 "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl",
+            )),
+            "windsurf" => out.push(app(
+                "/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf",
+            )),
+            "antigravity" => out.push(app(
+                "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
             )),
             _ => {}
         }
@@ -407,6 +482,7 @@ mod tests {
             name: display_name(id),
             program: PathBuf::from(format!("/bin/{id}")),
             terminal: false,
+            folders: true,
         }
     }
 

@@ -1,0 +1,515 @@
+//! The mosaic (v0.17.0): the terminals (and file or diff windows) shown
+//! side by side, tiled automatically like a tiling window manager. Each
+//! window is a rounded card with a hairline border, a gap between cards
+//! and a header (logo, title, maximize, close); the focused one has an
+//! `accent` border. The tiling goes by columns: 1 window fills the area,
+//! 2 sit side by side, 3 are one tall and two stacked, 4 a 2×2 grid, and so
+//! on (`⌈√n⌉` columns, the extra rows in the last columns). Column widths
+//! and row heights follow weights the gutters between them change.
+
+use winit::window::CursorIcon;
+
+use crate::event::TabId;
+
+use super::brands::Brand;
+use super::design::{ICON_SM, LABEL, LABEL_STRONG, RADIUS_LG, RADIUS_MD, SPACE, StateAlpha};
+use super::icons::Icon;
+use super::layout::{Rect, rgba};
+use super::state::{HitRegion, UiState, WidgetId};
+use super::widgets::{self, Painter};
+
+/// Opacity of the grey (`text_muted`) border of the focused window and of
+/// the slot a dragged window drops into.
+const FOCUS_ALPHA: f32 = 0.55;
+
+/// Gap between two windows, logical pixels.
+pub const GAP: f32 = 6.0;
+/// Height of a window's header, logical pixels.
+pub const HEADER_H: f32 = 30.0;
+/// Narrowest column and lowest row a gutter drag leaves, as a weight.
+const MIN_WEIGHT: f32 = 0.15;
+
+/// A part of a window of the mosaic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanePart {
+    /// The header: a press focuses, a drag moves the window.
+    Header,
+    /// The content of a window that is not focused: a press focuses it.
+    Body,
+    Maximize,
+    Close,
+}
+
+/// A gutter between columns (`row: None`) or between two rows of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Gutter {
+    pub col: u8,
+    pub row: Option<u8>,
+}
+
+/// A window placed by [`layout`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneRect {
+    pub id: TabId,
+    /// The card.
+    pub frame: Rect,
+    /// Under the header, inside the border.
+    pub content: Rect,
+}
+
+/// Weights and last layout of the mosaic.
+#[derive(Debug, Default, Clone)]
+pub struct MosaicState {
+    /// One per column; reset when the number of columns changes.
+    pub col_weights: Vec<f32>,
+    /// One per row of each column.
+    pub row_weights: Vec<Vec<f32>>,
+    /// The windows drawn last frame, in order.
+    pub panes: Vec<PaneRect>,
+    /// The gutters of the last frame (physical rectangles).
+    pub gutters: Vec<(Gutter, Rect)>,
+    /// The area the windows were tiled in last frame.
+    pub area: Rect,
+    /// The window shown alone (maximized), if any.
+    pub maximized: Option<TabId>,
+    /// The app has the focus (a press between the windows): the keyboard
+    /// goes to no terminal and `close_tab` closes the last opened one.
+    pub app_focus: bool,
+}
+
+/// Rows per column for `n` windows.
+pub fn columns(n: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let cols = (n as f32).sqrt().ceil() as usize;
+    let base = n / cols;
+    let extra = n % cols;
+    // The extra rows go to the last columns (the first stays tallest).
+    (0..cols)
+        .map(|c| base + usize::from(c >= cols - extra))
+        .collect()
+}
+
+impl MosaicState {
+    /// Weights matching `shape` (kept when the shape did not change).
+    fn fit(&mut self, shape: &[usize]) {
+        if self.col_weights.len() != shape.len() {
+            self.col_weights = vec![1.0; shape.len()];
+        }
+        if self.row_weights.len() != shape.len()
+            || self
+                .row_weights
+                .iter()
+                .zip(shape)
+                .any(|(w, &n)| w.len() != n)
+        {
+            self.row_weights = shape.iter().map(|&n| vec![1.0; n]).collect();
+        }
+    }
+
+    /// Moves the gutter `g` to physical `pos` (x for a column gutter, y for
+    /// a row gutter): the two sides share their weight anew.
+    pub fn drag_gutter(&mut self, g: Gutter, pos: f32, gap: f32) {
+        let area = self.area;
+        let col = usize::from(g.col);
+        match g.row {
+            None => {
+                let Some(pair) = self.col_weights.get(col..col + 2) else {
+                    return;
+                };
+                let total: f32 = self.col_weights.iter().sum();
+                let n = self.col_weights.len() as f32;
+                let usable = (area.w - gap * (n - 1.0)).max(1.0);
+                let before: f32 = self.col_weights[..col].iter().sum();
+                let left_x = area.x + usable * before / total + gap * col as f32;
+                let pair_sum = pair[0] + pair[1];
+                let pair_px = usable * pair_sum / total;
+                let t = ((pos - left_x - gap * 0.5) / pair_px).clamp(0.0, 1.0);
+                let a = (pair_sum * t).clamp(MIN_WEIGHT, pair_sum - MIN_WEIGHT);
+                self.col_weights[col] = a;
+                self.col_weights[col + 1] = pair_sum - a;
+            }
+            Some(row) => {
+                let row = usize::from(row);
+                let Some(weights) = self.row_weights.get_mut(col) else {
+                    return;
+                };
+                if row + 1 >= weights.len() {
+                    return;
+                }
+                let total: f32 = weights.iter().sum();
+                let n = weights.len() as f32;
+                let usable = (area.h - gap * (n - 1.0)).max(1.0);
+                let before: f32 = weights[..row].iter().sum();
+                let top_y = area.y + usable * before / total + gap * row as f32;
+                let pair_sum = weights[row] + weights[row + 1];
+                let pair_px = usable * pair_sum / total;
+                let t = ((pos - top_y - gap * 0.5) / pair_px).clamp(0.0, 1.0);
+                let a = (pair_sum * t).clamp(MIN_WEIGHT, pair_sum - MIN_WEIGHT);
+                weights[row] = a;
+                weights[row + 1] = pair_sum - a;
+            }
+        }
+    }
+
+    /// The window under the point, if any.
+    pub fn pane_at(&self, x: f32, y: f32) -> Option<TabId> {
+        self.panes
+            .iter()
+            .find(|p| p.frame.contains(x, y))
+            .map(|p| p.id)
+    }
+
+    /// The slot whose center is nearest to `(x, y)`: where a dragged
+    /// window whose center is there drops.
+    pub fn nearest_slot(&self, x: f32, y: f32) -> Option<usize> {
+        self.panes
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                let d = |r: &Rect| {
+                    let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                    (cx - x).powi(2) + (cy - y).powi(2)
+                };
+                d(&a.1.frame).total_cmp(&d(&b.1.frame))
+            })
+            .map(|(i, _)| i)
+    }
+}
+
+/// Tiles `ids` in `area` (physical pixels): `gap` between windows and a
+/// header of `headers[i]` in window `i` (0 for a file or diff window, whose
+/// viewer bar is its header). Updates the weights and the gutters.
+pub fn layout(
+    state: &mut MosaicState,
+    area: Rect,
+    ids: &[TabId],
+    gap: f32,
+    headers: &[f32],
+    border: f32,
+) -> Vec<PaneRect> {
+    state.area = area;
+    state.gutters.clear();
+    let shape = columns(ids.len());
+    state.fit(&shape);
+    let mut out = Vec::with_capacity(ids.len());
+    if ids.is_empty() || area.is_empty() {
+        return out;
+    }
+    let cols = shape.len() as f32;
+    let col_total: f32 = state.col_weights.iter().sum();
+    let usable_w = (area.w - gap * (cols - 1.0)).max(0.0);
+    let mut x = area.x;
+    let mut next = ids.iter();
+    for (c, &rows) in shape.iter().enumerate() {
+        let w = if c + 1 == shape.len() {
+            (area.right() - x).max(0.0)
+        } else {
+            (usable_w * state.col_weights[c] / col_total).round()
+        };
+        let weights = &state.row_weights[c];
+        let row_total: f32 = weights.iter().sum();
+        let usable_h = (area.h - gap * (rows as f32 - 1.0)).max(0.0);
+        let mut y = area.y;
+        for (r, weight) in weights.iter().enumerate() {
+            let h = if r + 1 == rows {
+                (area.bottom() - y).max(0.0)
+            } else {
+                (usable_h * weight / row_total).round()
+            };
+            let Some(&id) = next.next() else {
+                break;
+            };
+            let header = headers.get(out.len()).copied().unwrap_or(0.0).max(border);
+            let frame = Rect::new(x, y, w, h);
+            let content = Rect::new(
+                frame.x + border,
+                frame.y + header,
+                (frame.w - border * 2.0).max(0.0),
+                (frame.h - header - border).max(0.0),
+            );
+            out.push(PaneRect { id, frame, content });
+            if r + 1 < rows {
+                state.gutters.push((
+                    Gutter {
+                        col: c as u8,
+                        row: Some(r as u8),
+                    },
+                    Rect::new(x, y + h, w, gap),
+                ));
+            }
+            y += h + gap;
+        }
+        if c + 1 < shape.len() {
+            state.gutters.push((
+                Gutter {
+                    col: c as u8,
+                    row: None,
+                },
+                Rect::new(x + w, area.y, gap, area.h),
+            ));
+        }
+        x += w + gap;
+    }
+    out
+}
+
+/// What a window's header shows.
+pub struct PaneItem<'a> {
+    pub id: TabId,
+    pub title: &'a str,
+    pub icon: Icon,
+    pub brand: Option<Brand>,
+    pub focused: bool,
+    /// Several windows show: maximize is offered (restore when maximized).
+    pub can_maximize: bool,
+    pub maximized: bool,
+    /// No header (a file or diff window): only the border.
+    pub bare: bool,
+}
+
+/// Draws the card of a window at `frame`: the border (`accent` when
+/// focused) and the header, and registers its hit regions (the header,
+/// maximize, close; `body` covers the content of a window that is not
+/// focused so a press there focuses it).
+pub fn render_frame(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    item: &PaneItem<'_>,
+    frame: Rect,
+    clip: Rect,
+) {
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_LG);
+    let header_h = p.s(HEADER_H);
+    // Focused: a lighter grey than the other windows' border.
+    let border = if item.focused {
+        rgba(t.text_muted, FOCUS_ALPHA)
+    } else {
+        rgba(t.border, 1.0)
+    };
+    p.rect(frame, [0.0; 4], Some(border), radius, clip);
+    if item.bare {
+        // A file or diff window: its viewer bar is the header.
+        if !item.focused {
+            hits.push(HitRegion {
+                id: WidgetId::Pane(item.id, PanePart::Body),
+                rect: frame.intersect(clip),
+                cursor: CursorIcon::Default,
+                tooltip: None,
+                enabled: true,
+            });
+        }
+        return;
+    }
+    let header = Rect::new(frame.x, frame.y, frame.w, header_h.min(frame.h));
+    // A hairline under the header.
+    let line = p.hairline();
+    p.rect(
+        Rect::new(
+            header.x + line,
+            header.bottom() - line,
+            (header.w - line * 2.0).max(0.0),
+            line,
+        ),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        clip,
+    );
+    hits.push(HitRegion {
+        id: WidgetId::Pane(item.id, PanePart::Header),
+        rect: header.intersect(clip),
+        cursor: CursorIcon::Grab,
+        tooltip: None,
+        enabled: true,
+    });
+    if !item.focused {
+        let body = Rect::new(
+            frame.x,
+            header.bottom(),
+            frame.w,
+            (frame.bottom() - header.bottom()).max(0.0),
+        );
+        hits.push(HitRegion {
+            id: WidgetId::Pane(item.id, PanePart::Body),
+            rect: body.intersect(clip),
+            cursor: CursorIcon::Default,
+            tooltip: None,
+            enabled: true,
+        });
+    }
+    let pad = p.s(SPACE[3]);
+    let icon_px = p.s(ICON_SM);
+    let btn = (header.h - p.s(SPACE[3])).max(1.0);
+    let by = header.y + ((header.h - btn) * 0.5).floor();
+    let mut right = header.right() - p.s(SPACE[2]);
+    let mut button = |p: &mut Painter, icon: Icon, part: PanePart, tip: &str| {
+        right -= btn;
+        let r = Rect::new(right, by, btn, btn);
+        right -= p.s(SPACE[1]);
+        widgets::bar_button(
+            p,
+            ui,
+            hits,
+            r,
+            icon,
+            icon_px,
+            WidgetId::Pane(item.id, part),
+            false,
+            Some(tip.to_owned()),
+            clip,
+        );
+    };
+    button(p, Icon::Close, PanePart::Close, "Close");
+    if item.can_maximize || item.maximized {
+        let tip = if item.maximized {
+            "Restore"
+        } else {
+            "Maximize"
+        };
+        button(p, Icon::Monitor, PanePart::Maximize, tip);
+    }
+    let slot = Rect::new(header.x + pad, header.y, icon_px, header.h);
+    match item.brand {
+        Some(brand) => {
+            let a = if item.focused { 1.0 } else { 0.8 };
+            p.brand(brand, slot, icon_px, a, clip);
+        }
+        None => {
+            let c = if item.focused {
+                p.fg(0.9)
+            } else {
+                rgba(t.text_muted, 1.0)
+            };
+            p.icon(item.icon, slot, icon_px, c, clip);
+        }
+    }
+    let x = slot.right() + p.s(SPACE[2]);
+    let w = (right - x - p.s(SPACE[2])).max(0.0);
+    if w > 4.0 {
+        let style = if item.focused { LABEL_STRONG } else { LABEL };
+        let shaped = p.styled(item.title, style, Some(w));
+        let fg = if item.focused {
+            p.fg(1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.emit_centered_y(
+            &shaped,
+            x,
+            header.y,
+            header.h,
+            fg,
+            Rect::new(x, header.y, w, header.h).intersect(clip),
+        );
+    }
+}
+
+/// Draws the gutters' hover state and registers them (a drag resizes).
+pub fn render_gutters(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &MosaicState,
+    dragging: Option<Gutter>,
+) {
+    let t = *p.tokens();
+    for (i, (g, rect)) in state.gutters.iter().enumerate() {
+        let id = WidgetId::MosaicGutter(i as u16);
+        if ui.hovered == Some(id) || dragging == Some(*g) {
+            let w = p.s(2.0).max(1.0);
+            let line = match g.row {
+                None => Rect::new(rect.x + (rect.w - w) * 0.5, rect.y, w, rect.h),
+                Some(_) => Rect::new(rect.x, rect.y + (rect.h - w) * 0.5, rect.w, w),
+            };
+            p.rect(line, rgba(t.accent, 0.8), None, w * 0.5, *rect);
+        }
+        hits.push(HitRegion {
+            id,
+            rect: *rect,
+            cursor: match g.row {
+                None => CursorIcon::ColResize,
+                Some(_) => CursorIcon::RowResize,
+            },
+            tooltip: None,
+            enabled: true,
+        });
+    }
+}
+
+/// Tint of the slot a dragged window will drop into.
+pub fn render_drop_slot(p: &mut Painter, slot: Rect, clip: Rect) {
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_MD);
+    let fill = p.fg(StateAlpha::HOVER * 0.4);
+    p.rect(
+        slot,
+        fill,
+        Some(rgba(t.text_muted, FOCUS_ALPHA)),
+        radius,
+        clip,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(n: u64) -> Vec<TabId> {
+        (1..=n).map(TabId).collect()
+    }
+
+    #[test]
+    fn columns_follow_the_square_root() {
+        assert_eq!(columns(0), Vec::<usize>::new());
+        assert_eq!(columns(1), [1]);
+        assert_eq!(columns(2), [1, 1]);
+        assert_eq!(columns(3), [1, 2]);
+        assert_eq!(columns(4), [2, 2]);
+        assert_eq!(columns(5), [1, 2, 2]);
+        assert_eq!(columns(7), [2, 2, 3]);
+    }
+
+    #[test]
+    fn layout_fills_the_area_with_gaps() {
+        let mut state = MosaicState::default();
+        let area = Rect::new(0.0, 0.0, 1006.0, 600.0);
+        let panes = layout(&mut state, area, &ids(3), 6.0, &[30.0; 3], 1.0);
+        assert_eq!(panes.len(), 3);
+        assert_eq!(panes[0].frame, Rect::new(0.0, 0.0, 500.0, 600.0));
+        assert_eq!(panes[1].frame.x, 506.0);
+        assert_eq!(panes[1].frame.right(), 1006.0);
+        assert_eq!(panes[2].frame.bottom(), 600.0);
+        assert_eq!(panes[1].frame.bottom() + 6.0, panes[2].frame.y);
+        assert_eq!(panes[0].content.y, 30.0);
+        // One gutter between the columns, one between the stacked rows.
+        assert_eq!(state.gutters.len(), 2);
+    }
+
+    #[test]
+    fn gutters_move_the_weights_within_bounds() {
+        let mut state = MosaicState::default();
+        let area = Rect::new(0.0, 0.0, 1006.0, 600.0);
+        layout(&mut state, area, &ids(2), 6.0, &[30.0; 2], 1.0);
+        let g = Gutter { col: 0, row: None };
+        state.drag_gutter(g, 303.0, 6.0);
+        let panes = layout(&mut state, area, &ids(2), 6.0, &[30.0; 2], 1.0);
+        assert!((panes[0].frame.w - 300.0).abs() <= 1.0, "{:?}", panes[0]);
+        state.drag_gutter(g, 0.0, 6.0);
+        assert!(state.col_weights[0] >= MIN_WEIGHT);
+        assert!((state.col_weights.iter().sum::<f32>() - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn panes_and_slots_are_found() {
+        let mut state = MosaicState::default();
+        let area = Rect::new(0.0, 0.0, 1006.0, 600.0);
+        state.panes = layout(&mut state, area, &ids(2), 6.0, &[30.0; 2], 1.0);
+        assert_eq!(state.pane_at(10.0, 10.0), Some(TabId(1)));
+        assert_eq!(state.pane_at(503.0, 10.0), None);
+        assert_eq!(state.nearest_slot(900.0, 300.0), Some(1));
+    }
+}

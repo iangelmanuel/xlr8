@@ -16,15 +16,12 @@ use crate::clipboard::{ClipboardKind, PasteTarget};
 use crate::input::Mods;
 use crate::ports::PortState;
 use crate::ui::browser_panel::{BrowserPart, Server};
-use crate::ui::float::{FloatRect, PanelKind, PanelMode};
+use crate::ui::float::{PanelKind, PanelMode};
 use crate::ui::layout::Rect;
 use crate::ui::toast::ToastKind;
 
 /// How often GTK's loop runs while a page shows (Linux).
 pub(super) const PUMP_EVERY: Duration = Duration::from_millis(16);
-
-/// Default floating browser size, logical pixels.
-const FLOAT_SIZE: (f32, f32) = (640.0, 520.0);
 
 impl App {
     /// Pages open in the panel (`browser.embedded`, a webview available,
@@ -38,11 +35,9 @@ impl App {
     /// The docked width the terminal leaves to the panel (logical; 0 when
     /// the panel is closed or floating). Applied on the next frame.
     pub(super) fn sync_dock(&mut self) {
-        let width = if self.browser.docked() {
-            self.browser.dock_width
-        } else {
-            0.0
-        };
+        // Since v0.17.0 the browser lives in the tools panel: it never
+        // takes a strip of its own.
+        let width = 0.0;
         if (width - self.dock_right_logical).abs() > f32::EPSILON {
             self.dock_right_logical = width;
             self.session_meta_dirty = true;
@@ -80,31 +75,7 @@ impl App {
             self.browser_button();
             return;
         }
-        if self.browser.open {
-            self.close_browser_panel();
-            return;
-        }
-        self.browser.open = true;
-        if self.browser.page.url.is_empty() {
-            let first = self
-                .active_tab()
-                .and_then(|t| {
-                    t.ports
-                        .urls
-                        .iter()
-                        .rev()
-                        .find(|u| u.state == PortState::Listening)
-                })
-                .map(|u| u.url.clone());
-            match first {
-                Some(url) => self.navigate(url),
-                None => self.browser_focus_url(),
-            }
-        }
-        if let Some(id) = self.tabs.active_id() {
-            self.recheck_ports(id);
-        }
-        self.sync_dock();
+        self.toggle_tools(crate::ui::sidebar::ToolsTab::Browser);
     }
 
     pub(super) fn close_browser_panel(&mut self) {
@@ -119,6 +90,9 @@ impl App {
         }
         self.float_drag = None;
         self.browser_resizing = false;
+        if self.tools_visible() && self.tools_tab == crate::ui::sidebar::ToolsTab::Browser {
+            self.close_panel(crate::ui::sidebar::SidebarSection::Files);
+        }
         self.sync_dock();
     }
 
@@ -129,9 +103,8 @@ impl App {
             self.open_external(url);
             return;
         }
-        self.browser.open = true;
         self.navigate(url);
-        self.sync_dock();
+        self.open_tools(crate::ui::sidebar::ToolsTab::Browser);
     }
 
     /// Loads `url` in the panel; the webview is created on the next frame
@@ -379,21 +352,10 @@ impl App {
 
     /// Float ↔ dock.
     pub(super) fn toggle_browser_float(&mut self) {
-        self.browser.open = true;
-        self.browser.mode = match self.browser.mode {
-            PanelMode::Docked => {
-                if self.browser.float_rect.is_none() {
-                    let area = self.float_area_logical();
-                    self.browser.float_rect =
-                        Some(FloatRect::place_in(area, FLOAT_SIZE.0, FLOAT_SIZE.1));
-                }
-                self.float_front = PanelKind::Browser;
-                PanelMode::Floating
-            }
-            PanelMode::Floating => PanelMode::Docked,
-        };
+        // Since v0.17.0 the browser stays in the tools panel.
+        self.browser.mode = PanelMode::Docked;
         self.session_meta_dirty = true;
-        self.sync_dock();
+        self.open_tools(crate::ui::sidebar::ToolsTab::Browser);
     }
 
     /// A webview event (UI thread).

@@ -20,7 +20,6 @@ use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
 use crate::git::RepoChanges;
 use crate::input::Mods;
 use crate::ui::context_menu::{ContextMenu, MenuItem};
-use crate::ui::files::changes::ChangeListRow;
 use crate::ui::files::panel::{PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -62,6 +61,12 @@ pub(super) enum FileMenuAction {
     CopyPathLine,
     /// The viewer's menu: the file at the line clicked.
     OpenInEditorAtLine,
+    /// The folder itself in the OS file manager (status line, v0.17.0).
+    OpenFolder,
+    /// «Open with»: the editor at this index of [`FileMenu::editors`].
+    OpenWith(u8),
+    /// A session's menu (v0.17.0): on [`FileMenu::tab`].
+    Session(super::tabs_ui::SessionAction),
 }
 
 /// The open context menu of a Files or Changes row.
@@ -78,6 +83,10 @@ pub(super) struct FileMenu {
     pub(super) from_tree: bool,
     /// 1-based line it was opened on (the viewer's menu).
     pub(super) line: Option<u32>,
+    /// Ids of the editors its «Open with» items open.
+    pub(super) editors: Vec<String>,
+    /// The session a session menu is about.
+    pub(super) tab: Option<crate::event::TabId>,
 }
 
 /// Index progress redraws at most this often.
@@ -90,10 +99,9 @@ impl App {
     /// Whether `section` (Files or Changes) is on screen: docked and open,
     /// or the floating explorer open on it.
     pub(super) fn section_on_screen(&self, section: SidebarSection) -> bool {
-        if self.explorer_mode == crate::ui::float::PanelMode::Floating {
-            self.explorer_float_open && self.sidebar.section == section
-        } else {
-            self.panel_visible(section)
+        match section {
+            SidebarSection::Sessions => self.panel_visible(section),
+            _ => self.tools_visible() && self.tools_tab.section() == Some(section),
         }
     }
 
@@ -119,6 +127,13 @@ impl App {
     /// floating explorer while it floats. Opening Files gives the keyboard
     /// to its tree.
     pub(super) fn toggle_panel(&mut self, section: SidebarSection) {
+        match section {
+            SidebarSection::Files => return self.toggle_tools(crate::ui::sidebar::ToolsTab::Files),
+            SidebarSection::Changes => {
+                return self.toggle_tools(crate::ui::sidebar::ToolsTab::Changes);
+            }
+            SidebarSection::Sessions => {}
+        }
         let floating = self.explorer_mode == crate::ui::float::PanelMode::Floating;
         let on_screen = match section {
             SidebarSection::Sessions => self.panel_visible(section),
@@ -176,6 +191,9 @@ impl App {
     /// terminal if it had it.
     pub(super) fn close_panel(&mut self, section: SidebarSection) {
         self.dock.set_open(section, false);
+        if section == SidebarSection::Files {
+            self.sync_tools_browser();
+        }
         let focused_here = self.sidebar.section == section
             || (section == SidebarSection::Files && matches!(self.prompt, Prompt::FilesTree));
         if focused_here && matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
@@ -216,33 +234,7 @@ impl App {
     /// `open_changes`: the Changes panel and the diff of the first changed
     /// file (with no changes, only the panel).
     pub(super) fn open_changes(&mut self) {
-        if self.explorer_mode == crate::ui::float::PanelMode::Floating {
-            self.explorer_float_open = true;
-            self.float_front = crate::ui::float::PanelKind::Explorer;
-        } else if !self.panel_visible(SidebarSection::Changes) {
-            self.dock.set_open(SidebarSection::Changes, true);
-            self.sync_layout_anims();
-        }
-        if matches!(self.prompt, Prompt::FilesTree | Prompt::SidebarSearch) {
-            self.prompt = Prompt::None;
-        }
-        self.sidebar.section = SidebarSection::Changes;
-        self.detect_editors(false);
-        self.sync_files_root(false);
-        self.request_changes();
-        self.sync_watch();
-        let first = self.changes.as_ref().and_then(|changes| {
-            crate::ui::files::changes::change_rows(&changes.files, "")
-                .into_iter()
-                .find_map(|row| match row {
-                    ChangeListRow::File { index, staged } => Some((index, staged)),
-                    ChangeListRow::Header { .. } => None,
-                })
-        });
-        if let Some((index, staged)) = first {
-            self.open_change(index, staged);
-        }
-        self.schedule_redraw();
+        self.toggle_tools(crate::ui::sidebar::ToolsTab::Changes);
     }
 
     pub(super) fn walk_opts(&self) -> WalkOpts {
@@ -853,6 +845,7 @@ impl App {
             )
             .group(),
         );
+        let editors = self.open_with_items(is_dir, &mut items);
         self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
             menu: ContextMenu::new(items, anchor),
             path,
@@ -861,6 +854,90 @@ impl App {
             change,
             from_tree,
             line: None,
+            editors,
+            tab: None,
+        }));
+        self.schedule_redraw();
+    }
+
+    /// Appends one «Open with» item per installed editor that can open
+    /// the target (a folder when `folder`); returns their ids.
+    pub(super) fn open_with_items(
+        &self,
+        folder: bool,
+        items: &mut Vec<MenuItem<FileMenuAction>>,
+    ) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (i, editor) in self.editors_for(folder).into_iter().take(24).enumerate() {
+            let item = MenuItem::new(
+                format!("Open with {}", editor.name),
+                None,
+                FileMenuAction::OpenWith(i as u8),
+            );
+            items.push(if i == 0 { item.group() } else { item });
+            ids.push(editor.id);
+        }
+        ids
+    }
+
+    /// A click on the status line's folder: that folder in the OS file
+    /// manager.
+    pub(super) fn open_cwd_folder(&mut self) {
+        let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
+            self.push_toast(
+                ToastKind::Warning,
+                "No folder: the shell did not report its directory".to_owned(),
+            );
+            return;
+        };
+        let proxy = self.proxy.clone();
+        crate::files::reveal::open_folder(cwd, move |message| {
+            let _ = proxy.send_event(UserEvent::Toast {
+                kind: ToastKind::Warning,
+                message,
+            });
+        });
+    }
+
+    /// The status line's «Open with» menu: the folder in the file manager
+    /// and in each installed editor that opens folders.
+    pub(super) fn open_cwd_menu(&mut self, anchor: Rect) {
+        let Some(cwd) = self.active_tab().and_then(|t| t.cwd.clone()) else {
+            self.open_cwd_folder();
+            return;
+        };
+        self.detect_editors(false);
+        let mut items = vec![
+            MenuItem::new(
+                "Open in file manager",
+                Some(Icon::FolderOpen),
+                FileMenuAction::OpenFolder,
+            ),
+            MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath),
+        ];
+        let editors = self.open_with_items(true, &mut items);
+        if editors.is_empty() {
+            let name = self.editor_name();
+            items.push(
+                MenuItem::new(
+                    format!("Open folder in {name}"),
+                    Some(Icon::ExternalLink),
+                    FileMenuAction::OpenInEditor,
+                )
+                .group(),
+            );
+        }
+        let relative = cwd.display().to_string();
+        self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
+            menu: ContextMenu::new(items, anchor),
+            path: cwd,
+            relative,
+            is_dir: true,
+            change: None,
+            from_tree: false,
+            line: None,
+            editors,
+            tab: None,
         }));
         self.schedule_redraw();
     }
@@ -963,6 +1040,31 @@ impl App {
                     EditorRequest::File(menu.path, None)
                 };
                 self.open_in_editor(target);
+            }
+            FileMenuAction::OpenFolder => {
+                let proxy = self.proxy.clone();
+                crate::files::reveal::open_folder(menu.path, move |message| {
+                    let _ = proxy.send_event(UserEvent::Toast {
+                        kind: ToastKind::Warning,
+                        message,
+                    });
+                });
+            }
+            FileMenuAction::Session(action) => {
+                if let Some(id) = menu.tab {
+                    self.run_session_action(id, action);
+                }
+            }
+            FileMenuAction::OpenWith(i) => {
+                let target = if menu.is_dir {
+                    EditorRequest::Folder(menu.path)
+                } else {
+                    EditorRequest::File(menu.path, menu.line)
+                };
+                match menu.editors.get(usize::from(i)) {
+                    Some(id) => self.open_with_editor(target, id),
+                    None => self.open_in_editor(target),
+                }
             }
         }
     }
@@ -1103,6 +1205,50 @@ impl App {
             return;
         };
         let work_dir = target.work_dir();
+        self.launch_editor(name, program, args, terminal, work_dir);
+    }
+
+    /// The installed editors that can open `request` («Open with»): every
+    /// one for a file, the ones that open folders for a folder.
+    pub(super) fn editors_for(&self, folder: bool) -> Vec<DetectedEditor> {
+        self.editors
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| !folder || e.folders)
+            .cloned()
+            .collect()
+    }
+
+    /// «Open with»: `request` in the detected editor `id`.
+    pub(super) fn open_with_editor(&mut self, request: EditorRequest, id: &str) {
+        let Some(editor) = self
+            .editors
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+        else {
+            self.open_in_editor(request);
+            return;
+        };
+        let target = request.target();
+        let (program, args) = editors::command_for(&editor, target);
+        let work_dir = target.work_dir();
+        self.launch_editor(editor.name, program, args, editor.terminal, work_dir);
+    }
+
+    /// Starts an editor: a terminal editor in its own xlr8 tab, any other
+    /// off the UI thread.
+    fn launch_editor(
+        &mut self,
+        name: String,
+        program: PathBuf,
+        args: Vec<std::ffi::OsString>,
+        terminal: bool,
+        work_dir: PathBuf,
+    ) {
         log::info!(
             "files: {name}: {} {:?} in {}",
             program.display(),

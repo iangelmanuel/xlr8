@@ -124,6 +124,7 @@ pub fn prepare(profile: &str) -> io::Result<BenchSession> {
             view: None,
             output_lines: LINES as u32,
             blocks: Vec::new(),
+            group: None,
         });
     }
     let file = SessionFile {

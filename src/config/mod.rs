@@ -292,7 +292,7 @@ pub struct BehaviorConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
-            copy_on_select: false,
+            copy_on_select: true,
             paste_warn_multiline: true,
             option_as_meta: OptionAsMeta::None,
             word_separators: alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS.to_owned(),
@@ -2118,7 +2118,7 @@ mod tests {
         assert!(!d.cursor.blink);
         assert_eq!(d.theme, "xlr8 Dark");
         assert!(d.behavior.paste_warn_multiline);
-        assert!(!d.behavior.copy_on_select);
+        assert!(d.behavior.copy_on_select);
         assert_eq!(
             d.behavior.word_separators,
             alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS
@@ -2298,7 +2298,7 @@ mod tests {
               "version": 1,
               "font": {"family": "JetBrains Mono", "size": 14, "line_height": 1.25},
               "theme": "Catppuccin Mocha",
-              "behavior": {"copy_on_select": true},
+              "behavior": {"copy_on_select": false},
               "keybindings": {
                 "open_search": "ctrl+f",
                 "macos": {"open_search": "cmd+f"}
@@ -2309,7 +2309,7 @@ mod tests {
         assert_eq!(cfg.font.family.as_deref(), Some("JetBrains Mono"));
         assert_eq!(cfg.font.size, 14.0);
         assert_eq!(cfg.theme, "Catppuccin Mocha");
-        assert!(cfg.behavior.copy_on_select);
+        assert!(!cfg.behavior.copy_on_select);
     }
 
     fn temp_paths(tag: &str) -> Paths {

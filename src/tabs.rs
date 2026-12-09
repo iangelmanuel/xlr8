@@ -25,6 +25,16 @@ pub enum TabActivity {
     Finished { ok: bool },
 }
 
+/// What a window of the mosaic holds (v0.17.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabKind {
+    /// A shell (or a program) in a PTY.
+    #[default]
+    Terminal,
+    /// A file or a diff, with a detached session (no process).
+    Viewer,
+}
+
 /// Per-session state owned by a single tab.
 ///
 /// Generic over `S` (defaulting to [`TermSession`]) so unit tests can exercise
@@ -70,6 +80,12 @@ pub struct Tab<S = TermSession> {
     /// A notification arrived while the tab was not visible: its badge
     /// shows until it is (SPEC 14).
     pub attention: bool,
+    /// Terminal or file/diff window (v0.17.0).
+    pub kind: TabKind,
+    /// The session it belongs to with `layout.terminals: "grouped"`: the
+    /// windows of a group show side by side; without grouping every
+    /// terminal is its own group.
+    pub group: u64,
 }
 
 impl<S> Tab<S> {
@@ -99,7 +115,13 @@ impl<S> Tab<S> {
             view: crate::ui::viewer::TabView::Terminal,
             ports: crate::ports::TabPorts::default(),
             attention: false,
+            kind: TabKind::Terminal,
+            group: id.0,
         }
+    }
+
+    pub fn is_viewer(&self) -> bool {
+        self.kind == TabKind::Viewer
     }
 
     /// Display title priority (SPEC 12): `custom_title` -> what runs
@@ -107,6 +129,12 @@ impl<S> Tab<S> {
     /// -> the shell (`Bash`, `PowerShell`) -> the profile name. The cwd is
     /// shown under the title in the sidebar, not in it.
     pub fn display_title(&self, _home_dir: Option<&Path>) -> String {
+        // A file or diff window: the file's name.
+        if self.kind == TabKind::Viewer
+            && let Some(name) = self.view.path().and_then(Path::file_name)
+        {
+            return name.to_string_lossy().into_owned();
+        }
         if let Some(custom) = self
             .custom_title
             .as_deref()
@@ -125,6 +153,9 @@ impl<S> Tab<S> {
     /// The logo of the session's avatar: the running tool's, else the
     /// shell's (`None`: the generic terminal icon).
     pub fn brand(&self) -> Option<Brand> {
+        if self.kind == TabKind::Viewer {
+            return None;
+        }
         self.running_command
             .as_deref()
             .and_then(brands::detect)
@@ -308,6 +339,18 @@ impl<S> TabManager<S> {
             false
         };
         Some((removed, active_changed))
+    }
+
+    /// Sorts the tabs by `key` keeping equal keys in order and the active
+    /// tab active (v0.17.0: a group's windows stay together).
+    pub fn sort_stable_by_key<K: Ord>(&mut self, key: impl FnMut(&Tab<S>) -> K) {
+        let active_id = self.active_id();
+        self.tabs.sort_by_key(key);
+        if let Some(id) = active_id
+            && let Some(idx) = self.index_of(id)
+        {
+            self.active = idx;
+        }
     }
 
     /// Moves the tab at `from` to `to`, keeping the currently active tab active.

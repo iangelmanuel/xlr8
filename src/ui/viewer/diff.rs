@@ -445,7 +445,14 @@ pub(super) fn render_diff_body(
     let search = view.search.take();
     let line_h = view.layout.line_h;
     let char_w = view.layout.char_w;
-    let pad = p.s(SPACE[3]);
+    // In a mosaic window: one line number (the new one, the old one on a
+    // deleted line) and a tighter gutter, so the text keeps its room.
+    let compact = params.window.is_some();
+    let pad = if compact {
+        p.s(SPACE[2])
+    } else {
+        p.s(SPACE[3])
+    };
     let digits =
         super::code::gutter_digits(model.old_starts.len().max(model.new_starts.len())) as f32;
     let top = params.top.max(0.0);
@@ -461,7 +468,8 @@ pub(super) fn render_diff_body(
             // old number, new number, sign, text.
             let num_w = (digits * char_w + pad).ceil();
             let sign_w = (char_w * 2.0).ceil();
-            let gutter = num_w * 2.0 + sign_w;
+            let columns = if compact { 1.0 } else { 2.0 };
+            let gutter = num_w * columns + sign_w;
             let text = Rect::new(body.x + gutter, body.y, (body.w - gutter).max(0.0), body.h);
             view.layout.text = text;
             let cols = (text.w / char_w).ceil() as usize + 2;
@@ -481,11 +489,18 @@ pub(super) fn render_diff_body(
                     row: &row,
                     new_side,
                     text_x: text.x,
-                    numbers: [
-                        (body.x, num_w, row.old_line),
-                        (body.x + num_w, num_w, row.new_line),
-                    ],
-                    sign_x: body.x + num_w * 2.0,
+                    numbers: if compact {
+                        [
+                            (body.x, num_w, row.new_line.or(row.old_line)),
+                            (body.x, 0.0, None),
+                        ]
+                    } else {
+                        [
+                            (body.x, num_w, row.old_line),
+                            (body.x + num_w, num_w, row.new_line),
+                        ]
+                    },
+                    sign_x: body.x + num_w * columns,
                     clip: body,
                     text_clip: text,
                 };

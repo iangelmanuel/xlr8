@@ -265,10 +265,6 @@ impl BrowserPanel {
         local_port(&self.page.url)
     }
 
-    pub fn docked(&self) -> bool {
-        self.open && self.mode == PanelMode::Docked
-    }
-
     pub fn zoom_by(&mut self, delta: f64) {
         let z = ((self.zoom + delta) * 100.0).round() / 100.0;
         self.zoom = z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);

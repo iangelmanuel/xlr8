@@ -87,6 +87,8 @@ pub struct TabMeta {
     pub cwd: Option<PathBuf>,
     pub view: Option<ViewSnapshot>,
     pub blocks: Vec<BlockMeta>,
+    /// Name of its group (v0.17.0).
+    pub group: Option<String>,
 }
 
 /// A command record with its lines still as [`AbsLine`]s: only the store
@@ -818,6 +820,7 @@ fn tab_snapshot(tab: &TabMeta, written: Option<&WrittenOutput>) -> TabSnapshot {
         view: tab.view.clone(),
         output_lines: written.map_or(0, WrittenOutput::lines),
         blocks,
+        group: tab.group.clone(),
     }
 }
 
@@ -1051,6 +1054,7 @@ mod tests {
             cwd: Some(PathBuf::from("/tmp")),
             view: None,
             blocks,
+            group: None,
         }
     }
 

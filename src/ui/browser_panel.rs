@@ -58,6 +58,9 @@ pub struct BrowserParams<'a> {
     /// The docked area or the floating rectangle (physical).
     pub area: Rect,
     pub resizing: bool,
+    /// In the tools panel (v0.17.0): no edge, no close or float buttons
+    /// (the panel has its own).
+    pub embedded: bool,
 }
 
 /// Where things were drawn.
@@ -166,6 +169,10 @@ pub fn render_browser(
             "Dock to the right",
             clip,
         )
+    } else if params.embedded {
+        p.rect(area, rgba(t.chrome, 1.0), None, 0.0, clip);
+        push(hits, BrowserPart::Body, area, CursorIcon::Default, None);
+        area
     } else {
         p.rect(area, rgba(t.chrome, 1.0), None, 0.0, clip);
         push(hits, BrowserPart::Body, area, CursorIcon::Default, None);
@@ -240,7 +247,7 @@ pub fn render_browser(
         rx -= gap;
         r
     };
-    if !floating {
+    if !floating && !params.embedded {
         let r = right(btn);
         tool(
             p,
@@ -260,19 +267,21 @@ pub fn render_browser(
     } else {
         (Icon::PictureInPicture, "Float")
     };
-    let r = right(btn);
-    tool(
-        p,
-        ui,
-        hits,
-        r,
-        detach_icon,
-        BrowserPart::Detach,
-        detach_tip,
-        true,
-        false,
-        clip_c,
-    );
+    if !params.embedded {
+        let r = right(btn);
+        tool(
+            p,
+            ui,
+            hits,
+            r,
+            detach_icon,
+            BrowserPart::Detach,
+            detach_tip,
+            true,
+            false,
+            clip_c,
+        );
+    }
     let r = right(btn);
     tool(
         p,

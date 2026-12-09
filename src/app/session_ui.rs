@@ -46,6 +46,8 @@ pub(super) struct PendingRestore {
     pub osc_title: Option<String>,
     /// The file or diff it had open.
     pub view: Option<ViewSnapshot>,
+    /// Its group's name (v0.17.0).
+    pub group: Option<String>,
 }
 
 /// A saved tab ready to spawn.
@@ -202,6 +204,7 @@ impl App {
                         .as_deref()
                         .filter(|_| saved.output_lines > 0)
                         .and_then(|dir| saved.ansi_file(dir)),
+                    text: None,
                     blocks: saved.blocks.clone(),
                     clean_shutdown: file.clean_shutdown,
                     saved_at: file.saved_at,
@@ -221,6 +224,7 @@ impl App {
                         custom_title: saved.custom_title.clone(),
                         osc_title: saved.osc_title.clone(),
                         view: saved.view.clone(),
+                        group: saved.group.clone(),
                     },
                 }
             })
@@ -255,6 +259,9 @@ impl App {
         tab.key.clone_from(&pending.key);
         tab.custom_title.clone_from(&pending.custom_title);
         tab.osc_title.clone_from(&pending.osc_title);
+        if let Some(name) = &pending.group {
+            tab.group = self.group_named(name);
+        }
         self.restore_order.insert(tab.id, pending.order);
     }
 
@@ -453,17 +460,29 @@ impl App {
             maximized: window.is_maximized(),
             fullscreen: window.fullscreen().is_some(),
         };
+        // File and diff windows are not saved (v0.17.0).
         let tabs = self
             .tabs
             .tabs()
             .iter()
-            .map(|tab| tab_meta(tab, &self.closing_records))
+            .filter(|tab| !tab.is_viewer())
+            .map(|tab| {
+                let group = self.group_name(tab.group).map(str::to_owned);
+                tab_meta(tab, &self.closing_records, group)
+            })
             .collect();
+        let active_tab = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|tab| !tab.is_viewer())
+            .position(|tab| Some(tab.id) == self.tabs.active_id())
+            .unwrap_or(0);
         let session = &self.settings.config.session;
         Some(SessionMeta {
             window,
             layout: self.layout_snapshot(),
-            active_tab: self.tabs.active_index().unwrap_or(0),
+            active_tab,
             tabs,
             limits: StoreLimits {
                 max_lines_per_tab: session.max_lines_per_tab as usize,
@@ -520,7 +539,11 @@ impl App {
     }
 }
 
-fn tab_meta(tab: &crate::tabs::Tab, closing: &std::collections::HashSet<(TabId, u64)>) -> TabMeta {
+fn tab_meta(
+    tab: &crate::tabs::Tab,
+    closing: &std::collections::HashSet<(TabId, u64)>,
+    group: Option<String>,
+) -> TabMeta {
     let view = match &tab.view {
         TabView::Terminal => None,
         TabView::File(view) => Some(ViewSnapshot::File {
@@ -566,6 +589,7 @@ fn tab_meta(tab: &crate::tabs::Tab, closing: &std::collections::HashSet<(TabId, 
         cwd: tab.cwd.clone(),
         view,
         blocks,
+        group,
     }
 }
 

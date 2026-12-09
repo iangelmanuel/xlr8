@@ -38,6 +38,14 @@ pub struct Link {
 /// The link under `point`: an OSC 8 hyperlink first, else a URL in the
 /// logical line (wrapped lines included).
 pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<Link> {
+    // A cell from before a resize may be outside the grid now (a mosaic
+    // window shrank under the pointer).
+    let grid = term.grid();
+    let top = -(grid.history_size() as i32);
+    let bottom = grid.screen_lines() as i32;
+    if point.column.0 >= grid.columns() || point.line.0 < top || point.line.0 >= bottom {
+        return None;
+    }
     hyperlink_at(term, point).or_else(|| url_at(term, point))
 }
 

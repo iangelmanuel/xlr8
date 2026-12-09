@@ -75,6 +75,8 @@ pub struct ProfileRow {
     pub kind: RowKind,
     pub hidden: bool,
     pub icon: Option<String>,
+    /// Executable, for the shell's logo (PowerShell, Bash, cmd).
+    pub command: String,
 }
 
 /// The editable fields of a profile, as the form shows them.
@@ -215,6 +217,9 @@ pub fn rows(detected: &[DetectedProfile], user: &[ProfileConfig]) -> Vec<Profile
                 icon: entry
                     .and_then(|p| p.icon.clone())
                     .or_else(|| d.icon.clone()),
+                command: entry
+                    .and_then(|p| p.command.clone())
+                    .unwrap_or_else(|| d.command.clone()),
             }
         })
         .collect();
@@ -227,6 +232,7 @@ pub fn rows(detected: &[DetectedProfile], user: &[ProfileConfig]) -> Vec<Profile
                 kind: RowKind::Custom,
                 hidden: p.hidden,
                 icon: p.icon.clone(),
+                command: p.command.clone().unwrap_or_default(),
             });
         }
     }
@@ -694,15 +700,25 @@ pub fn render(
             tooltip: None,
             enabled: true,
         });
-        let icon = r
-            .icon
-            .as_deref()
-            .and_then(Icon::from_name)
-            .unwrap_or(Icon::SquareTerminal);
         let icon_slot = Rect::new(row.x + p.s(SPACE[3]), row.y, row_h - p.s(SPACE[3]), row_h);
         let isz = p.s(ICON_MD);
         let alpha = if r.hidden { 0.45 } else { 0.9 };
-        p.icon(icon, icon_slot, isz, rgba(theme.foreground, alpha), clip);
+        // The shell's own logo, as in the sessions list; else its icon.
+        let shell = crate::shell::profiles::Profile::detected(
+            &r.name,
+            std::path::PathBuf::from(&r.command),
+        );
+        match crate::ui::brands::shell_brand(&shell) {
+            Some(brand) => p.brand(brand, icon_slot, isz, alpha, clip),
+            None => {
+                let icon = r
+                    .icon
+                    .as_deref()
+                    .and_then(Icon::from_name)
+                    .unwrap_or(Icon::SquareTerminal);
+                p.icon(icon, icon_slot, isz, rgba(theme.foreground, alpha), clip);
+            }
+        }
 
         // Buttons, right to left.
         let is_default = default.is_some_and(|d| same(d, &r.name));

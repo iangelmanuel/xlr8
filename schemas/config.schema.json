@@ -108,7 +108,7 @@
     },
     "behavior": {
       "default": {
-        "copy_on_select": false,
+        "copy_on_select": true,
         "paste_warn_multiline": true,
         "option_as_meta": "none",
         "word_separators": ",│`|:\"' ()[]{}<>\t"
@@ -492,7 +492,7 @@
         "copy_on_select": {
           "type": "boolean",
           "description": "Copy the selection to the clipboard when the mouse button is released.",
-          "default": false
+          "default": true
         },
         "paste_warn_multiline": {
           "type": "boolean",

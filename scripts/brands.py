@@ -39,6 +39,7 @@ BRANDS = {
     'cursor': ('cursor_dark', 'cursor_light', None),
     'amp': ('amp', None, None),
     'qwen': ('qwen_dark', 'qwen_light', None),
+    'antigravity': ('antigravity', None, None),
     'pnpm': ('pnpm_dark', 'pnpm', None),
     'npm': ('npm', None, None),
     'node': ('nodejs', None, None),

@@ -245,7 +245,7 @@ mod tests {
                 hits: vec![SearchHit::Theme(0)]
             }
         );
-        let groups = search_groups("new tab", none, &themes);
+        let groups = search_groups("new terminal", none, &themes);
         assert!(groups.iter().any(|g| g.page == SettingsPage::Keybindings
             && g.hits.contains(&SearchHit::Action(Action::NewTab))));
         // A combination matches its action.

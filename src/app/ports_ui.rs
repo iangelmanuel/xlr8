@@ -155,7 +155,7 @@ impl App {
     pub(super) fn open_browser_menu(&mut self, field: bool) {
         let anchor = self
             .ui_state
-            .rect_of(WidgetId::TopbarAction(TopbarAction::Browser))
+            .rect_of(WidgetId::TopbarAction(TopbarAction::Tools))
             .unwrap_or_default();
         let urls = self.active_tab().map_or(0, |t| t.ports.urls.len());
         self.prompt = Prompt::BrowserMenu(BrowserMenu::new(anchor, urls, field));

@@ -20,7 +20,10 @@ use crate::files::highlight::{LINE_CACHE, StyledSpan};
 use crate::files::tree::GitBadge;
 use crate::renderer::Renderer;
 
-use super::design::{self, CONTROL_H, ICON_MD, LABEL, LABEL_STRONG, MONO, SPACE, TITLEBAR_H};
+use super::design::{
+    self, CAPTION, CONTROL_H, ICON_MD, ICON_SM, LABEL, LABEL_STRONG, MONO, SPACE, TITLEBAR_H,
+    TypeStyle,
+};
 use super::files::file_icons::file_icon;
 use super::files::panel::badge_color;
 use super::icons::Icon;
@@ -169,6 +172,8 @@ pub enum ViewerAction {
     ToggleDiff,
     /// Switches the diff between inline and side by side.
     ToggleLayout,
+    /// Shows the window alone in the mosaic (or all of them again).
+    Maximize,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -537,6 +542,17 @@ pub struct ViewerParams<'a> {
     pub diff_layout: Option<DiffLayout>,
     /// «Hunk i / N» of the diff header (SPEC 13 step 17).
     pub hunk_label: Option<String>,
+    /// In a window of the mosaic (v0.17.0): the header is the window's
+    /// (drag to move it) and offers maximize.
+    pub window: Option<ViewerWindow>,
+}
+
+/// The mosaic window a viewer fills.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewerWindow {
+    pub id: crate::event::TabId,
+    pub maximized: bool,
+    pub can_maximize: bool,
 }
 
 /// What the shared header shows.
@@ -569,7 +585,13 @@ pub fn render_viewer(
     let area = params.area;
     let mut p = Painter::new(renderer, text_cache, out, theme, scale);
     p.rect(area, rgba(theme.background, 1.0), None, 0.0, area);
-    let header = Rect::new(area.x, area.y, area.w, p.s(TITLEBAR_H).min(area.h));
+    // In a mosaic window the bar is as compact as a terminal window's header.
+    let header_h = if params.window.is_some() {
+        p.s(crate::ui::mosaic::HEADER_H)
+    } else {
+        p.s(TITLEBAR_H)
+    };
+    let header = Rect::new(area.x, area.y, area.w, header_h.min(area.h));
     let body = Rect::new(
         area.x,
         header.bottom(),
@@ -671,7 +693,18 @@ fn render_header(
     header: Rect,
 ) {
     let t = *p.tokens();
-    p.rect(header, rgba(t.surface, 1.0), None, 0.0, header);
+    if let Some(window) = params.window {
+        // The window's header: a press on its free space drags it.
+        hits.push(HitRegion {
+            id: WidgetId::Pane(window.id, crate::ui::mosaic::PanePart::Header),
+            rect: header,
+            cursor: winit::window::CursorIcon::Grab,
+            tooltip: None,
+            enabled: true,
+        });
+    } else {
+        p.rect(header, rgba(t.surface, 1.0), None, 0.0, header);
+    }
     let line = p.hairline();
     p.rect(
         Rect::new(header.x, header.bottom() - line, header.w, line),
@@ -680,9 +713,24 @@ fn render_header(
         0.0,
         header,
     );
-    let pad = p.s(SPACE[4]);
-    let gap = p.s(SPACE[2]);
-    let button = p.s(CONTROL_H);
+    // Compact (a mosaic window): small icons and plain text, like the
+    // terminal windows' headers.
+    let compact = params.window.is_some();
+    let pad = if compact {
+        p.s(SPACE[3])
+    } else {
+        p.s(SPACE[4])
+    };
+    let gap = if compact {
+        p.s(SPACE[1])
+    } else {
+        p.s(SPACE[2])
+    };
+    let button = if compact {
+        (header.h - p.s(SPACE[3])).max(1.0)
+    } else {
+        p.s(CONTROL_H)
+    };
     let by = header.y + ((header.h - button) * 0.5).floor();
 
     // Right to left: close, copy path, open in editor, search, file/diff.
@@ -692,8 +740,16 @@ fn render_header(
     } else {
         "Find (Ctrl+F)"
     };
-    let mut buttons = vec![
-        (ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned()),
+    let mut buttons = vec![(ViewerAction::Close, Icon::Close, "Close (Esc)".to_owned())];
+    if let Some(window) = params.window.filter(|w| w.can_maximize || w.maximized) {
+        let tip = if window.maximized {
+            "Restore"
+        } else {
+            "Maximize"
+        };
+        buttons.push((ViewerAction::Maximize, Icon::Monitor, tip.to_owned()));
+    }
+    buttons.extend([
         (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
         (
             ViewerAction::OpenInEditor,
@@ -701,7 +757,7 @@ fn render_header(
             format!("Open in {}", params.editor_name),
         ),
         (ViewerAction::Search, Icon::Search, find.to_owned()),
-    ];
+    ]);
     match info.toggle {
         Some(true) => buttons.push((
             ViewerAction::ToggleDiff,
@@ -718,6 +774,23 @@ fn render_header(
     for (action, icon, tip) in buttons {
         right -= button;
         let rect = Rect::new(right, by, button, button);
+        if compact {
+            let icon_px = p.s(ICON_SM);
+            widgets::bar_button(
+                p,
+                ui,
+                hits,
+                rect,
+                icon,
+                icon_px,
+                WidgetId::ViewerAction(action),
+                false,
+                Some(tip),
+                header,
+            );
+            right -= gap;
+            continue;
+        }
         widgets::icon_button(
             p,
             ui,
@@ -732,7 +805,54 @@ fn render_header(
         }
         right -= gap;
     }
-    if let Some((mode, layout)) = info.diff {
+    if let Some((mode, layout)) = info.diff
+        && compact
+    {
+        // Plain text: the layout switch, the modes (the current one in the
+        // foreground), the hunk. A narrow window keeps room for the title:
+        // first the hunk and the switch go, then the modes.
+        let narrow = header.w < p.s(560.0);
+        let tiny = header.w < p.s(400.0);
+        right -= gap * 2.0;
+        let label = layout.other().label();
+        if !narrow {
+            right = compact_text(
+                p,
+                ui,
+                hits,
+                right,
+                header,
+                label,
+                false,
+                WidgetId::ViewerAction(ViewerAction::ToggleLayout),
+            );
+            if let Some(hit) = hits.last_mut() {
+                hit.tooltip = Some(format!("Show {}", label.to_lowercase()));
+            }
+            right -= gap * 3.0;
+        }
+        for m in DiffMode::ALL.iter().rev().filter(|_| !tiny) {
+            right = compact_text(
+                p,
+                ui,
+                hits,
+                right,
+                header,
+                m.label(),
+                *m == mode,
+                WidgetId::DiffModeSelect(*m),
+            );
+            right -= gap;
+        }
+        right -= gap * 2.0;
+        if let Some(hunk) = params.hunk_label.as_ref().filter(|_| !narrow) {
+            let shaped = p.styled(hunk, CAPTION, None);
+            right -= shaped.width;
+            let muted = rgba(t.text_muted, 1.0);
+            p.emit_centered_y(&shaped, right, header.y, header.h, muted, header);
+            right -= gap * 3.0;
+        }
+    } else if let Some((mode, layout)) = info.diff {
         // The layout switch, then the mode selector.
         let label = layout.other().label();
         let w = button_width(p, label, false);
@@ -887,7 +1007,7 @@ fn render_header(
     let icon_color = icon
         .ansi
         .map_or(t.text_muted, |i| ansi[usize::from(i) & 15]);
-    let icon_px = p.s(ICON_MD);
+    let icon_px = if compact { p.s(ICON_SM) } else { p.s(ICON_MD) };
     p.icon(
         icon.icon,
         Rect::new(x, header.y, icon_px, header.h),
@@ -895,10 +1015,11 @@ fn render_header(
         rgba(icon_color, 1.0),
         header,
     );
-    x += icon_px + gap;
+    x += icon_px + p.s(SPACE[2]);
     let badge_w = params.badge.map_or(0.0, |_| p.s(SPACE[5]));
     let max_w = (right - gap - badge_w - x).max(0.0);
-    let path = truncate_middle(p, &info.title, max_w);
+    let style = if compact { LABEL_STRONG } else { MONO };
+    let path = truncate_middle(p, &info.title, max_w, style);
     let fg = p.fg(1.0);
     p.emit_centered_y(&path, x, header.y, header.h, fg, header);
     x += path.width + gap;
@@ -910,8 +1031,8 @@ fn render_header(
 }
 
 /// `text` in [`MONO`], cut in the middle with `…` to fit `max_w`.
-fn truncate_middle(p: &mut Painter, text: &str, max_w: f32) -> ShapedText {
-    let full = p.styled(text, MONO, None);
+fn truncate_middle(p: &mut Painter, text: &str, max_w: f32, style: TypeStyle) -> ShapedText {
+    let full = p.styled(text, style, None);
     if full.width <= max_w {
         return full;
     }
@@ -928,13 +1049,51 @@ fn truncate_middle(p: &mut Painter, text: &str, max_w: f32) -> ShapedText {
     // The most characters that still fit.
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if p.styled(&cut(mid), MONO, None).width <= max_w {
+        if p.styled(&cut(mid), style, None).width <= max_w {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    p.styled(&cut(lo), MONO, None)
+    p.styled(&cut(lo), style, None)
+}
+
+/// A plain-text toggle of a compact header, its right edge at `right`:
+/// the foreground when `active`, `accent` on hover, else muted. Returns
+/// its left edge.
+#[allow(clippy::too_many_arguments)]
+fn compact_text(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    right: f32,
+    header: Rect,
+    label: &str,
+    active: bool,
+    id: WidgetId,
+) -> f32 {
+    let t = *p.tokens();
+    let style = if active { LABEL_STRONG } else { LABEL };
+    let shaped = p.styled(label, style, None);
+    let pad = p.s(SPACE[1]);
+    let w = shaped.width + pad * 2.0;
+    let x = right - w;
+    let color = if ui.hovered == Some(id) {
+        rgba(t.accent, 1.0)
+    } else if active {
+        p.fg(1.0)
+    } else {
+        rgba(t.text_muted, 1.0)
+    };
+    p.emit_centered_y(&shaped, x + pad, header.y, header.h, color, header);
+    hits.push(HitRegion {
+        id,
+        rect: Rect::new(x, header.y, w, header.h),
+        cursor: CursorIcon::Pointer,
+        tooltip: None,
+        enabled: true,
+    });
+    x
 }
 
 /// Width of a [`widgets::button`] with `label` and `icon`.

@@ -16,6 +16,7 @@ pub mod history_search;
 pub mod icons;
 pub mod layout;
 pub mod logo;
+pub mod mosaic;
 pub mod motion;
 pub mod palette;
 pub mod primitives;

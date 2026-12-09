@@ -162,14 +162,19 @@ impl<'a> Painter<'a> {
         });
     }
 
-    /// Icon centered in `slot`; `size` in physical pixels.
+    /// Icon centered in `slot` by its drawn pixels (v0.17.0), so it sits in
+    /// the middle of a button's background; `size` in physical pixels.
     pub fn icon(&mut self, icon: Icon, slot: Rect, size: f32, color: [f32; 4], clip: Rect) {
         let mut buf = [0u8; 4];
         let glyph = icon.codepoint().encode_utf8(&mut buf);
         let shaped = self.text(glyph, UiFont::Icon, size, 400, None);
-        let x = slot.x + ((slot.w - shaped.width) * 0.5).floor();
-        let y = slot.y + ((slot.h - shaped.height) * 0.5).floor();
-        self.emit(&shaped, x, y, color, clip);
+        self.renderer.emit_ui_icon(
+            &shaped,
+            [slot.x, slot.y, slot.w, slot.h],
+            color,
+            clip.clip_array(),
+            self.out,
+        );
     }
 
     /// Draws a tool logo of `size` pixels centered in `slot`, in its own

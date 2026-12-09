@@ -487,6 +487,50 @@ impl Renderer {
         }
     }
 
+    /// Draws the icon glyph of `shaped` with its rasterized bitmap (its ink,
+    /// not the font's em box) centered in `slot` (`[x, y, w, h]`), on whole
+    /// pixels. Icon glyphs do not fill their em box evenly, so centering the
+    /// box left icons a pixel or two off inside their button backgrounds.
+    pub fn emit_ui_icon(
+        &mut self,
+        shaped: &crate::ui::text::ShapedText,
+        slot: [f32; 4],
+        color: [f32; 4],
+        clip: [f32; 4],
+        out: &mut UiDrawList,
+    ) {
+        let Some(g) = shaped.glyphs.first() else {
+            return;
+        };
+        let Some(entry) = self.fonts.ui_glyph(
+            &mut self.atlas,
+            &self.device,
+            &self.queue,
+            g.font_id,
+            g.glyph_id,
+            g.size_px,
+        ) else {
+            return;
+        };
+        if entry.size[0] == 0 || entry.size[1] == 0 {
+            return;
+        }
+        let w = f32::from(entry.size[0]);
+        let h = f32::from(entry.size[1]);
+        let x = (slot[0] + (slot[2] - w) * 0.5).round();
+        let y = (slot[1] + (slot[3] - h) * 0.5).round();
+        let u0 = f32::from(entry.uv[0]);
+        let v0 = f32::from(entry.uv[1]);
+        out.push_glyph(UiGlyphInstance {
+            pos: [x, y],
+            size: [w, h],
+            uv_min: [u0, v0],
+            uv_max: [u0 + w, v0 + h],
+            color,
+            clip,
+        });
+    }
+
     pub fn emit_ui_text(
         &mut self,
         shaped: &crate::ui::text::ShapedText,

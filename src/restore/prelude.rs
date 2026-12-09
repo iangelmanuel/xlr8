@@ -26,6 +26,9 @@ use crate::shell::tracker::{LineCounter, LineTracker};
 pub struct Prelude {
     /// `session/<key>.ansi`; `None` when no output was saved.
     pub ansi: Option<PathBuf>,
+    /// The output itself, in the `.ansi` format (a reopened closed
+    /// terminal, v0.17.0); read instead of `ansi` when set.
+    pub text: Option<String>,
     pub blocks: Vec<BlockSnapshot>,
     /// The saved session ended with an orderly close.
     pub clean_shutdown: bool,
@@ -38,6 +41,9 @@ impl Prelude {
     /// Reads the `.ansi` file (on the reader thread). A missing or
     /// unreadable file restores the tab without output.
     pub fn read_output(&self) -> String {
+        if let Some(text) = &self.text {
+            return text.clone();
+        }
         let Some(path) = &self.ansi else {
             return String::new();
         };
@@ -186,6 +192,7 @@ mod tests {
     fn prelude(blocks: Vec<BlockSnapshot>, clean: bool) -> Prelude {
         Prelude {
             ansi: None,
+            text: None,
             blocks,
             clean_shutdown: clean,
             saved_at: SystemTime::UNIX_EPOCH,

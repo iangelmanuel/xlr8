@@ -32,6 +32,7 @@ pub enum Brand {
     Cursor,
     Amp,
     Qwen,
+    Antigravity,
     Pnpm,
     Npm,
     Node,
@@ -50,7 +51,7 @@ pub enum Brand {
 }
 
 impl Brand {
-    pub const ALL: [Brand; 25] = [
+    pub const ALL: [Brand; 26] = [
         Brand::Claude,
         Brand::Gemini,
         Brand::OpenAi,
@@ -61,6 +62,7 @@ impl Brand {
         Brand::Cursor,
         Brand::Amp,
         Brand::Qwen,
+        Brand::Antigravity,
         Brand::Pnpm,
         Brand::Npm,
         Brand::Node,
@@ -91,6 +93,7 @@ impl Brand {
             Brand::Cursor => include_bytes!("../../assets/brands/cursor.bin"),
             Brand::Amp => include_bytes!("../../assets/brands/amp.bin"),
             Brand::Qwen => include_bytes!("../../assets/brands/qwen.bin"),
+            Brand::Antigravity => include_bytes!("../../assets/brands/antigravity.bin"),
             Brand::Pnpm => include_bytes!("../../assets/brands/pnpm.bin"),
             Brand::Npm => include_bytes!("../../assets/brands/npm.bin"),
             Brand::Node => include_bytes!("../../assets/brands/node.bin"),
@@ -144,6 +147,7 @@ impl Brand {
             | Brand::Bash
             | Brand::Deno => 0xa3a3a3,
             Brand::Amp => 0x2f5fff,
+            Brand::Antigravity => 0x3186ff,
             Brand::Pnpm => 0xf9ad00,
             Brand::Npm => 0xcb3837,
             Brand::Node => 0x5fa04e,
@@ -254,6 +258,7 @@ fn agent(name: &str) -> Option<(Brand, &'static str)> {
         "qwen" | "qwen-code/qwen-code" | "qwen-code" => (Brand::Qwen, "Qwen Code"),
         "opencode" | "opencode-ai" => (Brand::OpenCode, "OpenCode"),
         "copilot" | "github/copilot" => (Brand::Copilot, "Copilot CLI"),
+        "agy" | "antigravity" => (Brand::Antigravity, "Antigravity"),
         "ollama" => (Brand::Ollama, "Ollama"),
         _ => return None,
     })
@@ -394,6 +399,7 @@ mod tests {
         assert_eq!(detect("codex exec fix"), Some(Brand::Codex));
         assert_eq!(detect("cursor-agent"), Some(Brand::Cursor));
         assert_eq!(detect("opencode"), Some(Brand::OpenCode));
+        assert_eq!(detect("agy"), Some(Brand::Antigravity));
         assert_eq!(detect("pnpm dev"), Some(Brand::Pnpm));
         assert_eq!(detect("pnpm dlx opencode"), Some(Brand::OpenCode));
         assert_eq!(detect("NODE_ENV=dev node server.js"), Some(Brand::Node));

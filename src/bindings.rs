@@ -89,11 +89,19 @@ pub enum Action {
     /// Deletes the saved session (SPEC 14); palette and settings, no
     /// default shortcut.
     ClearSavedSession,
+    /// Reopens the last closed terminal with its profile, folder and
+    /// output (v0.17.0).
+    ReopenClosedTab,
+    /// Shows or hides the tools panel: Changes, Files and Browser in one
+    /// panel with tabs (v0.17.0).
+    TogglePanel,
+    /// A new group of windows with one terminal (v0.17.0).
+    NewGroup,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 44;
+    pub const COUNT: usize = 47;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -141,6 +149,9 @@ impl Action {
         Action::ClearBlocks,
         Action::OpenChanges,
         Action::ClearSavedSession,
+        Action::ReopenClosedTab,
+        Action::TogglePanel,
+        Action::NewGroup,
     ];
 
     /// Name in `config.json`.
@@ -190,6 +201,9 @@ impl Action {
             Action::ClearBlocks => "clear_blocks",
             Action::OpenChanges => "open_changes",
             Action::ClearSavedSession => "clear_saved_session",
+            Action::ReopenClosedTab => "reopen_closed_tab",
+            Action::TogglePanel => "toggle_panel",
+            Action::NewGroup => "new_group",
         }
     }
 
@@ -206,9 +220,9 @@ impl Action {
             Action::ScrollPageDown => "Scroll Page Down",
             Action::ScrollTop => "Scroll to Top",
             Action::ScrollBottom => "Scroll to Bottom",
-            Action::NewTab => "New Tab",
-            Action::NewTabWithProfile => "New Tab with Profile...",
-            Action::CloseTab => "Close Tab",
+            Action::NewTab => "New Terminal",
+            Action::NewTabWithProfile => "New Terminal with Profile...",
+            Action::CloseTab => "Close Terminal",
             Action::NextTab => "Next Tab",
             Action::PrevTab => "Previous Tab",
             Action::SelectTab1 => "Go to Tab 1",
@@ -221,7 +235,7 @@ impl Action {
             Action::SelectTab8 => "Go to Tab 8",
             Action::SelectTab9 => "Go to Last Tab (9)",
             Action::RenameTab => "Rename Tab",
-            Action::ToggleSidebar => "Toggle Sidebar",
+            Action::ToggleSidebar => "Toggle Sessions",
             Action::OpenPalette => "Command Palette",
             Action::PrevBlock => "Previous Block",
             Action::NextBlock => "Next Block",
@@ -231,16 +245,19 @@ impl Action {
             Action::ClearHistory => "Clear history",
             Action::ResetStats => "Reset statistics",
             Action::OpenSettings => "Settings",
-            Action::ToggleFiles => "Toggle Files",
-            Action::OpenBrowser => "Toggle Browser",
+            Action::ToggleFiles => "Files",
+            Action::OpenBrowser => "Browser",
             Action::OpenInEditor => "Open in Editor",
             Action::ZoomIn => "Zoom In",
             Action::ZoomOut => "Zoom Out",
             Action::ZoomReset => "Reset Zoom",
             Action::ClearScreen => "Clear Screen",
             Action::ClearBlocks => "Clear Blocks",
-            Action::OpenChanges => "Show Changes",
+            Action::OpenChanges => "Changes",
             Action::ClearSavedSession => "Clear Saved Session",
+            Action::ReopenClosedTab => "Reopen Closed Terminal",
+            Action::TogglePanel => "Toggle Tools Panel",
+            Action::NewGroup => "New Group",
         }
     }
 
@@ -574,10 +591,17 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         // SPEC 12: clear (Ctrl+L on every platform, like the shells).
         Some((ch('l'), ctrl)),
         Some((ch('k'), primary)),
-        // SPEC 13: open_changes.
-        Some((ch('g'), secondary)),
+        // SPEC 13: open_changes (Ctrl+Shift+X since v0.17.0).
+        Some((ch('x'), secondary)),
         // SPEC 14: clear_saved_session (palette and settings only).
         None,
+        // v0.17.0: reopen_closed_tab, toggle_panel.
+        match platform {
+            Platform::Macos => Some((ch('t'), ModMask::CMD.with(ModMask::SHIFT))),
+            Platform::Windows | Platform::Linux => Some((ch('t'), ctrl.with(ModMask::ALT))),
+        },
+        Some((ch('b'), primary_single.with(ModMask::ALT))),
+        Some((ch('g'), secondary)),
     ]
 }
 
@@ -1128,7 +1152,7 @@ mod tests {
             assert_eq!(map.lookup(&ch("e"), ctrl_shift), Some(Action::ToggleFiles));
             assert_eq!(map.lookup(&ch("b"), ctrl_shift), Some(Action::OpenBrowser));
             assert_eq!(map.lookup(&ch("o"), ctrl_shift), Some(Action::OpenInEditor));
-            assert_eq!(map.lookup(&ch("g"), ctrl_shift), Some(Action::OpenChanges));
+            assert_eq!(map.lookup(&ch("x"), ctrl_shift), Some(Action::OpenChanges));
         }
 
         let mac = Keymap::defaults(Platform::Macos);
@@ -1154,7 +1178,7 @@ mod tests {
         assert_eq!(mac.lookup(&ch("e"), cmd_shift), Some(Action::ToggleFiles));
         assert_eq!(mac.lookup(&ch("b"), cmd_shift), Some(Action::OpenBrowser));
         assert_eq!(mac.lookup(&ch("o"), cmd_shift), Some(Action::OpenInEditor));
-        assert_eq!(mac.lookup(&ch("g"), cmd_shift), Some(Action::OpenChanges));
+        assert_eq!(mac.lookup(&ch("x"), cmd_shift), Some(Action::OpenChanges));
     }
 
     #[test]

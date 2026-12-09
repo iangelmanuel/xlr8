@@ -27,10 +27,9 @@ pub const FADE_ANIM_DURATION: Duration = Duration::from_millis(150);
 #[allow(dead_code)] // Used by top bar in Step 6.
 pub enum TopbarAction {
     Sessions,
-    Files,
-    Changes,
+    /// The tools panel: Changes, Files and Browser (v0.17.0).
+    Tools,
     Stats,
-    Browser,
     Settings,
 }
 
@@ -60,7 +59,21 @@ pub enum WidgetId {
     SidebarTab(TabId),
     SidebarTabClose(TabId),
     PaletteItem(usize),
+    /// A part of a window of the mosaic (v0.17.0).
+    Pane(TabId, super::mosaic::PanePart),
+    /// A group's header in the Sessions list (v0.17.0).
+    SessionGroup(u64),
+    /// The `+` of a group's header: a new terminal in it.
+    SessionGroupAdd(u64),
+    /// The Sessions panel's «New group» button.
+    NewGroup,
+    /// A gutter of the mosaic, by index in its last layout.
+    MosaicGutter(u16),
+    /// A tab of the tools panel's header (v0.17.0).
+    ToolsTab(super::sidebar::ToolsTab),
     StatusCwd,
+    /// «Open with» next to the status line's folder (v0.17.0).
+    StatusOpenWith,
     StatusGit,
     ToastBody(u64),
     ToastClose(u64),

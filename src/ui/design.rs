@@ -168,9 +168,10 @@ pub const ROW_COMPACT_H: f32 = 28.0;
 pub const CONTROL_H: f32 = 28.0;
 pub const INPUT_H: f32 = 32.0;
 
-/// Tabs of the title bar: narrowest and widest.
-pub const TAB_MIN_W: f32 = 112.0;
-pub const TAB_MAX_W: f32 = 200.0;
+/// Tabs of the title bar (compact, v0.17.0): narrowest, widest and height.
+pub const TAB_MIN_W: f32 = 84.0;
+pub const TAB_MAX_W: f32 = 164.0;
+pub const TAB_H: f32 = 24.0;
 /// Session row of the sidebar: a [`LABEL`] title and a [`CAPTION`] line
 /// with 8 px above and below.
 pub const SIDEBAR_ITEM_H: f32 = 52.0;

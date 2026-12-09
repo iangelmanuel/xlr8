@@ -20,8 +20,8 @@ use crate::tabs::TabActivity;
 use super::anim::{AnimKey, BASE, SLOW};
 use super::chrome;
 use super::design::{
-    ACTIVITY_DOT, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD, RADIUS_SM,
-    ROW_COMPACT_H, SPACE, StateAlpha, TAB_MAX_W, TAB_MIN_W, TITLEBAR_H,
+    ACTIVITY_DOT, CONTROL_H, ICON_MD, ICON_SM, INDICATOR, LABEL, RADIUS_MD, RADIUS_SM, SPACE,
+    StateAlpha, TAB_H, TAB_MAX_W, TAB_MIN_W, TITLEBAR_H,
 };
 use super::icons::Icon;
 use super::layout::{Align, Padding, Rect, Row, rgba};
@@ -125,17 +125,13 @@ impl TabBarLayout {
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll);
     }
 
-    /// Returns the drop target index when dragging a tab to physical `x`.
-    pub fn drop_index_at(&self, x: f32) -> Option<usize> {
-        if self.tab_rects.is_empty() {
-            return None;
-        }
-        for (i, (_, rect)) in self.tab_rects.iter().enumerate() {
-            if x < rect.x + rect.w * 0.5 {
-                return Some(i);
-            }
-        }
-        Some(self.tab_rects.len() - 1)
+    /// The slot whose center is nearest to `center_x` (a dragged tab's
+    /// center).
+    pub fn nearest_index(&self, center_x: f32) -> Option<usize> {
+        super::sidebar::nearest(
+            self.tab_rects.iter().map(|(_, r)| r.x + r.w * 0.5),
+            center_x,
+        )
     }
 }
 
@@ -171,6 +167,8 @@ pub struct TopbarParams<'a> {
     /// Animated opacity (`0.0..=1.0`) of the horizontal tab strip.
     pub tab_bar_opacity: f32,
     pub dragging_tab: Option<TabId>,
+    /// Where the dragged tab's left edge follows the pointer (physical x).
+    pub drag_x: Option<f32>,
     pub now: Instant,
     /// `Some` with custom decorations: draw the window buttons.
     pub window_buttons: Option<WindowButtons>,
@@ -363,7 +361,7 @@ pub fn activity_color(tokens: &ResolvedUiTokens, activity: TabActivity) -> Optio
 }
 
 /// Gap between tabs, in logical pixels.
-const TAB_GAP: f32 = SPACE[2];
+const TAB_GAP: f32 = SPACE[1];
 
 #[allow(clippy::too_many_arguments)]
 fn render_tab_strip(
@@ -404,12 +402,12 @@ fn render_tab_strip(
     let strip = Rect::new(center.x, center.y, strip_w, center.h);
     tab_layout.strip_rect = Rect::new(center.x, center.y, max_strip_w, center.h);
 
-    let tab_h = p.s(ROW_COMPACT_H).min(center.h);
+    let tab_h = p.s(TAB_H).min(center.h);
     let tab_y = center.y + ((center.h - tab_h) * 0.5).floor();
     let radius = p.s(RADIUS_MD);
     let icon_px = p.s(ICON_SM);
-    let close_size = (tab_h - p.s(SPACE[3])).max(1.0);
-    let inner_pad = p.s(SPACE[3]);
+    let close_size = (tab_h - p.s(SPACE[2])).max(1.0);
+    let inner_pad = p.s(SPACE[2]);
     let item_gap = p.s(SPACE[2]);
     let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
 
@@ -417,6 +415,8 @@ fn render_tab_strip(
     // one being dragged jump to their slot.
     let seen = std::mem::take(&mut tab_layout.seen);
     let mut active_x = None;
+    // The dragged tab, drawn again on top under the pointer, faded.
+    let mut lifted = None;
     for (i, tab) in params.tabs.iter().enumerate() {
         let target = i as f32 * (tab_w + gap);
         let snap = !seen.contains(&tab.id) || params.dragging_tab == Some(tab.id);
@@ -446,6 +446,7 @@ fn render_tab_strip(
             ui_state.hovered == Some(tab_widget) || ui_state.hovered == Some(close_widget);
         let hover_t = ui_state.hover_t(tab_widget, now);
         let is_dragged = params.dragging_tab == Some(tab.id);
+        let lift_from = is_dragged.then(|| p.out.mark());
 
         if tab.active {
             p.rect(rect, fade(rgba(t.accent_soft, 1.0)), None, radius, strip);
@@ -566,6 +567,15 @@ fn render_tab_strip(
                 );
             }
         }
+        if let Some(from) = lift_from {
+            lifted = Some((from, p.out.mark(), rect.x));
+        }
+    }
+    if let (Some((from, to, x)), Some(drag_x)) = (lifted, params.drag_x) {
+        let left = strip.x - tab_w * 0.5;
+        let right = (strip.x + max_strip_w - tab_w * 0.5).max(left);
+        let dx = drag_x.clamp(left, right) - x;
+        p.out.lift(from, to, super::sidebar::DRAG_ALPHA, dx, 0.0);
     }
 
     // Active tab indicator: 2 px of `accent` under the active tab, sliding
@@ -654,9 +664,9 @@ mod tests {
 
     #[test]
     fn tab_width_clamps_between_min_and_max() {
-        assert_eq!(compute_tab_width(1000.0, 2, 4.0, 1.0), 200.0);
-        assert_eq!(compute_tab_width(300.0, 10, 4.0, 1.0), 112.0);
-        assert_eq!(compute_tab_width(600.0, 4, 4.0, 1.0), 147.0);
+        assert_eq!(compute_tab_width(1000.0, 2, 4.0, 1.0), 164.0);
+        assert_eq!(compute_tab_width(300.0, 10, 4.0, 1.0), 84.0);
+        assert_eq!(compute_tab_width(500.0, 4, 4.0, 1.0), 122.0);
     }
 
     #[test]
@@ -678,8 +688,8 @@ mod tests {
         assert_eq!(layout.scroll_x, 120.0);
         assert!(!layout.scroll_by(10.0));
 
-        assert_eq!(layout.drop_index_at(20.0), Some(0));
-        assert_eq!(layout.drop_index_at(140.0), Some(1));
-        assert_eq!(layout.drop_index_at(260.0), Some(2));
+        assert_eq!(layout.nearest_index(50.0), Some(0));
+        assert_eq!(layout.nearest_index(140.0), Some(1));
+        assert_eq!(layout.nearest_index(260.0), Some(2));
     }
 }

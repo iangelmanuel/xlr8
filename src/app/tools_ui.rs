@@ -1,0 +1,109 @@
+//! The tools panel (v0.17.0): Changes, Files and the built-in browser as
+//! tabs of one side panel (kept in the dock under `Files`). `Ctrl+Shift+X`,
+//! `Ctrl+Shift+E` and `Ctrl+Shift+B` open it on their tab (or close it when
+//! it already shows that tab); `Ctrl+Alt+B` shows or hides it.
+
+use super::{App, Prompt};
+use crate::ports::PortState;
+use crate::ui::sidebar::{SidebarSection, ToolsTab};
+
+impl App {
+    /// Whether the tools panel is on screen.
+    pub(super) fn tools_visible(&self) -> bool {
+        self.panel_visible(SidebarSection::Files)
+    }
+
+    /// Opens or closes the tools panel on `tab`: closes it when it shows
+    /// that tab already, else opens it there.
+    pub(super) fn toggle_tools(&mut self, tab: ToolsTab) {
+        if self.tools_visible() && self.tools_tab == tab {
+            self.close_panel(SidebarSection::Files);
+        } else {
+            self.open_tools(tab);
+        }
+    }
+
+    /// `toggle_panel` (`Ctrl+Alt+B`) and the top bar's button: the tools
+    /// panel on its last tab, or closed.
+    pub(super) fn toggle_tools_panel(&mut self) {
+        if self.tools_visible() {
+            self.close_panel(SidebarSection::Files);
+        } else {
+            self.open_tools(self.tools_tab);
+        }
+    }
+
+    /// Shows the tools panel on `tab`. Files gets the keyboard.
+    pub(super) fn open_tools(&mut self, tab: ToolsTab) {
+        self.tools_tab = tab;
+        self.dock.set_open(SidebarSection::Files, true);
+        if matches!(
+            self.prompt,
+            Prompt::FilesTree | Prompt::SidebarSearch | Prompt::FloatSearch
+        ) {
+            self.prompt = Prompt::None;
+        }
+        if let Some(section) = tab.section() {
+            self.sidebar.section = section;
+            self.detect_editors(false);
+            self.sync_files_root(false);
+            self.request_changes();
+            if section == SidebarSection::Files {
+                self.prompt = Prompt::FilesTree;
+                if self.sidebar.files.cursor.is_none() {
+                    self.sidebar.files.move_cursor(1);
+                }
+            }
+        }
+        self.sync_tools_browser();
+        self.sync_watch();
+        self.sync_layout_anims();
+        self.mark_session_dirty();
+        self.schedule_redraw();
+    }
+
+    /// Keeps the browser shown exactly while the tools panel shows its
+    /// Browser tab: the first time on the active terminal's local server,
+    /// or with the address field ready.
+    pub(super) fn sync_tools_browser(&mut self) {
+        let want =
+            self.tools_visible() && self.tools_tab == ToolsTab::Browser && self.browser_embedded();
+        if want == self.browser.open {
+            return;
+        }
+        if !want {
+            self.browser.open = false;
+            self.browser.field = None;
+            if matches!(self.prompt, Prompt::BrowserUrl) {
+                self.prompt = Prompt::None;
+            }
+            if let Some(web) = &mut self.web {
+                web.set_visible(false);
+                web.focus_parent();
+            }
+            self.schedule_redraw();
+            return;
+        }
+        self.browser.open = true;
+        if self.browser.page.url.is_empty() {
+            let first = self
+                .active_tab()
+                .and_then(|t| {
+                    t.ports
+                        .urls
+                        .iter()
+                        .rev()
+                        .find(|u| u.state == PortState::Listening)
+                })
+                .map(|u| u.url.clone());
+            match first {
+                Some(url) => self.navigate(url),
+                None => self.browser_focus_url(),
+            }
+        }
+        if let Some(id) = self.tabs.active_id() {
+            self.recheck_ports(id);
+        }
+        self.schedule_redraw();
+    }
+}

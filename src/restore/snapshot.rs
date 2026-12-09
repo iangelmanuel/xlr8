@@ -75,6 +75,56 @@ pub fn push_row(line: &mut Vec<Cell>, row: &[Cell]) -> bool {
         .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE))
 }
 
+/// The main screen of `term` (scrollback and screen) as the text of a
+/// `.ansi` file: one logical line per CRLF, the last `max_lines` of them,
+/// trailing blank lines dropped. Empty on the alternate screen. Kept when a
+/// terminal closes, for «Reopen Closed Terminal» (v0.17.0).
+pub fn term_text<T>(term: &alacritty_terminal::Term<T>, max_lines: usize) -> String {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::term::TermMode;
+    if term.mode().contains(TermMode::ALT_SCREEN) || max_lines == 0 {
+        return String::new();
+    }
+    let grid = term.grid();
+    let columns = grid.columns();
+    let top = -(grid.history_size() as i32);
+    let bottom = grid.screen_lines() as i32;
+    let mut lines: VecDeque<String> = VecDeque::new();
+    let mut logical: Vec<Cell> = Vec::new();
+    for y in top..bottom {
+        let row = &grid[Line(y)];
+        let wraps = push_row(&mut logical, &row[..Column(columns)]);
+        if wraps && y + 1 < bottom {
+            continue;
+        }
+        let mut text = String::new();
+        line_to_ansi(&logical, &mut text);
+        logical.clear();
+        lines.push_back(text);
+        if lines.len() > max_lines {
+            lines.pop_front();
+        }
+    }
+    while lines.back().is_some_and(|l| is_blank_ansi(l)) {
+        lines.pop_back();
+    }
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(&line);
+        out.push_str(CRLF);
+    }
+    out
+}
+
+/// Line break of the `.ansi` format.
+const CRLF: &str = "\r\n";
+
+/// A converted line that shows nothing (only resets).
+fn is_blank_ansi(line: &str) -> bool {
+    line.is_empty() || line == "\x1b[0m"
+}
+
 /// Flags written as SGR attributes.
 const STYLE_FLAGS: Flags = Flags::BOLD
     .union(Flags::ITALIC)

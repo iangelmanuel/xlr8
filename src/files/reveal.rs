@@ -25,6 +25,22 @@ pub fn reveal(path: PathBuf, on_error: impl FnOnce(String) + Send + 'static) {
     }
 }
 
+/// Opens the folder `path` itself in the OS file manager, in a background
+/// thread (the status line's folder, v0.17.0).
+pub fn open_folder(path: PathBuf, on_error: impl FnOnce(String) + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name("open-folder".into())
+        .spawn(move || {
+            if let Err(err) = open::that_detached(&path) {
+                log::warn!("files: cannot open {}: {err}", path.display());
+                on_error(format!("Cannot open {}: {err}", display_name(&path)));
+            }
+        });
+    if let Err(err) = spawned {
+        log::warn!("files: open-folder thread failed to start: {err}");
+    }
+}
+
 fn display_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),

@@ -81,6 +81,45 @@ impl SidebarSection {
     }
 }
 
+/// A tab of the tools panel (v0.17.0): Changes, Files and the browser in
+/// one panel, like the views of a code editor's side bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToolsTab {
+    Changes,
+    #[default]
+    Files,
+    Browser,
+}
+
+impl ToolsTab {
+    pub const ALL: [ToolsTab; 3] = [ToolsTab::Changes, ToolsTab::Files, ToolsTab::Browser];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ToolsTab::Changes => "Changes",
+            ToolsTab::Files => "Files",
+            ToolsTab::Browser => "Browser",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            ToolsTab::Changes => Icon::GitCompare,
+            ToolsTab::Files => Icon::ListTree,
+            ToolsTab::Browser => Icon::Globe,
+        }
+    }
+
+    /// The section the tab shows (`None`: the browser).
+    pub fn section(self) -> Option<SidebarSection> {
+        match self {
+            ToolsTab::Changes => Some(SidebarSection::Changes),
+            ToolsTab::Files => Some(SidebarSection::Files),
+            ToolsTab::Browser => None,
+        }
+    }
+}
+
 /// Persistent UI state of the sidebar (filter, vertical scroll, hit rects).
 #[derive(Debug, Default)]
 pub struct SidebarState {
@@ -98,6 +137,9 @@ pub struct SidebarState {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub panel_rect: Rect,
+    /// Where the browser goes in the tools panel (its Browser tab), drawn
+    /// last frame; empty otherwise.
+    pub tools_body: Rect,
     pub list_rect: Rect,
     /// Slots of the session rows (drop targets), not where they slide.
     pub item_rects: Vec<(TabId, Rect)>,
@@ -177,17 +219,13 @@ impl SidebarState {
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
     }
 
-    /// Returns the drop target index when dragging a session row vertically to `y`.
-    pub fn drop_index_at(&self, y: f32) -> Option<usize> {
-        if self.item_rects.is_empty() {
-            return None;
-        }
-        for (i, (_, rect)) in self.item_rects.iter().enumerate() {
-            if y < rect.y + rect.h * 0.5 {
-                return Some(i);
-            }
-        }
-        Some(self.item_rects.len() - 1)
+    /// The slot whose center is nearest to `center_y`: where a dragged
+    /// row whose center is there drops.
+    pub fn nearest_index(&self, center_y: f32) -> Option<usize> {
+        nearest(
+            self.item_rects.iter().map(|(_, r)| r.y + r.h * 0.5),
+            center_y,
+        )
     }
 }
 
@@ -206,7 +244,22 @@ pub struct SidebarTabItem<'a> {
     pub attention: bool,
     pub active: bool,
     pub renaming: Option<&'a str>,
+    /// The first row of a group: its header is drawn above (v0.17.0).
+    pub group_head: Option<GroupHead<'a>>,
 }
+
+/// The header of a group of windows in the Sessions list.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupHead<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    pub count: usize,
+    /// The mosaic shows this group.
+    pub active: bool,
+}
+
+/// Height of a group's header, logical pixels.
+const GROUP_HEAD_H: f32 = 26.0;
 
 /// Parameters for rendering one side panel (v0.16.0).
 pub struct SidebarParams<'a> {
@@ -222,6 +275,8 @@ pub struct SidebarParams<'a> {
     pub clip: Rect,
     pub resizing: bool,
     pub dragging_tab: Option<TabId>,
+    /// Where the dragged row's top follows the pointer (physical y).
+    pub drag_y: Option<f32>,
     /// The search field has the keyboard.
     pub search_focused: bool,
     /// Sections offered by the floating explorer's switcher.
@@ -232,6 +287,14 @@ pub struct SidebarParams<'a> {
     pub changes: ChangesView<'a>,
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
+    /// `Some`: the tools panel, on this tab (its header shows the tabs).
+    pub tools: Option<ToolsTab>,
+    /// Shortcut labels of the tools tabs, for their tooltips.
+    pub tools_tips: [&'a str; 3],
+    /// Listening local servers: the badge of the Browser tab.
+    pub servers_count: usize,
+    /// Tooltip of the «New group» button (with its shortcut).
+    pub new_group_tip: &'a str,
     pub now: Instant,
 }
 
@@ -252,7 +315,11 @@ pub fn render_panel(
     hits: &mut Vec<HitRegion>,
 ) {
     use super::dock::DockSide;
-    let section = params.section;
+    let section = params
+        .tools
+        .and_then(ToolsTab::section)
+        .unwrap_or(params.section);
+    let dock_section = params.section;
     let panel = params.rect;
     let clip = panel.intersect(params.clip);
     if clip.is_empty() {
@@ -260,6 +327,9 @@ pub fn render_panel(
     }
     if section == SidebarSection::Sessions {
         state.panel_rect = panel;
+    }
+    if params.tools.is_some() {
+        state.tools_body = Rect::default();
     }
     let mut painter = Painter::new(renderer, text_cache, out, theme, scale);
     let p = &mut painter;
@@ -270,7 +340,7 @@ pub fn render_panel(
     // Pure chrome surface; a hairline on the inner edge (accent while its
     // resize handle is hovered or dragged).
     p.rect(panel, rgba(t.chrome, 1.0), None, 0.0, clip);
-    let resize_id = WidgetId::PanelResize(section);
+    let resize_id = WidgetId::PanelResize(dock_section);
     let handle_hovered = ui_state.hovered == Some(resize_id) || params.resizing;
     let (sep_w, sep_color) = if handle_hovered {
         (p.s(INDICATOR).max(2.0), rgba(t.accent, 1.0))
@@ -322,9 +392,13 @@ pub fn render_panel(
         close,
         Icon::Close,
         icon_px,
-        WidgetId::PanelClose(section),
+        WidgetId::PanelClose(dock_section),
         false,
-        Some(format!("Close {}", section.title())),
+        Some(if params.tools.is_some() {
+            "Close panel".to_owned()
+        } else {
+            format!("Close {}", section.title())
+        }),
         clip,
     );
     let other = params.side.other();
@@ -339,7 +413,7 @@ pub fn render_panel(
             DockSide::Right => Icon::PanelRight,
         },
         icon_px,
-        WidgetId::PanelMove(section),
+        WidgetId::PanelMove(dock_section),
         false,
         Some(match other {
             DockSide::Left => "Move to the left".to_owned(),
@@ -347,7 +421,9 @@ pub fn render_panel(
         }),
         clip,
     );
-    if section != SidebarSection::Sessions {
+    if params.tools.is_some() {
+        // No float: the tools stay together in their panel.
+    } else if section != SidebarSection::Sessions {
         let detach = hrow.next_right(btn, btn);
         widgets::bar_button(
             p,
@@ -374,49 +450,80 @@ pub fn render_panel(
             plus_px,
             WidgetId::NewTab,
             false,
-            Some("New Tab".to_owned()),
+            Some("New terminal in this group".to_owned()),
+            clip,
+        );
+        let group = hrow.next_right(btn, btn);
+        widgets::bar_button(
+            p,
+            ui_state,
+            hits,
+            group,
+            Icon::ListTree,
+            icon_px,
+            WidgetId::NewGroup,
+            false,
+            Some(params.new_group_tip.to_owned()),
             clip,
         );
     }
     let title_area = hrow.remaining_rect();
-    let title_icon = Rect::new(title_area.x, title_area.y, icon_px, title_area.h);
-    p.icon(
-        section.icon(),
-        title_icon,
-        icon_px,
-        rgba(t.text_muted, 1.0),
-        clip,
-    );
-    let title_x = title_icon.right() + p.s(SPACE[2]);
-    let title = p.styled(
-        section.title(),
-        LABEL_STRONG,
-        Some((title_area.right() - title_x).max(8.0)),
-    );
-    let fg = p.fg(1.0);
-    p.emit_centered_y(&title, title_x, title_area.y, title_area.h, fg, clip);
-    if section == SidebarSection::Changes && params.changes_count > 0 {
-        let text = if params.changes_count > 99 {
-            "99+".to_owned()
-        } else {
-            params.changes_count.to_string()
-        };
-        let shaped = p.styled(&text, CAPTION, None);
-        let h = p.s(CAPTION.line_height);
-        let w = (shaped.width + p.s(SPACE[3])).max(h);
-        let x = title_x + title.width + p.s(SPACE[2]);
-        if x + w < title_area.right() {
-            let pill = Rect::new(x, title_area.y + ((title_area.h - h) * 0.5).floor(), w, h);
-            p.rect(pill, rgba(t.accent_soft, 1.0), None, h * 0.5, clip);
-            let c = p.fg(0.9);
-            p.emit_centered_y(
-                &shaped,
-                pill.x + ((pill.w - shaped.width) * 0.5).floor(),
-                pill.y,
-                pill.h,
-                c,
-                clip,
-            );
+    if let Some(active) = params.tools {
+        render_tools_tabs(p, params, ui_state, hits, title_area, active, clip);
+        if active == ToolsTab::Browser {
+            // The browser fills the panel under its header.
+            let top = header.bottom() + p.s(SPACE[2]);
+            state.tools_body =
+                Rect::new(content.x, top, content.w, (content.bottom() - top).max(0.0));
+            hits.push(HitRegion {
+                id: resize_id,
+                rect: handle_rect.intersect(params.clip),
+                cursor: CursorIcon::ColResize,
+                tooltip: None,
+                enabled: true,
+            });
+            return;
+        }
+    } else {
+        let title_icon = Rect::new(title_area.x, title_area.y, icon_px, title_area.h);
+        p.icon(
+            section.icon(),
+            title_icon,
+            icon_px,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        let title_x = title_icon.right() + p.s(SPACE[2]);
+        let title = p.styled(
+            section.title(),
+            LABEL_STRONG,
+            Some((title_area.right() - title_x).max(8.0)),
+        );
+        let fg = p.fg(1.0);
+        p.emit_centered_y(&title, title_x, title_area.y, title_area.h, fg, clip);
+        if section == SidebarSection::Changes && params.changes_count > 0 {
+            let text = if params.changes_count > 99 {
+                "99+".to_owned()
+            } else {
+                params.changes_count.to_string()
+            };
+            let shaped = p.styled(&text, CAPTION, None);
+            let h = p.s(CAPTION.line_height);
+            let w = (shaped.width + p.s(SPACE[3])).max(h);
+            let x = title_x + title.width + p.s(SPACE[2]);
+            if x + w < title_area.right() {
+                let pill = Rect::new(x, title_area.y + ((title_area.h - h) * 0.5).floor(), w, h);
+                p.rect(pill, rgba(t.accent_soft, 1.0), None, h * 0.5, clip);
+                let c = p.fg(0.9);
+                p.emit_centered_y(
+                    &shaped,
+                    pill.x + ((pill.w - shaped.width) * 0.5).floor(),
+                    pill.y,
+                    pill.h,
+                    c,
+                    clip,
+                );
+            }
         }
     }
 
@@ -517,6 +624,115 @@ pub fn render_panel(
         tooltip: None,
         enabled: true,
     });
+}
+
+/// The tabs of the tools panel's header: icon and title of each (the
+/// title only while there is room), the active one on `accent_soft` with
+/// an `accent` underline; Changes with its count, Browser with the number
+/// of local servers.
+fn render_tools_tabs(
+    p: &mut Painter,
+    params: &SidebarParams<'_>,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    area: Rect,
+    active: ToolsTab,
+    clip: Rect,
+) {
+    let t = *p.tokens();
+    let icon_px = p.s(ICON_SM);
+    let pad = p.s(SPACE[2]);
+    let gap = p.s(SPACE[1]);
+    let h = area.h;
+    // With titles when all three fit.
+    let mut widths = [0.0f32; 3];
+    let mut total = 0.0;
+    for (i, tab) in ToolsTab::ALL.iter().enumerate() {
+        let shaped = p.styled(tab.title(), LABEL, None);
+        widths[i] = (icon_px + pad * 3.0 + shaped.width).ceil();
+        total += widths[i] + gap;
+    }
+    let with_titles = total <= area.w;
+    let mut x = area.x;
+    for (i, tab) in ToolsTab::ALL.into_iter().enumerate() {
+        let w = if with_titles { widths[i] } else { h };
+        let rect = Rect::new(x, area.y, w, h);
+        x += w + gap;
+        if rect.x >= area.right() {
+            break;
+        }
+        let id = WidgetId::ToolsTab(tab);
+        let selected = tab == active;
+        let hover = ui_state.hovered == Some(id);
+        let radius = p.s(RADIUS_MD);
+        if selected {
+            p.rect(rect, rgba(t.accent_soft, 1.0), None, radius, clip);
+            let line = p.s(INDICATOR).max(1.0);
+            p.rect(
+                Rect::new(
+                    rect.x + pad,
+                    rect.bottom() - line,
+                    (rect.w - pad * 2.0).max(1.0),
+                    line,
+                ),
+                rgba(t.accent, 1.0),
+                None,
+                line * 0.5,
+                clip,
+            );
+        } else if hover {
+            let tint = p.fg(StateAlpha::HOVER);
+            p.rect(rect, tint, None, radius, clip);
+        }
+        let color = if selected || hover {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        let icon_slot = if with_titles {
+            Rect::new(rect.x + pad, rect.y, icon_px, rect.h)
+        } else {
+            rect
+        };
+        p.icon(tab.icon(), icon_slot, icon_px, color, clip);
+        if with_titles {
+            let shaped = p.styled(tab.title(), LABEL, None);
+            let fg = if selected {
+                p.fg(1.0)
+            } else {
+                rgba(t.text_muted, 1.0)
+            };
+            p.emit_centered_y(&shaped, icon_slot.right() + pad, rect.y, rect.h, fg, clip);
+        }
+        let count = match tab {
+            ToolsTab::Changes => params.changes_count,
+            ToolsTab::Browser => params.servers_count,
+            ToolsTab::Files => 0,
+        };
+        if count > 0 {
+            let dot = p.s(ACTIVITY_DOT).max(4.0);
+            let at = Rect::new(
+                rect.right() - dot - p.s(SPACE[1]),
+                rect.y + p.s(SPACE[1]),
+                dot,
+                dot,
+            );
+            p.rect(at, rgba(t.accent, 1.0), None, dot * 0.5, clip);
+        }
+        let tip = match (count, params.tools_tips[i]) {
+            (0, "") => tab.title().to_owned(),
+            (0, keys) => format!("{} ({keys})", tab.title()),
+            (n, "") => format!("{} · {n}", tab.title()),
+            (n, keys) => format!("{} · {n} ({keys})", tab.title()),
+        };
+        hits.push(HitRegion {
+            id,
+            rect: rect.intersect(clip),
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(tip),
+            enabled: true,
+        });
+    }
 }
 
 /// Files and Changes floating over the terminal (SPEC 14): the frame of
@@ -767,12 +983,18 @@ fn render_sessions(
 
     let item_h = p.s(SIDEBAR_ITEM_H);
     let item_gap = p.s(ITEM_GAP);
-    let count = params.tabs.len();
-    let total_h = if count == 0 {
-        0.0
-    } else {
-        count as f32 * item_h + (count - 1) as f32 * item_gap
-    };
+    let head_h = p.s(GROUP_HEAD_H);
+    // Each row's top, a group's header above its first row.
+    let mut tops = Vec::with_capacity(params.tabs.len());
+    let mut y = 0.0;
+    for tab in params.tabs {
+        if tab.group_head.is_some() {
+            y += head_h;
+        }
+        tops.push(y);
+        y += item_h + item_gap;
+    }
+    let total_h = (y - item_gap).max(0.0);
     state.max_scroll = (total_h - list_rect.h).max(0.0);
     state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
 
@@ -783,8 +1005,19 @@ fn render_sessions(
     let row_w = (list_rect.w - item_pad_x * 2.0).max(0.0);
 
     let seen = std::mem::take(&mut state.seen);
+    // The dragged row, drawn again on top under the pointer, faded.
+    let mut lifted = None;
     for (i, tab) in params.tabs.iter().enumerate() {
-        let target = i as f32 * (item_h + item_gap);
+        let target = tops[i];
+        if let Some(head) = tab.group_head {
+            let rect = Rect::new(
+                list_rect.x + item_pad_x,
+                list_rect.y + target - head_h - state.scroll_y,
+                row_w,
+                head_h,
+            );
+            render_group_head(p, ui_state, hits, &head, rect, list_rect);
+        }
         let snap = !seen.contains(&tab.id) || params.dragging_tab == Some(tab.id);
         let offset =
             ui_state
@@ -814,6 +1047,7 @@ fn render_sessions(
             ui_state.hovered == Some(tab_widget) || ui_state.hovered == Some(close_widget);
         let hover_t = ui_state.hover_t(tab_widget, now);
         let is_dragged = params.dragging_tab == Some(tab.id);
+        let lift_from = is_dragged.then(|| p.out.mark());
 
         if tab.active {
             p.rect(row_rect, rgba(t.accent_soft, 1.0), None, radius, list_rect);
@@ -981,8 +1215,109 @@ fn render_sessions(
                 );
             }
         }
+        if let Some(from) = lift_from {
+            lifted = Some((from, p.out.mark(), row_rect.y));
+        }
+    }
+    if let (Some((from, to, y)), Some(drag_y)) = (lifted, params.drag_y) {
+        let top = list_rect.y - item_h * 0.5;
+        let bottom = list_rect.bottom() - item_h * 0.5;
+        let dy = drag_y.clamp(top, bottom.max(top)) - y;
+        p.out.lift(from, to, DRAG_ALPHA, 0.0, dy);
     }
 }
+
+/// Index of the value of `centers` nearest to `at`.
+pub fn nearest(centers: impl Iterator<Item = f32>, at: f32) -> Option<usize> {
+    centers
+        .enumerate()
+        .min_by(|a, b| (a.1 - at).abs().total_cmp(&(b.1 - at).abs()))
+        .map(|(i, _)| i)
+}
+
+/// A group's header: its name and window count, `+` (a new terminal in
+/// it) on hover; a press focuses the group, a right click opens its menu.
+fn render_group_head(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    head: &GroupHead<'_>,
+    rect: Rect,
+    clip: Rect,
+) {
+    if rect.bottom() <= clip.y || rect.y >= clip.bottom() {
+        return;
+    }
+    let t = *p.tokens();
+    let id = WidgetId::SessionGroup(head.id);
+    let add = WidgetId::SessionGroupAdd(head.id);
+    let hovered = ui.hovered == Some(id) || ui.hovered == Some(add);
+    hits.push(HitRegion {
+        id,
+        rect: rect.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip: None,
+        enabled: true,
+    });
+    // A chevron (the rows below belong to it), the name and the window
+    // count in a pill; the group the mosaic shows sits on a soft tint.
+    let pad = p.s(SPACE[2]);
+    let radius = p.s(RADIUS_MD);
+    if head.active {
+        let tint = p.fg(StateAlpha::HOVER * 0.6);
+        p.rect(rect, tint, None, radius, clip);
+    } else if hovered {
+        let tint = p.fg(StateAlpha::HOVER * 0.4);
+        p.rect(rect, tint, None, radius, clip);
+    }
+    let (fg, muted) = (p.fg(0.95), rgba(t.text_muted, 1.0));
+    let color = if head.active { fg } else { muted };
+    let icon_px = p.s(ICON_SM);
+    let chevron = Rect::new(rect.x + pad, rect.y, icon_px, rect.h);
+    p.icon(Icon::ChevronDown, chevron, icon_px, muted, clip);
+    let x = chevron.right() + p.s(SPACE[2]);
+    let name = p.styled(head.name, LABEL_STRONG, Some((rect.w * 0.6).max(8.0)));
+    p.emit_centered_y(&name, x, rect.y, rect.h, color, clip);
+    let count = p.styled(&head.count.to_string(), CAPTION, None);
+    let pill_h = p.s(CAPTION.line_height);
+    let pill_w = (count.width + p.s(SPACE[3])).max(pill_h);
+    let pill = Rect::new(
+        x + name.width + p.s(SPACE[2]),
+        rect.y + ((rect.h - pill_h) * 0.5).floor(),
+        pill_w,
+        pill_h,
+    );
+    let pill_bg = p.fg(0.08);
+    p.rect(pill, pill_bg, None, pill_h * 0.5, clip);
+    p.emit_centered_y(
+        &count,
+        pill.x + ((pill.w - count.width) * 0.5).floor(),
+        pill.y,
+        pill.h,
+        muted,
+        clip,
+    );
+    if hovered {
+        let btn = (rect.h - p.s(SPACE[1])).max(1.0);
+        let r = Rect::new(rect.right() - btn, rect.y + (rect.h - btn) * 0.5, btn, btn);
+        let icon_px = p.s(ICON_SM);
+        widgets::bar_button(
+            p,
+            ui,
+            hits,
+            r,
+            Icon::Plus,
+            icon_px,
+            add,
+            false,
+            Some(format!("New terminal in {}", head.name)),
+            clip,
+        );
+    }
+}
+
+/// Opacity of a session or tab while it is dragged (v0.17.0).
+pub const DRAG_ALPHA: f32 = 0.6;
 
 #[cfg(test)]
 mod tests {
@@ -1013,9 +1348,9 @@ mod tests {
         assert_eq!(state.scroll_y, 60.0);
         assert!(state.scroll_by(500.0));
         assert_eq!(state.scroll_y, 200.0);
-        assert_eq!(state.drop_index_at(50.0), Some(0));
-        assert_eq!(state.drop_index_at(100.0), Some(1));
-        assert_eq!(state.drop_index_at(200.0), Some(2));
+        assert_eq!(state.nearest_index(50.0), Some(0));
+        assert_eq!(state.nearest_index(64.0), Some(0));
+        assert_eq!(state.nearest_index(200.0), Some(2));
     }
 
     #[test]

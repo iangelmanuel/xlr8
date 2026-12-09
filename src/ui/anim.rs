@@ -100,6 +100,9 @@ pub enum AnimKey {
     ViewerScroll(u64),
     /// Copy feedback of a button (a single wakeup, no frames in between).
     CopyFeedback(WidgetId),
+    /// Position and size of a window of the mosaic (tab id; 0 x, 1 y,
+    /// 2 width, 3 height), so windows slide when they move (v0.17.0).
+    Pane(u64, u8),
 }
 
 impl AnimKey {
@@ -114,7 +117,8 @@ impl AnimKey {
             | AnimKey::SidebarOffset(_)
             | AnimKey::SmoothScroll(_)
             | AnimKey::SmoothCursor(_)
-            | AnimKey::ViewerScroll(_) => MotionKind::Move,
+            | AnimKey::ViewerScroll(_)
+            | AnimKey::Pane(..) => MotionKind::Move,
             AnimKey::Hover(_)
             | AnimKey::TooltipFade
             | AnimKey::ToastFade(_)

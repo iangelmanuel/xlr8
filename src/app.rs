@@ -89,10 +89,13 @@ mod browser_ui;
 mod diff_ui;
 mod files_ui;
 mod float_ui;
+mod mosaic_ui;
 mod notify_ui;
 mod ports_ui;
 mod session_ui;
 mod shutdown_ui;
+mod tabs_ui;
+mod tools_ui;
 mod viewer_ui;
 use crate::ui::stats_panel::{StatsData, StatsPage, StatsPanelState, render_stats_panel};
 use crate::ui::statusbar;
@@ -282,6 +285,30 @@ pub struct App {
     deferred_restore: Vec<session_ui::RestoreTab>,
     /// Restored tabs still spawning.
     pending_restore: std::collections::HashMap<TabId, session_ui::PendingRestore>,
+    /// The windows side by side (v0.17.0).
+    mosaic: crate::ui::mosaic::MosaicState,
+    /// A window dragged by its header.
+    pane_drag: Option<mosaic_ui::PaneDrag>,
+    /// A gutter of the mosaic being dragged.
+    gutter_drag: Option<crate::ui::mosaic::Gutter>,
+    /// The group a terminal being spawned joins.
+    spawn_groups: std::collections::HashMap<TabId, u64>,
+    /// The groups of windows, in the Sessions panel's order (v0.17.0).
+    groups: Vec<mosaic_ui::GroupInfo>,
+    /// Last group id given.
+    next_group: u64,
+    /// The group the next `spawn_tab` joins (else the active one).
+    next_spawn_group: Option<u64>,
+    /// The window each group had focused last.
+    group_focus: std::collections::HashMap<u64, TabId>,
+    /// The tab the tools panel shows (v0.17.0).
+    tools_tab: crate::ui::sidebar::ToolsTab,
+    /// Closed terminals, the last one last (v0.17.0).
+    closed_tabs: Vec<tabs_ui::ClosedTab>,
+    /// Where terminals being spawned go when ready.
+    spawn_slots: std::collections::HashMap<TabId, tabs_ui::SpawnSlot>,
+    /// Terminals to close at the next `about_to_wait` (from a menu).
+    pending_closes: Vec<TabId>,
     /// Expanded folders of the roots shown before, most recent first
     /// (SPEC 14): restored when their root shows again, and saved.
     expanded_roots: Vec<crate::restore::model::ExpandedDirs>,
@@ -352,6 +379,10 @@ struct TabDrag {
     id: TabId,
     start_x: f32,
     active: bool,
+    /// Pointer x minus the tab's left edge at the press.
+    grab: f32,
+    /// Last pointer x.
+    x: f32,
 }
 
 /// Vertical drag-to-reorder state for the sidebar session list.
@@ -359,6 +390,10 @@ struct SidebarTabDrag {
     id: TabId,
     start_y: f32,
     active: bool,
+    /// Pointer y minus the row's top at the press.
+    grab: f32,
+    /// Last pointer y.
+    y: f32,
 }
 
 /// How long a copy button shows its check mark (SPEC 12).
@@ -507,7 +542,7 @@ impl App {
         let layout_mode = settings.config.layout.mode;
         // The saved session's sidebar wins over the config's (SPEC 14).
         let saved_layout = restored_session.as_ref().map(|f| &f.layout);
-        let dock = match saved_layout {
+        let mut dock = match saved_layout {
             Some(l) => l.dock.clone().map_or_else(
                 || crate::ui::dock::DockLayout::new(l.sidebar_open, l.sidebar_width),
                 |mut d| {
@@ -530,7 +565,8 @@ impl App {
         {
             let b = &l.browser;
             browser.open = b.open && settings.config.browser.embedded;
-            browser.mode = b.mode;
+            // Since v0.17.0 the browser lives in the tools panel.
+            browser.mode = crate::ui::float::PanelMode::Docked;
             browser.dock_width = b.dock_width.clamp(
                 crate::browser::DOCK_WIDTH_RANGE.0,
                 crate::browser::DOCK_WIDTH_RANGE.1,
@@ -541,13 +577,22 @@ impl App {
             browser.zoom = b
                 .zoom
                 .clamp(crate::browser::ZOOM_RANGE.0, crate::browser::ZOOM_RANGE.1);
-            explorer = (l.explorer_mode, l.explorer_float, l.explorer_float_open);
+            // Files and Changes no longer float: they are tools tabs.
+            explorer = (crate::ui::float::PanelMode::Docked, l.explorer_float, false);
         }
-        let dock_right_logical = if browser.docked() {
-            browser.dock_width
+        let dock_right_logical = 0.0;
+        // The tools panel's tab: the browser if it was open, else the
+        // section last shown.
+        let tools_tab = if browser.open {
+            crate::ui::sidebar::ToolsTab::Browser
+        } else if sidebar_section == SidebarSection::Changes {
+            crate::ui::sidebar::ToolsTab::Changes
         } else {
-            0.0
+            crate::ui::sidebar::ToolsTab::Files
         };
+        if browser.open {
+            dock.set_open(SidebarSection::Files, true);
+        }
         let mut ui_state = UiState::new();
         ui_state.anims.set_mode(settings.config.ui.animations);
         let now = Instant::now();
@@ -666,6 +711,18 @@ impl App {
             restore_notice,
             deferred_restore: Vec::new(),
             pending_restore: std::collections::HashMap::new(),
+            closed_tabs: Vec::new(),
+            tools_tab,
+            mosaic: Default::default(),
+            pane_drag: None,
+            gutter_drag: None,
+            spawn_groups: std::collections::HashMap::new(),
+            groups: Vec::new(),
+            next_group: 0,
+            next_spawn_group: None,
+            group_focus: std::collections::HashMap::new(),
+            spawn_slots: std::collections::HashMap::new(),
+            pending_closes: Vec::new(),
             shutdown: crate::shutdown::ShutdownState::Running,
             closing_records: std::collections::HashSet::new(),
             background_close: crate::shutdown::BackgroundClose::default(),
@@ -711,9 +768,17 @@ impl App {
         self.tabs.active().map(|t| &t.session)
     }
 
+    /// Window scale times `ui_scale` times the session zoom: `Ctrl+=` /
+    /// `Ctrl+-` scale the whole interface with the terminal font (the
+    /// browser page keeps its own zoom).
     fn effective_ui_scale(&self) -> f32 {
         let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
-        self.settings.config.ui_scale * win_scale
+        self.settings.config.ui_scale * win_scale * self.zoom_factor()
+    }
+
+    /// The session zoom as a factor of `font.size` (`1.0` without zoom).
+    fn zoom_factor(&self) -> f32 {
+        zoom_factor(self.settings.config.font.size, self.font_zoom)
     }
 
     /// Whether the horizontal tab bar should be visible under the current
@@ -794,7 +859,9 @@ impl App {
         let (surface_w, eff_scale) = self.renderer.as_ref().map_or((1024, 1.0), |r| {
             (
                 r.surface_size()[0],
-                self.settings.config.ui_scale * r.scale(),
+                self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                    * r.scale(),
             )
         });
         for (key, side) in [
@@ -909,6 +976,11 @@ impl App {
     /// the active tab's cwd when `profile` does not define one.
     fn spawn_tab(&mut self, profile: Profile) {
         let id = self.tabs.allocate_id();
+        let group = self
+            .next_spawn_group
+            .take()
+            .unwrap_or_else(|| self.current_group());
+        self.spawn_groups.insert(id, group);
         let inherited_cwd = self.active_tab().and_then(|t| t.cwd.clone());
         let mut launch = self.build_launch(&profile, inherited_cwd.as_ref());
         launch.ports = self.port_scanner(id);
@@ -1509,6 +1581,9 @@ impl App {
 
     /// Updates renderer, overlay, title and git state after switching tabs.
     fn on_active_tab_changed(&mut self) {
+        if let Some(tab) = self.tabs.active() {
+            self.group_focus.insert(tab.group, tab.id);
+        }
         self.clear_attention();
         self.hover_link = None;
         self.completion = None;
@@ -1541,9 +1616,34 @@ impl App {
     /// Closes `id`, kills its child process immediately, and exits the event
     /// loop if it was the last tab.
     fn close_tab(&mut self, id: TabId, event_loop: &ActiveEventLoop) {
-        let Some((mut tab, active_changed)) = self.tabs.close(id) else {
+        let index = self.tabs.index_of(id).unwrap_or_default();
+        let Some((mut tab, mut active_changed)) = self.tabs.close(id) else {
             return;
         };
+        self.remember_closed(&tab, index);
+        // The focus stays in the closed window's group while it has windows.
+        if self.tabs.active().is_some_and(|t| t.group != tab.group) {
+            let target = self
+                .group_focus
+                .get(&tab.group)
+                .copied()
+                .filter(|&t| t != id && self.tabs.get(t).is_some_and(|x| x.group == tab.group))
+                .or_else(|| {
+                    let same: Vec<TabId> = self
+                        .tabs
+                        .tabs()
+                        .iter()
+                        .filter(|t| t.group == tab.group)
+                        .map(|t| t.id)
+                        .collect();
+                    same.last().copied()
+                });
+            if let Some(target) = target
+                && self.tabs.activate_id(target)
+            {
+                active_changed = true;
+            }
+        }
         // Busy: stopped in the background, the tab is gone already (SPEC 14).
         self.close_session(tab.session);
         self.session_tab_closed(id);
@@ -1565,6 +1665,8 @@ impl App {
         } else {
             self.schedule_redraw();
         }
+        self.tidy_groups();
+        self.relayout();
     }
 
     /// The shell to launch: the profile resolved from `--profile` and
@@ -2030,20 +2132,10 @@ impl App {
     /// Resizes every tab's terminal grid and PTY to fit `size` physical pixels
     /// with the current cell metrics. Zero sizes (minimized window) are ignored.
     fn resize_session(&mut self, size: PhysicalSize<u32>) {
-        let Some(renderer) = &self.renderer else {
-            return;
-        };
+        // The cell under the pointer belongs to the old grid.
+        self.pointer.cell = None;
         if size.width > 0 && size.height > 0 {
-            let term_size = TermSize::from_pixels(
-                size.width,
-                size.height,
-                renderer.cell(),
-                renderer.padding(),
-                renderer.insets(),
-            );
-            for tab in self.tabs.tabs_mut() {
-                tab.session.resize(term_size);
-            }
+            self.resize_panes(size.width, size.height);
         }
     }
 
@@ -2085,7 +2177,9 @@ impl App {
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
         let dock_now = self.renderer.as_ref().map(|r| {
-            let eff = self.settings.config.ui_scale * r.scale();
+            let eff = self.settings.config.ui_scale
+                * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                * r.scale();
             self.dock_px(r.surface_size()[0], eff, Instant::now())
         });
         let config = &self.settings.config;
@@ -2100,7 +2194,9 @@ impl App {
             }
             if diff.ui_scale {
                 let [w, h] = renderer.surface_size();
-                let eff = config.ui_scale * renderer.scale();
+                let eff = config.ui_scale
+                    * zoom_factor(config.font.size, self.font_zoom)
+                    * renderer.scale();
                 let sb_w = dock_now.unwrap_or_default();
                 let ed_h = match active_mode {
                     InputMode::Editor => compute_editor_height_px(
@@ -2116,7 +2212,7 @@ impl App {
                     InputMode::DirectTui | InputMode::Classic => 0.0,
                 };
                 let insets = Self::chrome_insets(
-                    config.ui_scale,
+                    config.ui_scale * zoom_factor(config.font.size, self.font_zoom),
                     renderer.scale(),
                     w,
                     h,
@@ -2371,7 +2467,9 @@ impl App {
                 return;
             }
         }
-        if viewer {
+        // The app has the focus (a press between the windows): keys go to
+        // no terminal.
+        if viewer || self.keyboard_to_app() {
             return;
         }
         if mode == InputMode::Editor {
@@ -3179,16 +3277,17 @@ impl App {
             let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                 self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff_scale)
             });
+            let insets = self.pane_insets(
+                self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom),
+                win_scale,
+                surface_w,
+                surface_h,
+                dock,
+                ed_h,
+                self.dock_right_logical,
+            );
             if let Some(renderer) = &mut self.renderer {
-                let insets = Self::chrome_insets(
-                    self.settings.config.ui_scale,
-                    win_scale,
-                    surface_w,
-                    surface_h,
-                    dock,
-                    ed_h,
-                    self.dock_right_logical,
-                );
                 renderer.set_insets(insets);
             }
             self.sidebar_resize_pending = true;
@@ -3199,36 +3298,57 @@ impl App {
             self.schedule_redraw();
             return;
         }
+        if self.mosaic_drag_move([position.x as f32, position.y as f32]) {
+            return;
+        }
         let drag_threshold = 6.0 * self.effective_ui_scale();
         if let Some(drag) = &mut self.tab_drag {
             let x = position.x as f32;
+            drag.x = x;
             if !drag.active && (x - drag.start_x).abs() >= drag_threshold {
                 drag.active = true;
             }
             if drag.active {
                 let drag_id = drag.id;
-                if let (Some(from), Some(to)) =
-                    (self.tabs.index_of(drag_id), self.tab_bar.drop_index_at(x))
-                    && self.tabs.reorder(from, to)
-                {
-                    self.schedule_redraw();
+                // The dragged tab's center picks the slot.
+                let center = x - drag.grab
+                    + self
+                        .tab_bar
+                        .tab_rects
+                        .first()
+                        .map_or(0.0, |(_, r)| r.w * 0.5);
+                if let (Some(from), Some(to)) = (
+                    self.tabs.index_of(drag_id),
+                    self.tab_bar.nearest_index(center),
+                ) {
+                    self.tabs.reorder(from, to);
                 }
+                self.schedule_redraw();
                 return;
             }
         }
         if let Some(drag) = &mut self.sidebar_tab_drag {
             let y = position.y as f32;
+            drag.y = y;
             if !drag.active && (y - drag.start_y).abs() >= drag_threshold {
                 drag.active = true;
             }
             if drag.active {
                 let drag_id = drag.id;
-                if let (Some(from), Some(to)) =
-                    (self.tabs.index_of(drag_id), self.sidebar.drop_index_at(y))
-                    && self.tabs.reorder(from, to)
-                {
-                    self.schedule_redraw();
+                // The dragged row's center picks the slot.
+                let center = y - drag.grab
+                    + self
+                        .sidebar
+                        .item_rects
+                        .first()
+                        .map_or(0.0, |(_, r)| r.h * 0.5);
+                if let (Some(from), Some(to)) = (
+                    self.tabs.index_of(drag_id),
+                    self.sidebar.nearest_index(center),
+                ) {
+                    self.tabs.reorder(from, to);
                 }
+                self.schedule_redraw();
                 return;
             }
         }
@@ -3791,6 +3911,24 @@ impl App {
             self.open_viewer_menu(pos);
             return;
         }
+        // Right-click on a session (sidebar row or top tab): its menu.
+        if pressed
+            && button == MouseButton::Right
+            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
+            && let WidgetId::Tab(id) | WidgetId::SidebarTab(id) = hit.id
+        {
+            self.open_session_menu(id, Rect::new(pos[0], pos[1], 0.0, 0.0));
+            return;
+        }
+        // Right-click on a group's header: its menu.
+        if pressed
+            && button == MouseButton::Right
+            && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
+            && let WidgetId::SessionGroup(group) = hit.id
+        {
+            self.open_group_menu(group, Rect::new(pos[0], pos[1], 0.0, 0.0));
+            return;
+        }
         // Right-click on `+` / `▾` opens the profile menu.
         if pressed
             && button == MouseButton::Right
@@ -3829,6 +3967,8 @@ impl App {
                             self.float_front = crate::ui::float::PanelKind::Browser;
                         }
                         Some(WidgetId::Float(kind, part)) => self.float_press(kind, part, pos),
+                        Some(WidgetId::Pane(id, part)) => self.pane_press(id, part, pos),
+                        Some(WidgetId::MosaicGutter(i)) => self.gutter_press(i),
                         Some(WidgetId::Tab(id)) => {
                             let is_double = self.last_tab_click.is_some_and(|(t, last_id)| {
                                 last_id == id
@@ -3845,10 +3985,18 @@ impl App {
                             if self.tabs.activate_id(id) {
                                 self.on_active_tab_changed();
                             }
+                            let grab = self
+                                .tab_bar
+                                .tab_rects
+                                .iter()
+                                .find(|(t, _)| *t == id)
+                                .map_or(0.0, |(_, r)| pos[0] - r.x);
                             self.tab_drag = Some(TabDrag {
                                 id,
                                 start_x: pos[0],
                                 active: false,
+                                grab,
+                                x: pos[0],
                             });
                         }
                         Some(WidgetId::SidebarTab(id)) => {
@@ -3869,10 +4017,18 @@ impl App {
                             }
                             // Reordering a filtered list would be ambiguous.
                             if self.sidebar.filter.is_empty() {
+                                let grab = self
+                                    .sidebar
+                                    .item_rects
+                                    .iter()
+                                    .find(|(t, _)| *t == id)
+                                    .map_or(0.0, |(_, r)| pos[1] - r.y);
                                 self.sidebar_tab_drag = Some(SidebarTabDrag {
                                     id,
                                     start_y: pos[1],
                                     active: false,
+                                    grab,
+                                    y: pos[1],
                                 });
                             }
                         }
@@ -3906,6 +4062,9 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
+                if self.mosaic_background_press(pos) {
+                    return;
+                }
                 if self.in_chrome_bars(pos[0], pos[1]) {
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = &self.renderer
@@ -3917,6 +4076,11 @@ impl App {
                     return;
                 }
             } else {
+                if self.mosaic_drag_end() {
+                    self.ui_state.pressed = None;
+                    self.schedule_redraw();
+                    return;
+                }
                 if self.viewer_dragging {
                     self.viewer_dragging = false;
                     self.ui_state.pressed = None;
@@ -3963,11 +4127,17 @@ impl App {
                             WidgetId::TopbarAction(TopbarAction::Sessions) => {
                                 self.toggle_panel(SidebarSection::Sessions);
                             }
-                            WidgetId::TopbarAction(TopbarAction::Files) => {
-                                self.toggle_panel(SidebarSection::Files);
+                            WidgetId::TopbarAction(TopbarAction::Tools) => {
+                                self.toggle_tools_panel();
                             }
-                            WidgetId::TopbarAction(TopbarAction::Changes) => {
-                                self.toggle_panel(SidebarSection::Changes);
+                            WidgetId::ToolsTab(tab) => {
+                                if tab == crate::ui::sidebar::ToolsTab::Browser
+                                    && !self.browser_embedded()
+                                {
+                                    self.browser_button();
+                                } else {
+                                    self.open_tools(tab);
+                                }
                             }
                             WidgetId::TopbarAction(TopbarAction::Stats) => {
                                 if matches!(self.prompt, Prompt::Stats(_)) {
@@ -3976,6 +4146,22 @@ impl App {
                                 } else {
                                     self.perform(Action::OpenStats, event_loop);
                                 }
+                            }
+                            WidgetId::Pane(id, part) => self.pane_click(id, part),
+                            WidgetId::SessionGroup(group) => self.focus_group(group),
+                            WidgetId::SessionGroupAdd(group) => {
+                                let profile = self.default_profile();
+                                self.spawn_in_group(profile, group);
+                            }
+                            WidgetId::NewGroup => self.open_new_group(),
+                            WidgetId::StatusCwd => self.open_cwd_folder(),
+                            WidgetId::StatusOpenWith => {
+                                let anchor = self
+                                    .ui_state
+                                    .hit_test(pos[0], pos[1])
+                                    .map(|h| h.rect)
+                                    .unwrap_or_default();
+                                self.open_cwd_menu(anchor);
                             }
                             WidgetId::PanelMove(section) => self.move_panel(section),
                             WidgetId::PanelClose(section) => self.close_panel(section),
@@ -3996,9 +4182,7 @@ impl App {
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }
-                            WidgetId::TopbarAction(TopbarAction::Browser) => {
-                                self.toggle_browser_panel();
-                            }
+
                             WidgetId::Browser(part) => self.browser_click(part),
                             WidgetId::Float(kind, part) => self.float_click(kind, part),
                             WidgetId::FloatSearch => {
@@ -5276,9 +5460,27 @@ impl App {
                 true
             }
             Action::CloseTab => {
-                if let Some(id) = self.tabs.active_id() {
+                // The app focused: the last opened window; else the focused.
+                let target = if self.mosaic.app_focus {
+                    self.last_opened_pane()
+                } else {
+                    self.tabs.active_id()
+                };
+                if let Some(id) = target {
                     self.request_close_tab(id, event_loop);
                 }
+                true
+            }
+            Action::ReopenClosedTab => {
+                self.reopen_closed_tab();
+                true
+            }
+            Action::NewGroup => {
+                self.open_new_group();
+                true
+            }
+            Action::TogglePanel => {
+                self.toggle_tools_panel();
                 true
             }
             Action::NextTab => {
@@ -5481,6 +5683,25 @@ impl App {
 }
 
 /// The modifier that turns links active: Ctrl, or Cmd on macOS.
+/// The session zoom (`font_zoom` points over `font_size`) as a factor:
+/// `Ctrl+=` / `Ctrl+-` scale the interface with the terminal font.
+fn zoom_factor(font_size: f32, font_zoom: f32) -> f32 {
+    let base = font_size.max(1.0);
+    let (min, max) = crate::config::FONT_SIZE_RANGE;
+    ((base + font_zoom).clamp(min, max) / base).clamp(0.25, 4.0)
+}
+
+/// Icon of a session: a file or diff window's, else its profile's.
+fn tab_icon(tab: &Tab) -> Icon {
+    if !tab.is_viewer() {
+        statusbar::profile_icon(Some(&tab.profile))
+    } else if tab.view.diff().is_some() {
+        Icon::GitCompare
+    } else {
+        Icon::FileCode
+    }
+}
+
 fn link_modifier(mods: Mods) -> bool {
     if cfg!(target_os = "macos") {
         mods.super_key()
@@ -5766,7 +5987,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let px = window.inner_size();
-        let eff_scale = self.settings.config.ui_scale * renderer.scale();
+        let eff_scale = self.settings.config.ui_scale
+            * zoom_factor(self.settings.config.font.size, self.font_zoom)
+            * renderer.scale();
         // The panels open at their width at once (no slide at startup).
         let now = Instant::now();
         for (key, side) in [
@@ -5778,7 +6001,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let sb_w = self.dock_px(px.width, eff_scale, now);
         let insets = Self::chrome_insets(
-            self.settings.config.ui_scale,
+            self.settings.config.ui_scale
+                * zoom_factor(self.settings.config.font.size, self.font_zoom),
             renderer.scale(),
             px.width,
             px.height,
@@ -5802,6 +6026,13 @@ impl ApplicationHandler<UserEvent> for App {
             Some(file) if !file.tabs.is_empty() => {
                 let active = file.active_tab.min(file.tabs.len() - 1);
                 let plan = self.restore_plan(&file, &mut notices);
+                // The groups in their saved order (the active tab starts
+                // first, wherever its group was).
+                for restore in &plan {
+                    if let Some(name) = &restore.pending.group {
+                        self.group_named(name);
+                    }
+                }
                 Some((plan, active))
             }
             _ => None,
@@ -5850,10 +6081,12 @@ impl ApplicationHandler<UserEvent> for App {
         ) {
             Ok(session) => {
                 let mut tab = Tab::new(tab_id, session, profile, initial_cwd);
+                tab.group = self.current_group();
                 if let Some(pending) = &first_pending {
                     self.apply_restore(&mut tab, pending);
                 }
                 self.tabs.push_and_activate(tab);
+                self.tidy_groups();
                 if let Some(view) = first_pending.as_ref().and_then(|p| p.view.as_ref()) {
                     self.restore_view(tab_id, view);
                 }
@@ -5883,6 +6116,8 @@ impl ApplicationHandler<UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         self.request_git_refresh();
+        // The installed editors, off the UI thread, for «Open with».
+        self.detect_editors(false);
         // The other restored tabs start right after the first frame: their
         // shells and their saved output never delay it (SPEC 14).
         if let Some((plan, _)) = plan {
@@ -5943,6 +6178,14 @@ impl ApplicationHandler<UserEvent> for App {
                         self.schedule_redraw();
                     }
                 } else {
+                    // A window of the mosaic that is not focused shows its
+                    // screen: redrawn (v0.17.0).
+                    if self.settings_ui.is_none() && self.visible_panes().contains(&tab_id) {
+                        self.schedule_redraw();
+                    }
+                    let Some(tab) = self.tabs.get_mut(tab_id) else {
+                        return;
+                    };
                     // Background tabs never trigger grid redraws. In classic mode
                     // (without shell integration), mark Running on first output.
                     let integrated = tab
@@ -6334,14 +6577,29 @@ impl ApplicationHandler<UserEvent> for App {
             } => {
                 let size = self.current_term_size();
                 session.resize(size);
-                let tab = Tab::new(id, *session, profile, initial_cwd);
+                let mut tab = Tab::new(id, *session, profile, initial_cwd);
+                tab.group = match self.spawn_groups.remove(&id) {
+                    Some(group) => group,
+                    None => self.current_group(),
+                };
+                self.mosaic.maximized = None;
+                self.mosaic.app_focus = false;
+                let Some(tab) = self.place_spawned(tab) else {
+                    self.relayout();
+                    return;
+                };
                 if let Some(pending) = self.take_pending_restore(id) {
                     self.place_restored_tab(tab, &pending);
                     self.schedule_redraw();
                 } else {
-                    self.tabs.push_and_activate(tab);
+                    // After the last window of its group.
+                    let index = self.group_end(tab.group);
+                    self.tabs.insert_at(index, tab);
+                    self.tabs.activate_id(id);
                     self.on_active_tab_changed();
                 }
+                self.tidy_groups();
+                self.relayout();
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
             UserEvent::BrowserOpenFailed(message) => self.push_toast(ToastKind::Error, message),
@@ -6374,6 +6632,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        for id in std::mem::take(&mut self.pending_closes) {
+            self.request_close_tab(id, event_loop);
+        }
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
         let now = Instant::now();
@@ -6398,24 +6659,31 @@ impl ApplicationHandler<UserEvent> for App {
                 .is_key_active(AnimKey::DockRightWidth, now)
         {
             let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
-                let eff = self.settings.config.ui_scale * r.scale();
+                let eff = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                    * r.scale();
                 self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
             });
             let dock = self.renderer.as_ref().map_or((0.0, 0.0), |r| {
-                let eff = self.settings.config.ui_scale * r.scale();
+                let eff = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                    * r.scale();
                 self.dock_px(r.surface_size()[0], eff, now)
             });
-            if let Some(renderer) = &mut self.renderer {
-                let [w, h] = renderer.surface_size();
-                let insets = Self::chrome_insets(
-                    self.settings.config.ui_scale,
-                    renderer.scale(),
+            let insets = self.renderer.as_ref().map(|r| {
+                let [w, h] = r.surface_size();
+                self.pane_insets(
+                    self.settings.config.ui_scale
+                        * zoom_factor(self.settings.config.font.size, self.font_zoom),
+                    r.scale(),
                     w,
                     h,
                     dock,
                     ed_h,
                     self.dock_right_logical,
-                );
+                )
+            });
+            if let (Some(renderer), Some(insets)) = (&mut self.renderer, insets) {
                 renderer.set_insets(insets);
             }
             if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
@@ -6561,7 +6829,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mouse_input(state, button, event_loop)
             }
             WindowEvent::Resized(size) => {
-                let ui_scale = self.settings.config.ui_scale;
+                let ui_scale = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom);
                 let now = Instant::now();
                 let win_scale = self.renderer.as_ref().map_or(1.0, Renderer::scale);
                 let eff = ui_scale * win_scale;
@@ -6569,24 +6838,25 @@ impl ApplicationHandler<UserEvent> for App {
                 let ed_h = self.renderer.as_ref().map_or(0.0, |r| {
                     self.active_editor_height_px(self.active_input_mode(), r.cell().height, eff)
                 });
+                let insets = self.pane_insets(
+                    ui_scale,
+                    win_scale,
+                    size.width,
+                    size.height,
+                    sb_w,
+                    ed_h,
+                    self.dock_right_logical,
+                );
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
-                    let insets = Self::chrome_insets(
-                        ui_scale,
-                        renderer.scale(),
-                        size.width,
-                        size.height,
-                        sb_w,
-                        ed_h,
-                        self.dock_right_logical,
-                    );
                     renderer.set_insets(insets);
                 }
                 self.resize_session(size);
                 self.schedule_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let ui_scale = self.settings.config.ui_scale;
+                let ui_scale = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom);
                 let now = Instant::now();
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale(scale_factor as f32);
@@ -6603,16 +6873,16 @@ impl ApplicationHandler<UserEvent> for App {
                         ui_scale * win_scale,
                     )
                 });
+                let insets = self.pane_insets(
+                    ui_scale,
+                    win_scale,
+                    w,
+                    h,
+                    sb_w,
+                    ed_h,
+                    self.dock_right_logical,
+                );
                 if let Some(renderer) = &mut self.renderer {
-                    let insets = Self::chrome_insets(
-                        ui_scale,
-                        win_scale,
-                        w,
-                        h,
-                        sb_w,
-                        ed_h,
-                        self.dock_right_logical,
-                    );
                     renderer.set_insets(insets);
                 }
                 // The cell size changed: refit the grid to the current window.
@@ -6648,17 +6918,30 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     None => return,
                 };
-                let ui_scale = self.settings.config.ui_scale * win_scale;
+                let ui_scale = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                    * win_scale;
                 let sb_w_px = self.dock_px(surface_w, ui_scale, now);
                 let editor_h_px = self.active_editor_height_px(mode, cell_metrics.height, ui_scale);
                 let statusbar_h_px = statusbar::height_px(ui_scale);
-                let insets = Self::chrome_insets(
-                    self.settings.config.ui_scale,
+                let insets = self.pane_insets(
+                    self.settings.config.ui_scale
+                        * zoom_factor(self.settings.config.font.size, self.font_zoom),
                     win_scale,
                     surface_w,
                     surface_h,
                     sb_w_px,
                     editor_h_px,
+                    self.dock_right_logical,
+                );
+                let work_insets = Self::chrome_insets(
+                    self.settings.config.ui_scale
+                        * zoom_factor(self.settings.config.font.size, self.font_zoom),
+                    win_scale,
+                    surface_w,
+                    surface_h,
+                    sb_w_px,
+                    0.0,
                     self.dock_right_logical,
                 );
                 let insets_changed = self.renderer.as_mut().is_some_and(|r| r.set_insets(insets));
@@ -6688,18 +6971,11 @@ impl ApplicationHandler<UserEvent> for App {
                         });
                     }
                     nav.push(NavButton {
-                        action: TopbarAction::Files,
-                        icon: Icon::Folder,
-                        tooltip: label(Action::ToggleFiles, "Files"),
-                        active: self.files_visible(),
+                        action: TopbarAction::Tools,
+                        icon: Icon::PanelRight,
+                        tooltip: label(Action::TogglePanel, "Changes, Files and Browser"),
+                        active: self.tools_visible(),
                         badge: 0,
-                    });
-                    nav.push(NavButton {
-                        action: TopbarAction::Changes,
-                        icon: Icon::GitCompare,
-                        tooltip: label(Action::OpenChanges, "Changes"),
-                        active: self.section_on_screen(SidebarSection::Changes),
-                        badge: self.changes.as_ref().map_or(0, |c| c.files.len()),
                     });
                     nav.push(NavButton {
                         action: TopbarAction::Stats,
@@ -6707,13 +6983,6 @@ impl ApplicationHandler<UserEvent> for App {
                         tooltip: label(Action::OpenStats, "Stats"),
                         active: matches!(self.prompt, Prompt::Stats(_)),
                         badge: 0,
-                    });
-                    nav.push(NavButton {
-                        action: TopbarAction::Browser,
-                        icon: Icon::Globe,
-                        tooltip: label(Action::OpenBrowser, "Browser"),
-                        active: self.browser.open,
-                        badge: self.active_tab().map_or(0, |t| t.ports.live()),
                     });
                     nav.push(NavButton {
                         action: TopbarAction::Settings,
@@ -6774,16 +7043,82 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     None
                 };
+                // The mosaic's windows (v0.17.0), gathered before the
+                // renderer is borrowed.
+                let pane_ids = self.visible_panes();
+                let pane_headers = self.pane_headers(&pane_ids, self.effective_ui_scale());
+                let viewer_window = |tab: &Tab| {
+                    tab.is_viewer().then(|| crate::ui::viewer::ViewerWindow {
+                        id: tab.id,
+                        maximized: self.mosaic.maximized == Some(tab.id),
+                        can_maximize: pane_ids.len() > 1,
+                    })
+                };
+                let focused_window = self.tabs.active().and_then(viewer_window);
+                let pane_windows: Vec<(TabId, crate::ui::viewer::ViewerWindow)> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .filter_map(|t| viewer_window(t).map(|w| (t.id, w)))
+                    .collect();
+                // The top tabs list the active group's windows.
+                let active_group = self.tabs.active().map(|t| t.group);
+                let listed_sessions: Vec<TabId> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .filter(|t| Some(t.group) == active_group)
+                    .map(|t| t.id)
+                    .collect();
+                // The Sessions panel: each group's header over its windows.
+                let group_heads: Vec<(TabId, u64, String, usize)> = {
+                    let mut out = Vec::new();
+                    let mut last = None;
+                    for t in self.tabs.tabs() {
+                        if last != Some(t.group) {
+                            let count = self
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .filter(|x| x.group == t.group)
+                                .count();
+                            let name = self.group_name(t.group).unwrap_or("Group").to_owned();
+                            out.push((t.id, t.group, name, count));
+                            last = Some(t.group);
+                        }
+                    }
+                    out
+                };
+                let pane_drag = self.pane_drag.filter(|d| d.active);
+                let drag_active = pane_drag.is_some();
+                let gutter_drag = self.dragged_gutter();
+                let pane_titles: Vec<(TabId, String)> = pane_ids
+                    .iter()
+                    .filter_map(|&id| {
+                        let tab = self.tabs.get(id)?;
+                        let title = if tab.is_viewer() {
+                            tab.view
+                                .path()
+                                .map(|p| self.viewer_relative(p))
+                                .unwrap_or_else(|| tab.display_title(self.home_dir.as_deref()))
+                        } else {
+                            tab.display_title(self.home_dir.as_deref())
+                        };
+                        Some((id, title))
+                    })
+                    .collect();
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                renderer.set_suppress_native_grid(blocks_active || viewer_on);
+                renderer.set_suppress_native_grid(blocks_active || viewer_on || drag_active);
                 let bell_visible = self.tabs.active().is_some_and(|tab| tab.bell.visible(now));
                 renderer.set_bell(bell_visible);
                 self.ui_draw.clear();
                 let [w, h] = renderer.surface_size();
                 let viewport = Rect::new(0.0, 0.0, w as f32, h as f32);
-                let ui_scale = self.settings.config.ui_scale * renderer.scale();
+                let ui_scale = self.settings.config.ui_scale
+                    * zoom_factor(self.settings.config.font.size, self.font_zoom)
+                    * renderer.scale();
                 let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
                 let mut hits = Vec::new();
@@ -6792,12 +7127,15 @@ impl ApplicationHandler<UserEvent> for App {
                 let hovered_widget = self.ui_state.hovered;
                 let copied_widget = self.copied_feedback.map(|(id, _)| id);
 
-                if viewer_on {
+                if drag_active {
+                    // While a window is dragged every window is drawn by
+                    // the mosaic, so the dragged one can follow the pointer.
+                } else if viewer_on {
                     let area = Rect::new(
                         insets.left,
                         insets.top,
                         (viewport.w - insets.left - insets.right).max(0.0),
-                        (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                        (viewport.h - insets.top - insets.bottom + editor_h_px).max(0.0),
                     );
                     if let Some(tab) = self.tabs.active_mut() {
                         let key = AnimKey::ViewerScroll(tab.id.0);
@@ -6817,6 +7155,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 editor_name: &viewer_editor,
                                 diff_layout: viewer_diff_layout,
                                 hunk_label: viewer_hunk.clone(),
+                                window: focused_window,
                             };
                             crate::ui::viewer::render_viewer(
                                 view,
@@ -7031,7 +7370,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.ui_draw.finish_layer();
                         let editor_rect = Rect::new(
                             insets.left,
-                            (viewport.h - statusbar_h_px - editor_h_px).max(insets.top),
+                            (viewport.h - insets.bottom).max(insets.top),
                             (viewport.w - insets.left - insets.right).max(0.0),
                             editor_h_px,
                         );
@@ -7093,7 +7432,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 insets.left,
                                 insets.top,
                                 (viewport.w - insets.left - insets.right).max(0.0),
-                                (viewport.h - insets.top - statusbar_h_px).max(0.0),
+                                (viewport.h - insets.top - insets.bottom + editor_h_px).max(0.0),
                             );
                             let from = self.ui_draw.mark();
                             render_completion_popup(
@@ -7308,6 +7647,333 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scrollbars
                         .draw(&mut p, ScrollTarget::Grid, area, metrics, now);
                 }
+                // The mosaic (v0.17.0): each window's card, the content of
+                // the windows the native pipeline does not draw (all of them
+                // while one is dragged), the gutters, and the dragged window
+                // over the rest, faded under the pointer.
+                {
+                    use crate::ui::mosaic::{self, PaneItem};
+                    let eff = ui_scale;
+                    let area = Self::mosaic_area(work_insets, w, h, eff);
+                    let gap = (mosaic::GAP * eff).round();
+                    let border = eff.max(1.0).round();
+                    let targets = mosaic::layout(
+                        &mut self.mosaic,
+                        area,
+                        &pane_ids,
+                        gap,
+                        &pane_headers,
+                        border,
+                    );
+                    self.mosaic.panes = targets.clone();
+                    let active_id = self.tabs.active_id();
+                    let dragged = pane_drag.map(|d| d.id);
+                    let mut order: Vec<&mosaic::PaneRect> =
+                        targets.iter().filter(|p| Some(p.id) != dragged).collect();
+                    order.extend(targets.iter().filter(|p| Some(p.id) == dragged));
+                    let line_h = cell_metrics.height;
+                    let padding = renderer.padding();
+                    for pane in order {
+                        let id = pane.id;
+                        // Windows slide to their new place (a new one appears
+                        // there at once).
+                        // Only a drag slides the windows: opening, closing and
+                        // resizing place them at once, with their content.
+                        let snap = !drag_active || !self.ui_state.anims.has(AnimKey::Pane(id.0, 0));
+                        let mut v = [0.0f32; 4];
+                        for (i, target) in [pane.frame.x, pane.frame.y, pane.frame.w, pane.frame.h]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            v[i] = self.ui_state.anims.slide(
+                                AnimKey::Pane(id.0, i as u8),
+                                target,
+                                crate::ui::anim::BASE,
+                                snap,
+                                now,
+                            );
+                        }
+                        let frame = Rect::new(v[0], v[1], v[2], v[3]);
+                        let header = pane.content.y - pane.frame.y;
+                        let content = Rect::new(
+                            frame.x + border,
+                            frame.y + header,
+                            (frame.w - border * 2.0).max(0.0),
+                            (frame.h - header - border).max(0.0),
+                        );
+                        if Some(id) == dragged {
+                            let mut p = Painter::new(
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &self.settings.theme,
+                                ui_scale,
+                            );
+                            mosaic::render_drop_slot(&mut p, pane.frame, viewport);
+                        }
+                        let from = self.ui_draw.mark();
+                        let native = Some(id) == active_id && !drag_active;
+                        let blocks_mode = self.tabs.get(id).is_some_and(|t| {
+                            t.view.is_terminal()
+                                && matches!(
+                                    t.input_mode,
+                                    InputMode::Editor | InputMode::DirectCommand
+                                )
+                        });
+                        if !native
+                            && blocks_mode
+                            && let Some(tab) = self.tabs.get_mut(id)
+                        {
+                            // Its blocks and its input editor, as when it is
+                            // focused (no caret, no hover).
+                            let max_lines = self.settings.config.editor.max_height_lines;
+                            let ed_h = mosaic_ui::editor_px(tab, max_lines, line_h, ui_scale);
+                            let block_area = Rect::new(
+                                content.x,
+                                content.y,
+                                content.w,
+                                (content.h - ed_h).max(0.0),
+                            );
+                            let metrics = BlockMetrics::scaled(line_h, ui_scale);
+                            let git_branch = tab.git_status.as_ref().map(|g| g.branch.clone());
+                            let term = tab.session.term().lock();
+                            let log = tab
+                                .session
+                                .command_log()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let lines_to_history = log.lines_to_history();
+                            let running_elapsed = log.running_elapsed();
+                            let cur_abs = AbsLine(
+                                lines_to_history + term.grid().cursor.point.line.0.max(0) as u64,
+                            );
+                            let banner = detect_banner_lines(
+                                &term,
+                                log.first_prompt_line(),
+                                lines_to_history,
+                            );
+                            let restored = log.restored().cloned();
+                            tab.blocks.restored_separator = restored.as_ref().map(|r| r.separator);
+                            let restored_label = restored.as_ref().map(|r| {
+                                crate::restore::prelude::separator_label(
+                                    r,
+                                    crate::localtime::cached_offset_secs(),
+                                )
+                            });
+                            tab.blocks.rebuild(
+                                log.records(),
+                                cur_abs,
+                                log.oldest_available_line(),
+                                banner,
+                                git_branch.as_deref(),
+                                metrics,
+                                block_area.h,
+                            );
+                            let highlights = Highlights {
+                                restored_before: restored
+                                    .as_ref()
+                                    .map(|r| session_ui::grid_line(r.separator, lines_to_history)),
+                                ..Highlights::default()
+                            };
+                            let blocks_ctx = BlocksRenderContext {
+                                restored_label: restored_label.as_deref(),
+                                area: block_area,
+                                records: log.records(),
+                                lines_to_history,
+                                running_elapsed,
+                                home: self.home_dir.as_deref(),
+                                highlights: &highlights,
+                                metrics,
+                                scale: ui_scale,
+                                theme: &self.settings.theme,
+                                hovered: None,
+                                copied_widget: None,
+                                hovered_block: None,
+                                utc_offset_secs: crate::localtime::cached_offset_secs(),
+                            };
+                            render_blocks(
+                                &tab.blocks,
+                                &term,
+                                &blocks_ctx,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                            );
+                            let elapsed_str = running_elapsed.map(format_duration);
+                            let last_status = log
+                                .records()
+                                .iter()
+                                .rev()
+                                .find(|r| r.state != CommandState::Running)
+                                .map(|r| (r.state, r.exit_code, r.duration));
+                            drop(log);
+                            drop(term);
+                            self.ui_draw.finish_layer();
+                            if ed_h > 0.0 {
+                                let ed_ctx = EditorRenderContext {
+                                    area: Rect::new(
+                                        content.x,
+                                        content.bottom() - ed_h,
+                                        content.w,
+                                        ed_h,
+                                    ),
+                                    profile: Some(&tab.profile),
+                                    cwd: tab.cwd.as_deref(),
+                                    home: self.home_dir.as_deref(),
+                                    git_branch: git_branch.as_deref(),
+                                    shell: tab.profile.kind(),
+                                    max_height_lines: max_lines,
+                                    font_size_px: viewer_font_px.max(10.0),
+                                    line_height_px: line_h,
+                                    cell_width_px: cell_metrics.width,
+                                    scale: ui_scale,
+                                    theme: &self.settings.theme,
+                                    command_index: &self.command_index,
+                                    completion_provider: &self.suggest,
+                                    project: tab.project_root.as_deref(),
+                                    ghost_enabled: false,
+                                    dimmed_direct: tab.input_mode == InputMode::DirectCommand,
+                                    running_elapsed: elapsed_str.as_deref(),
+                                    hovered: None,
+                                    cursor_visible: false,
+                                    focused: false,
+                                    last_status,
+                                };
+                                render_editor(
+                                    &mut tab.editor,
+                                    &ed_ctx,
+                                    None,
+                                    renderer,
+                                    &mut self.text_cache,
+                                    &mut self.ui_draw,
+                                    &mut hits,
+                                );
+                                self.ui_draw.finish_layer();
+                            }
+                        } else if !native && let Some(tab) = self.tabs.get_mut(id) {
+                            if tab.view.is_terminal() {
+                                let term = tab.session.term().lock();
+                                let lth = tab
+                                    .session
+                                    .command_log()
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .lines_to_history();
+                                let display = term.grid().display_offset() as i64;
+                                let rows: Vec<crate::renderer::ProjectedRow> = (0..term
+                                    .screen_lines())
+                                    .map(|r| {
+                                        let line = r as i64 - display;
+                                        crate::renderer::ProjectedRow {
+                                            abs_line: AbsLine((lth as i64 + line).max(0) as u64),
+                                            x_px: content.x + padding,
+                                            y_px: content.y + padding + r as f32 * line_h,
+                                            clip: content.clip_array(),
+                                        }
+                                    })
+                                    .filter(|row| row.y_px < content.bottom())
+                                    .collect();
+                                renderer.emit_projected_rows(
+                                    &term,
+                                    &rows,
+                                    lth,
+                                    &Highlights::default(),
+                                    &mut self.ui_draw,
+                                );
+                            } else {
+                                let top = tab.view.scroll();
+                                let params = crate::ui::viewer::ViewerParams {
+                                    area: content,
+                                    font_px: viewer_font_px,
+                                    line_h,
+                                    top,
+                                    badge: None,
+                                    editor_name: &viewer_editor,
+                                    diff_layout: viewer_diff_layout,
+                                    hunk_label: None,
+                                    window: pane_windows
+                                        .iter()
+                                        .find(|(t, _)| *t == id)
+                                        .map(|(_, w)| *w),
+                                };
+                                crate::ui::viewer::render_viewer(
+                                    &mut tab.view,
+                                    &params,
+                                    &self.ui_state,
+                                    &self.settings.theme,
+                                    ui_scale,
+                                    renderer,
+                                    &mut self.text_cache,
+                                    &mut self.ui_draw,
+                                    &mut hits,
+                                );
+                            }
+                        }
+                        let Some(tab) = self.tabs.get(id) else {
+                            continue;
+                        };
+                        let title = pane_titles
+                            .iter()
+                            .find(|(t, _)| *t == id)
+                            .map_or("", |(_, s)| s.as_str());
+                        let item = PaneItem {
+                            id,
+                            title,
+                            icon: if tab.is_viewer() {
+                                if tab.view.diff().is_some() {
+                                    Icon::GitCompare
+                                } else {
+                                    Icon::FileCode
+                                }
+                            } else {
+                                statusbar::profile_icon(Some(&tab.profile))
+                            },
+                            brand: if tab.is_viewer() { None } else { tab.brand() },
+                            focused: Some(id) == active_id && !self.mosaic.app_focus,
+                            can_maximize: pane_ids.len() > 1,
+                            maximized: self.mosaic.maximized == Some(id),
+                            bare: tab.is_viewer(),
+                        };
+                        let mut p = Painter::new(
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &self.settings.theme,
+                            ui_scale,
+                        );
+                        mosaic::render_frame(
+                            &mut p,
+                            &self.ui_state,
+                            &mut hits,
+                            &item,
+                            frame,
+                            viewport,
+                        );
+                        if let Some(drag) = pane_drag.filter(|d| d.id == id) {
+                            let to = self.ui_draw.mark();
+                            let dx = drag.pos[0] - drag.grab[0] - frame.x;
+                            let dy = drag.pos[1] - drag.grab[1] - frame.y;
+                            self.ui_draw
+                                .lift(from, to, crate::ui::sidebar::DRAG_ALPHA, dx, dy);
+                        }
+                    }
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    mosaic::render_gutters(
+                        &mut p,
+                        &self.ui_state,
+                        &mut hits,
+                        &self.mosaic,
+                        gutter_drag,
+                    );
+                    self.ui_draw.finish_layer();
+                }
                 let active_tab = self.tabs.active();
                 let cwd_path = active_tab.and_then(|t| t.cwd.as_deref());
                 let active_profile = if self.bench.is_some() {
@@ -7340,13 +8006,14 @@ impl ApplicationHandler<UserEvent> for App {
                     .map(|(t, title)| TabItem {
                         id: t.id,
                         title: title.as_str(),
-                        icon: statusbar::profile_icon(Some(&t.profile)),
+                        icon: tab_icon(t),
                         brand: t.brand(),
                         activity: t.activity,
                         attention: t.attention,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
                     })
+                    .filter(|item| listed_sessions.contains(&item.id))
                     .collect();
                 let tab_bar_opacity = self.ui_state.anims.value(
                     AnimKey::TabBarOpacity,
@@ -7358,13 +8025,18 @@ impl ApplicationHandler<UserEvent> for App {
                     tabs: &tab_items,
                     tab_bar_opacity,
                     dragging_tab: self.tab_drag.as_ref().filter(|d| d.active).map(|d| d.id),
+                    drag_x: self
+                        .tab_drag
+                        .as_ref()
+                        .filter(|d| d.active)
+                        .map(|d| d.x - d.grab),
                     now,
                     window_buttons,
                     nav: &nav_buttons,
                 };
                 #[cfg(windows)]
                 if let Some(snap) = &self.snap {
-                    let bar = Rect::new(0.0, 0.0, viewport.w, insets.top);
+                    let bar = Rect::new(0.0, 0.0, viewport.w, work_insets.top);
                     let max = topbar_params
                         .window_buttons
                         .map(|_| chrome::window_buttons(bar)[1].1)
@@ -7377,7 +8049,7 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.ui_state,
                     &self.settings.theme,
                     viewport.w,
-                    insets.top,
+                    work_insets.top,
                     ui_scale,
                     renderer,
                     &mut self.text_cache,
@@ -7406,15 +8078,57 @@ impl ApplicationHandler<UserEvent> for App {
                         cwd: cwd_short.as_deref(),
                         git_branch: t.git_status.as_ref().map(|g| g.branch.as_str()),
                         git_dirty: t.git_status.as_ref().is_some_and(|g| g.dirty),
-                        icon: statusbar::profile_icon(Some(&t.profile)),
+                        icon: tab_icon(t),
                         brand: t.brand(),
                         activity: t.activity,
                         attention: t.attention,
                         active: Some(t.id) == active_id,
                         renaming: renaming.and_then(|(rid, rtxt)| (rid == t.id).then_some(rtxt)),
+                        group_head: None,
                     })
                     .filter(|item| self.sidebar.matches(item.title, item.cwd, item.git_branch))
                     .collect();
+                // A header over each group's first row.
+                let mut sidebar_items = sidebar_items;
+                {
+                    let mut last = None;
+                    for item in &mut sidebar_items {
+                        let group = self.tabs.get(item.id).map(|t| t.group);
+                        if group != last
+                            && let Some(g) = group
+                            && let Some((_, _, name, count)) = group_heads.iter().find(|h| h.1 == g)
+                        {
+                            item.group_head = Some(crate::ui::sidebar::GroupHead {
+                                id: g,
+                                name,
+                                count: *count,
+                                active: Some(g) == active_group,
+                            });
+                        }
+                        last = group;
+                    }
+                }
+                // The tools tabs' shortcuts and the local servers count.
+                let tools_tips = [
+                    Action::OpenChanges,
+                    Action::ToggleFiles,
+                    Action::OpenBrowser,
+                ]
+                .map(|a| {
+                    self.settings
+                        .keymap
+                        .combo_label(a, crate::bindings::Platform::current())
+                        .unwrap_or_default()
+                });
+                let tools_servers = self.tabs.active().map_or(0, |t| t.ports.live());
+                let new_group_tip = match self
+                    .settings
+                    .keymap
+                    .combo_label(Action::NewGroup, crate::bindings::Platform::current())
+                {
+                    Some(keys) => format!("New group ({keys})"),
+                    None => "New group".to_owned(),
+                };
                 // The side panels (v0.16.0): left ones from the window's
                 // left edge, right ones from its right edge, each side
                 // clipped to its animated width.
@@ -7422,13 +8136,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.panel_rects.clear();
                 {
                     use crate::ui::dock::DockSide;
-                    let top = insets.top;
+                    let top = work_insets.top;
                     let h = (viewport.h - top).max(0.0);
                     let sides = [
                         (
                             DockSide::Left,
                             &left_panels,
-                            Rect::new(0.0, top, insets.left, h),
+                            Rect::new(0.0, top, work_insets.left, h),
                         ),
                         (
                             DockSide::Right,
@@ -7467,6 +8181,11 @@ impl ApplicationHandler<UserEvent> for App {
                                     .as_ref()
                                     .filter(|d| d.active)
                                     .map(|d| d.id),
+                                drag_y: self
+                                    .sidebar_tab_drag
+                                    .as_ref()
+                                    .filter(|d| d.active)
+                                    .map(|d| d.y - d.grab),
                                 search_focused: matches!(self.prompt, Prompt::SidebarSearch)
                                     && self.sidebar.section == section,
                                 sections: sidebar_sections,
@@ -7477,6 +8196,14 @@ impl ApplicationHandler<UserEvent> for App {
                                     (Some(changes), true) => ChangesView::Repo(changes),
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
+                                tools: (section == SidebarSection::Files).then_some(self.tools_tab),
+                                tools_tips: [
+                                    tools_tips[0].as_str(),
+                                    tools_tips[1].as_str(),
+                                    tools_tips[2].as_str(),
+                                ],
+                                servers_count: tools_servers,
+                                new_group_tip: &new_group_tip,
                                 now,
                             };
                             sidebar::render_panel(
@@ -7495,9 +8222,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 // The status line, under the terminal between the panels.
                 let status_rect = Rect::new(
-                    insets.left,
+                    work_insets.left,
                     viewport.h - statusbar_h_px,
-                    (viewport.w - insets.left - insets.right).max(0.0),
+                    (viewport.w - work_insets.left - work_insets.right).max(0.0),
                     statusbar_h_px,
                 );
                 statusbar::render_statusbar(
@@ -7513,6 +8240,7 @@ impl ApplicationHandler<UserEvent> for App {
                     &mut self.text_cache,
                     &mut self.ui_draw,
                     &mut hits,
+                    self.ui_state.hovered,
                 );
                 // The browser panel (docked under the floats) and the
                 // floating panels, the front one last (SPEC 14).
@@ -7534,14 +8262,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let draw_order: Vec<(crate::ui::float::PanelKind, Option<Rect>)> =
                     std::iter::once((
                         crate::ui::float::PanelKind::Browser,
-                        browser_docked.then(|| {
-                            Rect::new(
-                                viewport.w - insets.right,
-                                insets.top,
-                                (insets.right - right_panels_px).max(0.0),
-                                (viewport.h - insets.top).max(0.0),
-                            )
-                        }),
+                        (browser_docked && !self.sidebar.tools_body.is_empty())
+                            .then_some(self.sidebar.tools_body),
                     ))
                     .chain(order.into_iter().map(|kind| match kind {
                         crate::ui::float::PanelKind::Browser => (kind, browser_float_px),
@@ -7567,6 +8289,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 servers: &browser_servers,
                                 area: rect,
                                 resizing: self.browser_resizing,
+                                embedded: self.browser.mode == crate::ui::float::PanelMode::Docked,
                             };
                             self.browser_layout = crate::ui::browser_panel::render_browser(
                                 &mut p,
@@ -7585,6 +8308,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 clip: viewport,
                                 resizing: false,
                                 dragging_tab: None,
+                                drag_y: None,
                                 search_focused: matches!(self.prompt, Prompt::FloatSearch),
                                 sections: &[SidebarSection::Files, SidebarSection::Changes],
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
@@ -7594,6 +8318,10 @@ impl ApplicationHandler<UserEvent> for App {
                                     (Some(changes), true) => ChangesView::Repo(changes),
                                 },
                                 changes_count: self.changes.as_ref().map_or(0, |c| c.files.len()),
+                                tools: None,
+                                tools_tips: ["", "", ""],
+                                servers_count: 0,
+                                new_group_tip: "",
                                 now,
                             };
                             sidebar::render_explorer_float(
@@ -7630,9 +8358,9 @@ impl ApplicationHandler<UserEvent> for App {
                     let settings_area = if window_buttons.is_some() {
                         Rect::new(
                             0.0,
-                            insets.top,
+                            work_insets.top,
                             viewport.w,
-                            (viewport.h - insets.top).max(0.0),
+                            (viewport.h - work_insets.top).max(0.0),
                         )
                     } else {
                         viewport
@@ -7669,8 +8397,13 @@ impl ApplicationHandler<UserEvent> for App {
                     &self.toasts,
                     &self.ui_state,
                     &self.settings.theme,
-                    Rect::new(0.0, 0.0, (viewport.w - insets.right).max(1.0), viewport.h),
-                    insets.bottom,
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        (viewport.w - work_insets.right).max(1.0),
+                        viewport.h,
+                    ),
+                    work_insets.bottom,
                     ui_scale,
                     now,
                     renderer,
@@ -7789,10 +8522,10 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     // The terminal's place, between the side panels.
                     let stats_area = Rect::new(
-                        insets.left,
-                        insets.top,
-                        (viewport.w - insets.left - insets.right).max(0.0),
-                        (viewport.h - insets.top).max(0.0),
+                        work_insets.left,
+                        work_insets.top,
+                        (viewport.w - work_insets.left - work_insets.right).max(0.0),
+                        (viewport.h - work_insets.top).max(0.0),
                     );
                     render_stats_panel(
                         state,
@@ -8051,7 +8784,7 @@ mod tests {
         assert!(SettingsDiff::new(&base, &s).term);
 
         let mut s = base.clone();
-        s.config.behavior.copy_on_select = true;
+        s.config.behavior.copy_on_select = !base.config.behavior.copy_on_select;
         let d = SettingsDiff::new(&base, &s);
         assert!(d.any() && d.other && !d.visible(), "{d:?}");
 

@@ -53,8 +53,22 @@ impl Default for DockPanel {
 
 /// Width of a panel that was never resized, logical pixels.
 pub const DEFAULT_WIDTH: f32 = 260.0;
-/// The panels together take at most this fraction of the window width.
-const MAX_TOTAL_FRACTION: f32 = 0.7;
+/// Width of the tools panel that was never resized (room for a page).
+pub const TOOLS_WIDTH: f32 = 380.0;
+/// The tools panel may be wider than the others (a page needs room).
+const TOOLS_MAX_WIDTH: f32 = 960.0;
+
+/// Width range of `section`'s panel, logical pixels.
+fn width_range(section: SidebarSection) -> (f32, f32) {
+    let (min, max) = SIDEBAR_WIDTH_RANGE;
+    match section {
+        SidebarSection::Files => (min, TOOLS_MAX_WIDTH),
+        _ => (min, max),
+    }
+}
+/// The panels together take at most this fraction of the window width
+/// (80 % since v0.17.0: the mosaic keeps the rest).
+const MAX_TOTAL_FRACTION: f32 = 0.8;
 
 /// The side panels, in order from the window edge inward on each side.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,15 +97,9 @@ impl DockLayout {
                 },
                 DockPanel {
                     section: SidebarSection::Files,
-                    side: DockSide::Left,
+                    side: DockSide::Right,
                     open: false,
-                    width: 280.0,
-                },
-                DockPanel {
-                    section: SidebarSection::Changes,
-                    side: DockSide::Left,
-                    open: false,
-                    width: 300.0,
+                    width: TOOLS_WIDTH,
                 },
             ],
         };
@@ -99,20 +107,30 @@ impl DockLayout {
         layout
     }
 
-    /// Every section exactly once, widths in range (a saved layout may be
-    /// from another version or edited by hand).
+    /// Sessions and the tools panel (kept under `Files`) exactly once,
+    /// widths in range (a saved layout may be from another version or
+    /// edited by hand). Since v0.17.0 Changes is a tab of the tools panel:
+    /// an open Changes panel opens it.
     pub fn normalize(&mut self) {
+        if self
+            .panels
+            .iter()
+            .any(|p| p.section == SidebarSection::Changes && p.open)
+            && let Some(files) = self
+                .panels
+                .iter_mut()
+                .find(|p| p.section == SidebarSection::Files)
+        {
+            files.open = true;
+        }
+        self.panels.retain(|p| p.section != SidebarSection::Changes);
         let mut seen = Vec::new();
         self.panels.retain(|p| {
             let fresh = !seen.contains(&p.section);
             seen.push(p.section);
             fresh
         });
-        for section in [
-            SidebarSection::Sessions,
-            SidebarSection::Files,
-            SidebarSection::Changes,
-        ] {
+        for section in [SidebarSection::Sessions, SidebarSection::Files] {
             if !self.panels.iter().any(|p| p.section == section) {
                 self.panels.push(DockPanel {
                     section,
@@ -120,8 +138,8 @@ impl DockLayout {
                 });
             }
         }
-        let (min, max) = SIDEBAR_WIDTH_RANGE;
         for p in &mut self.panels {
+            let (min, max) = width_range(p.section);
             p.width = if p.width.is_finite() {
                 p.width.clamp(min, max)
             } else {
@@ -164,7 +182,7 @@ impl DockLayout {
     }
 
     pub fn set_width(&mut self, section: SidebarSection, width: f32) {
-        let (min, max) = SIDEBAR_WIDTH_RANGE;
+        let (min, max) = width_range(section);
         if let Some(p) = self.get_mut(section) {
             p.width = width.clamp(min, max);
         }
@@ -226,14 +244,31 @@ mod tests {
         let d = DockLayout::default();
         assert!(d.is_open(SidebarSection::Sessions));
         assert!(!d.is_open(SidebarSection::Files));
-        assert_eq!(d.side_of(SidebarSection::Changes), DockSide::Left);
-        assert_eq!(d.panels.len(), 3);
+        assert_eq!(d.side_of(SidebarSection::Files), DockSide::Right);
+        assert_eq!(d.panels.len(), 2);
+    }
+
+    #[test]
+    fn an_open_changes_panel_opens_the_tools_panel() {
+        let mut d = DockLayout {
+            panels: vec![DockPanel {
+                section: SidebarSection::Changes,
+                open: true,
+                ..DockPanel::default()
+            }],
+        };
+        d.normalize();
+        assert_eq!(d.panels.len(), 2);
+        assert!(d.get(SidebarSection::Changes).is_none());
+        // Files was missing: added closed (nothing to open).
+        assert!(!d.is_open(SidebarSection::Files));
     }
 
     #[test]
     fn panels_open_side_by_side_and_move_sides() {
         let mut d = DockLayout::default();
         d.set_open(SidebarSection::Files, true);
+        d.move_to_other_side(SidebarSection::Files);
         let left = d.visible(DockSide::Left, 2000.0, |_| true);
         assert_eq!(
             left.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
@@ -256,11 +291,10 @@ mod tests {
     #[test]
     fn widths_shrink_to_fit_the_window() {
         let mut d = DockLayout::default();
-        for s in [SidebarSection::Files, SidebarSection::Changes] {
-            d.set_open(s, true);
-        }
+        d.set_open(SidebarSection::Files, true);
+        d.move_to_other_side(SidebarSection::Files);
         let total = d.side_width(DockSide::Left, 800.0, |_| true);
-        assert!(total <= 560.0, "{total}");
+        assert!(total <= 640.0, "{total}");
     }
 
     #[test]
@@ -279,7 +313,7 @@ mod tests {
             ],
         };
         d.normalize();
-        assert_eq!(d.panels.len(), 3);
-        assert_eq!(d.width(SidebarSection::Files), SIDEBAR_WIDTH_RANGE.1);
+        assert_eq!(d.panels.len(), 2);
+        assert_eq!(d.width(SidebarSection::Files), TOOLS_MAX_WIDTH);
     }
 }

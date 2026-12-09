@@ -159,6 +159,7 @@ pub fn render_statusbar(
     text_cache: &mut TextCache,
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
+    hovered: Option<WidgetId>,
 ) {
     if bar.h <= 0.0 || bar.w <= 0.0 {
         return;
@@ -264,29 +265,81 @@ pub fn render_statusbar(
     if let Some(cwd_path) = cwd {
         let rem_w = (right - x - icon_px - gap).max(0.0);
         if rem_w > p.s(SPACE[5]) {
+            let hover_path = ui_state_hovered(hovered, WidgetId::StatusCwd);
+            let path_color = if hover_path {
+                rgba(t.accent, 1.0)
+            } else {
+                muted
+            };
             p.icon(
                 Icon::Folder,
                 Rect::new(x, inner.y, icon_px, inner.h),
                 icon_px,
-                muted,
+                path_color,
                 bar,
             );
             x += icon_px + gap;
             let char_w = (CAPTION.size * scale * 0.62).max(1.0);
             let approx_chars = ((rem_w / char_w).floor() as usize).max(12);
+            // Room for the «Open with» chevron after the path.
+            let chevron_w = icon_px + gap * 2.0;
+            let text_w = (rem_w - chevron_w).max(0.0);
             let abbrev = abbreviate_cwd(cwd_path, home, approx_chars);
-            let shaped = p.styled(&abbrev, mono, Some(rem_w));
-            let clip = Rect::new(x, bar.y, rem_w, bar.h);
-            p.emit_centered_y(&shaped, x, inner.y, inner.h, muted, clip);
+            let shaped = p.styled(&abbrev, mono, Some(text_w));
+            let path_w = shaped.width.min(text_w).ceil();
+            // The folder and the path open the folder in the file manager.
+            let path_hit = Rect::new(x - icon_px - gap, bar.y, path_w + icon_px + gap, bar.h);
+            let clip = Rect::new(x, bar.y, text_w, bar.h);
+            p.emit_centered_y(&shaped, x, inner.y, inner.h, path_color, clip);
             hits.push(HitRegion {
                 id: WidgetId::StatusCwd,
-                rect: Rect::new(x, bar.y, shaped.width.min(rem_w), bar.h),
-                cursor: CursorIcon::Default,
-                tooltip: Some(cwd_path.to_string_lossy().into_owned()),
-                enabled: false,
+                rect: path_hit,
+                cursor: CursorIcon::Pointer,
+                tooltip: Some(format!(
+                    "Open in file manager — {}",
+                    cwd_path.to_string_lossy()
+                )),
+                enabled: true,
+            });
+            // «Open with»: the installed editors.
+            let chevron = Rect::new(x + path_w + gap * 0.5, inner.y, icon_px + gap, inner.h);
+            let hover_menu = ui_state_hovered(hovered, WidgetId::StatusOpenWith);
+            let color = if hover_menu {
+                rgba(t.accent, 1.0)
+            } else {
+                muted
+            };
+            if hover_menu {
+                let h = (icon_px + gap).min(inner.h);
+                let tint = p.fg(super::design::StateAlpha::HOVER);
+                let r = p.s(super::design::RADIUS_SM);
+                p.rect(
+                    Rect::new(
+                        chevron.x,
+                        inner.y + ((inner.h - h) * 0.5).floor(),
+                        chevron.w,
+                        h,
+                    ),
+                    tint,
+                    None,
+                    r,
+                    bar,
+                );
+            }
+            p.icon(Icon::ChevronDown, chevron, icon_px, color, bar);
+            hits.push(HitRegion {
+                id: WidgetId::StatusOpenWith,
+                rect: Rect::new(chevron.x, bar.y, chevron.w, bar.h),
+                cursor: CursorIcon::Pointer,
+                tooltip: Some("Open with…".to_owned()),
+                enabled: true,
             });
         }
     }
+}
+
+fn ui_state_hovered(hovered: Option<WidgetId>, id: WidgetId) -> bool {
+    hovered == Some(id)
 }
 
 #[cfg(test)]
