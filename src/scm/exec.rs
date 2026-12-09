@@ -214,6 +214,17 @@ impl GitCmd {
     }
 
     fn execute(&self) -> GitOutput {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return GitOutput {
+                end: RunEnd::Cancelled,
+                stdout: Vec::new(),
+                stderr: String::new(),
+            };
+        }
         let mut child = match self.build().spawn() {
             Ok(child) => child,
             Err(err) => {

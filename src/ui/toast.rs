@@ -52,12 +52,18 @@ impl ToastKind {
 pub enum ToastAction {
     /// «Show Output»: opens the Git Output window.
     ShowGitOutput,
+    /// «Run in Terminal»: a new terminal in `dir` running `command`.
+    RunInTerminal {
+        dir: std::path::PathBuf,
+        command: String,
+    },
 }
 
 impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::ShowGitOutput => "Show Output",
+            Self::RunInTerminal { .. } => "Run in Terminal",
         }
     }
 }

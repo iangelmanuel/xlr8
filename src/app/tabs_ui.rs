@@ -134,6 +134,9 @@ impl App {
         slot: SpawnSlot,
     ) {
         let id = self.tabs.allocate_id();
+        if let Some(command) = self.next_spawn_command.take() {
+            self.spawn_commands.insert(id, command);
+        }
         launch.ports = self.port_scanner(id);
         self.spawn_slots.insert(id, slot);
         let group = self

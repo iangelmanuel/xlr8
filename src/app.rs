@@ -142,6 +142,12 @@ pub struct App {
     scm_worker: ScmWorker,
     /// Operations sent to `scm-worker` and not answered yet.
     scm_pending: Vec<scm_ui::PendingScm>,
+    /// What the remote picker was opened for.
+    scm_remote_need: Option<scm_ui::RemoteNeed>,
+    /// The command the next spawned terminal runs («Run in Terminal»).
+    next_spawn_command: Option<String>,
+    /// Commands waiting for their spawned terminal.
+    spawn_commands: std::collections::HashMap<TabId, String>,
     /// Latest git query generation accepted by the UI thread.
     git_generation: u64,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
@@ -628,6 +634,9 @@ impl App {
             git_worker: GitWorker::spawn(proxy.clone()),
             scm_worker: ScmWorker::spawn(proxy.clone()),
             scm_pending: Vec::new(),
+            scm_remote_need: None,
+            next_spawn_command: None,
+            spawn_commands: std::collections::HashMap::new(),
             git_generation: 0,
             proxy,
             prompt: Prompt::None,
@@ -4256,6 +4265,7 @@ impl App {
                             WidgetId::ScmCommit => self.scm_commit(false),
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
                             WidgetId::ScmSync => self.scm_sync_click(),
+                            WidgetId::StatusScmCancel => self.scm_cancel(),
                             WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
                                 self.open_scm_menu(clicked);
                             }
@@ -6694,6 +6704,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let size = self.current_term_size();
                 session.resize(size);
                 let mut tab = Tab::new(id, *session, profile, initial_cwd);
+                // «Run in Terminal»: the command, typed ahead of the prompt.
+                if let Some(command) = self.spawn_commands.remove(&id) {
+                    tab.session.write(format!("{command}\r").as_bytes());
+                }
                 tab.group = match self.spawn_groups.remove(&id) {
                     Some(group) => group,
                     None => self.current_group(),
@@ -8360,7 +8374,12 @@ impl ApplicationHandler<UserEvent> for App {
                     cwd_path,
                     self.home_dir.as_deref(),
                     git_status,
-                    self.scm_pending.first().map(|p| p.label),
+                    self.scm_pending.first().map(|p| {
+                        (
+                            p.label,
+                            self.scm_pending.iter().any(|p| p.network.is_some()),
+                        )
+                    }),
                     &self.settings.theme,
                     status_rect,
                     ui_scale,

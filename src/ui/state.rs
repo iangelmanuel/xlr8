@@ -75,6 +75,8 @@ pub enum WidgetId {
     /// «Open with» next to the status line's folder (v0.17.0).
     StatusOpenWith,
     StatusGit,
+    /// «Cancel» of a running network operation in the status line.
+    StatusScmCancel,
     ToastBody(u64),
     ToastClose(u64),
     /// The link under a toast's message (SPEC 17).

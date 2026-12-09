@@ -152,7 +152,7 @@ pub fn render_statusbar(
     cwd: Option<&Path>,
     home: Option<&Path>,
     git: Option<&GitStatus>,
-    activity: Option<&str>,
+    activity: Option<(&str, bool)>,
     theme: &Theme,
     bar: Rect,
     scale: f32,
@@ -263,7 +263,23 @@ pub fn render_statusbar(
     }
 
     // A running source control operation (SPEC 17): «Pushing…».
-    if let Some(activity) = activity {
+    if let Some((activity, cancellable)) = activity {
+        if cancellable {
+            // `✕` cancels the network operation.
+            right -= icon_px;
+            let slot = Rect::new(right, inner.y, icon_px, inner.h);
+            let hovered = ui_state_hovered(hovered, WidgetId::StatusScmCancel);
+            let color = if hovered { rgba(t.accent, 1.0) } else { muted };
+            p.icon(Icon::Close, slot, icon_px, color, bar);
+            hits.push(HitRegion {
+                id: WidgetId::StatusScmCancel,
+                rect: Rect::new(right - gap * 0.5, bar.y, icon_px + gap, bar.h),
+                cursor: CursorIcon::Pointer,
+                tooltip: Some("Cancel".to_owned()),
+                enabled: true,
+            });
+            right -= gap;
+        }
         let shaped = p.styled(activity, medium, Some(p.s(STATUS_BRANCH_MAX_W)));
         right -= shaped.width.ceil();
         p.emit_centered_y(&shaped, right, inner.y, inner.h, muted, bar);

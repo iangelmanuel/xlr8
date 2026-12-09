@@ -27,6 +27,8 @@ pub enum PickKind {
     Local,
     Remote,
     Tag,
+    /// A remote (`origin`), with its URL as detail.
+    RemoteName,
 }
 
 /// One row of the picker.
@@ -50,6 +52,14 @@ pub enum PickPurpose {
     Rename,
     /// «Branch: Delete…»: a local branch other than the current one.
     Delete,
+    /// A remote for Push, Pull or Publish without an upstream.
+    ChooseRemote,
+    /// «Remote: Remove…».
+    RemoveRemote,
+    /// «Remote: Rename…»: a remote, then its new name.
+    RenameRemote,
+    /// «Remote: Add…»: a name, then the URL.
+    AddRemote,
 }
 
 /// Where the picker is.
@@ -63,6 +73,12 @@ pub enum PickStep {
     NewName { from: Option<String> },
     /// Typing the new name of branch `from`.
     RenameTo { from: String },
+    /// Typing the new name of remote `from`.
+    RemoteRenameTo { from: String },
+    /// Typing a new remote's name.
+    RemoteName,
+    /// Typing the URL of new remote `name`.
+    RemoteUrl { name: String },
 }
 
 /// What accepting a row asks for.
@@ -80,6 +96,16 @@ pub enum PickOutcome {
         to: String,
     },
     Delete(String),
+    Remote(String),
+    RemoveRemote(String),
+    RenameRemote {
+        from: String,
+        to: String,
+    },
+    AddRemote {
+        name: String,
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +229,28 @@ impl BranchPicker {
         picker
     }
 
+    /// The remotes of `info`, for the remote purposes; [`PickPurpose::AddRemote`]
+    /// starts on the name.
+    pub fn for_remotes(info: &RepoInfo, purpose: PickPurpose) -> Self {
+        let mut picker = Self::new(info, 0);
+        picker.purpose = purpose;
+        picker.refs = info
+            .remotes
+            .iter()
+            .map(|r| PickItem {
+                kind: PickKind::RemoteName,
+                name: r.name.clone(),
+                detail: r.fetch_url.clone(),
+                current: false,
+            })
+            .collect();
+        if purpose == PickPurpose::AddRemote {
+            picker.step = PickStep::RemoteName;
+        }
+        picker.refilter();
+        picker
+    }
+
     /// The rows for the query: fixed entries first (in [`PickStep::Pick`]),
     /// then the matching refs, best first (ties keep their order).
     pub fn refilter(&mut self) {
@@ -210,7 +258,11 @@ impl BranchPicker {
         self.scroll = 0;
         if matches!(
             self.step,
-            PickStep::NewName { .. } | PickStep::RenameTo { .. }
+            PickStep::NewName { .. }
+                | PickStep::RenameTo { .. }
+                | PickStep::RemoteRenameTo { .. }
+                | PickStep::RemoteName
+                | PickStep::RemoteUrl { .. }
         ) {
             self.items.clear();
             return;
@@ -276,7 +328,11 @@ impl BranchPicker {
         if self.step == PickStep::Pick {
             return false;
         }
-        if self.purpose != PickPurpose::Checkout && !matches!(self.step, PickStep::RenameTo { .. })
+        if self.purpose != PickPurpose::Checkout
+            && !matches!(
+                self.step,
+                PickStep::RenameTo { .. } | PickStep::RemoteRenameTo { .. }
+            )
         {
             return false;
         }
@@ -288,6 +344,39 @@ impl BranchPicker {
 
     /// `Enter` (or a click) on the selected row.
     pub fn accept(&mut self) -> PickOutcome {
+        match &self.step {
+            PickStep::RemoteRenameTo { from } => {
+                let to = branch_name(&self.query);
+                if to.is_empty() || &to == from {
+                    return PickOutcome::Stay;
+                }
+                return PickOutcome::RenameRemote {
+                    from: from.clone(),
+                    to,
+                };
+            }
+            PickStep::RemoteName => {
+                let name = branch_name(&self.query);
+                if name.is_empty() {
+                    return PickOutcome::Stay;
+                }
+                self.step = PickStep::RemoteUrl { name };
+                self.query.clear();
+                self.refilter();
+                return PickOutcome::Stay;
+            }
+            PickStep::RemoteUrl { name } => {
+                let url = self.query.trim().to_owned();
+                if url.is_empty() {
+                    return PickOutcome::Stay;
+                }
+                return PickOutcome::AddRemote {
+                    name: name.clone(),
+                    url,
+                };
+            }
+            _ => {}
+        }
         if let PickStep::RenameTo { from } = &self.step {
             let to = branch_name(&self.query);
             if to.is_empty() || &to == from {
@@ -335,6 +424,15 @@ impl BranchPicker {
             _ => match self.purpose {
                 PickPurpose::Checkout => PickOutcome::Checkout(item.name),
                 PickPurpose::Delete => PickOutcome::Delete(item.name),
+                PickPurpose::ChooseRemote => PickOutcome::Remote(item.name),
+                PickPurpose::RemoveRemote => PickOutcome::RemoveRemote(item.name),
+                PickPurpose::RenameRemote => {
+                    self.query = item.name.clone();
+                    self.step = PickStep::RemoteRenameTo { from: item.name };
+                    self.refilter();
+                    PickOutcome::Stay
+                }
+                PickPurpose::AddRemote => PickOutcome::Stay,
                 PickPurpose::Rename => {
                     // The new name starts as the old one.
                     self.query = item.name.clone();
@@ -353,7 +451,14 @@ impl BranchPicker {
                 PickPurpose::Checkout => "Select a branch or tag to checkout".to_owned(),
                 PickPurpose::Rename => "Select a branch to rename".to_owned(),
                 PickPurpose::Delete => "Select a branch to delete".to_owned(),
+                PickPurpose::ChooseRemote => "Select a remote".to_owned(),
+                PickPurpose::RemoveRemote => "Select a remote to remove".to_owned(),
+                PickPurpose::RenameRemote => "Select a remote to rename".to_owned(),
+                PickPurpose::AddRemote => String::new(),
             },
+            PickStep::RemoteRenameTo { from } => format!("New name for remote {from}"),
+            PickStep::RemoteName => "Remote name (for example origin)".to_owned(),
+            PickStep::RemoteUrl { name } => format!("URL of {name} (https:// or git@\u{2026})"),
             PickStep::RenameTo { from } => format!("New name for {from}"),
             PickStep::PickFrom => "Select a ref to create the branch from".to_owned(),
             PickStep::NewName { from: None } => {
@@ -427,7 +532,8 @@ pub fn render_picker(
     let icon_px = p.s(ICON_MD);
     let field_icon = match picker.step {
         PickStep::NewName { .. } => Icon::Plus,
-        PickStep::RenameTo { .. } => Icon::Pencil,
+        PickStep::RenameTo { .. } | PickStep::RemoteRenameTo { .. } => Icon::Pencil,
+        PickStep::RemoteName | PickStep::RemoteUrl { .. } => Icon::Globe,
         _ => Icon::GitBranch,
     };
     p.icon(
@@ -497,6 +603,7 @@ pub fn render_picker(
         let icon = match item.kind {
             PickKind::CreateBranch | PickKind::CreateBranchFrom => Icon::Plus,
             PickKind::Local | PickKind::Remote => Icon::GitBranch,
+            PickKind::RemoteName => Icon::Globe,
             PickKind::Tag => Icon::History,
         };
         let icon_color = if selected {
@@ -672,6 +779,55 @@ mod tests {
         assert_eq!(picker.step, PickStep::NewName { from: None });
         picker.type_text("x");
         assert!(matches!(picker.accept(), PickOutcome::Create { .. }));
+    }
+
+    #[test]
+    fn remote_purposes() {
+        let mut info = info();
+        info.remotes = vec![
+            crate::git::RemoteInfo {
+                name: "origin".to_owned(),
+                fetch_url: "https://example.com/a.git".to_owned(),
+            },
+            crate::git::RemoteInfo {
+                name: "fork".to_owned(),
+                fetch_url: "git@example.com:me/a.git".to_owned(),
+            },
+        ];
+        let mut picker = BranchPicker::for_remotes(&info, PickPurpose::ChooseRemote);
+        picker.type_text("fo");
+        assert_eq!(picker.accept(), PickOutcome::Remote("fork".to_owned()));
+
+        let mut picker = BranchPicker::for_remotes(&info, PickPurpose::RemoveRemote);
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::RemoveRemote("origin".to_owned())
+        );
+
+        let mut picker = BranchPicker::for_remotes(&info, PickPurpose::RenameRemote);
+        picker.accept();
+        picker.query.clear();
+        picker.type_text("upstream");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::RenameRemote {
+                from: "origin".to_owned(),
+                to: "upstream".to_owned()
+            }
+        );
+
+        let mut picker = BranchPicker::for_remotes(&info, PickPurpose::AddRemote);
+        assert_eq!(picker.step, PickStep::RemoteName);
+        picker.type_text("mirror");
+        assert_eq!(picker.accept(), PickOutcome::Stay);
+        picker.type_text(" https://example.com/m.git ");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::AddRemote {
+                name: "mirror".to_owned(),
+                url: "https://example.com/m.git".to_owned()
+            }
+        );
     }
 
     #[test]

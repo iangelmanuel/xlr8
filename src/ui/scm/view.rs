@@ -357,12 +357,12 @@ pub(crate) fn render_scm(
         hits.push(HitRegion {
             id: WidgetId::ScmSync,
             rect: Rect::new(right, header.y, shaped.width.ceil(), header.h),
-            cursor: CursorIcon::Default,
+            cursor: CursorIcon::Pointer,
             tooltip: info
                 .upstream
                 .as_ref()
-                .map(|u| format!("{} behind, {} ahead of {u}", info.behind, info.ahead)),
-            enabled: false,
+                .map(|u| format!("Sync: {} behind, {} ahead of {u}", info.behind, info.ahead)),
+            enabled: !busy.contains(&ScmTarget::Sync),
         });
         right -= p.s(SPACE[2]);
     }

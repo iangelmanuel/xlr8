@@ -10,12 +10,14 @@ pub mod exec;
 pub mod ops;
 pub mod output;
 pub mod patch;
+pub mod remote;
 #[cfg(test)]
 pub mod testutil;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use winit::event_loop::EventLoopProxy;
@@ -27,7 +29,11 @@ use crate::event::UserEvent;
 pub struct ScmWorker {
     tx: mpsc::Sender<ScmRequest>,
     next_id: AtomicU64,
+    /// The operation running now and its cancel flag.
+    running: Running,
 }
+
+type Running = Arc<Mutex<Option<(u64, Arc<AtomicBool>)>>>;
 
 impl ScmWorker {
     /// Spawns `scm-worker`; results arrive as `UserEvent::ScmDone`.
@@ -42,12 +48,22 @@ impl ScmWorker {
         E: FnMut(u64, PathBuf, Result<ScmReply, ScmError>) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<ScmRequest>();
+        let running: Running = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&running);
+        let running = shared.clone();
         let spawned = thread::Builder::new()
             .name("scm-worker".into())
             .spawn(move || {
                 // FIFO: one operation at a time, in arrival order.
                 while let Ok(req) = rx.recv() {
-                    let result = ops::run(&req.repo, &req.op);
+                    let flag = Arc::new(AtomicBool::new(false));
+                    if let Ok(mut current) = running.lock() {
+                        *current = Some((req.id, Arc::clone(&flag)));
+                    }
+                    let result = ops::run_with(&req.repo, &req.op, &flag);
+                    if let Ok(mut current) = running.lock() {
+                        *current = None;
+                    }
                     emit(req.id, req.repo, result);
                 }
             });
@@ -57,6 +73,18 @@ impl ScmWorker {
         Self {
             tx,
             next_id: AtomicU64::new(1),
+            running: shared,
+        }
+    }
+
+    /// Stops operation `id` if it is the one running (its git process is
+    /// killed; it answers `Cancelled`).
+    pub fn cancel(&self, id: u64) {
+        if let Ok(current) = self.running.lock()
+            && let Some((running, flag)) = current.as_ref()
+            && *running == id
+        {
+            flag.store(true, Ordering::Release);
         }
     }
 

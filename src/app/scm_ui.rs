@@ -19,7 +19,7 @@ use crate::config::SmartCommit;
 use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
-use crate::scm::ops::{CheckoutMode, ScmError, ScmOp, ScmReply};
+use crate::scm::ops::{CheckoutMode, CommitFollowUp, ScmError, ScmOp, ScmReply};
 use crate::scm::output;
 use crate::scm::patch::{HunkAction, HunkRange};
 use crate::ui::anim::AnimKey;
@@ -54,6 +54,19 @@ pub(super) struct PendingScm {
     /// The button that spins meanwhile.
     pub(super) target: ScmTarget,
     follow: ScmFollow,
+    /// A network operation: the status line offers Cancel, and a timeout
+    /// or missing credentials offer «Run in Terminal» with this command.
+    pub(super) network: Option<String>,
+}
+
+/// A network operation that needs a remote when the branch has no
+/// upstream (chosen in the picker when the repo has several and no
+/// `origin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemoteNeed {
+    Publish,
+    Push { force_with_lease: bool },
+    Pull { rebase: bool },
 }
 
 /// Source Control items of a row's context menu.
@@ -72,6 +85,19 @@ pub(super) enum ScmMenuAction {
     BranchRename,
     BranchDelete,
     BranchPublish,
+    CommitPush,
+    CommitSync,
+    Pull,
+    PullRebase,
+    Push,
+    PushForce,
+    Fetch,
+    FetchPrune,
+    FetchAll,
+    Sync,
+    RemoteAdd,
+    RemoteRemove,
+    RemoteRename,
 }
 
 /// What a successful operation does besides refreshing.
@@ -94,13 +120,20 @@ pub(super) enum ScmConfirm {
     /// Discard these working tree changes (`DiscardAll` for all, a hunk).
     Discard { op: ScmOp, target: ScmTarget },
     /// «No staged changes. Stage all and commit?» (`smart_commit: "ask"`).
-    SmartCommit { message: String },
+    SmartCommit {
+        message: String,
+        then: CommitFollowUp,
+    },
     /// Undo a commit that is already on a remote branch.
     UndoPublished,
     /// The checkout to `target` would overwrite local changes.
     CheckoutClash { target: String },
     /// Branch `name` is not merged: delete it anyway (`-D`).
     ForceDelete { name: String },
+    /// Push (Force with Lease), on `remote` without an upstream.
+    ForcePush { remote: Option<String> },
+    /// Remove remote `name`.
+    RemoveRemote { name: String },
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -210,6 +243,7 @@ impl App {
         target: ScmTarget,
         follow: ScmFollow,
     ) {
+        let network = network_command(&op);
         let id = self.scm_worker.submit(repo, op);
         self.scm_pending.push(PendingScm {
             id,
@@ -217,6 +251,7 @@ impl App {
             verb,
             target,
             follow,
+            network,
         });
         self.schedule_redraw();
     }
@@ -232,6 +267,11 @@ impl App {
     /// amend, which keeps the last message. With nothing staged,
     /// `source_control.smart_commit` decides.
     pub(super) fn scm_commit(&mut self, amend: bool) {
+        self.scm_commit_then(amend, CommitFollowUp::None);
+    }
+
+    /// [`Self::scm_commit`], then push or sync (Commit & Push / Sync).
+    pub(super) fn scm_commit_then(&mut self, amend: bool, then: CommitFollowUp) {
         let Some(changes) = &self.changes else {
             return;
         };
@@ -256,7 +296,7 @@ impl App {
             return;
         }
         if amend || staged {
-            self.scm_send_commit(repo, message, amend, false);
+            self.scm_send_commit(repo, message, amend, false, then);
             return;
         }
         if !any {
@@ -264,7 +304,7 @@ impl App {
             return;
         }
         match self.settings.config.source_control.smart_commit {
-            SmartCommit::Always => self.scm_send_commit(repo, message, false, true),
+            SmartCommit::Always => self.scm_send_commit(repo, message, false, true, then),
             SmartCommit::Never => self.push_toast(
                 ToastKind::Warning,
                 "No staged changes to commit. Stage them first.".to_owned(),
@@ -283,14 +323,21 @@ impl App {
                     ],
                     cancel: 2,
                     dont_ask: None,
-                    purpose: ScmConfirm::SmartCommit { message },
+                    purpose: ScmConfirm::SmartCommit { message, then },
                 }));
                 self.schedule_redraw();
             }
         }
     }
 
-    fn scm_send_commit(&mut self, repo: PathBuf, message: String, amend: bool, stage_all: bool) {
+    fn scm_send_commit(
+        &mut self,
+        repo: PathBuf,
+        message: String,
+        amend: bool,
+        stage_all: bool,
+        then: CommitFollowUp,
+    ) {
         let label = if amend {
             "Amending\u{2026}"
         } else {
@@ -302,6 +349,7 @@ impl App {
                 message,
                 amend,
                 stage_all,
+                then,
             },
             label,
             verb,
@@ -336,8 +384,48 @@ impl App {
         let mut items = vec![
             scm("Commit", Some(Icon::Check), ScmMenuAction::Commit),
             scm("Commit (Amend)", None, ScmMenuAction::CommitAmend),
+            scm(
+                "Commit & Push",
+                Some(Icon::Upload),
+                ScmMenuAction::CommitPush,
+            ),
+            scm(
+                "Commit & Sync",
+                Some(Icon::RotateCw),
+                ScmMenuAction::CommitSync,
+            ),
         ];
         if from == crate::ui::state::WidgetId::ScmMore {
+            items.push(scm("Pull", Some(Icon::Download), ScmMenuAction::Pull).group());
+            items.push(scm("Pull (Rebase)", None, ScmMenuAction::PullRebase));
+            items.push(scm("Push", Some(Icon::Upload), ScmMenuAction::Push));
+            items.push(scm(
+                "Push (Force with Lease)",
+                None,
+                ScmMenuAction::PushForce,
+            ));
+            items.push(scm("Fetch", Some(Icon::RotateCw), ScmMenuAction::Fetch));
+            items.push(scm("Fetch (Prune)", None, ScmMenuAction::FetchPrune));
+            items.push(scm("Fetch All Remotes", None, ScmMenuAction::FetchAll));
+            items.push(scm("Sync", Some(Icon::RotateCw), ScmMenuAction::Sync));
+            items.push(
+                scm(
+                    "Remote: Add\u{2026}",
+                    Some(Icon::Globe),
+                    ScmMenuAction::RemoteAdd,
+                )
+                .group(),
+            );
+            items.push(scm(
+                "Remote: Remove\u{2026}",
+                None,
+                ScmMenuAction::RemoteRemove,
+            ));
+            items.push(scm(
+                "Remote: Rename\u{2026}",
+                None,
+                ScmMenuAction::RemoteRename,
+            ));
             items.push(
                 scm(
                     "Branch: Create\u{2026}",
@@ -573,6 +661,48 @@ impl App {
                     ScmTarget::Panel,
                 );
             }
+            PickOutcome::Remote(name) => {
+                self.prompt = Prompt::None;
+                if let Some(need) = self.scm_remote_need.take() {
+                    self.scm_run_remote(need, Some(name));
+                }
+            }
+            PickOutcome::RemoveRemote(name) => {
+                self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                    title: format!("Remove remote \u{201c}{name}\u{201d}?"),
+                    message: Some(
+                        "Its remote-tracking branches and settings go too. The remote \
+                         repository itself is not touched."
+                            .to_owned(),
+                    ),
+                    warning: None,
+                    buttons: vec![
+                        DialogButton::new("Remove", ButtonKind::Danger),
+                        DialogButton::new("Cancel", ButtonKind::Secondary),
+                    ],
+                    cancel: 1,
+                    dont_ask: None,
+                    purpose: ScmConfirm::RemoveRemote { name },
+                }));
+            }
+            PickOutcome::RenameRemote { from, to } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::RenameRemote { from, to },
+                    "Renaming remote\u{2026}",
+                    "Rename Remote",
+                    ScmTarget::Panel,
+                );
+            }
+            PickOutcome::AddRemote { name, url } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::AddRemote { name, url },
+                    "Adding remote\u{2026}",
+                    "Add Remote",
+                    ScmTarget::Panel,
+                );
+            }
             PickOutcome::Delete(name) => {
                 self.prompt = Prompt::None;
                 self.scm_delete_branch(name, false);
@@ -607,71 +737,202 @@ impl App {
         );
     }
 
-    /// The remote Publish (and Push without upstream) uses: `origin`, else
-    /// the only remote. `None` without remotes, or with several and no
-    /// `origin` (a toast says what to do).
-    fn scm_default_remote(&mut self) -> Option<String> {
-        let remotes: Vec<String> = self
-            .repo_info
-            .as_ref()
-            .map(|i| i.remotes.iter().map(|r| r.name.clone()).collect())
-            .unwrap_or_default();
-        match remotes.as_slice() {
-            [] => {
-                self.push_toast(
-                    ToastKind::Warning,
-                    "This repository has no remote. Add one first.".to_owned(),
-                );
-                None
-            }
-            [only] => Some(only.clone()),
-            many if many.iter().any(|r| r == "origin") => Some("origin".to_owned()),
-            _ => {
-                self.push_toast(
-                    ToastKind::Warning,
-                    "Several remotes and no origin: choose one with Publish in the \
-                     terminal (git push -u <remote> <branch>)."
-                        .to_owned(),
-                );
-                None
-            }
-        }
-    }
-
     /// «Publish Branch»: `git push -u <remote> <branch>` of the current
     /// branch.
     pub(super) fn scm_publish_branch(&mut self) {
-        let Some(name) = self.repo_info.as_ref().and_then(|i| match &i.head {
-            crate::git::HeadState::Branch(b) => Some(b.clone()),
-            _ => None,
-        }) else {
+        if !self
+            .repo_info
+            .as_ref()
+            .is_some_and(|i| matches!(i.head, crate::git::HeadState::Branch(_)))
+        {
             self.push_toast(
                 ToastKind::Warning,
                 "Publish needs a branch with at least one commit".to_owned(),
             );
             return;
-        };
-        let Some(remote) = self.scm_default_remote() else {
-            return;
-        };
-        self.scm_submit(
-            ScmOp::PublishBranch { name, remote },
-            "Publishing\u{2026}",
-            "Publish Branch",
-            ScmTarget::Sync,
-        );
+        }
+        self.scm_remote_op(RemoteNeed::Publish);
     }
 
-    /// The header's sync button: «Publish Branch» without an upstream
-    /// (Sync with one arrives with the remote operations).
+    /// The header's sync button: «Publish Branch» without an upstream,
+    /// Sync with one.
     pub(super) fn scm_sync_click(&mut self) {
+        let has_upstream = self
+            .repo_info
+            .as_ref()
+            .is_some_and(|i| i.upstream.is_some());
+        if has_upstream {
+            self.scm_sync();
+        } else {
+            self.scm_publish_branch();
+        }
+    }
+
+    /// Runs `need` with the branch's upstream; without one, on `origin` or
+    /// the only remote, else the remote picker asks first.
+    pub(super) fn scm_remote_op(&mut self, need: RemoteNeed) {
+        let Some(info) = &self.repo_info else {
+            return;
+        };
+        if info.upstream.is_some() && need != RemoteNeed::Publish {
+            self.scm_run_remote(need, None);
+            return;
+        }
+        let names: Vec<&str> = info.remotes.iter().map(|r| r.name.as_str()).collect();
+        let remote = match names.as_slice() {
+            [] => {
+                self.push_toast(
+                    ToastKind::Warning,
+                    "This repository has no remote. Add one with \u{2026} \u{203a} Remote: Add."
+                        .to_owned(),
+                );
+                return;
+            }
+            [only] => (*only).to_owned(),
+            many if many.contains(&"origin") => "origin".to_owned(),
+            _ => {
+                let picker = BranchPicker::for_remotes(info, PickPurpose::ChooseRemote);
+                self.scm_remote_need = Some(need);
+                self.prompt = Prompt::BranchPicker(Box::new(picker));
+                self.schedule_redraw();
+                return;
+            }
+        };
+        self.scm_run_remote(need, Some(remote));
+    }
+
+    /// Sends the network operation `need` (`remote` for a branch without
+    /// upstream).
+    fn scm_run_remote(&mut self, need: RemoteNeed, remote: Option<String>) {
+        match need {
+            RemoteNeed::Publish => {
+                let Some(name) = self
+                    .repo_info
+                    .as_ref()
+                    .and_then(|i| i.head.branch().map(str::to_owned))
+                else {
+                    return;
+                };
+                let Some(remote) = remote else {
+                    return;
+                };
+                self.scm_submit(
+                    ScmOp::PublishBranch { name, remote },
+                    "Publishing\u{2026}",
+                    "Publish Branch",
+                    ScmTarget::Sync,
+                );
+            }
+            RemoteNeed::Push { force_with_lease } => self.scm_submit(
+                ScmOp::Push {
+                    force_with_lease,
+                    remote,
+                },
+                "Pushing\u{2026}",
+                "Push",
+                ScmTarget::Sync,
+            ),
+            RemoteNeed::Pull { rebase } => self.scm_submit(
+                ScmOp::Pull { rebase, remote },
+                "Pulling\u{2026}",
+                "Pull",
+                ScmTarget::Sync,
+            ),
+        }
+    }
+
+    /// Sync: pull, then push (Publish without an upstream).
+    pub(super) fn scm_sync(&mut self) {
         let has_upstream = self
             .repo_info
             .as_ref()
             .is_some_and(|i| i.upstream.is_some());
         if !has_upstream {
             self.scm_publish_branch();
+            return;
         }
+        self.scm_submit(ScmOp::Sync, "Syncing\u{2026}", "Sync", ScmTarget::Sync);
+    }
+
+    /// Fetch, Fetch (Prune) or Fetch All Remotes.
+    pub(super) fn scm_fetch(&mut self, prune: bool, all: bool) {
+        self.scm_submit(
+            ScmOp::Fetch {
+                remote: None,
+                prune,
+                all,
+            },
+            "Fetching\u{2026}",
+            "Fetch",
+            ScmTarget::Sync,
+        );
+    }
+
+    /// Push (Force with Lease) asks first.
+    fn scm_confirm_force_push(&mut self) {
+        self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+            title: "Force push?".to_owned(),
+            message: Some(
+                "The remote branch is replaced with yours, unless someone pushed to it since \
+                 your last fetch (--force-with-lease)."
+                    .to_owned(),
+            ),
+            warning: None,
+            buttons: vec![
+                DialogButton::new("Force Push", ButtonKind::Danger),
+                DialogButton::new("Cancel", ButtonKind::Secondary),
+            ],
+            cancel: 1,
+            dont_ask: None,
+            purpose: ScmConfirm::ForcePush { remote: None },
+        }));
+        self.schedule_redraw();
+    }
+
+    /// The picker of «Remote: Add…», «Remove…» or «Rename…».
+    fn open_remote_picker(&mut self, action: ScmMenuAction) {
+        let Some(info) = &self.repo_info else {
+            return;
+        };
+        let purpose = match action {
+            ScmMenuAction::RemoteAdd => PickPurpose::AddRemote,
+            ScmMenuAction::RemoteRemove => PickPurpose::RemoveRemote,
+            _ => PickPurpose::RenameRemote,
+        };
+        if purpose != PickPurpose::AddRemote && info.remotes.is_empty() {
+            self.push_toast(ToastKind::Info, "This repository has no remote".to_owned());
+            return;
+        }
+        self.prompt = Prompt::BranchPicker(Box::new(BranchPicker::for_remotes(info, purpose)));
+        self.schedule_redraw();
+    }
+
+    /// «Cancel» of the status line: stops the running network operation.
+    pub(super) fn scm_cancel(&mut self) {
+        if let Some(id) = self
+            .scm_pending
+            .iter()
+            .find(|p| p.network.is_some())
+            .map(|p| p.id)
+        {
+            self.scm_worker.cancel(id);
+        }
+    }
+
+    /// «Run in Terminal»: a new terminal in `dir` (the active group) that
+    /// runs `command`, for the user to sign in.
+    pub(super) fn run_in_terminal(&mut self, dir: PathBuf, command: String) {
+        let group = self.current_group();
+        let index = self.group_end(group);
+        self.next_spawn_command = Some(command);
+        self.spawn_tab_at(
+            self.default_profile(),
+            Some(dir),
+            super::tabs_ui::SpawnSlot {
+                index,
+                custom_title: None,
+            },
+        );
     }
 
     /// The branch picker for one of the `…` › Branch items.
@@ -842,7 +1103,7 @@ impl App {
         // «Always» of the smart commit question: stage and commit from
         // now on without asking.
         if button == 1
-            && let ScmConfirm::SmartCommit { message } = &dialog.purpose
+            && let ScmConfirm::SmartCommit { message, then } = &dialog.purpose
         {
             self.set_config_value(
                 "source_control.smart_commit",
@@ -850,7 +1111,7 @@ impl App {
             );
             self.settings.config.source_control.smart_commit = SmartCommit::Always;
             if let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) {
-                self.scm_send_commit(repo, message.clone(), false, true);
+                self.scm_send_commit(repo, message.clone(), false, true, *then);
             }
             return;
         }
@@ -869,11 +1130,23 @@ impl App {
                 }
                 self.scm_submit(op, "Discarding\u{2026}", "Discard", target);
             }
-            ScmConfirm::SmartCommit { message } => {
+            ScmConfirm::SmartCommit { message, then } => {
                 if let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) {
-                    self.scm_send_commit(repo, message, false, true);
+                    self.scm_send_commit(repo, message, false, true, then);
                 }
             }
+            ScmConfirm::ForcePush { remote } => self.scm_run_remote(
+                RemoteNeed::Push {
+                    force_with_lease: true,
+                },
+                remote,
+            ),
+            ScmConfirm::RemoveRemote { name } => self.scm_submit(
+                ScmOp::RemoveRemote { name },
+                "Removing remote\u{2026}",
+                "Remove Remote",
+                ScmTarget::Panel,
+            ),
             ScmConfirm::UndoPublished => self.scm_undo_last_commit(true),
             ScmConfirm::CheckoutClash { target } => {
                 self.scm_checkout(target, CheckoutMode::StashFirst);
@@ -1016,6 +1289,31 @@ impl App {
             self.schedule_redraw();
             return;
         }
+        // Missing credentials or a network timeout: sign in in a terminal.
+        let terminal = match (&result, pending.as_ref()) {
+            (Err(ScmError::AuthRequired { command }), _) => Some(shell_line(command)),
+            (Err(ScmError::Timeout), Some(p)) => p.network.clone(),
+            _ => None,
+        };
+        if let Some(command) = terminal {
+            let verb = pending.as_ref().map_or("Git operation", |p| p.verb);
+            let reason = match &result {
+                Err(ScmError::Timeout) => "it took too long and was stopped",
+                _ => "git needs your credentials",
+            };
+            self.toasts.push_with_action(
+                ToastKind::Error,
+                format!("{verb} failed: {reason}"),
+                Some(ToastAction::RunInTerminal {
+                    dir: repo.to_path_buf(),
+                    command,
+                }),
+                Instant::now(),
+            );
+            self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
+        }
         if let Err(err) = &result {
             log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());
             let verb = pending.as_ref().map_or("Git operation", |p| p.verb);
@@ -1039,6 +1337,7 @@ impl App {
         self.toasts.dismiss(id);
         match action {
             ToastAction::ShowGitOutput => self.open_git_output(),
+            ToastAction::RunInTerminal { dir, command } => self.run_in_terminal(dir, command),
         }
         self.schedule_redraw();
     }
@@ -1252,6 +1551,27 @@ impl App {
             ScmMenuAction::UndoLastCommit => return self.scm_undo_last_commit(false),
             ScmMenuAction::ShowGitOutput => return self.open_git_output(),
             ScmMenuAction::BranchPublish => return self.scm_publish_branch(),
+            ScmMenuAction::CommitPush => return self.scm_commit_then(false, CommitFollowUp::Push),
+            ScmMenuAction::CommitSync => return self.scm_commit_then(false, CommitFollowUp::Sync),
+            ScmMenuAction::Pull => return self.scm_remote_op(RemoteNeed::Pull { rebase: false }),
+            ScmMenuAction::PullRebase => {
+                return self.scm_remote_op(RemoteNeed::Pull { rebase: true });
+            }
+            ScmMenuAction::Push => {
+                return self.scm_remote_op(RemoteNeed::Push {
+                    force_with_lease: false,
+                });
+            }
+            ScmMenuAction::PushForce => return self.scm_confirm_force_push(),
+            ScmMenuAction::Fetch => return self.scm_fetch(false, false),
+            ScmMenuAction::FetchPrune => return self.scm_fetch(true, false),
+            ScmMenuAction::FetchAll => return self.scm_fetch(false, true),
+            ScmMenuAction::Sync => return self.scm_sync(),
+            ScmMenuAction::RemoteAdd
+            | ScmMenuAction::RemoteRemove
+            | ScmMenuAction::RemoteRename => {
+                return self.open_remote_picker(action);
+            }
             ScmMenuAction::BranchCreate
             | ScmMenuAction::BranchCreateFrom
             | ScmMenuAction::BranchRename
@@ -1290,7 +1610,20 @@ impl App {
             | ScmMenuAction::BranchCreateFrom
             | ScmMenuAction::BranchRename
             | ScmMenuAction::BranchDelete
-            | ScmMenuAction::BranchPublish => {}
+            | ScmMenuAction::BranchPublish
+            | ScmMenuAction::CommitPush
+            | ScmMenuAction::CommitSync
+            | ScmMenuAction::Pull
+            | ScmMenuAction::PullRebase
+            | ScmMenuAction::Push
+            | ScmMenuAction::PushForce
+            | ScmMenuAction::Fetch
+            | ScmMenuAction::FetchPrune
+            | ScmMenuAction::FetchAll
+            | ScmMenuAction::Sync
+            | ScmMenuAction::RemoteAdd
+            | ScmMenuAction::RemoteRemove
+            | ScmMenuAction::RemoteRename => {}
             ScmMenuAction::AddToGitignore => {
                 let paths = Self::scm_paths(&targets);
                 self.scm_submit(
@@ -1472,9 +1805,104 @@ impl App {
     }
 }
 
+/// The terminal command line of a network operation (for «Run in
+/// Terminal» after a timeout); `None` for local ones.
+fn network_command(op: &ScmOp) -> Option<String> {
+    let line = match op {
+        ScmOp::Fetch { remote, prune, all } => {
+            let mut line = "git fetch".to_owned();
+            if *prune {
+                line.push_str(" --prune");
+            }
+            if *all {
+                line.push_str(" --all");
+            } else if let Some(remote) = remote {
+                line.push_str(&format!(" {remote}"));
+            }
+            line
+        }
+        ScmOp::Pull { rebase, .. } => {
+            if *rebase {
+                "git pull --rebase".to_owned()
+            } else {
+                "git pull".to_owned()
+            }
+        }
+        ScmOp::Push {
+            force_with_lease, ..
+        } => {
+            if *force_with_lease {
+                "git push --force-with-lease".to_owned()
+            } else {
+                "git push".to_owned()
+            }
+        }
+        ScmOp::Sync => "git pull && git push".to_owned(),
+        ScmOp::PublishBranch { name, remote } => format!("git push -u {remote} {name}"),
+        ScmOp::Commit {
+            then: CommitFollowUp::Push,
+            ..
+        } => "git push".to_owned(),
+        ScmOp::Commit {
+            then: CommitFollowUp::Sync,
+            ..
+        } => "git pull && git push".to_owned(),
+        _ => return None,
+    };
+    Some(line)
+}
+
+/// `args` as a command line: those with spaces quoted, credentials in URLs
+/// redacted (the user types them in the terminal).
+fn shell_line(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            let a = crate::scm::output::redact(a).into_owned();
+            if a.contains(char::is_whitespace) {
+                format!("\"{a}\"")
+            } else {
+                a
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::discard_texts;
+    use super::{discard_texts, network_command, shell_line};
+    use crate::scm::ops::{CommitFollowUp, ScmOp};
+
+    #[test]
+    fn terminal_lines_of_network_operations() {
+        let line = shell_line(&[
+            "git".to_owned(),
+            "push".to_owned(),
+            "https://me:tok@host/r.git".to_owned(),
+            "my branch".to_owned(),
+        ]);
+        assert_eq!(line, "git push https://***@host/r.git \"my branch\"");
+        let fetch = ScmOp::Fetch {
+            remote: Some("up".to_owned()),
+            prune: true,
+            all: false,
+        };
+        assert_eq!(
+            network_command(&fetch).as_deref(),
+            Some("git fetch --prune up")
+        );
+        let commit = ScmOp::Commit {
+            message: "m".to_owned(),
+            amend: false,
+            stage_all: false,
+            then: CommitFollowUp::Sync,
+        };
+        assert_eq!(
+            network_command(&commit).as_deref(),
+            Some("git pull && git push")
+        );
+        assert_eq!(network_command(&ScmOp::StageAll), None);
+    }
 
     #[test]
     fn discard_dialog_texts() {

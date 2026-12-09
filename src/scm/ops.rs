@@ -11,6 +11,9 @@ use std::time::Duration;
 use super::exec::{GitCmd, GitOutput};
 use super::output::RunEnd;
 use super::patch::{HunkAction, HunkRange, apply_hunk};
+use super::remote;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// Time limit of a local operation.
 pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -52,7 +55,39 @@ pub enum ScmOp {
         message: String,
         amend: bool,
         stage_all: bool,
+        /// Push or Sync once committed (Commit & Push, Commit & Sync).
+        then: CommitFollowUp,
     },
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    RemoveRemote {
+        name: String,
+    },
+    RenameRemote {
+        from: String,
+        to: String,
+    },
+    /// `git fetch` of `remote` (the default when `None`), `--all`,
+    /// `--prune`.
+    Fetch {
+        remote: Option<String>,
+        prune: bool,
+        all: bool,
+    },
+    /// `remote`: only used without an upstream.
+    Pull {
+        rebase: bool,
+        remote: Option<String>,
+    },
+    /// `remote`: only used without an upstream (then `push -u`).
+    Push {
+        force_with_lease: bool,
+        remote: Option<String>,
+    },
+    /// Pull, then push.
+    Sync,
     /// Switch to `target`: a local branch, a remote one (a local branch
     /// tracking it is created, `git switch --track`), a tag or a commit
     /// (detached HEAD). `mode` says what happens to local changes.
@@ -89,6 +124,14 @@ pub enum ScmOp {
     UndoLastCommit {
         confirmed: bool,
     },
+}
+
+/// What runs after a successful commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitFollowUp {
+    None,
+    Push,
+    Sync,
 }
 
 /// What a checkout does with local changes.
@@ -141,6 +184,11 @@ pub enum ScmError {
     WouldOverwrite,
     /// `git branch -d` refused: the branch has commits merged nowhere.
     NotFullyMerged,
+    /// A network operation lacked credentials: `command` for «Run in
+    /// Terminal».
+    AuthRequired {
+        command: Vec<String>,
+    },
     /// The operation stopped on conflicts; they show in Merge Changes.
     Conflicts,
 }
@@ -165,6 +213,9 @@ impl fmt::Display for ScmError {
             }
             Self::Conflicts => f.write_str("Conflicts: resolve them in Merge Changes"),
             Self::NotFullyMerged => f.write_str("The branch is not fully merged"),
+            Self::AuthRequired { .. } => {
+                f.write_str("Authentication required: git could not ask for credentials here")
+            }
         }
     }
 }
@@ -172,14 +223,41 @@ impl fmt::Display for ScmError {
 /// Message of a lock that is still held after the retry.
 pub const LOCKED_MESSAGE: &str = "Another git process is running in this repository (index.lock exists). Try again when it ends.";
 
-/// Runs `op` in `repo`.
+/// Runs `op` in `repo` (no cancel).
+#[cfg(test)]
 pub fn run(repo: &Path, op: &ScmOp) -> Result<ScmReply, ScmError> {
+    run_with(repo, op, &Arc::new(AtomicBool::new(false)))
+}
+
+/// Runs `op` in `repo`; setting `cancel` stops a network operation.
+pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<ScmReply, ScmError> {
     match op {
         ScmOp::Commit {
             message,
             amend,
             stage_all,
-        } => commit(repo, message, *amend, *stage_all).map(|()| ScmReply::Done),
+            then,
+        } => {
+            commit(repo, message, *amend, *stage_all)?;
+            match then {
+                CommitFollowUp::None => {}
+                CommitFollowUp::Push => remote::push(repo, false, None, cancel)?,
+                CommitFollowUp::Sync => remote::sync(repo, cancel)?,
+            }
+            Ok(ScmReply::Done)
+        }
+        ScmOp::Fetch { remote, prune, all } => {
+            remote::fetch(repo, remote.as_deref(), *prune, *all, cancel).map(|()| ScmReply::Done)
+        }
+        ScmOp::Pull { rebase, remote } => {
+            remote::pull(repo, *rebase, remote.as_deref(), cancel).map(|()| ScmReply::Done)
+        }
+        ScmOp::Push {
+            force_with_lease,
+            remote,
+        } => remote::push(repo, *force_with_lease, remote.as_deref(), cancel)
+            .map(|()| ScmReply::Done),
+        ScmOp::Sync => remote::sync(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
         _ => run_simple(repo, op).map(|()| ScmReply::Done),
     }
@@ -322,7 +400,7 @@ fn checkout(repo: &Path, target: &str, mode: CheckoutMode) -> Result<(), ScmErro
 }
 
 /// Whether the index has unmerged entries.
-fn has_conflicts(repo: &Path) -> bool {
+pub(super) fn has_conflicts(repo: &Path) -> bool {
     !GitCmd::new(repo)
         .args(["diff", "--name-only", "--diff-filter=U"])
         .read_only()
@@ -336,7 +414,15 @@ fn has_conflicts(repo: &Path) -> bool {
 /// The operations that answer nothing but success.
 fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
     match op {
-        ScmOp::Commit { .. } | ScmOp::UndoLastCommit { .. } => Ok(()),
+        ScmOp::Commit { .. }
+        | ScmOp::UndoLastCommit { .. }
+        | ScmOp::Fetch { .. }
+        | ScmOp::Pull { .. }
+        | ScmOp::Push { .. }
+        | ScmOp::Sync => Ok(()),
+        ScmOp::AddRemote { name, url } => git(repo, &["remote", "add", name, url]),
+        ScmOp::RemoveRemote { name } => git(repo, &["remote", "remove", name]),
+        ScmOp::RenameRemote { from, to } => git(repo, &["remote", "rename", from, to]),
         ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
         ScmOp::Checkout { target, mode } => checkout(repo, target, *mode),
         ScmOp::RenameBranch { from, to } => git(repo, &["branch", "-m", from, to]),
@@ -807,7 +893,42 @@ mod tests {
             message: message.to_owned(),
             amend,
             stage_all,
+            then: CommitFollowUp::None,
         }
+    }
+
+    #[test]
+    fn remotes_are_added_renamed_and_removed() {
+        let Some(repo) = TempRepo::new("ops-remotes") else {
+            return;
+        };
+        let remotes = || repo.git(&["remote", "-v"]);
+        run(
+            repo.path(),
+            &ScmOp::AddRemote {
+                name: "up".to_owned(),
+                url: "https://example.com/r.git".to_owned(),
+            },
+        )
+        .expect("add");
+        assert!(remotes().contains("up\thttps://example.com/r.git"));
+        run(
+            repo.path(),
+            &ScmOp::RenameRemote {
+                from: "up".to_owned(),
+                to: "origin".to_owned(),
+            },
+        )
+        .expect("rename");
+        assert!(remotes().starts_with("origin\t"));
+        run(
+            repo.path(),
+            &ScmOp::RemoveRemote {
+                name: "origin".to_owned(),
+            },
+        )
+        .expect("remove");
+        assert!(remotes().trim().is_empty());
     }
 
     #[test]
