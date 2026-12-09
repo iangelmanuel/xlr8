@@ -7,7 +7,7 @@ use crate::config::theme::Theme;
 use crate::renderer::Renderer;
 
 use super::design::{
-    BODY, Elevation, ICON_SM, MENU_W, MIN_POPUP_W, RADIUS_LG, ROW_COMPACT_H, SPACE,
+    BODY, CAPTION, Elevation, ICON_SM, MENU_W, MIN_POPUP_W, RADIUS_LG, ROW_COMPACT_H, SPACE,
 };
 use super::icons::Icon;
 use super::layout::{Padding, Rect, rgba};
@@ -25,6 +25,8 @@ pub struct MenuItem<A> {
     pub action: A,
     /// A hairline above this item (it starts a group).
     pub separator: bool,
+    /// Optional shortcut hint drawn muted on the right.
+    pub shortcut: Option<&'static str>,
 }
 
 impl<A> MenuItem<A> {
@@ -34,12 +36,19 @@ impl<A> MenuItem<A> {
             icon,
             action,
             separator: false,
+            shortcut: None,
         }
     }
 
     /// The same item starting a new group.
     pub fn group(mut self) -> Self {
         self.separator = true;
+        self
+    }
+
+    /// Adds a right-aligned shortcut hint (e.g. `"F2"`).
+    pub fn shortcut(mut self, hint: &'static str) -> Self {
+        self.shortcut = Some(hint);
         self
     }
 }
@@ -164,7 +173,14 @@ pub fn render_context_menu<A: Copy>(
             );
         }
         let x = row.x + row_pad * 2.0 + icon_px;
-        let w = (row.right() - row_pad - x).max(0.0);
+        let mut right = row.right() - row_pad;
+        if let Some(hint) = item.shortcut {
+            let shaped = p.styled(hint, CAPTION, None);
+            right -= shaped.width;
+            p.emit_centered_y(&shaped, right, row.y, row.h, rgba(t.text_muted, 0.85), rect);
+            right -= row_pad;
+        }
+        let w = (right - x).max(0.0);
         if w > 4.0 {
             let shaped = p.styled(&item.label, BODY, Some(w));
             let fg = p.fg(1.0);

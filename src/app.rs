@@ -186,6 +186,11 @@ pub struct App {
     files_worker: Option<crate::files::worker::FsWorker>,
     /// Generation of the file tree; bumps with every new root.
     files_generation: u64,
+    /// Monotonic id for Files CRUD requests sent to `fs-worker` (SPEC 18).
+    files_op_seq: u64,
+    /// In-flight move-to-trash requests (`id -> (path, is_dir)`) for
+    /// permanent-delete fallback if the OS trash is unavailable.
+    files_pending_deletes: std::collections::HashMap<u64, (PathBuf, bool)>,
     /// `fs-watch` (SPEC 13), started the first time a folder is watched.
     files_watcher: Option<crate::files::watch::DirWatcher>,
     /// `notify` could not start: the tree refreshes on the git triggers.
@@ -704,6 +709,8 @@ impl App {
             },
             files_worker: None,
             files_generation: 0,
+            files_op_seq: 0,
+            files_pending_deletes: std::collections::HashMap::new(),
             files_root_override: None,
             files_watcher: None,
             files_watch_failed: false,
@@ -2578,6 +2585,10 @@ impl App {
             self.scm_confirm_key(event);
             return;
         }
+        if matches!(self.prompt, Prompt::FilesConfirm(_)) {
+            self.files_confirm_key(event);
+            return;
+        }
         if let Some(renderer) = &mut self.renderer {
             renderer.note_activity(Instant::now());
         }
@@ -3876,6 +3887,19 @@ impl App {
             }
             return;
         }
+        if matches!(self.prompt, Prompt::FilesConfirm(_)) {
+            if pressed && button == MouseButton::Left {
+                let hit = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if let Some(WidgetId::ConfirmButton(button)) = hit {
+                    self.files_confirm_button(button);
+                }
+            }
+            return;
+        }
         // The welcome screen takes every click; `Get started` closes it.
         if matches!(self.prompt, Prompt::Welcome(_)) {
             if pressed && button == MouseButton::Left {
@@ -3965,12 +3989,25 @@ impl App {
             self.prompt = Prompt::None;
             self.schedule_redraw();
         }
+        // Clicking outside the Files inline create/rename field cancels it.
+        if pressed
+            && matches!(self.prompt, Prompt::FilesInlineEdit)
+            && self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id)
+                != Some(WidgetId::FilesInlineInput)
+        {
+            self.files_cancel_inline_edit(false);
+        }
         // Likewise the Files tree keeps the keyboard only for presses on it.
         if pressed
             && matches!(self.prompt, Prompt::FilesTree)
             && !matches!(
                 self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
-                Some(WidgetId::FileRow(_) | WidgetId::FilesRepoRoot)
+                Some(
+                    WidgetId::FileRow(_)
+                        | WidgetId::FilesRepoRoot
+                        | WidgetId::FilesHeaderAction(_)
+                        | WidgetId::FilesListBg
+                )
             )
         {
             self.prompt = Prompt::None;
@@ -4147,7 +4184,10 @@ impl App {
             && let Some(hit) = self.ui_state.hit_test(pos[0], pos[1]).cloned()
             && matches!(
                 hit.id,
-                WidgetId::FileRow(_) | WidgetId::FileHit(_) | WidgetId::ScmFile(_)
+                WidgetId::FileRow(_)
+                    | WidgetId::FileHit(_)
+                    | WidgetId::FilesListBg
+                    | WidgetId::ScmFile(_)
             )
         {
             let anchor = Rect::new(pos[0], pos[1], 0.0, 0.0);
@@ -4478,6 +4518,7 @@ impl App {
                                 self.open_scm_menu(clicked);
                             }
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
+                            WidgetId::FilesHeaderAction(action) => self.files_header_action(action),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
                             WidgetId::DiffModeSelect(mode) => self.set_diff_mode(mode),
@@ -5096,6 +5137,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::FilesTree) {
             self.files_tree_key(event, event_loop);
+            return;
+        }
+        if matches!(self.prompt, Prompt::FilesInlineEdit) {
+            self.files_inline_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::ScmList) {
@@ -6193,6 +6238,10 @@ enum Prompt {
     SidebarSearch,
     /// The Files tree has the keyboard (SPEC 13).
     FilesTree,
+    /// Inline create/rename input inside the Files tree (SPEC 18).
+    FilesInlineEdit,
+    /// Confirmation dialog for deleting files or folders in Files (SPEC 18).
+    FilesConfirm(Box<crate::ui::confirm_dialog::ConfirmDialog<files_ui::FilesConfirm>>),
     /// The Source Control file list has the keyboard (SPEC 17).
     ScmList,
     /// The commit message box has the keyboard (SPEC 17).
@@ -6770,6 +6819,9 @@ impl ApplicationHandler<UserEvent> for App {
                         let line = first_line.to_owned();
                         self.browser_url_paste(&line);
                     }
+                    Prompt::FilesInlineEdit => {
+                        self.files_inline_paste(first_line);
+                    }
                     Prompt::Palette(p) => {
                         p.query.push_str(first_line);
                         p.refilter();
@@ -6938,7 +6990,11 @@ impl ApplicationHandler<UserEvent> for App {
                 changes,
             } => self.on_changes_updated(generation, root, changes),
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
-            UserEvent::FsOpDone { .. } => {}
+            UserEvent::FsOpDone {
+                request,
+                kind,
+                result,
+            } => self.on_fs_op_done(request, kind, result),
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
@@ -8695,7 +8751,10 @@ impl App {
                                 search_focused: matches!(self.prompt, Prompt::SidebarSearch)
                                     && self.sidebar.section == section,
                                 sections: sidebar_sections,
-                                files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                files_focused: matches!(
+                                    self.prompt,
+                                    Prompt::FilesTree | Prompt::FilesInlineEdit
+                                ),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
@@ -8841,7 +8900,10 @@ impl App {
                                 drag_y: None,
                                 search_focused: matches!(self.prompt, Prompt::FloatSearch),
                                 sections: &[SidebarSection::Files, SidebarSection::Changes],
-                                files_focused: matches!(self.prompt, Prompt::FilesTree),
+                                files_focused: matches!(
+                                    self.prompt,
+                                    Prompt::FilesTree | Prompt::FilesInlineEdit
+                                ),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
@@ -9181,6 +9243,23 @@ impl App {
                     );
                 }
                 if let Prompt::ScmConfirm(dialog) = &self.prompt {
+                    self.ui_draw.finish_layer();
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    crate::ui::confirm_dialog::render(
+                        &mut p,
+                        &self.ui_state,
+                        &mut hits,
+                        viewport,
+                        dialog,
+                    );
+                }
+                if let Prompt::FilesConfirm(dialog) = &self.prompt {
                     self.ui_draw.finish_layer();
                     let mut p = Painter::new(
                         renderer,

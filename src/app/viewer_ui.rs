@@ -930,4 +930,43 @@ impl App {
             self.reveal_match(m);
         }
     }
+
+    /// Updates the path and relative label of any open file viewer whose file
+    /// (or ancestor folder) was renamed or moved from `from` to `to` (SPEC 18).
+    pub(super) fn remap_open_file_paths(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let updates: Vec<(usize, PathBuf, String)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let view = t.view.file().filter(|v| v.git_output.is_none())?;
+                let new_path = if view.path == from {
+                    to.to_path_buf()
+                } else if let Ok(rel) = view.path.strip_prefix(from) {
+                    to.join(rel)
+                } else {
+                    return None;
+                };
+                let relative = self.viewer_relative(&new_path);
+                Some((i, new_path, relative))
+            })
+            .collect();
+        if updates.is_empty() {
+            return;
+        }
+        for (i, new_path, relative) in updates {
+            if let Some(view) = self
+                .tabs
+                .tabs_mut()
+                .get_mut(i)
+                .and_then(|t| t.view.file_mut())
+            {
+                view.path = new_path;
+                view.relative = relative;
+            }
+        }
+        self.sync_watch();
+        self.schedule_redraw();
+    }
 }

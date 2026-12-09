@@ -45,7 +45,6 @@ pub struct FsOpOutcome {
 
 /// Whether `err` indicates that moving to the OS trash failed because the
 /// trash is unavailable or inaccessible on this system.
-#[allow(dead_code)]
 pub fn is_trash_unavailable(err: &str) -> bool {
     err.starts_with(TRASH_UNAVAILABLE_PREFIX)
 }
@@ -54,7 +53,6 @@ pub fn is_trash_unavailable(err: &str) -> bool {
 /// inline create/rename inputs. Rejects empty strings, root/prefix paths,
 /// parent traversal (`..`), current-dir segments (`.`), NUL bytes, and
 /// trailing slashes without a name.
-#[allow(dead_code)]
 pub fn validate_relative_path(input: &str) -> Result<PathBuf, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -84,7 +82,6 @@ pub fn validate_relative_path(input: &str) -> Result<PathBuf, String> {
 }
 
 /// Validates a single entry name (no path separators) for inline rename.
-#[allow(dead_code)]
 pub fn validate_single_name(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {

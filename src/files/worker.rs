@@ -54,20 +54,16 @@ pub enum FsRequest {
         case_sensitive: bool,
     },
     /// Creates a new empty file (creating intermediate parents); answered as `FsOpDone`.
-    #[allow(dead_code)]
     CreateFile { request: u64, path: PathBuf },
     /// Creates a new folder (creating intermediate parents); answered as `FsOpDone`.
-    #[allow(dead_code)]
     CreateDir { request: u64, path: PathBuf },
     /// Renames a file or folder; answered as `FsOpDone`.
-    #[allow(dead_code)]
     RenamePath {
         request: u64,
         from: PathBuf,
         to: PathBuf,
     },
     /// Duplicates a file or folder in place; answered as `FsOpDone`.
-    #[allow(dead_code)]
     DuplicatePath { request: u64, source: PathBuf },
     /// Moves a file or folder into `dest_dir`; answered as `FsOpDone`.
     #[allow(dead_code)]
@@ -77,7 +73,6 @@ pub enum FsRequest {
         dest_dir: PathBuf,
     },
     /// Deletes a file or folder (to OS trash when `to_trash` is true); answered as `FsOpDone`.
-    #[allow(dead_code)]
     DeletePath {
         request: u64,
         path: PathBuf,

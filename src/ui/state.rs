@@ -145,6 +145,12 @@ pub enum WidgetId {
     SidebarSectionTab(super::sidebar::SidebarSection),
     /// A row of the Files tree (SPEC 13).
     FileRow(crate::files::tree::NodeId),
+    /// Header action button in the Files section (SPEC 18).
+    FilesHeaderAction(super::files::panel::FilesHeaderAction),
+    /// Inline create/rename input box inside the Files tree (SPEC 18).
+    FilesInlineInput,
+    /// Empty background area of the Files list (right-click menu, root drop).
+    FilesListBg,
     /// «Go to repo root» in the Files header.
     FilesRepoRoot,
     /// Shell integration docs link of the Files empty state.

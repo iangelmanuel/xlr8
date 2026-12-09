@@ -14,18 +14,23 @@ use crate::clipboard::ClipboardKind;
 use crate::config::LayoutMode;
 use crate::event::UserEvent;
 use crate::files::editors::{self, DetectedEditor, OpenTarget};
+use crate::files::ops::{self, FsOpKind, FsOpOutcome};
 use crate::files::tree::NodeKind;
 use crate::files::tree::{DirEntryInfo, FileTree, NodeId, ROOT, badge_map};
 use crate::files::worker::{FsRequest, FsWorker, WalkOpts};
 use crate::git::RepoChanges;
 use crate::input::Mods;
+use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
-use crate::ui::files::panel::{PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand};
+use crate::ui::files::panel::{
+    FilesHeaderAction, InlineEdit, InlineEditKind, PathIndex, SHELL_INTEGRATION_DOCS, TreeCommand,
+};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::sidebar::SidebarSection;
 use crate::ui::state::WidgetId;
 use crate::ui::toast::ToastKind;
+use crate::ui::widgets::ButtonKind;
 
 /// What to open in the external editor (owned, so it can wait for the
 /// detection).
@@ -46,11 +51,24 @@ impl EditorRequest {
     }
 }
 
+/// Confirmation dialog purpose for destructive Files actions (SPEC 18).
+#[derive(Debug, Clone)]
+pub(super) enum FilesConfirm {
+    Trash { path: PathBuf, is_dir: bool },
+    PermanentDelete { path: PathBuf, is_dir: bool },
+}
+
 /// What an item of a row's context menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FileMenuAction {
     Open,
     OpenDiff,
+    NewFile,
+    NewFolder,
+    Rename,
+    Duplicate,
+    MoveToTrash,
+    DeletePermanently,
     CopyPath,
     CopyRelativePath,
     Reveal,
@@ -165,11 +183,13 @@ impl App {
         if matches!(
             self.prompt,
             Prompt::FilesTree
+                | Prompt::FilesInlineEdit
                 | Prompt::ScmList
                 | Prompt::ScmMessage
                 | Prompt::SidebarSearch
                 | Prompt::FloatSearch
         ) {
+            self.sidebar.files.inline_edit = None;
             self.prompt = Prompt::None;
         }
         if section != SidebarSection::Sessions {
@@ -235,11 +255,13 @@ impl App {
         if matches!(
             self.prompt,
             Prompt::FilesTree
+                | Prompt::FilesInlineEdit
                 | Prompt::ScmList
                 | Prompt::ScmMessage
                 | Prompt::SidebarSearch
                 | Prompt::FloatSearch
         ) {
+            self.sidebar.files.inline_edit = None;
             self.prompt = Prompt::None;
         }
         if section != SidebarSection::Sessions {
@@ -722,6 +744,30 @@ impl App {
             Key::Named(NamedKey::ContextMenu) => {
                 panel.cursor.map_or(TreeCommand::None, TreeCommand::Menu)
             }
+            Key::Named(NamedKey::F2)
+                if !mods.ctrl() && !mods.alt() && !mods.shift() && !mods.super_key() =>
+            {
+                if let Some(node) = panel.cursor {
+                    self.files_start_rename(node);
+                }
+                return;
+            }
+            Key::Named(NamedKey::Delete)
+                if mods.shift() && !mods.ctrl() && !mods.alt() && !mods.super_key() =>
+            {
+                if let Some(node) = panel.cursor {
+                    self.files_delete_node(node, false);
+                }
+                return;
+            }
+            Key::Named(NamedKey::Delete)
+                if !mods.ctrl() && !mods.alt() && !mods.shift() && !mods.super_key() =>
+            {
+                if let Some(node) = panel.cursor {
+                    self.files_delete_node(node, true);
+                }
+                return;
+            }
             Key::Named(NamedKey::Escape) => {
                 self.prompt = Prompt::None;
                 self.schedule_redraw();
@@ -789,7 +835,12 @@ impl App {
             self.open_scm_row_menu(id, anchor);
             return;
         }
-        let from_tree = matches!(self.prompt, Prompt::FilesTree);
+        let from_tree = matches!(self.prompt, Prompt::FilesTree | Prompt::FilesInlineEdit);
+        let is_files_panel = matches!(
+            row,
+            WidgetId::FileRow(_) | WidgetId::FileHit(_) | WidgetId::FilesListBg
+        );
+        let is_root_bg = matches!(row, WidgetId::FilesListBg);
         let target = match row {
             WidgetId::FileRow(node) => self.sidebar.files.tree.as_ref().and_then(|tree| {
                 let n = tree.node(node)?;
@@ -802,6 +853,12 @@ impl App {
                 );
                 Some((tree.path(node), tree.relative_path(node), is_dir))
             }),
+            WidgetId::FilesListBg => self
+                .sidebar
+                .files
+                .tree
+                .as_ref()
+                .map(|tree| (tree.root.clone(), String::new(), true)),
             WidgetId::FileHit(i) => {
                 let panel = &self.sidebar.files;
                 match (&panel.tree, panel.hit_path(i as usize)) {
@@ -839,14 +896,58 @@ impl App {
                 ));
             }
         }
-        let first_group = items.is_empty();
-        let copy = MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath);
-        items.push(if first_group { copy } else { copy.group() });
-        items.push(MenuItem::new(
-            "Copy relative path",
-            None,
-            FileMenuAction::CopyRelativePath,
-        ));
+        if is_files_panel {
+            let new_file = MenuItem::new("New File", Some(Icon::File), FileMenuAction::NewFile);
+            items.push(if items.is_empty() {
+                new_file
+            } else {
+                new_file.group()
+            });
+            items.push(MenuItem::new(
+                "New Folder",
+                Some(Icon::Folder),
+                FileMenuAction::NewFolder,
+            ));
+            if !is_root_bg {
+                items.push(
+                    MenuItem::new("Rename", Some(Icon::Pencil), FileMenuAction::Rename)
+                        .shortcut("F2")
+                        .group(),
+                );
+                items.push(MenuItem::new(
+                    "Duplicate",
+                    Some(Icon::Copy),
+                    FileMenuAction::Duplicate,
+                ));
+                items.push(
+                    MenuItem::new(
+                        "Move to Trash",
+                        Some(Icon::Trash),
+                        FileMenuAction::MoveToTrash,
+                    )
+                    .shortcut("Del")
+                    .group(),
+                );
+                items.push(
+                    MenuItem::new(
+                        "Delete Permanently",
+                        Some(Icon::Trash),
+                        FileMenuAction::DeletePermanently,
+                    )
+                    .shortcut("Shift+Del"),
+                );
+            }
+        }
+        if !is_root_bg {
+            let first_group = items.is_empty();
+            let copy = MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath);
+            items.push(if first_group { copy } else { copy.group() });
+            items.push(MenuItem::new(
+                "Copy relative path",
+                None,
+                FileMenuAction::CopyRelativePath,
+            ));
+        }
         items.push(
             MenuItem::new(
                 "Reveal in file manager",
@@ -1033,6 +1134,33 @@ impl App {
                 if let Some((index, staged)) = menu.change {
                     self.open_change(index, staged);
                 }
+            }
+            FileMenuAction::NewFile => {
+                let target = self.files_dir_node_for(&menu.path, menu.is_dir);
+                self.files_start_new_entry(target, false);
+            }
+            FileMenuAction::NewFolder => {
+                let target = self.files_dir_node_for(&menu.path, menu.is_dir);
+                self.files_start_new_entry(target, true);
+            }
+            FileMenuAction::Rename => {
+                if let Some(node) = self
+                    .sidebar
+                    .files
+                    .tree
+                    .as_ref()
+                    .and_then(|t| t.find(&menu.path))
+                    .filter(|&n| n != ROOT)
+                {
+                    self.files_start_rename(node);
+                }
+            }
+            FileMenuAction::Duplicate => self.files_duplicate_path(menu.path),
+            FileMenuAction::MoveToTrash => {
+                self.files_request_delete(menu.path, menu.is_dir, true);
+            }
+            FileMenuAction::DeletePermanently => {
+                self.files_request_delete(menu.path, menu.is_dir, false);
             }
             FileMenuAction::CopyPath => self
                 .clipboard
@@ -1364,5 +1492,604 @@ impl App {
         if let Err(err) = spawned {
             log::warn!("files: open-url thread failed to start: {err}");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Files CRUD UI (SPEC 18): header buttons, inline edit, confirm dialogs
+    // -----------------------------------------------------------------------
+
+    /// Handles a click on one of the Files header buttons.
+    pub(super) fn files_header_action(&mut self, action: FilesHeaderAction) {
+        match action {
+            FilesHeaderAction::NewFile => {
+                let target = self.files_target_dir_from_cursor();
+                self.files_start_new_entry(target, false);
+            }
+            FilesHeaderAction::NewFolder => {
+                let target = self.files_target_dir_from_cursor();
+                self.files_start_new_entry(target, true);
+            }
+            FilesHeaderAction::CollapseAll => {
+                self.sidebar.files.inline_edit = None;
+                self.sidebar.files.collapse_all();
+                self.sync_watch();
+                self.schedule_redraw();
+            }
+            FilesHeaderAction::Refresh => {
+                self.files_refresh_all();
+            }
+        }
+    }
+
+    /// Reloads the root and every expanded folder, refreshes git changes, and
+    /// rebuilds the filter index if filtering.
+    pub(super) fn files_refresh_all(&mut self) {
+        let shown: Vec<NodeId> = std::iter::once(ROOT)
+            .chain(self.sidebar.files.expand_order.iter().copied())
+            .collect();
+        for node in shown {
+            self.reload_dir(node);
+        }
+        let was_filtering = self.sidebar.files.filtering();
+        self.drop_file_index();
+        if was_filtering {
+            self.files_filter_changed();
+        }
+        self.request_changes();
+        self.schedule_redraw();
+    }
+
+    /// Target directory node for «New File» / «New Folder» from the current
+    /// cursor: the cursor itself when it is a directory, its parent when it is
+    /// a file, else `ROOT`.
+    fn files_target_dir_from_cursor(&self) -> NodeId {
+        let Some(tree) = &self.sidebar.files.tree else {
+            return ROOT;
+        };
+        let Some(cursor) = self.sidebar.files.cursor else {
+            return ROOT;
+        };
+        let Some(node) = tree.node(cursor) else {
+            return ROOT;
+        };
+        match node.kind {
+            NodeKind::Dir { .. } => cursor,
+            _ => node.parent.unwrap_or(ROOT),
+        }
+    }
+
+    /// Directory node corresponding to `path` (itself when `is_dir`, else its
+    /// parent), falling back to `ROOT`.
+    fn files_dir_node_for(&self, path: &std::path::Path, is_dir: bool) -> NodeId {
+        let Some(tree) = &self.sidebar.files.tree else {
+            return ROOT;
+        };
+        let dir_path = if is_dir {
+            path
+        } else {
+            path.parent().unwrap_or(&tree.root)
+        };
+        tree.find(dir_path).unwrap_or(ROOT)
+    }
+
+    /// Opens an inline input row in `parent` to create a new file or folder.
+    pub(super) fn files_start_new_entry(&mut self, parent: NodeId, is_dir: bool) {
+        if self.sidebar.files.tree.is_none() {
+            return;
+        }
+        // Clear any active search filter so the tree row is visible.
+        if self.sidebar.files.filtering() {
+            self.sidebar.files.filter.clear();
+            self.files_filter_changed();
+        }
+        if parent != ROOT && !self.sidebar.files.expanded.contains(&parent) {
+            let cmd = self.sidebar.files.expand(parent);
+            self.run_tree_command(cmd);
+            self.sync_watch();
+        }
+        let Some(tree) = &self.sidebar.files.tree else {
+            return;
+        };
+        let parent_path = tree.path(parent);
+        let depth = if parent == ROOT {
+            0
+        } else {
+            self.sidebar
+                .files
+                .rows
+                .iter()
+                .find(|r| r.more == 0 && r.node == parent)
+                .map_or(0, |r| r.depth + 1)
+        };
+        self.sidebar.files.inline_edit = Some(if is_dir {
+            InlineEdit::new_folder(parent, parent_path, depth)
+        } else {
+            InlineEdit::new_file(parent, parent_path, depth)
+        });
+        if parent == ROOT {
+            self.sidebar.files.scroll_y = 0.0;
+        } else {
+            self.sidebar.files.cursor = Some(parent);
+            self.sidebar.files.ensure_cursor_visible();
+        }
+        self.prompt = Prompt::FilesInlineEdit;
+        self.schedule_redraw();
+    }
+
+    /// Opens an inline input row replacing `node` to rename it (`F2`).
+    pub(super) fn files_start_rename(&mut self, node: NodeId) {
+        if node == ROOT {
+            return;
+        }
+        let Some(tree) = &self.sidebar.files.tree else {
+            return;
+        };
+        let Some(n) = tree.node(node) else {
+            return;
+        };
+        let original = tree.path(node);
+        let name = n.name.clone();
+        let is_dir = matches!(n.kind, NodeKind::Dir { .. });
+        let depth = self
+            .sidebar
+            .files
+            .rows
+            .iter()
+            .find(|r| r.more == 0 && r.node == node)
+            .map_or(0, |r| r.depth);
+        self.sidebar.files.cursor = Some(node);
+        self.sidebar.files.ensure_cursor_visible();
+        self.sidebar.files.inline_edit =
+            Some(InlineEdit::rename(node, original, &name, is_dir, depth));
+        self.prompt = Prompt::FilesInlineEdit;
+        self.schedule_redraw();
+    }
+
+    /// Cancels the active inline edit in the Files tree.
+    pub(super) fn files_cancel_inline_edit(&mut self, keep_tree_focus: bool) {
+        self.sidebar.files.inline_edit = None;
+        if matches!(self.prompt, Prompt::FilesInlineEdit) {
+            self.prompt = if keep_tree_focus {
+                Prompt::FilesTree
+            } else {
+                Prompt::None
+            };
+        }
+        self.schedule_redraw();
+    }
+
+    /// Pastes single-line text into the active Files inline input.
+    pub(super) fn files_inline_paste(&mut self, text: &str) {
+        if let Some(edit) = &mut self.sidebar.files.inline_edit {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+            edit.insert(&clean);
+            self.schedule_redraw();
+        }
+    }
+
+    /// Keyboard handling while [`Prompt::FilesInlineEdit`] is active.
+    pub(super) fn files_inline_key(&mut self, event: &KeyEvent) {
+        if event.state != winit::event::ElementState::Pressed {
+            return;
+        }
+        let mods = Mods::from_winit(&self.modifiers);
+        let primary = if cfg!(target_os = "macos") {
+            mods.super_key()
+        } else {
+            mods.ctrl()
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.files_cancel_inline_edit(true);
+                return;
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.files_commit_inline_edit();
+                return;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.backspace();
+                }
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.delete();
+                }
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.move_left(mods.shift());
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.move_right(mods.shift());
+                }
+            }
+            Key::Named(NamedKey::Home) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.move_home(mods.shift());
+                }
+            }
+            Key::Named(NamedKey::End) => {
+                if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                    edit.move_end(mods.shift());
+                }
+            }
+            Key::Character(c) if primary && !mods.alt() => match c.to_ascii_lowercase().as_str() {
+                "a" => {
+                    if let Some(edit) = &mut self.sidebar.files.inline_edit {
+                        edit.select_all();
+                    }
+                }
+                "c" => {
+                    if let Some(sel) = self
+                        .sidebar
+                        .files
+                        .inline_edit
+                        .as_ref()
+                        .and_then(|e| e.selected_text())
+                    {
+                        self.clipboard
+                            .store(ClipboardKind::Clipboard, sel.to_owned());
+                    }
+                }
+                "x" => {
+                    if let Some(edit) = &mut self.sidebar.files.inline_edit
+                        && let Some(sel) = edit.selected_text().map(str::to_owned)
+                    {
+                        edit.backspace();
+                        self.clipboard.store(ClipboardKind::Clipboard, sel);
+                    }
+                }
+                "v" => {
+                    self.clipboard.load(
+                        ClipboardKind::Clipboard,
+                        crate::clipboard::PasteTarget::SearchQuery,
+                    );
+                }
+                _ => {}
+            },
+            _ if !primary && !mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                if let Some(typed) = event.text.as_deref() {
+                    let clean: String = typed.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty()
+                        && let Some(edit) = &mut self.sidebar.files.inline_edit
+                    {
+                        edit.insert(&clean);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.schedule_redraw();
+    }
+
+    /// Validates and dispatches the active inline edit to `fs-worker`.
+    fn files_commit_inline_edit(&mut self) {
+        let Some(edit) = self.sidebar.files.inline_edit.clone() else {
+            self.prompt = Prompt::FilesTree;
+            return;
+        };
+        let req = match &edit.kind {
+            InlineEditKind::NewFile { parent_path, .. } => {
+                match ops::validate_relative_path(&edit.text) {
+                    Ok(rel) => {
+                        let id = self.next_files_op_id();
+                        FsRequest::CreateFile {
+                            request: id,
+                            path: parent_path.join(rel),
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(e) = &mut self.sidebar.files.inline_edit {
+                            e.error = Some(err.clone());
+                        }
+                        self.push_toast(ToastKind::Warning, err);
+                        self.schedule_redraw();
+                        return;
+                    }
+                }
+            }
+            InlineEditKind::NewFolder { parent_path, .. } => {
+                match ops::validate_relative_path(&edit.text) {
+                    Ok(rel) => {
+                        let id = self.next_files_op_id();
+                        FsRequest::CreateDir {
+                            request: id,
+                            path: parent_path.join(rel),
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(e) = &mut self.sidebar.files.inline_edit {
+                            e.error = Some(err.clone());
+                        }
+                        self.push_toast(ToastKind::Warning, err);
+                        self.schedule_redraw();
+                        return;
+                    }
+                }
+            }
+            InlineEditKind::Rename { original, .. } => {
+                match ops::validate_single_name(&edit.text) {
+                    Ok(name) => {
+                        let Some(parent) = original.parent() else {
+                            self.files_cancel_inline_edit(true);
+                            return;
+                        };
+                        let to = parent.join(&name);
+                        if to == *original {
+                            self.files_cancel_inline_edit(true);
+                            return;
+                        }
+                        let id = self.next_files_op_id();
+                        FsRequest::RenamePath {
+                            request: id,
+                            from: original.clone(),
+                            to,
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(e) = &mut self.sidebar.files.inline_edit {
+                            e.error = Some(err.clone());
+                        }
+                        self.push_toast(ToastKind::Warning, err);
+                        self.schedule_redraw();
+                        return;
+                    }
+                }
+            }
+        };
+        self.sidebar.files.inline_edit = None;
+        self.prompt = Prompt::FilesTree;
+        self.send_fs_request(req);
+        self.schedule_redraw();
+    }
+
+    fn next_files_op_id(&mut self) -> u64 {
+        self.files_op_seq = self.files_op_seq.wrapping_add(1).max(1);
+        self.files_op_seq
+    }
+
+    pub(super) fn send_fs_request(&mut self, request: FsRequest) {
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(request);
+    }
+
+    /// Whether moving a file/folder to trash should ask for confirmation.
+    /// Hooked to `code_editor.confirm_trash` in Step 12 (defaults to `true`).
+    fn files_confirm_trash(&self) -> bool {
+        true
+    }
+
+    fn files_duplicate_path(&mut self, source: PathBuf) {
+        let request = self.next_files_op_id();
+        self.send_fs_request(FsRequest::DuplicatePath { request, source });
+    }
+
+    fn files_delete_node(&mut self, node: NodeId, to_trash: bool) {
+        if node == ROOT {
+            return;
+        }
+        let Some((path, is_dir)) = self.sidebar.files.tree.as_ref().and_then(|t| {
+            let n = t.node(node)?;
+            let is_dir = matches!(n.kind, NodeKind::Dir { .. });
+            Some((t.path(node), is_dir))
+        }) else {
+            return;
+        };
+        self.files_request_delete(path, is_dir, to_trash);
+    }
+
+    /// Requests deletion of `path`: permanent delete always asks for
+    /// confirmation; trash asks when [`Self::files_confirm_trash`] is true.
+    fn files_request_delete(&mut self, path: PathBuf, is_dir: bool, to_trash: bool) {
+        if to_trash && !self.files_confirm_trash() {
+            self.dispatch_delete(path, is_dir, true);
+            return;
+        }
+        self.files_open_delete_confirm(path, is_dir, to_trash, None);
+    }
+
+    fn files_open_delete_confirm(
+        &mut self,
+        path: PathBuf,
+        is_dir: bool,
+        to_trash: bool,
+        custom_warning: Option<String>,
+    ) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let kind_word = if is_dir { "folder" } else { "file" };
+        let (title, message, warning, action_label, purpose) = if to_trash {
+            (
+                "Move to Trash?".to_owned(),
+                Some(if is_dir {
+                    format!("Move folder \"{name}\" and its contents to the Trash?")
+                } else {
+                    format!("Move {kind_word} \"{name}\" to the Trash?")
+                }),
+                custom_warning,
+                "Move to Trash",
+                FilesConfirm::Trash { path, is_dir },
+            )
+        } else {
+            (
+                "Delete Permanently?".to_owned(),
+                Some(if is_dir {
+                    format!("Permanently delete folder \"{name}\" and all of its contents?")
+                } else {
+                    format!("Permanently delete {kind_word} \"{name}\"?")
+                }),
+                Some(custom_warning.unwrap_or_else(|| "This action cannot be undone.".to_owned())),
+                "Delete Permanently",
+                FilesConfirm::PermanentDelete { path, is_dir },
+            )
+        };
+        self.prompt = Prompt::FilesConfirm(Box::new(ConfirmDialog {
+            title,
+            message,
+            warning,
+            buttons: vec![
+                DialogButton::new(action_label, ButtonKind::Danger),
+                DialogButton::new("Cancel", ButtonKind::Secondary),
+            ],
+            cancel: 1,
+            dont_ask: None,
+            purpose,
+        }));
+        self.schedule_redraw();
+    }
+
+    fn dispatch_delete(&mut self, path: PathBuf, is_dir: bool, to_trash: bool) {
+        let request = self.next_files_op_id();
+        if to_trash {
+            self.files_pending_deletes
+                .insert(request, (path.clone(), is_dir));
+        }
+        self.send_fs_request(FsRequest::DeletePath {
+            request,
+            path,
+            to_trash,
+        });
+    }
+
+    /// Keyboard handling while [`Prompt::FilesConfirm`] is open.
+    pub(super) fn files_confirm_key(&mut self, event: &KeyEvent) {
+        if event.state != winit::event::ElementState::Pressed {
+            return;
+        }
+        let Prompt::FilesConfirm(dialog) = &self.prompt else {
+            return;
+        };
+        let cancel = dialog.cancel;
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => self.files_confirm_button(0),
+            Key::Named(NamedKey::Escape) => self.files_confirm_button(cancel),
+            _ => {}
+        }
+    }
+
+    /// Click or key confirmation on [`Prompt::FilesConfirm`].
+    pub(super) fn files_confirm_button(&mut self, button: u8) {
+        if button == confirm_dialog::SURFACE || button == confirm_dialog::DONT_ASK {
+            return;
+        }
+        let Prompt::FilesConfirm(dialog) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+            return;
+        };
+        self.prompt = Prompt::FilesTree;
+        self.schedule_redraw();
+        if button != 0 {
+            return;
+        }
+        match dialog.purpose {
+            FilesConfirm::Trash { path, is_dir } => self.dispatch_delete(path, is_dir, true),
+            FilesConfirm::PermanentDelete { path, is_dir } => {
+                self.dispatch_delete(path, is_dir, false);
+            }
+        }
+    }
+
+    /// `UserEvent::FsOpDone`: reloads affected tree folders, updates open
+    /// viewer paths on rename/move, opens newly created files, and handles
+    /// trash-unavailable fallback.
+    pub(super) fn on_fs_op_done(
+        &mut self,
+        request: u64,
+        kind: FsOpKind,
+        result: Result<FsOpOutcome, String>,
+    ) {
+        let pending_trash = self.files_pending_deletes.remove(&request);
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if matches!(kind, FsOpKind::Delete { to_trash: true })
+                    && ops::is_trash_unavailable(&err)
+                    && let Some((path, is_dir)) = pending_trash
+                {
+                    self.files_open_delete_confirm(
+                        path,
+                        is_dir,
+                        false,
+                        Some(
+                            "OS Trash is unavailable on this system. Deleting permanently cannot be undone."
+                                .to_owned(),
+                        ),
+                    );
+                    return;
+                }
+                self.push_toast(ToastKind::Error, err);
+                return;
+            }
+        };
+
+        // Reload affected folders in the tree.
+        let mut reload_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(parent) = outcome.path.parent() {
+            reload_dirs.push(parent.to_path_buf());
+        }
+        if let Some(from) = &outcome.from
+            && let Some(parent) = from.parent()
+            && !reload_dirs.iter().any(|p| p == parent)
+        {
+            reload_dirs.push(parent.to_path_buf());
+        }
+        let mut reloaded_any = false;
+        if let Some(tree) = &self.sidebar.files.tree {
+            let mut nodes = Vec::new();
+            for dir in &reload_dirs {
+                // Walk up until we find an ancestor currently present in the tree
+                // (handles newly created nested intermediate folders like `a/b/c.rs`).
+                let mut cur = Some(dir.as_path());
+                while let Some(p) = cur {
+                    if let Some(node) = tree.find(p) {
+                        if !nodes.contains(&node) {
+                            nodes.push(node);
+                        }
+                        break;
+                    }
+                    if p == tree.root {
+                        break;
+                    }
+                    cur = p.parent();
+                }
+            }
+            for node in nodes {
+                self.reload_dir(node);
+                reloaded_any = true;
+            }
+        }
+        if !reloaded_any && self.sidebar.files.tree.is_some() {
+            self.reload_dir(ROOT);
+        }
+
+        // Invalidate filter index if one was built.
+        if self.sidebar.files.index.is_some() {
+            let was_filtering = self.sidebar.files.filtering();
+            self.drop_file_index();
+            if was_filtering {
+                self.files_filter_changed();
+            }
+        }
+        self.request_changes();
+
+        match kind {
+            FsOpKind::CreateFile => {
+                self.open_file(outcome.path);
+            }
+            FsOpKind::Rename | FsOpKind::Move => {
+                if let Some(from) = &outcome.from {
+                    self.remap_open_file_paths(from, &outcome.path);
+                }
+            }
+            FsOpKind::CreateDir | FsOpKind::Duplicate | FsOpKind::Delete { .. } => {}
+        }
+        self.schedule_redraw();
     }
 }

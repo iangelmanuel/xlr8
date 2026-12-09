@@ -7,6 +7,7 @@
 //! only.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use winit::window::CursorIcon;
@@ -14,7 +15,7 @@ use winit::window::CursorIcon;
 use crate::config::theme::ResolvedUiTokens;
 use crate::files::tree::{DirState, FileTree, FlatRow, GitBadge, NodeId, NodeKind, ROOT};
 use crate::ui::design::{
-    CAPTION, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE, StateAlpha,
+    CAPTION, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, RADIUS_SM, ROW_COMPACT_H, SPACE, StateAlpha,
 };
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
@@ -28,6 +29,225 @@ use super::file_icons::{file_icon, folder_icon_named};
 pub const SHELL_INTEGRATION_DOCS: &str =
     "https://github.com/iangelmanuel/xlr8/blob/main/docs/shell-integration.md";
 
+/// Header action buttons in the Files section (SPEC 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilesHeaderAction {
+    NewFile,
+    NewFolder,
+    CollapseAll,
+    Refresh,
+}
+
+/// What an inline edit row inside the Files tree is creating or renaming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineEditKind {
+    NewFile {
+        parent: NodeId,
+        parent_path: PathBuf,
+    },
+    NewFolder {
+        parent: NodeId,
+        parent_path: PathBuf,
+    },
+    Rename {
+        node: NodeId,
+        original: PathBuf,
+        is_dir: bool,
+    },
+}
+
+/// Active inline text field inside the Files tree (SPEC 18).
+#[derive(Debug, Clone)]
+pub struct InlineEdit {
+    pub kind: InlineEditKind,
+    /// Indentation depth in the tree (`0` for direct children of `ROOT`).
+    pub depth: u16,
+    /// Current text of the field.
+    pub text: String,
+    /// Cursor byte offset (always on a UTF-8 char boundary).
+    pub cursor: usize,
+    /// Selection anchor byte offset when a range is selected.
+    pub anchor: Option<usize>,
+    /// Validation error shown when submission is rejected.
+    pub error: Option<String>,
+}
+
+impl InlineEdit {
+    pub fn new_file(parent: NodeId, parent_path: PathBuf, depth: u16) -> Self {
+        Self {
+            kind: InlineEditKind::NewFile {
+                parent,
+                parent_path,
+            },
+            depth,
+            text: String::new(),
+            cursor: 0,
+            anchor: None,
+            error: None,
+        }
+    }
+
+    pub fn new_folder(parent: NodeId, parent_path: PathBuf, depth: u16) -> Self {
+        Self {
+            kind: InlineEditKind::NewFolder {
+                parent,
+                parent_path,
+            },
+            depth,
+            text: String::new(),
+            cursor: 0,
+            anchor: None,
+            error: None,
+        }
+    }
+
+    /// Starts an inline rename of `node`. For files with an extension
+    /// (`foo.rs`), preselects only the stem (`foo`); dotfiles without another
+    /// dot (`.gitignore`), extensionless files (`Makefile`) and directories
+    /// select the full name.
+    pub fn rename(node: NodeId, original: PathBuf, name: &str, is_dir: bool, depth: u16) -> Self {
+        let stem_end = if is_dir {
+            name.len()
+        } else {
+            match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem.len(),
+                _ => name.len(),
+            }
+        };
+        Self {
+            kind: InlineEditKind::Rename {
+                node,
+                original,
+                is_dir,
+            },
+            depth,
+            text: name.to_owned(),
+            cursor: stem_end,
+            anchor: (stem_end > 0).then_some(0),
+            error: None,
+        }
+    }
+
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        let a = self.anchor?;
+        (a != self.cursor).then_some((a.min(self.cursor), a.max(self.cursor)))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        let (s, e) = self.selected_range()?;
+        self.text.get(s..e)
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some((s, e)) = self.selected_range() else {
+            self.anchor = None;
+            return false;
+        };
+        self.text.replace_range(s..e, "");
+        self.cursor = s;
+        self.anchor = None;
+        self.error = None;
+        true
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.delete_selection();
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+        self.error = None;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.delete_selection() || self.cursor == 0 {
+            return;
+        }
+        let prev = prev_char_boundary(&self.text, self.cursor);
+        self.text.replace_range(prev..self.cursor, "");
+        self.cursor = prev;
+        self.error = None;
+    }
+
+    pub fn delete(&mut self) {
+        if self.delete_selection() || self.cursor >= self.text.len() {
+            return;
+        }
+        let next = next_char_boundary(&self.text, self.cursor);
+        self.text.replace_range(self.cursor..next, "");
+        self.error = None;
+    }
+
+    pub fn move_left(&mut self, select: bool) {
+        if !select && let Some((s, _)) = self.selected_range() {
+            self.cursor = s;
+            self.anchor = None;
+            return;
+        }
+        if select && self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = prev_char_boundary(&self.text, self.cursor);
+        if !select {
+            self.anchor = None;
+        }
+    }
+
+    pub fn move_right(&mut self, select: bool) {
+        if !select && let Some((_, e)) = self.selected_range() {
+            self.cursor = e;
+            self.anchor = None;
+            return;
+        }
+        if select && self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = next_char_boundary(&self.text, self.cursor);
+        if !select {
+            self.anchor = None;
+        }
+    }
+
+    pub fn move_home(&mut self, select: bool) {
+        if select && self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = 0;
+        if !select {
+            self.anchor = None;
+        }
+    }
+
+    pub fn move_end(&mut self, select: bool) {
+        if select && self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = self.text.len();
+        if !select {
+            self.anchor = None;
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = (!self.text.is_empty()).then_some(0);
+        self.cursor = self.text.len();
+    }
+}
+
+fn prev_char_boundary(s: &str, byte: usize) -> usize {
+    let byte = byte.min(s.len());
+    s[..byte].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next_char_boundary(s: &str, byte: usize) -> usize {
+    let byte = byte.min(s.len());
+    s[byte..]
+        .chars()
+        .next()
+        .map_or(s.len(), |c| byte + c.len_utf8())
+}
+
 /// UI state of the Files section.
 #[derive(Debug, Default)]
 pub struct FilesPanel {
@@ -38,6 +258,8 @@ pub struct FilesPanel {
     pub rows: Vec<FlatRow>,
     /// Keyboard cursor (also the last clicked row).
     pub cursor: Option<NodeId>,
+    /// Active inline create/rename field in the tree (SPEC 18).
+    pub inline_edit: Option<InlineEdit>,
     /// Text of the sidebar search field while Files is the active section.
     pub filter: String,
     pub scroll_y: f32,
@@ -110,6 +332,16 @@ impl FilesPanel {
         self.watched.clear();
         self.rows.clear();
         self.cursor = None;
+        self.inline_edit = None;
+        self.scroll_y = 0.0;
+    }
+
+    /// Collapses every expanded folder and moves the cursor to the top-level
+    /// ancestor if it was inside one.
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+        self.expand_order.clear();
+        self.refresh_rows();
         self.scroll_y = 0.0;
     }
 
@@ -510,7 +742,8 @@ pub(crate) fn render_files(
         return;
     };
 
-    // Section header: the root folder's name and «Go to repo root».
+    // Section header: the root folder's name, CRUD action buttons and
+    // «Go to repo root».
     let header_h = p.s(ROW_COMPACT_H);
     let header = Rect::new(
         area.x + pad,
@@ -519,11 +752,14 @@ pub(crate) fn render_files(
         header_h,
     );
     let mut name_right = header.right();
-    if state.repo_root_offer().is_some() {
-        let size = header_h;
-        let slot = Rect::new(header.right() - size, header.y, size, size);
-        name_right = slot.x - p.s(SPACE[2]);
-        let id = WidgetId::FilesRepoRoot;
+    let btn_size = header_h;
+    let btn_gap = p.s(SPACE[1]);
+    let mut header_btn = |id: WidgetId, icon: Icon, tip: &str| {
+        let slot = Rect::new(name_right - btn_size, header.y, btn_size, btn_size);
+        if slot.x < header.x + p.s(SPACE[6]) {
+            return;
+        }
+        name_right = slot.x - btn_gap;
         if ui_state.hover_t(id, now) > 0.001 {
             let tint = p.fg(StateAlpha::HOVER);
             p.rect(slot, tint, None, p.s(RADIUS_MD), area);
@@ -533,15 +769,38 @@ pub(crate) fn render_files(
         } else {
             rgba(t.text_muted, 1.0)
         };
-        p.icon(Icon::GitBranch, slot, p.s(ICON_SM), fg, area);
+        p.icon(icon, slot, p.s(ICON_SM), fg, area);
         hits.push(HitRegion {
             id,
             rect: slot.intersect(area),
             cursor: CursorIcon::Pointer,
-            tooltip: Some("Go to repo root".to_owned()),
+            tooltip: Some(tip.to_owned()),
             enabled: true,
         });
+    };
+    if state.repo_root_offer().is_some() {
+        header_btn(WidgetId::FilesRepoRoot, Icon::GitBranch, "Go to repo root");
     }
+    header_btn(
+        WidgetId::FilesHeaderAction(FilesHeaderAction::Refresh),
+        Icon::RotateCw,
+        "Refresh",
+    );
+    header_btn(
+        WidgetId::FilesHeaderAction(FilesHeaderAction::CollapseAll),
+        Icon::Minus,
+        "Collapse All",
+    );
+    header_btn(
+        WidgetId::FilesHeaderAction(FilesHeaderAction::NewFolder),
+        Icon::Folder,
+        "New Folder",
+    );
+    header_btn(
+        WidgetId::FilesHeaderAction(FilesHeaderAction::NewFile),
+        Icon::File,
+        "New File",
+    );
     let filtering = state.filtering();
     let (title, title_style, title_color) = if filtering {
         let text = match &state.index {
@@ -588,6 +847,15 @@ pub(crate) fn render_files(
         return;
     }
 
+    // Background hit region below rows (right-click menu on empty space).
+    hits.push(HitRegion {
+        id: WidgetId::FilesListBg,
+        rect: list,
+        cursor: CursorIcon::Default,
+        tooltip: None,
+        enabled: true,
+    });
+
     // Root empty states.
     if let Some(NodeKind::Dir { state: dir, .. }) = tree.node(ROOT).map(|n| &n.kind) {
         match dir {
@@ -595,7 +863,7 @@ pub(crate) fn render_files(
                 widgets::empty_state(p, list, Icon::Warning, "Cannot read this folder", err);
                 return;
             }
-            DirState::Loaded if state.rows.is_empty() => {
+            DirState::Loaded if state.rows.is_empty() && state.inline_edit.is_none() => {
                 widgets::empty_state(
                     p,
                     list,
@@ -609,8 +877,30 @@ pub(crate) fn render_files(
         }
     }
 
+    // Where an inline creation row inserts (None for Rename or no edit).
+    let insert_at: Option<usize> = match state.inline_edit.as_ref().map(|e| &e.kind) {
+        Some(InlineEditKind::NewFile { parent, .. } | InlineEditKind::NewFolder { parent, .. }) => {
+            if *parent == ROOT {
+                Some(0)
+            } else {
+                state
+                    .rows
+                    .iter()
+                    .position(|r| r.more == 0 && r.node == *parent)
+                    .map(|idx| idx + 1)
+                    .or(Some(0))
+            }
+        }
+        _ => None,
+    };
+    let rename_node: Option<NodeId> = match state.inline_edit.as_ref().map(|e| &e.kind) {
+        Some(InlineEditKind::Rename { node, .. }) => Some(*node),
+        _ => None,
+    };
+
     let row_h = state.row_h;
-    state.max_scroll = (state.rows.len() as f32 * row_h - list.h).max(0.0);
+    let total_rows = state.rows.len() + usize::from(insert_at.is_some());
+    state.max_scroll = (total_rows as f32 * row_h - list.h).max(0.0);
     state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
     if row_h <= 0.0 {
         return;
@@ -623,15 +913,34 @@ pub(crate) fn render_files(
     let gap = p.s(SPACE[2]);
     let row_w = (list.w - pad * 2.0).max(0.0);
     let tree = state.tree.as_ref().expect("checked above");
-    for (i, row) in state.rows.iter().enumerate().skip(first).take(visible) {
+    for display_idx in first..(first + visible).min(total_rows) {
         let rect = Rect::new(
             list.x + pad,
-            list.y + i as f32 * row_h - state.scroll_y,
+            list.y + display_idx as f32 * row_h - state.scroll_y,
             row_w,
             row_h,
         );
         let clip = rect.intersect(list);
         if clip.is_empty() {
+            continue;
+        }
+        if insert_at == Some(display_idx) {
+            if let Some(edit) = &state.inline_edit {
+                render_inline_edit_row(p, edit, rect, clip, indent, chevron_w, icon_px, gap, hits);
+            }
+            continue;
+        }
+        let row_idx = match insert_at {
+            Some(ins) if display_idx > ins => display_idx - 1,
+            _ => display_idx,
+        };
+        let Some(row) = state.rows.get(row_idx) else {
+            continue;
+        };
+        if row.more == 0 && rename_node == Some(row.node) {
+            if let Some(edit) = &state.inline_edit {
+                render_inline_edit_row(p, edit, rect, clip, indent, chevron_w, icon_px, gap, hits);
+            }
             continue;
         }
         let x0 = rect.x + p.s(SPACE[2]) + f32::from(row.depth) * indent;
@@ -732,6 +1041,129 @@ pub(crate) fn render_files(
             enabled: true,
         });
     }
+}
+
+/// Draws the inline create/rename text input row with a live file/folder icon.
+#[allow(clippy::too_many_arguments)]
+fn render_inline_edit_row(
+    p: &mut Painter,
+    edit: &InlineEdit,
+    rect: Rect,
+    clip: Rect,
+    indent: f32,
+    chevron_w: f32,
+    icon_px: f32,
+    gap: f32,
+    hits: &mut Vec<HitRegion>,
+) {
+    let t = *p.tokens();
+    let x0 = rect.x + p.s(SPACE[2]) + f32::from(edit.depth) * indent;
+    let is_dir = matches!(
+        edit.kind,
+        InlineEditKind::NewFolder { .. } | InlineEditKind::Rename { is_dir: true, .. }
+    );
+    let leaf = edit
+        .text
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    let icon = if is_dir {
+        folder_icon_named(leaf, false)
+    } else {
+        file_icon(leaf)
+    };
+    let icon_slot = Rect::new(x0 + chevron_w + gap * 0.5, rect.y, icon_px, rect.h);
+    p.file_icon(icon, icon_slot, icon_px, 1.0, clip);
+
+    let field_x = icon_slot.right() + gap * 0.75;
+    let field_w = (rect.right() - p.s(SPACE[1]) - field_x).max(24.0);
+    let field = Rect::new(field_x, rect.y + 1.0, field_w, (rect.h - 2.0).max(4.0));
+    let border = if edit.error.is_some() {
+        rgba(t.error, 1.0)
+    } else {
+        rgba(t.focus, 1.0)
+    };
+    p.rect(
+        field,
+        rgba(t.surface_elevated, 1.0),
+        Some(border),
+        p.s(RADIUS_SM),
+        clip,
+    );
+    let text_pad = p.s(SPACE[2]);
+    let text_x = field.x + text_pad;
+    let inner_clip =
+        Rect::new(field.x + 2.0, field.y, (field.w - 4.0).max(0.0), field.h).intersect(clip);
+    let cursor_prefix = &edit.text[..edit.cursor.min(edit.text.len())];
+    let cursor_w = if cursor_prefix.is_empty() {
+        0.0
+    } else {
+        p.styled(cursor_prefix, LABEL, None).width
+    };
+    let avail = (field.w - text_pad * 2.0).max(4.0);
+    let scroll_x = (cursor_w - avail + 2.0).max(0.0);
+    let draw_x = text_x - scroll_x;
+
+    if let Some((sel_s, sel_e)) = edit.selected_range() {
+        let s_w = if sel_s == 0 {
+            0.0
+        } else {
+            p.styled(&edit.text[..sel_s], LABEL, None).width
+        };
+        let e_w = p.styled(&edit.text[..sel_e], LABEL, None).width;
+        let sel_rect = Rect::new(
+            draw_x + s_w,
+            field.y + 2.0,
+            (e_w - s_w).max(1.0),
+            (field.h - 4.0).max(2.0),
+        );
+        p.rect(
+            sel_rect,
+            rgba(t.accent_soft, 1.0),
+            None,
+            p.s(RADIUS_SM) * 0.5,
+            inner_clip,
+        );
+    }
+
+    if edit.text.is_empty() {
+        let placeholder = match edit.kind {
+            InlineEditKind::NewFile { .. } => "path/file.ext",
+            InlineEditKind::NewFolder { .. } => "folder/name",
+            InlineEditKind::Rename { .. } => "New name",
+        };
+        let shaped = p.styled(placeholder, LABEL, None);
+        p.emit_centered_y(
+            &shaped,
+            draw_x,
+            field.y,
+            field.h,
+            rgba(t.text_muted, 0.7),
+            inner_clip,
+        );
+    } else {
+        let shaped = p.styled(&edit.text, LABEL, None);
+        p.emit_centered_y(&shaped, draw_x, field.y, field.h, p.fg(1.0), inner_clip);
+    }
+
+    let caret_x = (draw_x + cursor_w).round();
+    let caret_h = (field.h - 6.0).max(8.0);
+    let caret = Rect::new(
+        caret_x,
+        field.y + ((field.h - caret_h) * 0.5).floor(),
+        1.5,
+        caret_h,
+    );
+    p.rect(caret, rgba(t.accent, 1.0), None, 0.0, inner_clip);
+
+    hits.push(HitRegion {
+        id: WidgetId::FilesInlineInput,
+        rect: field.intersect(clip),
+        cursor: CursorIcon::Text,
+        tooltip: edit.error.clone(),
+        enabled: true,
+    });
 }
 
 /// The filter results: icon, name and folder, the matched characters in
@@ -1122,5 +1554,38 @@ mod tests {
         assert_eq!(p.repo_root_offer(), None);
         p.set_tree(Some(FileTree::new(PathBuf::from("/other"), None, 3)));
         assert_eq!(p.repo_root_offer(), None);
+    }
+
+    #[test]
+    fn inline_rename_preselects_stem_without_extension() {
+        let e = InlineEdit::rename(1, PathBuf::from("/a/main.rs"), "main.rs", false, 0);
+        assert_eq!(e.selected_text(), Some("main"));
+        assert_eq!(e.cursor, 4);
+
+        // Dotfile without secondary extension selects full name.
+        let dot = InlineEdit::rename(2, PathBuf::from("/a/.gitignore"), ".gitignore", false, 0);
+        assert_eq!(dot.selected_text(), Some(".gitignore"));
+
+        // Directories select the full name even if they contain a dot.
+        let dir = InlineEdit::rename(3, PathBuf::from("/a/v1.0"), "v1.0", true, 0);
+        assert_eq!(dir.selected_text(), Some("v1.0"));
+
+        // Typing replaces selection cleanly.
+        let mut edit = e;
+        edit.insert("lib");
+        assert_eq!(edit.text, "lib.rs");
+        assert_eq!(edit.selected_range(), None);
+    }
+
+    #[test]
+    fn collapse_all_collapses_nested_folders_and_resets_scroll() {
+        let mut p = panel();
+        let a = id(&p, "a");
+        p.expand(a);
+        p.scroll_y = 40.0;
+        p.collapse_all();
+        assert!(p.expanded.is_empty());
+        assert!(p.expand_order.is_empty());
+        assert_eq!(p.scroll_y, 0.0);
     }
 }
