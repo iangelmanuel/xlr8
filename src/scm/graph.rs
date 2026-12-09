@@ -17,7 +17,7 @@ use super::exec::GitCmd;
 use super::ops::{LOCAL_TIMEOUT, ScmError};
 
 /// Which commits the graph shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GraphScope {
     /// The current branch and its upstream.
     #[default]
@@ -55,6 +55,8 @@ pub struct GraphRow {
     pub hash: String,
     pub parents: Vec<String>,
     pub subject: String,
+    /// The message after the subject (the tooltip shows it).
+    pub body: String,
     pub author: String,
     pub email: String,
     pub time: i64,
@@ -85,7 +87,7 @@ pub fn log_args(scope: GraphScope, has_upstream: bool, skip: usize, count: usize
         "--topo-order",
         "-z",
         "--decorate=full",
-        "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s",
+        "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s%x00%b",
     ]
     .iter()
     .map(|s| (*s).to_owned())
@@ -147,10 +149,10 @@ pub fn parse_log(out: &[u8]) -> Vec<GraphRow> {
         .map(|f| String::from_utf8_lossy(f).into_owned())
         .collect();
     let mut rows = Vec::new();
-    // Seven fields per commit; `-z` ends each commit with one more NUL.
+    // Eight fields per commit; `-z` ends each commit with one more NUL.
     let mut i = 0;
-    while i + 7 <= fields.len() {
-        let f = &fields[i..i + 7];
+    while i + 8 <= fields.len() {
+        let f = &fields[i..i + 8];
         // Between commits, `-z` leaves the separator at the start of the
         // next hash field.
         let hash = f[0].trim_start_matches(['\n', '\0']).trim().to_owned();
@@ -166,10 +168,11 @@ pub fn parse_log(out: &[u8]) -> Vec<GraphRow> {
             time: f[4].trim().parse().unwrap_or(0),
             refs: parse_refs(&f[5]),
             subject: f[6].clone(),
+            body: f[7].trim_end().to_owned(),
             lane: 0,
             edges: Vec::new(),
         });
-        i += 7;
+        i += 8;
         // Skip the commit separator (an empty field) when present.
         if fields.get(i).is_some_and(String::is_empty) {
             i += 1;
@@ -283,34 +286,32 @@ pub fn assign_lanes(rows: &mut [GraphRow], state: &mut LaneState) {
 pub fn load_page(
     repo: &Path,
     scope: GraphScope,
+    has_upstream: bool,
     skip: usize,
     count: usize,
     state: &mut LaneState,
 ) -> Result<GraphPage, ScmError> {
-    let verify = |rev: &str| {
-        GitCmd::new(repo)
-            .args(["rev-parse", "--verify", "-q", rev])
-            .read_only()
-            .timeout(LOCAL_TIMEOUT)
-            .run()
-            .success()
-    };
-    // A branch without commits: an empty graph (with --all, refs may
-    // still exist, so it asks git).
-    if scope == GraphScope::Current && !verify("HEAD") {
-        return Ok(GraphPage {
-            rows: Vec::new(),
-            has_more: false,
-        });
-    }
-    let has_upstream = verify("@{upstream}");
-    // One more than asked: whether another page exists.
+    // One git process (the upstream comes from RepoInfo): one more commit
+    // than asked tells whether another page exists.
     let out = GitCmd::new(repo)
         .args(log_args(scope, has_upstream, skip, count + 1))
         .read_only()
         .timeout(LOCAL_TIMEOUT)
         .run();
     if !out.success() {
+        // A branch without commits: an empty graph.
+        let head = GitCmd::new(repo)
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .read_only()
+            .timeout(LOCAL_TIMEOUT)
+            .run()
+            .success();
+        if !head {
+            return Ok(GraphPage {
+                rows: Vec::new(),
+                has_more: false,
+            });
+        }
         return super::ops::result_of(out).map(|()| GraphPage {
             rows: Vec::new(),
             has_more: false,
@@ -339,6 +340,7 @@ mod tests {
                     hash: hash.to_owned(),
                     parents: parents.split_whitespace().map(str::to_owned).collect(),
                     subject: String::new(),
+                    body: String::new(),
                     author: String::new(),
                     email: String::new(),
                     time: 0,
@@ -478,6 +480,58 @@ mod tests {
         assert!(all.contains(&"--all".to_owned()) && !all.contains(&"HEAD".to_owned()));
     }
 
+    /// SPEC 17: the first page of a 10 000 commit repo in under 300 ms
+    /// (`cargo test --release -- --ignored graph_first_page`).
+    #[test]
+    #[ignore = "builds a 10 000 commit repo"]
+    fn graph_first_page_of_10k_commits() {
+        let Some(repo) = TempRepo::new("graph-10k") else {
+            return;
+        };
+        // fast-import: 10 000 commits, a branch merged every 100.
+        let mut script = String::new();
+        for i in 1..=10_000u32 {
+            script.push_str(&format!(
+                "commit refs/heads/main\nmark :{i}\ncommitter t <t@e.c> {} +0000\ndata 6\nc{i:04}\n",
+                1_600_000_000 + i
+            ));
+            if i > 1 {
+                script.push_str(&format!("from :{}\n", i - 1));
+            }
+            script.push_str(&format!("M 644 inline f{}\ndata 2\n{}\n\n", i % 50, i % 10));
+        }
+        let file = repo.path().join("import.txt");
+        std::fs::write(&file, script).expect("script");
+        let out = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(repo.path())
+            .stdin(std::fs::File::open(&file).expect("open"))
+            .output()
+            .expect("fast-import");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::remove_file(&file).expect("remove");
+        repo.git(&["reset", "-q", "--hard", "main"]);
+        let started = std::time::Instant::now();
+        let page = load_page(
+            repo.path(),
+            GraphScope::Current,
+            false,
+            0,
+            200,
+            &mut LaneState::default(),
+        )
+        .expect("page");
+        let took = started.elapsed();
+        eprintln!("first page of 10 000 commits: {took:?}");
+        assert_eq!(page.rows.len(), 200);
+        assert!(page.has_more);
+        assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+    }
+
     #[test]
     fn pages_of_a_real_repo() {
         let Some(repo) = TempRepo::new("graph-pages") else {
@@ -487,6 +541,7 @@ mod tests {
         let page = load_page(
             repo.path(),
             GraphScope::Current,
+            false,
             0,
             10,
             &mut LaneState::default(),
@@ -508,7 +563,8 @@ mod tests {
         repo.git(&["merge", "-q", "--no-edit", "side"]);
 
         let mut state = LaneState::default();
-        let first = load_page(repo.path(), GraphScope::Current, 0, 3, &mut state).expect("page 1");
+        let first =
+            load_page(repo.path(), GraphScope::Current, false, 0, 3, &mut state).expect("page 1");
         assert_eq!(first.rows.len(), 3);
         assert!(first.has_more);
         assert_eq!(first.rows[0].parents.len(), 2, "the merge first");
@@ -519,7 +575,7 @@ mod tests {
                 .contains(&RefBadge::LocalBranch("main".to_owned()))
         );
         let second =
-            load_page(repo.path(), GraphScope::Current, 3, 10, &mut state).expect("page 2");
+            load_page(repo.path(), GraphScope::Current, false, 3, 10, &mut state).expect("page 2");
         assert!(!second.has_more);
         assert_eq!(first.rows.len() + second.rows.len(), 7);
         let tagged = first

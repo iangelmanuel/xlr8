@@ -171,6 +171,12 @@ pub enum WidgetId {
     ScmStashAction(u32, super::scm::StashAction),
     /// A file of an expanded stash: its diff.
     ScmStashFile(u32, u32),
+    /// The top edge of the Graph section: resizes it.
+    ScmGraphResize,
+    /// A button of the Graph bar.
+    ScmGraphButton(super::scm::graph::GraphButton),
+    /// A commit row of the Graph (its index in the loaded rows).
+    ScmGraphRow(u32),
     /// Continue of the merge/rebase banner.
     ScmContinue,
     /// Abort of the merge/rebase banner.

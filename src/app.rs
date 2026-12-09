@@ -142,6 +142,8 @@ pub struct App {
     scm_worker: ScmWorker,
     /// Operations sent to `scm-worker` and not answered yet.
     scm_pending: Vec<scm_ui::PendingScm>,
+    /// Dragging the Graph section's top edge: start y and height.
+    scm_graph_drag: Option<(f32, f32)>,
     /// The automatic fetch's clock (SPEC 17).
     auto_fetch: crate::scm::autofetch::AutoFetch,
     /// What the remote picker was opened for.
@@ -638,6 +640,7 @@ impl App {
             scm_pending: Vec::new(),
             scm_remote_need: None,
             auto_fetch: Default::default(),
+            scm_graph_drag: None,
             next_spawn_command: None,
             spawn_commands: std::collections::HashMap::new(),
             git_generation: 0,
@@ -3278,6 +3281,13 @@ impl App {
         if self.float_drag_to([px, py]) {
             return;
         }
+        if let Some((start_y, start_h)) = self.scm_graph_drag {
+            self.scm_graph_resize_to(start_y, start_h, py);
+            if let Some(window) = &self.window {
+                window.set_cursor(CursorIcon::RowResize);
+            }
+            return;
+        }
         if let Some((section, start_x, start_w)) = self.panel_resizing {
             use crate::ui::dock::DockSide;
             let eff_scale = self.effective_ui_scale().max(0.1);
@@ -4043,6 +4053,9 @@ impl App {
                         Some(WidgetId::PanelResize(section)) => {
                             self.panel_resizing = Some((section, pos[0], self.dock.width(section)));
                         }
+                        Some(WidgetId::ScmGraphResize) => {
+                            self.scm_graph_drag = Some((pos[1], self.sidebar.scm.graph.height));
+                        }
                         Some(WidgetId::Browser(crate::ui::browser_panel::BrowserPart::Resize)) => {
                             self.browser_resizing = true;
                         }
@@ -4185,6 +4198,11 @@ impl App {
                     self.schedule_redraw();
                     return;
                 }
+                if self.scm_graph_drag.take().is_some() {
+                    self.ui_state.pressed = None;
+                    self.schedule_redraw();
+                    return;
+                }
                 if self.panel_resizing.take().is_some() {
                     self.ui_state.pressed = None;
                     if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
@@ -4270,6 +4288,7 @@ impl App {
                             WidgetId::ScmSync => self.scm_sync_click(),
                             WidgetId::StatusScmCancel => self.scm_cancel(),
                             WidgetId::ScmContinue => self.scm_continue(false),
+                            WidgetId::ScmGraphButton(button) => self.scm_graph_button(button),
                             WidgetId::ScmStash(index) => self.scm_stash_click(index),
                             WidgetId::ScmStashAction(index, action) => {
                                 self.scm_stash_action(index, action);
@@ -4640,6 +4659,18 @@ impl App {
                 }
             };
             if self.tab_bar.scroll_by(shift_px) {
+                self.schedule_redraw();
+            }
+            return;
+        }
+        if self.sidebar.scm.graph.list_rect.contains(px, py) {
+            let scale = self.effective_ui_scale();
+            let shift_px = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 36.0 * scale,
+                MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+            };
+            if self.sidebar.scm.graph.scroll_by(shift_px) {
+                self.scm_graph_more();
                 self.schedule_redraw();
             }
             return;
@@ -8394,12 +8425,15 @@ impl ApplicationHandler<UserEvent> for App {
                     cwd_path,
                     self.home_dir.as_deref(),
                     git_status,
-                    self.scm_pending.first().map(|p| {
-                        (
-                            p.label,
-                            self.scm_pending.iter().any(|p| p.network.is_some()),
-                        )
-                    }),
+                    self.scm_pending
+                        .iter()
+                        .find(|p| !p.label.is_empty())
+                        .map(|p| {
+                            (
+                                p.label,
+                                self.scm_pending.iter().any(|p| p.network.is_some()),
+                            )
+                        }),
                     &self.settings.theme,
                     status_rect,
                     ui_scale,

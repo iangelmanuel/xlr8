@@ -678,12 +678,23 @@ pub(crate) fn render_scm(
     );
 
     let list_top = commit_rect.bottom() + p.s(SPACE[2]);
-    let list = Rect::new(
-        area.x,
-        list_top,
-        area.w,
-        (area.bottom() - list_top).max(0.0),
+    // The Graph section at the bottom, resizable by its top edge.
+    let graph_header = p.s(CONTROL_H) + p.hairline();
+    let graph_h =
+        state
+            .graph
+            .wanted_height((area.bottom() - list_top).max(0.0), graph_header, p.scale);
+    let graph_rect = Rect::new(area.x, area.bottom() - graph_h, area.w, graph_h);
+    super::graph::render_graph(
+        p,
+        &mut state.graph,
+        ui_state,
+        graph_rect,
+        busy.contains(&ScmTarget::Sync),
+        now,
+        hits,
     );
+    let list = Rect::new(area.x, list_top, area.w, (graph_rect.y - list_top).max(0.0));
     state.list_rect = list;
     let stashes = info.map_or(&[][..], |i| i.stashes.as_slice());
     if changes.files.is_empty() && stashes.is_empty() {

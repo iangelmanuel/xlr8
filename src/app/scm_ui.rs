@@ -31,6 +31,7 @@ use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::scm::StashAction;
 use crate::ui::scm::branch_picker::{self, BranchPicker, PickOutcome, PickPurpose};
+use crate::ui::scm::graph::GraphButton;
 use crate::ui::scm::message::BoxKey;
 use crate::ui::scm::{
     ClickMode, RowKey, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, file_keys,
@@ -1221,6 +1222,78 @@ impl App {
         self.open_diff(root, path, None, DiffMode::Stash { index: stash }, None);
     }
 
+    /// Loads the graph from its first page again (the repo changed, or a
+    /// new scope).
+    pub(super) fn scm_graph_reload(&mut self) {
+        self.sidebar.scm.graph.reset();
+        self.scm_graph_request();
+    }
+
+    /// Asks for the next page of the graph.
+    fn scm_graph_request(&mut self) {
+        let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
+            return;
+        };
+        let graph = &self.sidebar.scm.graph;
+        if graph.loading.is_some() || graph.collapsed {
+            return;
+        }
+        let op = ScmOp::GraphPage {
+            scope: graph.scope,
+            has_upstream: self
+                .repo_info
+                .as_ref()
+                .is_some_and(|i| i.upstream.is_some()),
+            skip: graph.rows.len(),
+            count: self.settings.config.source_control.graph_page_size as usize,
+            lanes: graph.lanes.clone(),
+        };
+        let id = self.scm_worker.submit(repo, op);
+        self.sidebar.scm.graph.loading = Some(id);
+        self.schedule_redraw();
+    }
+
+    /// The next page when the scroll nears the end of the loaded rows.
+    pub(super) fn scm_graph_more(&mut self) {
+        if self.sidebar.scm.graph.wants_more() {
+            self.scm_graph_request();
+        }
+    }
+
+    /// A button of the Graph bar.
+    pub(super) fn scm_graph_button(&mut self, button: GraphButton) {
+        match button {
+            GraphButton::Scope(scope) => {
+                if self.sidebar.scm.graph.scope != scope {
+                    self.sidebar.scm.graph.scope = scope;
+                    self.scm_graph_reload();
+                }
+            }
+            GraphButton::Fetch => self.scm_fetch(false, false),
+            GraphButton::Pull => self.scm_remote_op(RemoteNeed::Pull { rebase: false }),
+            GraphButton::Push => self.scm_remote_op(RemoteNeed::Push {
+                force_with_lease: false,
+            }),
+            GraphButton::Refresh => self.scm_graph_reload(),
+            GraphButton::Fold => {
+                let graph = &mut self.sidebar.scm.graph;
+                graph.collapsed = !graph.collapsed;
+                if !graph.collapsed && graph.rows.is_empty() {
+                    self.scm_graph_reload();
+                }
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Dragging the Graph's top edge to `y` (physical pixels).
+    pub(super) fn scm_graph_resize_to(&mut self, start_y: f32, start_h: f32, y: f32) {
+        let scale = self.effective_ui_scale().max(0.1);
+        let graph = &mut self.sidebar.scm.graph;
+        graph.height = (start_h + (start_y - y) / scale).max(crate::ui::scm::graph::MIN_HEIGHT);
+        self.schedule_redraw();
+    }
+
     /// The stash list changed: listed files and opened entries start over
     /// (the indices moved).
     pub(super) fn scm_stashes_changed(&mut self) {
@@ -1545,6 +1618,19 @@ impl App {
                     .or_default();
                 draft.set_text(message);
             }
+            Ok(ScmReply::Graph { page, lanes }) => {
+                let graph = &mut self.sidebar.scm.graph;
+                if graph.loading == Some(id) {
+                    graph.loading = None;
+                    graph.rows.extend(page.rows.iter().cloned());
+                    graph.lanes = lanes.clone();
+                    graph.has_more = page.has_more;
+                }
+                self.scm_graph_more();
+                self.schedule_redraw();
+                // A read: nothing to refresh.
+                return;
+            }
             Ok(ScmReply::StashFiles { index, files }) => {
                 self.sidebar.scm.stash_files.insert(*index, files.clone());
             }
@@ -1825,7 +1911,13 @@ impl App {
         if stashes(&self.repo_info) != stashes(&info) {
             self.scm_stashes_changed();
         }
+        let changed = self.repo_info != info;
         self.repo_info = info;
+        // Branches, tags or HEAD moved (or the first answer): the graph
+        // reads its first page again.
+        if changed && self.repo_info.is_some() {
+            self.scm_graph_reload();
+        }
     }
 
     /// New changes arrived: the selection keeps the rows still listed.

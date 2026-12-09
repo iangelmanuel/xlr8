@@ -6,6 +6,7 @@
 //! draws it.
 
 pub mod branch_picker;
+pub mod graph;
 pub mod message;
 pub mod view;
 
@@ -266,6 +267,8 @@ pub struct ScmPanel {
     pub stash_expanded: HashSet<u32>,
     /// Files of the stash entries listed so far.
     pub stash_files: HashMap<u32, Vec<String>>,
+    /// The Graph section.
+    pub graph: graph::GraphState,
 }
 
 impl ScmPanel {

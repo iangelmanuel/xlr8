@@ -142,6 +142,16 @@ pub enum ScmOp {
     StashFiles {
         index: u32,
     },
+    /// One page of the commit graph: `count` commits after `skip`, lanes
+    /// going on from `lanes` (answers [`ScmReply::Graph`]).
+    GraphPage {
+        scope: super::graph::GraphScope,
+        /// The current branch has an upstream (from RepoInfo).
+        has_upstream: bool,
+        skip: usize,
+        count: usize,
+        lanes: super::graph::LaneState,
+    },
     /// `git tag <name>` at HEAD; with a message, an annotated tag
     /// (`-a -m`).
     CreateTag {
@@ -217,6 +227,11 @@ pub enum ScmReply {
     },
     /// Undo Last Commit found the commit on a remote branch: ask first.
     ConfirmUndoPublished,
+    /// A page of the graph and the lanes open after it.
+    Graph {
+        page: super::graph::GraphPage,
+        lanes: super::graph::LaneState,
+    },
     /// The files a stash changed (untracked ones included), repo-relative.
     StashFiles {
         index: u32,
@@ -325,6 +340,18 @@ pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<Scm
         ScmOp::PushTags => remote::push_tags(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
         ScmOp::StashFiles { index } => stash_files(repo, *index),
+        ScmOp::GraphPage {
+            scope,
+            has_upstream,
+            skip,
+            count,
+            lanes,
+        } => {
+            let mut lanes = lanes.clone();
+            let page =
+                super::graph::load_page(repo, *scope, *has_upstream, *skip, *count, &mut lanes)?;
+            Ok(ScmReply::Graph { page, lanes })
+        }
         _ => run_simple(repo, op).map(|()| ScmReply::Done),
     }
 }
@@ -587,7 +614,7 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
             stop_on_conflicts(repo, git(repo, &["stash", verb, &stash]))
         }
         ScmOp::StashDrop { index } => git(repo, &["stash", "drop", &format!("stash@{{{index}}}")]),
-        ScmOp::StashFiles { .. } => Ok(()),
+        ScmOp::StashFiles { .. } | ScmOp::GraphPage { .. } => Ok(()),
         ScmOp::Merge { branch } => {
             stop_on_conflicts(repo, git(repo, &["merge", "--no-edit", branch]))
         }
