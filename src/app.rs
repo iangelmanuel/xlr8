@@ -142,6 +142,8 @@ pub struct App {
     scm_worker: ScmWorker,
     /// Operations sent to `scm-worker` and not answered yet.
     scm_pending: Vec<scm_ui::PendingScm>,
+    /// The automatic fetch's clock (SPEC 17).
+    auto_fetch: crate::scm::autofetch::AutoFetch,
     /// What the remote picker was opened for.
     scm_remote_need: Option<scm_ui::RemoteNeed>,
     /// The command the next spawned terminal runs («Run in Terminal»).
@@ -635,6 +637,7 @@ impl App {
             scm_worker: ScmWorker::spawn(proxy.clone()),
             scm_pending: Vec::new(),
             scm_remote_need: None,
+            auto_fetch: Default::default(),
             next_spawn_command: None,
             spawn_commands: std::collections::HashMap::new(),
             git_generation: 0,
@@ -6535,6 +6538,12 @@ impl ApplicationHandler<UserEvent> for App {
                 for warning in &warnings {
                     log::warn!("config: {warning}");
                 }
+                // A new auto-fetch interval starts its clock again.
+                if settings.config.source_control.auto_fetch_minutes
+                    != self.settings.config.source_control.auto_fetch_minutes
+                {
+                    self.auto_fetch.reset();
+                }
                 if self.apply_settings(*settings, changed_at)
                     && let Some(text) = notice_text(&warnings)
                 {
@@ -6853,6 +6862,7 @@ impl ApplicationHandler<UserEvent> for App {
         // scm-worker runs something (SPEC 17).
         self.sync_git_output();
         let spinner_at = (!self.scm_pending.is_empty()).then_some(now + scm_ui::SPINNER_FRAME);
+        let auto_fetch_at = self.auto_fetch_tick(now);
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
@@ -6874,6 +6884,7 @@ impl ApplicationHandler<UserEvent> for App {
             shutdown_at,
             background_at,
             spinner_at,
+            auto_fetch_at,
         ]
         .into_iter()
         .flatten()

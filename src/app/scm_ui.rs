@@ -19,6 +19,7 @@ use crate::config::SmartCommit;
 use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
+use crate::scm::autofetch::FetchConditions;
 use crate::scm::ops::{CheckoutMode, CommitFollowUp, ScmError, ScmOp, ScmReply};
 use crate::scm::output;
 use crate::scm::patch::{HunkAction, HunkRange};
@@ -57,6 +58,9 @@ pub(super) struct PendingScm {
     /// A network operation: the status line offers Cancel, and a timeout
     /// or missing credentials offer «Run in Terminal» with this command.
     pub(super) network: Option<String>,
+    /// The automatic fetch: a failure is only logged (no toast every few
+    /// minutes).
+    quiet: bool,
 }
 
 /// A network operation that needs a remote when the branch has no
@@ -252,6 +256,7 @@ impl App {
             target,
             follow,
             network,
+            quiet: false,
         });
         self.schedule_redraw();
     }
@@ -868,6 +873,49 @@ impl App {
         );
     }
 
+    /// The automatic fetch's conditions now.
+    fn auto_fetch_conditions(&self) -> FetchConditions {
+        FetchConditions {
+            minutes: self.settings.config.source_control.auto_fetch_minutes,
+            focused: self.window_focused,
+            has_remote: self
+                .repo_info
+                .as_ref()
+                .is_some_and(|i| !i.remotes.is_empty()),
+            busy: !self.scm_pending.is_empty(),
+        }
+    }
+
+    /// Runs the automatic fetch when it is due; returns when to check
+    /// again (`None`: off, out of focus or no remote).
+    pub(super) fn auto_fetch_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.bench.is_some() {
+            return None;
+        }
+        let conditions = self.auto_fetch_conditions();
+        if self.auto_fetch.due(now, conditions) {
+            self.auto_fetch.started(now);
+            self.scm_submit(
+                ScmOp::Fetch {
+                    remote: None,
+                    prune: false,
+                    all: false,
+                },
+                "Fetching\u{2026}",
+                "Fetch",
+                ScmTarget::Sync,
+            );
+            if let Some(p) = self.scm_pending.last_mut() {
+                p.quiet = true;
+            }
+        }
+        // Overdue (another operation is running): check again in a second,
+        // never in a busy loop.
+        self.auto_fetch
+            .next_at(self.auto_fetch_conditions())
+            .map(|at| at.max(now + Duration::from_secs(1)))
+    }
+
     /// Push (Force with Lease) asks first.
     fn scm_confirm_force_push(&mut self) {
         self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
@@ -1196,6 +1244,12 @@ impl App {
             .iter()
             .position(|p| p.id == id)
             .map(|i| self.scm_pending.remove(i));
+        if let (Err(err), true) = (&result, pending.as_ref().is_some_and(|p| p.quiet)) {
+            log::info!("automatic fetch in {} failed: {err:?}", repo.display());
+            self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
+        }
         match &result {
             Ok(ScmReply::Done) => {
                 if let Some(ScmFollow::ClearDraft(root)) = pending.as_ref().map(|p| &p.follow)

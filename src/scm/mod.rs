@@ -6,6 +6,7 @@
 //! because two at once would collide on `index.lock`. When an operation ends
 //! the UI gets `UserEvent::ScmDone` and forces a `git-worker` refresh.
 
+pub mod autofetch;
 pub mod exec;
 pub mod ops;
 pub mod output;
