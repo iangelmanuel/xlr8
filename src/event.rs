@@ -145,6 +145,12 @@ pub enum UserEvent {
         entries: Result<Vec<DirEntryInfo>, String>,
         truncated: u32,
     },
+    /// `scm-worker` finished operation `id` on the repo at `repo` (SPEC 17).
+    ScmDone {
+        id: u64,
+        repo: PathBuf,
+        result: Result<(), crate::scm::ops::ScmError>,
+    },
     /// The git worker listed the changes of the repo containing `root`
     /// (SPEC 13); `None` outside a repository.
     ChangesUpdated {
@@ -342,6 +348,12 @@ impl fmt::Debug for UserEvent {
                 .field("node", node)
                 .field("entries", &entries.as_ref().map(Vec::len))
                 .field("truncated", truncated)
+                .finish(),
+            Self::ScmDone { id, repo, result } => f
+                .debug_struct("ScmDone")
+                .field("id", id)
+                .field("repo", repo)
+                .field("result", result)
                 .finish(),
             Self::ChangesUpdated {
                 generation,

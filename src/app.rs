@@ -51,6 +51,8 @@ use crate::renderer::{
     BarStyle, FontParams, Highlights, OverlayBar, ProjectedRow, RenderError, Renderer,
     ViewportInsets, has_damage,
 };
+use crate::scm::ScmWorker;
+use crate::scm::ops::ScmError;
 use crate::scroll::{WheelAccel, alternate_scroll_bytes};
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
@@ -136,6 +138,9 @@ pub struct App {
     home_dir: Option<PathBuf>,
     /// Background git status worker.
     git_worker: GitWorker,
+    /// Source Control write operations, one at a time (SPEC 17).
+    #[allow(dead_code)] // used by the Source Control panel (SPEC 17, step 5)
+    scm_worker: ScmWorker,
     /// Latest git query generation accepted by the UI thread.
     git_generation: u64,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
@@ -618,6 +623,7 @@ impl App {
             tabs: TabManager::new(),
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             git_worker: GitWorker::spawn(proxy.clone()),
+            scm_worker: ScmWorker::spawn(proxy.clone()),
             git_generation: 0,
             proxy,
             prompt: Prompt::None,
@@ -2409,6 +2415,15 @@ impl App {
         let cwds = self.tabs.tabs().iter().filter_map(|t| t.cwd.clone());
         self.git_worker.request_many(cwds);
         self.request_changes();
+    }
+
+    /// `UserEvent::ScmDone`: the repo changed, so every status and the
+    /// changes list are refreshed now (forced, skipping the cache).
+    fn on_scm_done(&mut self, id: u64, repo: &Path, result: Result<(), ScmError>) {
+        if let Err(err) = &result {
+            log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());
+        }
+        self.refresh_all_git_statuses();
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -6545,6 +6560,7 @@ impl ApplicationHandler<UserEvent> for App {
                 entries,
                 truncated,
             } => self.on_dir_listed(generation, node, entries, truncated),
+            UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
             UserEvent::ChangesUpdated {
                 generation,
                 root,
