@@ -546,6 +546,8 @@ fn tab_meta(
 ) -> TabMeta {
     let view = match &tab.view {
         TabView::Terminal => None,
+        // The Git Output window has no file to reopen.
+        TabView::File(view) if view.git_output.is_some() => None,
         TabView::File(view) => Some(ViewSnapshot::File {
             path: view.path.clone(),
             top_line: view.scroll_line.max(0.0) as u32,

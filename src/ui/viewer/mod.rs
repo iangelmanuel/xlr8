@@ -389,6 +389,9 @@ pub struct FileView {
     pub force_plain: bool,
     pub layout: ViewerLayout,
     pub highlight: HighlightCache,
+    /// The Git Output window (SPEC 17): an in-memory text, no file behind
+    /// it. Holds the newest log entry shown.
+    pub git_output: Option<u64>,
 }
 
 impl FileView {
@@ -407,6 +410,7 @@ impl FileView {
             force_plain: false,
             layout: ViewerLayout::default(),
             highlight: HighlightCache::default(),
+            git_output: None,
         }
     }
 
@@ -566,6 +570,8 @@ struct HeaderInfo<'a> {
     toggle: Option<bool>,
     /// The diff's mode and layout.
     diff: Option<(DiffMode, DiffLayout)>,
+    /// No file behind the text (Git Output): no path buttons.
+    in_memory: bool,
 }
 
 /// Draws `view` in `params.area`: header, then the code, the diff or an
@@ -625,6 +631,7 @@ pub fn render_viewer(
                 goto: view.goto.as_deref(),
                 toggle: params.badge.map(|_| false),
                 diff: None,
+                in_memory: view.git_output.is_some(),
             };
             render_header(&mut p, &info, params, ui, hits, header);
             view.layout = layout;
@@ -662,6 +669,7 @@ pub fn render_viewer(
                 goto: None,
                 toggle: Some(true),
                 diff: Some((view.mode, shown)),
+                in_memory: false,
             };
             render_header(&mut p, &info, params, ui, hits, header);
             view.layout = layout;
@@ -749,15 +757,17 @@ fn render_header(
         };
         buttons.push((ViewerAction::Maximize, Icon::Monitor, tip.to_owned()));
     }
-    buttons.extend([
-        (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
-        (
-            ViewerAction::OpenInEditor,
-            Icon::ExternalLink,
-            format!("Open in {}", params.editor_name),
-        ),
-        (ViewerAction::Search, Icon::Search, find.to_owned()),
-    ]);
+    if !info.in_memory {
+        buttons.extend([
+            (ViewerAction::CopyPath, Icon::Copy, "Copy path".to_owned()),
+            (
+                ViewerAction::OpenInEditor,
+                Icon::ExternalLink,
+                format!("Open in {}", params.editor_name),
+            ),
+        ]);
+    }
+    buttons.push((ViewerAction::Search, Icon::Search, find.to_owned()));
     match info.toggle {
         Some(true) => buttons.push((
             ViewerAction::ToggleDiff,

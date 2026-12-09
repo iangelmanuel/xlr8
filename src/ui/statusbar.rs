@@ -152,6 +152,7 @@ pub fn render_statusbar(
     cwd: Option<&Path>,
     home: Option<&Path>,
     git: Option<&GitStatus>,
+    activity: Option<&str>,
     theme: &Theme,
     bar: Rect,
     scale: f32,
@@ -258,6 +259,23 @@ pub fn render_statusbar(
             tooltip: Some(git_tooltip(git)),
             enabled: false,
         });
+        right -= group_gap;
+    }
+
+    // A running source control operation (SPEC 17): «Pushing…».
+    if let Some(activity) = activity {
+        let shaped = p.styled(activity, medium, Some(p.s(STATUS_BRANCH_MAX_W)));
+        right -= shaped.width.ceil();
+        p.emit_centered_y(&shaped, right, inner.y, inner.h, muted, bar);
+        right -= gap + icon_px;
+        super::widgets::spinner(
+            &mut p,
+            Rect::new(right, inner.y, icon_px, inner.h),
+            icon_px * 0.8,
+            muted,
+            bar,
+            std::time::Instant::now(),
+        );
         right -= group_gap;
     }
 

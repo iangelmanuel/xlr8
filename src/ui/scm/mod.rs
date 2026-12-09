@@ -35,6 +35,32 @@ impl ScmSection {
     }
 }
 
+/// A button shown on a hovered file row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScmRowAction {
+    OpenFile,
+    Stage,
+    Unstage,
+}
+
+/// A button shown on a hovered section header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScmSectionAction {
+    StageAll,
+    UnstageAll,
+}
+
+/// What a running operation was started from: that button shows a spinner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScmTarget {
+    /// A file row's button (or the keyboard on it).
+    Row(RowKey),
+    /// A section header's button.
+    Section(ScmSection),
+    /// The panel as a whole (context menu, palette).
+    Panel,
+}
+
 /// What the panel knows about the repository.
 #[derive(Debug, Clone, Copy)]
 pub enum ScmView<'a> {

@@ -18,13 +18,14 @@ pub const INDEX_LOCK_RETRY: Duration = Duration::from_millis(500);
 
 /// A write operation on a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // built by the Source Control panel (SPEC 17, step 5)
 pub enum ScmOp {
     /// Paths relative to the repo root.
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
     StageAll,
     UnstageAll,
+    /// «Add to .gitignore»: appends each path, anchored to the root.
+    Ignore(Vec<PathBuf>),
 }
 
 /// What `scm-worker` runs: `op` on the repo at `repo` (its root).
@@ -81,6 +82,7 @@ pub fn run(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
             }
         }
         ScmOp::StageAll => git(repo, &["add", "-A"]),
+        ScmOp::Ignore(paths) => append_gitignore(repo, paths),
         ScmOp::UnstageAll => {
             if has_head(repo) {
                 git(repo, &["reset", "-q"])
@@ -92,6 +94,64 @@ pub fn run(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
             }
         }
     }
+}
+
+/// Appends `paths` to the root `.gitignore` (one pattern per line, anchored
+/// with `/`, special characters escaped), on its own line after the file's
+/// last one; patterns already there are skipped.
+fn append_gitignore(repo: &Path, paths: &[PathBuf]) -> Result<(), ScmError> {
+    let file = repo.join(".gitignore");
+    let io = |err: std::io::Error| ScmError::Git {
+        code: -1,
+        stderr: format!("cannot write .gitignore: {err}"),
+    };
+    let current = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(io(err)),
+    };
+    let existing: Vec<&str> = current.lines().map(str::trim_end).collect();
+    let mut added = String::new();
+    for path in paths {
+        let pattern = ignore_pattern(&path_bytes(path));
+        if !existing.contains(&pattern.as_str()) && !added.lines().any(|l| l == pattern) {
+            added.push_str(&pattern);
+            added.push('\n');
+        }
+    }
+    if added.is_empty() {
+        return Ok(());
+    }
+    let newline = if current.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut text = current;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(newline);
+    }
+    text.push_str(&added.replace('\n', newline));
+    std::fs::write(&file, text).map_err(io)
+}
+
+/// A `.gitignore` line matching exactly `rel` from the repo root.
+fn ignore_pattern(rel: &str) -> String {
+    let mut out = String::from("/");
+    for c in rel.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    // Trailing spaces are ignored by git unless escaped.
+    let trimmed = out.trim_end_matches(' ').len();
+    let spaces = out.len() - trimmed;
+    out.truncate(trimmed);
+    for _ in 0..spaces {
+        out.push_str("\\ ");
+    }
+    out
 }
 
 /// `true` when `HEAD` points at a commit (not an unborn branch).
@@ -289,6 +349,33 @@ mod tests {
             }
         );
         let _ = std::fs::remove_file(&lock);
+    }
+
+    #[test]
+    fn ignore_appends_anchored_patterns_once() {
+        let Some(repo) = TempRepo::new("ops-ignore") else {
+            return;
+        };
+        repo.write(".gitignore", "target/");
+        repo.write("logs/a.log", "x\n");
+        repo.write("[x] #1.txt", "y\n");
+        let paths = vec![PathBuf::from("logs/a.log"), PathBuf::from("[x] #1.txt")];
+        run(repo.path(), &ScmOp::Ignore(paths.clone())).expect("ignore");
+        run(repo.path(), &ScmOp::Ignore(paths)).expect("ignore again");
+        let text = std::fs::read_to_string(repo.path().join(".gitignore")).expect("read");
+        assert_eq!(text, "target/\n/logs/a.log\n/\\[x\\] \\#1.txt\n");
+        // git agrees: both files are ignored now.
+        let status = repo.git(&["status", "--porcelain", "--untracked-files=all"]);
+        assert!(
+            !status.contains("a.log") && !status.contains("#1"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn ignore_patterns_escape_trailing_spaces() {
+        assert_eq!(ignore_pattern("a b "), "/a b\\ ");
+        assert_eq!(ignore_pattern("!x"), "/\\!x");
     }
 
     #[test]

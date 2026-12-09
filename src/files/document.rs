@@ -123,6 +123,31 @@ pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenE
     })
 }
 
+/// A document made from `text` instead of a file (the Git Output window,
+/// SPEC 17): plain, never highlighted. `path` only names it.
+pub fn from_text(id: DocId, path: &Path, text: String) -> Document {
+    let text = normalize_newlines(text);
+    let starts = line_starts(&text);
+    let max_columns = (0..starts.len())
+        .map(|i| {
+            let start = starts[i] as usize;
+            let end = starts
+                .get(i + 1)
+                .map_or(text.len(), |&n| (n as usize).saturating_sub(1));
+            display_columns(text.get(start..end).unwrap_or(""))
+        })
+        .max()
+        .unwrap_or(0);
+    Document {
+        id,
+        path: path.to_path_buf(),
+        text: Arc::from(text),
+        line_starts: Arc::from(starts),
+        plain: true,
+        max_columns: u32::try_from(max_columns).unwrap_or(u32::MAX),
+    }
+}
+
 /// A NUL byte in `head` (a UTF-16 file, with its byte order mark, is text).
 pub fn is_binary(head: &[u8]) -> bool {
     if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {

@@ -279,7 +279,7 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
-                let view = t.view.file()?;
+                let view = t.view.file().filter(|v| v.git_output.is_none())?;
                 let parent = view.path.parent()?;
                 dirs.iter()
                     .any(|d| d == parent)
@@ -323,7 +323,7 @@ impl App {
             let line = diff.model.as_ref().map(|_| diff.top_new_line());
             return Some(EditorRequest::File(diff.path.clone(), line));
         }
-        let view = self.active_file_view()?;
+        let view = self.active_file_view().filter(|v| v.git_output.is_none())?;
         let line = view.doc.as_ref().map(|_| view.editor_line());
         Some(EditorRequest::File(view.path.clone(), line))
     }
@@ -555,6 +555,10 @@ impl App {
         match action {
             ViewerAction::Maximize => {}
             ViewerAction::Close => self.close_viewer(),
+            ViewerAction::CopyPath | ViewerAction::Reveal
+                if self
+                    .active_file_view()
+                    .is_some_and(|v| v.git_output.is_some()) => {}
             ViewerAction::CopyPath => self
                 .clipboard
                 .store(ClipboardKind::Clipboard, path.display().to_string()),

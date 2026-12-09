@@ -16,7 +16,51 @@ use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::widgets::{self, Painter};
 
-use super::{RowKey, ScmPanel, ScmRow, ScmView, row_id, rows, stat_label};
+use super::{
+    RowKey, ScmPanel, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, ScmView,
+    row_id, rows, stat_label,
+};
+
+/// A small icon button of a hovered row: the icon, or a spinner while
+/// `busy`. Registers its hit region (on top of the row's).
+#[allow(clippy::too_many_arguments)]
+fn row_button(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    icon: Icon,
+    id: WidgetId,
+    tip: &str,
+    busy: bool,
+    clip: Rect,
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let icon_px = p.s(ICON_SM);
+    if busy {
+        widgets::spinner(p, rect, icon_px * 0.8, rgba(t.text_muted, 1.0), clip, now);
+        return;
+    }
+    let hover = ui_state.hover_t(id, now);
+    if hover > 0.001 {
+        let tint = p.fg(StateAlpha::PRESSED * hover);
+        p.rect(rect, tint, None, p.s(RADIUS_MD), clip);
+    }
+    let color = if hover > 0.5 {
+        p.fg(1.0)
+    } else {
+        rgba(t.text_muted, 1.0)
+    };
+    p.icon(icon, rect, icon_px, color, clip);
+    hits.push(HitRegion {
+        id,
+        rect: rect.intersect(clip),
+        cursor: CursorIcon::Pointer,
+        tooltip: Some(tip.to_owned()),
+        enabled: true,
+    });
+}
 
 /// Paints the panel into `area` (below the tools panel's search field).
 /// `focused`: the list has the keyboard.
@@ -29,6 +73,7 @@ pub(crate) fn render_scm(
     ui_state: &UiState,
     area: Rect,
     focused: bool,
+    busy: &[ScmTarget],
     now: Instant,
     hits: &mut Vec<HitRegion>,
 ) {
@@ -154,6 +199,13 @@ pub(crate) fn render_scm(
                 collapsed,
             } => {
                 let id = WidgetId::ScmSectionHeader(section);
+                hits.push(HitRegion {
+                    id,
+                    rect: clip,
+                    cursor: CursorIcon::Pointer,
+                    tooltip: None,
+                    enabled: true,
+                });
                 let hover = ui_state.hover_t(id, now);
                 if hover > 0.001 {
                     let tint = p.fg(StateAlpha::HOVER * hover);
@@ -188,19 +240,48 @@ pub(crate) fn render_scm(
                     c,
                     clip,
                 );
-                let title_w = (pill.x - gap - title_x).max(0.0);
+                // Its action left of the count, while hovered (or running).
+                let action = match section {
+                    ScmSection::Staged => {
+                        (ScmSectionAction::UnstageAll, Icon::Minus, "Unstage All")
+                    }
+                    ScmSection::Changes => (ScmSectionAction::StageAll, Icon::Plus, "Stage All"),
+                };
+                let action_id = WidgetId::ScmSectionAction(section, action.0);
+                let section_busy = busy.contains(&ScmTarget::Section(section));
+                let header_hovered = matches!(
+                    ui_state.hovered,
+                    Some(h) if h == id || h == action_id
+                );
+                let mut title_right = pill.x - gap;
+                if count > 0 && (header_hovered || section_busy) {
+                    let size = rect.h - p.s(SPACE[1]);
+                    let slot = Rect::new(
+                        pill.x - p.s(SPACE[1]) - size,
+                        rect.y + ((rect.h - size) * 0.5).floor(),
+                        size,
+                        size,
+                    );
+                    row_button(
+                        p,
+                        ui_state,
+                        hits,
+                        slot,
+                        action.1,
+                        action_id,
+                        action.2,
+                        section_busy,
+                        clip,
+                        now,
+                    );
+                    title_right = slot.x - gap;
+                }
+                let title_w = (title_right - title_x).max(0.0);
                 if title_w > 4.0 {
                     let shaped = p.styled(section.title(), LABEL_STRONG, Some(title_w));
                     let fg = p.fg(0.85);
                     p.emit_centered_y(&shaped, title_x, rect.y, rect.h, fg, clip);
                 }
-                hits.push(HitRegion {
-                    id,
-                    rect: clip,
-                    cursor: CursorIcon::Pointer,
-                    tooltip: None,
-                    enabled: true,
-                });
                 continue;
             }
             ScmRow::File { index, staged } => (index, staged),
@@ -212,7 +293,20 @@ pub(crate) fn render_scm(
             path: file.path.clone(),
             staged,
         };
-        let id = WidgetId::ScmFile(row_id(index, staged));
+        let rid = row_id(index, staged);
+        let id = WidgetId::ScmFile(rid);
+        hits.push(HitRegion {
+            id,
+            rect: clip,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(file.path.clone()),
+            enabled: true,
+        });
+        let row_busy = busy.iter().any(|b| *b == ScmTarget::Row(key.clone()));
+        let row_hovered = matches!(
+            ui_state.hovered,
+            Some(WidgetId::ScmFile(h) | WidgetId::ScmRowAction(h, _)) if h == rid
+        );
         if state.is_selected(&key) {
             let fill = if focused {
                 rgba(t.accent_soft, 1.0)
@@ -253,13 +347,44 @@ pub(crate) fn render_scm(
             );
             right = slot_x - gap;
         }
-        let (plus, minus) = stat_label(stat);
-        for (text, color) in [(minus, t.git_deleted), (plus, t.git_added)] {
-            if let Some(text) = text {
-                let shaped = p.styled(&text, CAPTION, None);
-                right -= shaped.width;
-                p.emit_centered_y(&shaped, right, rect.y, rect.h, rgba(color, 1.0), clip);
+        if row_hovered || row_busy {
+            // Buttons instead of `+N −M`: stage/unstage, then open file.
+            let size = rect.h - p.s(SPACE[1]);
+            let y = rect.y + ((rect.h - size) * 0.5).floor();
+            let (side, side_icon, side_tip) = if staged {
+                (ScmRowAction::Unstage, Icon::Minus, "Unstage Changes")
+            } else {
+                (ScmRowAction::Stage, Icon::Plus, "Stage Changes")
+            };
+            for (action, icon, tip) in [
+                (side, side_icon, side_tip),
+                (ScmRowAction::OpenFile, Icon::FileText, "Open File"),
+            ] {
+                right -= size;
+                let spin = row_busy && action == side;
+                row_button(
+                    p,
+                    ui_state,
+                    hits,
+                    Rect::new(right, y, size, size),
+                    icon,
+                    WidgetId::ScmRowAction(rid, action),
+                    tip,
+                    spin,
+                    clip,
+                    now,
+                );
                 right -= p.s(SPACE[1]);
+            }
+        } else {
+            let (plus, minus) = stat_label(stat);
+            for (text, color) in [(minus, t.git_deleted), (plus, t.git_added)] {
+                if let Some(text) = text {
+                    let shaped = p.styled(&text, CAPTION, None);
+                    right -= shaped.width;
+                    p.emit_centered_y(&shaped, right, rect.y, rect.h, rgba(color, 1.0), clip);
+                    right -= p.s(SPACE[1]);
+                }
             }
         }
 
@@ -302,12 +427,5 @@ pub(crate) fn render_scm(
                 );
             }
         }
-        hits.push(HitRegion {
-            id,
-            rect: clip,
-            cursor: CursorIcon::Pointer,
-            tooltip: Some(file.path.clone()),
-            enabled: true,
-        });
     }
 }

@@ -288,6 +288,8 @@ pub struct SidebarParams<'a> {
     pub changes: ScmView<'a>,
     /// The Source Control list has the keyboard.
     pub scm_focused: bool,
+    /// Buttons of the Source Control panel whose operation is running.
+    pub scm_busy: &'a [super::scm::ScmTarget],
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
     /// `Some`: the tools panel, on this tab (its header shows the tabs).
@@ -603,6 +605,7 @@ pub fn render_panel(
                 ui_state,
                 area.intersect(clip),
                 params.scm_focused,
+                params.scm_busy,
                 now,
                 hits,
             );
@@ -847,6 +850,7 @@ pub fn render_explorer_float(
             ui_state,
             area,
             params.scm_focused,
+            params.scm_busy,
             now,
             hits,
         );

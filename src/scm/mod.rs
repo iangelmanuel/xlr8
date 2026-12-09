@@ -61,7 +61,6 @@ impl ScmWorker {
 
     /// Queues `op` on the repo at `repo` (its root); returns the id that
     /// `ScmDone` carries.
-    #[allow(dead_code)] // called from the Source Control panel (SPEC 17, step 5)
     pub fn submit(&self, repo: PathBuf, op: ScmOp) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if self.tx.send(ScmRequest { id, repo, op }).is_err() {

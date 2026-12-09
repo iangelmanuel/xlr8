@@ -849,6 +849,40 @@ pub fn tooltip(
 /// Empty state centered in `rect`: an [`ICON_LG`] icon, a [`TITLE`] and a
 /// [`BODY`] hint in `text_muted`. No images.
 /// Returns the bottom of the hint, for a link below it.
+/// Period of one turn of [`spinner`].
+pub const SPINNER_PERIOD_MS: u128 = 960;
+
+/// A busy indicator (SPEC 17): eight dots on a circle centered in `slot`,
+/// `size` across, the brightest one turning with time. Drawn with rects, so
+/// it costs no new pipeline; the caller keeps redrawing while it shows.
+pub fn spinner(p: &mut Painter, slot: Rect, size: f32, color: [f32; 4], clip: Rect, now: Instant) {
+    const DOTS: usize = 8;
+    let phase = (now.saturating_duration_since(spinner_epoch()).as_millis() % SPINNER_PERIOD_MS)
+        as f32
+        / SPINNER_PERIOD_MS as f32;
+    let head = (phase * DOTS as f32).floor() as usize % DOTS;
+    let cx = slot.x + slot.w * 0.5;
+    let cy = slot.y + slot.h * 0.5;
+    let dot = (size * 0.2).max(2.0);
+    let r = (size - dot) * 0.5;
+    for i in 0..DOTS {
+        let angle = i as f32 / DOTS as f32 * std::f32::consts::TAU;
+        let age = (head + DOTS - i) % DOTS;
+        let alpha = 1.0 - age as f32 / DOTS as f32 * 0.85;
+        let x = cx + r * angle.sin() - dot * 0.5;
+        let y = cy - r * angle.cos() - dot * 0.5;
+        let mut c = color;
+        c[3] *= alpha;
+        p.rect(Rect::new(x, y, dot, dot), c, None, dot * 0.5, clip);
+    }
+}
+
+/// A fixed origin so every spinner turns in step.
+fn spinner_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
 pub fn empty_state(p: &mut Painter, rect: Rect, icon: Icon, title: &str, hint: &str) -> f32 {
     let t = *p.tokens();
     let max_w = (rect.w - p.s(SPACE[6]) * 2.0).max(0.0);

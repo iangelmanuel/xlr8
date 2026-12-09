@@ -52,7 +52,6 @@ use crate::renderer::{
     ViewportInsets, has_damage,
 };
 use crate::scm::ScmWorker;
-use crate::scm::ops::ScmError;
 use crate::scroll::{WheelAccel, alternate_scroll_bytes};
 use crate::search::{SearchState, scroll_delta};
 use crate::session::{Launch, TermSession, TermSize};
@@ -140,8 +139,9 @@ pub struct App {
     /// Background git status worker.
     git_worker: GitWorker,
     /// Source Control write operations, one at a time (SPEC 17).
-    #[allow(dead_code)] // used by the Source Control panel (SPEC 17, step 5)
     scm_worker: ScmWorker,
+    /// Operations sent to `scm-worker` and not answered yet.
+    scm_pending: Vec<scm_ui::PendingScm>,
     /// Latest git query generation accepted by the UI thread.
     git_generation: u64,
     /// Whether the pointer is currently over chrome (bars/toasts), so leaving
@@ -625,6 +625,7 @@ impl App {
             clipboard: ClipboardWorker::spawn(proxy.clone()),
             git_worker: GitWorker::spawn(proxy.clone()),
             scm_worker: ScmWorker::spawn(proxy.clone()),
+            scm_pending: Vec::new(),
             git_generation: 0,
             proxy,
             prompt: Prompt::None,
@@ -2418,15 +2419,6 @@ impl App {
         self.request_changes();
     }
 
-    /// `UserEvent::ScmDone`: the repo changed, so every status and the
-    /// changes list are refreshed now (forced, skipping the cache).
-    fn on_scm_done(&mut self, id: u64, repo: &Path, result: Result<(), ScmError>) {
-        if let Err(err) = &result {
-            log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());
-        }
-        self.refresh_all_git_statuses();
-    }
-
     /// Requests a redraw, at most one per refresh interval: immediately if
     /// the last frame is old enough, otherwise deferred to the next slot.
     fn schedule_redraw(&mut self) {
@@ -3427,7 +3419,9 @@ impl App {
             self.schedule_redraw();
         }
         let hovered_toast = match self.ui_state.hovered {
-            Some(WidgetId::ToastBody(id) | WidgetId::ToastClose(id)) => Some(id),
+            Some(
+                WidgetId::ToastBody(id) | WidgetId::ToastClose(id) | WidgetId::ToastAction(id),
+            ) => Some(id),
             _ => None,
         };
         self.toasts.set_hovered(hovered_toast, now);
@@ -3744,7 +3738,13 @@ impl App {
             && matches!(self.prompt, Prompt::ScmList)
             && !matches!(
                 self.ui_state.hit_test(pos[0], pos[1]).map(|h| h.id),
-                Some(WidgetId::ScmFile(_) | WidgetId::ScmSectionHeader(_) | WidgetId::ScmRefresh)
+                Some(
+                    WidgetId::ScmFile(_)
+                        | WidgetId::ScmSectionHeader(_)
+                        | WidgetId::ScmRefresh
+                        | WidgetId::ScmRowAction(..)
+                        | WidgetId::ScmSectionAction(..)
+                )
             )
         {
             self.prompt = Prompt::None;
@@ -4202,6 +4202,13 @@ impl App {
                                 self.scm_toggle_section(section);
                             }
                             WidgetId::ScmRefresh => self.scm_refresh(),
+                            WidgetId::ScmRowAction(row, action) => {
+                                self.scm_row_action(row, action);
+                            }
+                            WidgetId::ScmSectionAction(_, action) => {
+                                self.scm_section_action(action);
+                            }
+                            WidgetId::ToastAction(id) => self.toast_action(id),
                             WidgetId::FilesRepoRoot => self.files_go_to_repo_root(),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
@@ -6757,6 +6764,10 @@ impl ApplicationHandler<UserEvent> for App {
             validate_at = json.validate_at;
         }
         let bell_at = self.tabs.active().and_then(|tab| tab.bell.hide_at());
+        // The Git Output window follows the log; spinners turn while
+        // scm-worker runs something (SPEC 17).
+        self.sync_git_output();
+        let spinner_at = (!self.scm_pending.is_empty()).then_some(now + scm_ui::SPINNER_FRAME);
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
@@ -6777,6 +6788,7 @@ impl ApplicationHandler<UserEvent> for App {
             session_at,
             shutdown_at,
             background_at,
+            spinner_at,
         ]
         .into_iter()
         .flatten()
@@ -8207,6 +8219,8 @@ impl ApplicationHandler<UserEvent> for App {
                                 }
                             };
                             self.panel_rects.push((section, rect));
+                            let scm_busy: Vec<_> =
+                                self.scm_pending.iter().map(|p| p.target.clone()).collect();
                             let params = SidebarParams {
                                 tabs: &sidebar_items,
                                 section,
@@ -8229,6 +8243,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 sections: sidebar_sections,
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
+                                scm_busy: &scm_busy,
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,
@@ -8272,6 +8287,7 @@ impl ApplicationHandler<UserEvent> for App {
                     cwd_path,
                     self.home_dir.as_deref(),
                     git_status,
+                    self.scm_pending.first().map(|p| p.label),
                     &self.settings.theme,
                     status_rect,
                     ui_scale,
@@ -8339,6 +8355,8 @@ impl ApplicationHandler<UserEvent> for App {
                             );
                         }
                         crate::ui::float::PanelKind::Explorer => {
+                            let scm_busy: Vec<_> =
+                                self.scm_pending.iter().map(|p| p.target.clone()).collect();
                             let params = SidebarParams {
                                 tabs: &[],
                                 section: SidebarSection::Files,
@@ -8352,6 +8370,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 sections: &[SidebarSection::Files, SidebarSection::Changes],
                                 files_focused: matches!(self.prompt, Prompt::FilesTree),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
+                                scm_busy: &scm_busy,
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,

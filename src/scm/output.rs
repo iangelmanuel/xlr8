@@ -106,7 +106,6 @@ pub fn record(
 }
 
 /// Every stored entry, oldest first.
-#[allow(dead_code)] // read by the Git Output window (SPEC 17, step 5)
 pub fn entries() -> Vec<Entry> {
     match LOG.lock() {
         Ok(ring) => ring.entries.iter().cloned().collect(),
@@ -116,12 +115,46 @@ pub fn entries() -> Vec<Entry> {
 
 /// The `seq` of the newest entry (0 when empty): the Git Output window
 /// redraws only when it changes.
-#[allow(dead_code)] // read by the Git Output window (SPEC 17, step 5)
 pub fn last_seq() -> u64 {
     match LOG.lock() {
         Ok(ring) => ring.next_seq - 1,
         Err(poisoned) => poisoned.into_inner().next_seq - 1,
     }
+}
+
+/// The text of the Git Output window: one block per entry, oldest first.
+///
+/// ```text
+/// [14:02:11] C:/dev/repo
+/// $ git add -A --pathspec-from-file=- --pathspec-file-nul
+/// <output>
+/// exit 0
+/// ```
+pub fn render_text(entries: &[Entry], offset_secs: i32) -> String {
+    if entries.is_empty() {
+        return "No git commands yet.\n".to_owned();
+    }
+    let mut text = String::new();
+    for entry in entries {
+        let time = crate::localtime::time_string(entry.time, offset_secs);
+        text.push_str(&format!("[{time}] {}\n", entry.dir.display()));
+        text.push_str("$ ");
+        text.push_str(&entry.command);
+        text.push('\n');
+        if !entry.output.is_empty() {
+            text.push_str(&entry.output);
+            text.push('\n');
+        }
+        let end = match &entry.end {
+            RunEnd::Exited(code) => format!("exit {code}"),
+            RunEnd::SpawnFailed(err) => format!("failed to start: {err}"),
+            RunEnd::TimedOut => "timed out".to_owned(),
+            RunEnd::Cancelled => "cancelled".to_owned(),
+        };
+        text.push_str(&end);
+        text.push_str("\n\n");
+    }
+    text
 }
 
 fn unix_secs(time: SystemTime) -> i64 {
@@ -259,6 +292,33 @@ mod tests {
         let commands: Vec<&str> = ring.entries.iter().map(|e| e.command.as_str()).collect();
         assert_eq!(commands, ["git 2", "git 3", "git 4"]);
         assert_eq!(ring.entries.back().map(|e| e.seq), Some(5));
+    }
+
+    #[test]
+    fn text_has_one_block_per_entry() {
+        let entry = |command: &str, end: RunEnd, output: &str| Entry {
+            seq: 0,
+            time: 3_600 + 2 * 60 + 11,
+            dir: PathBuf::from("repo"),
+            command: command.to_owned(),
+            end,
+            output: output.to_owned(),
+        };
+        let text = render_text(
+            &[
+                entry("git status", RunEnd::Exited(0), ""),
+                entry("git push", RunEnd::Exited(1), "rejected"),
+                entry("git fetch", RunEnd::TimedOut, ""),
+            ],
+            0,
+        );
+        assert_eq!(
+            text,
+            "[01:02:11] repo\n$ git status\nexit 0\n\n\
+             [01:02:11] repo\n$ git push\nrejected\nexit 1\n\n\
+             [01:02:11] repo\n$ git fetch\ntimed out\n\n"
+        );
+        assert_eq!(render_text(&[], 0), "No git commands yet.\n");
     }
 
     #[test]

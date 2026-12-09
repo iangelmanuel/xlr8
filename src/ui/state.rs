@@ -77,6 +77,8 @@ pub enum WidgetId {
     StatusGit,
     ToastBody(u64),
     ToastClose(u64),
+    /// The link under a toast's message (SPEC 17).
+    ToastAction(u64),
     BlockHeader(u64),
     BlockCopyCmd(u64),
     BlockCopyOut(u64),
@@ -149,6 +151,10 @@ pub enum WidgetId {
     ScmSectionHeader(super::scm::ScmSection),
     /// «Refresh» of the Source Control repo header.
     ScmRefresh,
+    /// A button of a hovered Source Control file row (`scm::row_id`).
+    ScmRowAction(u32, super::scm::ScmRowAction),
+    /// A button of a hovered Source Control section header.
+    ScmSectionAction(super::scm::ScmSection, super::scm::ScmSectionAction),
     /// A filter result of the Files section (index in its results).
     FileHit(u32),
     /// An item of the open context menu (SPEC 13).

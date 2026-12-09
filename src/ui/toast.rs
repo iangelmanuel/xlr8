@@ -47,12 +47,29 @@ impl ToastKind {
     }
 }
 
+/// A link under a toast's message (SPEC 17): what clicking it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastAction {
+    /// «Show Output»: opens the Git Output window.
+    ShowGitOutput,
+}
+
+impl ToastAction {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ShowGitOutput => "Show Output",
+        }
+    }
+}
+
 /// One active toast notification.
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub id: u64,
     pub kind: ToastKind,
     pub message: String,
+    /// A link under the message.
+    pub action: Option<ToastAction>,
     pub created_at: Instant,
     pub expires_at: Instant,
     pub paused: bool,
@@ -92,6 +109,17 @@ impl ToastManager {
     /// Appends a toast, evicting the oldest if [`MAX_TOASTS`] are already
     /// visible. Returns the new toast's id.
     pub fn push(&mut self, kind: ToastKind, message: String, now: Instant) -> u64 {
+        self.push_with_action(kind, message, None, now)
+    }
+
+    /// [`Self::push`] with a link under the message.
+    pub fn push_with_action(
+        &mut self,
+        kind: ToastKind,
+        message: String,
+        action: Option<ToastAction>,
+        now: Instant,
+    ) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         if self.toasts.len() >= MAX_TOASTS {
@@ -101,6 +129,7 @@ impl ToastManager {
             id,
             kind,
             message,
+            action,
             created_at: now,
             expires_at: now + TOAST_DURATION,
             paused: false,
@@ -160,6 +189,14 @@ impl ToastManager {
         let before = self.leaving.len();
         self.leaving.retain(|(_, since)| now < *since + exit);
         changed || self.leaving.len() != before
+    }
+
+    /// The link of toast `id`.
+    pub fn action_of(&self, id: u64) -> Option<ToastAction> {
+        self.toasts
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.action.clone())
     }
 
     /// Earliest instant when an unpaused toast expires or a leaving one is
@@ -336,11 +373,9 @@ pub fn render_toasts(
             font_px,
             text_max_w,
         );
-        let lines_h = if line2.is_some() {
-            line_h * 2.0
-        } else {
-            line_h
-        };
+        let text_lines = if line2.is_some() { 2.0 } else { 1.0 };
+        let link_lines = if toast.action.is_some() { 1.0 } else { 0.0 };
+        let lines_h = line_h * (text_lines + link_lines);
         let toast_h = (lines_h + 2.0 * pad_y).max(icon_px + 2.0 * pad_y).round();
         let mut card = col.next_bottom(max_toast_w, toast_h);
         card.y += ((1.0 - alpha) * rise).round();
@@ -397,6 +432,31 @@ pub fn render_toasts(
         if let Some(l2) = &line2 {
             let l2 = p.styled(l2, BODY, Some(text_w));
             p.emit_centered_y(&l2, text_x, text_top + line_h, line_h, fg, card);
+        }
+        if let Some(action) = &toast.action {
+            let link_id = WidgetId::ToastAction(toast.id);
+            let hover = if leaving {
+                0.0
+            } else {
+                ui_state.hover_t(link_id, now)
+            };
+            let style = TypeStyle {
+                weight: WEIGHT_MEDIUM,
+                ..BODY
+            };
+            let shaped = p.styled(action.label(), style, Some(text_w));
+            let y = text_top + line_h * text_lines;
+            let color = lerp_color(rgba(accent, alpha), p.fg(alpha), hover * 0.4);
+            p.emit_centered_y(&shaped, text_x, y, line_h, color, card);
+            if !leaving {
+                hits.push(HitRegion {
+                    id: link_id,
+                    rect: Rect::new(text_x, y, shaped.width.ceil(), line_h),
+                    cursor: CursorIcon::Pointer,
+                    tooltip: None,
+                    enabled: true,
+                });
+            }
         }
 
         if !leaving {
@@ -460,6 +520,22 @@ mod tests {
         assert!(mgr.is_animating(gone));
         assert!(mgr.expire(gone + FAST));
         assert!(mgr.is_empty());
+    }
+
+    #[test]
+    fn actions_are_kept_per_toast() {
+        let mut mgr = ToastManager::new();
+        let t0 = Instant::now();
+        let plain = mgr.push(ToastKind::Info, "a".into(), t0);
+        let linked = mgr.push_with_action(
+            ToastKind::Error,
+            "b".into(),
+            Some(ToastAction::ShowGitOutput),
+            t0,
+        );
+        assert_eq!(mgr.action_of(plain), None);
+        assert_eq!(mgr.action_of(linked), Some(ToastAction::ShowGitOutput));
+        assert_eq!(ToastAction::ShowGitOutput.label(), "Show Output");
     }
 
     #[test]

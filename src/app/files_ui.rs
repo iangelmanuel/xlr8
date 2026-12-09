@@ -67,6 +67,8 @@ pub(super) enum FileMenuAction {
     OpenWith(u8),
     /// A session's menu (v0.17.0): on [`FileMenu::tab`].
     Session(super::tabs_ui::SessionAction),
+    /// A Source Control row's menu (SPEC 17): on [`FileMenu::change`].
+    Scm(super::scm_ui::ScmMenuAction),
 }
 
 /// The open context menu of a Files or Changes row.
@@ -771,6 +773,10 @@ impl App {
     /// Opens the context menu of a Files row, filter result or Changes row
     /// below `anchor`.
     pub(super) fn open_row_menu(&mut self, row: WidgetId, anchor: Rect) {
+        if let WidgetId::ScmFile(id) = row {
+            self.open_scm_row_menu(id, anchor);
+            return;
+        }
         let from_tree = matches!(self.prompt, Prompt::FilesTree);
         let target = match row {
             WidgetId::FileRow(node) => self.sidebar.files.tree.as_ref().and_then(|tree| {
@@ -1057,6 +1063,7 @@ impl App {
                     });
                 });
             }
+            FileMenuAction::Scm(action) => self.scm_menu_action(action, menu.change),
             FileMenuAction::Session(action) => {
                 if let Some(id) = menu.tab {
                     self.run_session_action(id, action);
