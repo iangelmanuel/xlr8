@@ -205,6 +205,7 @@ impl App {
     pub(super) fn on_highlighted(
         &mut self,
         doc: u64,
+        version: u64,
         lines: Vec<(u32, Vec<StyledSpan>)>,
         plain: bool,
     ) {
@@ -221,6 +222,9 @@ impl App {
         let Some(cache) = cache else {
             return;
         };
+        if version != cache.version {
+            return;
+        }
         cache.pending = false;
         if plain {
             cache.plain = true;

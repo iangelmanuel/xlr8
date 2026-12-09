@@ -196,12 +196,22 @@ pub enum UserEvent {
         request: u64,
         matches: Vec<(u32, u32, u32)>,
     },
-    /// `highlight-worker` highlighted these lines of `doc`; `plain` says
-    /// the document is not highlighted at all (no syntax, or too slow).
+    /// `highlight-worker` highlighted these lines of `doc` at buffer `version`;
+    /// `plain` says the document is not highlighted at all (no syntax, or too
+    /// slow).
     Highlighted {
         doc: u64,
+        version: u64,
         lines: Vec<(u32, Vec<crate::files::highlight::StyledSpan>)>,
         plain: bool,
+    },
+    /// `fs-worker` finished an atomic save for an editor buffer (SPEC 18).
+    FileSaved {
+        request: u64,
+        path: PathBuf,
+        version: u64,
+        mtime: Option<std::time::SystemTime>,
+        error: Option<String>,
     },
     /// `editor-detect` found these external editors (SPEC 13).
     EditorsDetected(Vec<crate::files::editors::DetectedEditor>),
@@ -414,11 +424,31 @@ impl fmt::Debug for UserEvent {
                 .field("request", request)
                 .field("matches", &matches.len())
                 .finish(),
-            Self::Highlighted { doc, lines, plain } => f
+            Self::Highlighted {
+                doc,
+                version,
+                lines,
+                plain,
+            } => f
                 .debug_struct("Highlighted")
                 .field("doc", doc)
+                .field("version", version)
                 .field("lines", &lines.len())
                 .field("plain", plain)
+                .finish(),
+            Self::FileSaved {
+                request,
+                path,
+                version,
+                mtime,
+                error,
+            } => f
+                .debug_struct("FileSaved")
+                .field("request", request)
+                .field("path", path)
+                .field("version", version)
+                .field("mtime", mtime)
+                .field("error", error)
                 .finish(),
             Self::FileLoaded { request, result } => f
                 .debug_struct("FileLoaded")

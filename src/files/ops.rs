@@ -15,7 +15,9 @@
 //!   target or a filesystem root.
 
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Prefix used on error messages when the OS trash cannot be accessed so the
 /// UI can offer a confirmed permanent-delete fallback.
@@ -359,6 +361,68 @@ pub fn delete(path: &Path, to_trash: bool) -> Result<FsOpOutcome, String> {
     })
 }
 
+/// Writes `bytes` atomically to `path` by writing to a temporary sibling file
+/// in the same directory and renaming it into place (SPEC 18). Creates parent
+/// folders if missing (supports saving a file that was deleted on disk) and
+/// preserves existing file permissions on Unix. Returns the resulting file's
+/// `mtime` when available.
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<Option<SystemTime>, String> {
+    check_valid_target(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "Target file has no parent folder".to_owned())?;
+    if !parent.exists() {
+        fs::create_dir_all(parent).map_err(|e| format!("Cannot create parent folder: {e}"))?;
+    }
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for attempt in 0u32..32 {
+        let candidate = parent.join(format!(".xlr8-tmp-{pid}-{nanos}-{attempt}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("Cannot create temporary file: {err}")),
+        }
+    }
+    let (tmp_path, mut tmp_file) = match (tmp_path, tmp_file) {
+        (Some(p), Some(f)) => (p, f),
+        _ => return Err("Cannot allocate temporary file for atomic save".to_owned()),
+    };
+
+    let write_res = tmp_file
+        .write_all(bytes)
+        .and_then(|()| tmp_file.sync_data());
+    drop(tmp_file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write file: {err}"));
+    }
+    if let Some(perms) = existing_perms {
+        let _ = fs::set_permissions(&tmp_path, perms);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Cannot replace target file: {err}"));
+    }
+    let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    Ok(mtime)
+}
+
 fn display_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -530,6 +594,28 @@ mod tests {
         // Root path is always rejected.
         let fs_root = root.ancestors().last().unwrap();
         assert!(delete(fs_root, false).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_file_atomic_creates_overwrites_and_leaves_no_temp_files() {
+        let root = temp_dir("atomic-save");
+        let file = root.join("nested").join("code.rs");
+        let mtime1 = write_file_atomic(&file, b"\xEF\xBB\xBFfn a() {}\r\n").expect("create");
+        assert!(mtime1.is_some());
+        assert_eq!(fs::read(&file).unwrap(), b"\xEF\xBB\xBFfn a() {}\r\n");
+
+        let mtime2 = write_file_atomic(&file, b"fn b() {}\r\n").expect("overwrite");
+        assert!(mtime2.is_some());
+        assert_eq!(fs::read(&file).unwrap(), b"fn b() {}\r\n");
+
+        let remaining: Vec<_> = fs::read_dir(root.join("nested"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining, vec!["code.rs"]);
 
         let _ = fs::remove_dir_all(&root);
     }

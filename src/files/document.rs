@@ -12,6 +12,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
+
+use super::code_buffer::LineEnding;
 
 /// Identifier of a loaded document (the request that read it).
 pub type DocId = u64;
@@ -42,6 +45,15 @@ pub struct Document {
     /// Widest line in display columns (tabs expanded), at most
     /// [`MAX_PAINTED_CHARS`] + 1: the horizontal scroll range.
     pub max_columns: u32,
+    /// Original line ending style on disk (SPEC 18).
+    #[allow(dead_code)]
+    pub line_ending: LineEnding,
+    /// Whether the original file began with a UTF-8 BOM (`0xEF 0xBB 0xBF`).
+    #[allow(dead_code)]
+    pub has_utf8_bom: bool,
+    /// Last-modified timestamp read from disk when opened.
+    #[allow(dead_code)]
+    pub mtime: Option<SystemTime>,
 }
 
 impl Document {
@@ -80,7 +92,9 @@ pub enum OpenError {
 /// [`HARD_CAP`]) without highlighting.
 pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenError> {
     let io = |err: std::io::Error| OpenError::Io(err.to_string());
-    let size = std::fs::metadata(path).map_err(io)?.len();
+    let meta = std::fs::metadata(path).map_err(io)?;
+    let size = meta.len();
+    let mtime = meta.modified().ok();
     if size > HARD_CAP || (size > LARGE_BYTES && !force_plain) {
         return Err(OpenError::TooLarge { size, lines: None });
     }
@@ -95,7 +109,14 @@ pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenE
         return Err(OpenError::Binary { size });
     }
     file.read_to_end(&mut bytes).map_err(io)?;
-    let text = normalize_newlines(decode(&bytes));
+    let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let decoded = decode(&bytes);
+    let line_ending = if decoded.contains("\r\n") {
+        LineEnding::Crlf
+    } else {
+        LineEnding::Lf
+    };
+    let text = normalize_newlines(decoded);
     let starts = line_starts(&text);
     if starts.len() > LARGE_LINES && !force_plain {
         return Err(OpenError::TooLarge {
@@ -120,6 +141,9 @@ pub fn load(id: DocId, path: &Path, force_plain: bool) -> Result<Document, OpenE
         line_starts: Arc::from(starts),
         plain: force_plain,
         max_columns: u32::try_from(max_columns).unwrap_or(u32::MAX),
+        line_ending,
+        has_utf8_bom,
+        mtime,
     })
 }
 
@@ -145,6 +169,9 @@ pub fn from_text(id: DocId, path: &Path, text: String) -> Document {
         line_starts: Arc::from(starts),
         plain: true,
         max_columns: u32::try_from(max_columns).unwrap_or(u32::MAX),
+        line_ending: LineEnding::Lf,
+        has_utf8_bom: false,
+        mtime: None,
     }
 }
 
@@ -397,7 +424,17 @@ mod tests {
         assert_eq!(doc.line(9), "");
         assert_eq!(doc.max_columns, 5);
         assert!(!doc.plain);
+        assert_eq!(doc.line_ending, LineEnding::Crlf);
+        assert!(!doc.has_utf8_bom);
+        assert!(doc.mtime.is_some());
         let _ = fs::remove_file(path);
+
+        let bom_path = temp_file("bom", b"\xEF\xBB\xBFhello\nworld");
+        let bom_doc = load(2, &bom_path, false).expect("bom");
+        assert!(bom_doc.has_utf8_bom);
+        assert_eq!(bom_doc.line_ending, LineEnding::Lf);
+        assert_eq!(&*bom_doc.text, "hello\nworld");
+        let _ = fs::remove_file(bom_path);
     }
 
     #[test]

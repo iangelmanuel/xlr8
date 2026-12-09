@@ -53,6 +53,14 @@ pub enum FsRequest {
         needle: String,
         case_sensitive: bool,
     },
+    /// Atomically writes `bytes` to `path`; answered as `FileSaved` (SPEC 18).
+    #[allow(dead_code)]
+    WriteFile {
+        request: u64,
+        path: PathBuf,
+        bytes: Vec<u8>,
+        version: u64,
+    },
     /// Creates a new empty file (creating intermediate parents); answered as `FsOpDone`.
     CreateFile { request: u64, path: PathBuf },
     /// Creates a new folder (creating intermediate parents); answered as `FsOpDone`.
@@ -144,6 +152,7 @@ impl FsWorker {
                                         list @ (FsRequest::ListDir { .. }
                                         | FsRequest::ReadFile { .. }
                                         | FsRequest::Search { .. }
+                                        | FsRequest::WriteFile { .. }
                                         | FsRequest::CreateFile { .. }
                                         | FsRequest::CreateDir { .. }
                                         | FsRequest::RenamePath { .. }
@@ -300,6 +309,27 @@ fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
             );
             emit(UserEvent::SearchDone { request, matches });
         }
+        FsRequest::WriteFile {
+            request,
+            path,
+            bytes,
+            version,
+        } => match super::ops::write_file_atomic(&path, &bytes) {
+            Ok(mtime) => emit(UserEvent::FileSaved {
+                request,
+                path,
+                version,
+                mtime,
+                error: None,
+            }),
+            Err(err) => emit(UserEvent::FileSaved {
+                request,
+                path,
+                version,
+                mtime: None,
+                error: Some(err),
+            }),
+        },
         FsRequest::CreateFile { request, path } => {
             emit(UserEvent::FsOpDone {
                 request,
@@ -877,6 +907,28 @@ mod tests {
                 kind: super::super::ops::FsOpKind::Delete { to_trash: false },
                 result: Ok(_),
             }) => assert!(!renamed.exists()),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let saved_path = dir.join("saved.rs");
+        worker.request(FsRequest::WriteFile {
+            request: 4,
+            path: saved_path.clone(),
+            bytes: b"fn main() {}\n".to_vec(),
+            version: 7,
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(UserEvent::FileSaved {
+                request: 4,
+                path,
+                version: 7,
+                mtime,
+                error: None,
+            }) => {
+                assert_eq!(path, saved_path);
+                assert!(mtime.is_some());
+                assert_eq!(fs::read(&saved_path).unwrap(), b"fn main() {}\n");
+            }
             other => panic!("unexpected {other:?}"),
         }
 

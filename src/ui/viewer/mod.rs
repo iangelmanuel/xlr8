@@ -314,6 +314,8 @@ pub struct HighlightCache {
     clock: u64,
     /// The document `highlight-worker` holds for this view.
     pub doc: Option<DocId>,
+    /// Buffer version currently tracked by this cache (SPEC 18).
+    pub version: u64,
     /// A range is in flight (one at a time).
     pub pending: bool,
     /// No highlighting for this document (no syntax, too slow, or plain).
@@ -326,6 +328,15 @@ impl HighlightCache {
         let doc = self.doc.take();
         *self = Self::default();
         doc
+    }
+
+    /// Drops cached lines at or after `from_line` and advances `version` so
+    /// older worker replies are discarded (SPEC 18).
+    #[allow(dead_code)]
+    pub fn invalidate_from(&mut self, from_line: u32, version: u64) {
+        self.version = version;
+        self.pending = false;
+        self.lines.retain(|&line, _| line < from_line);
     }
 
     pub fn insert(&mut self, lines: Vec<(u32, Vec<StyledSpan>)>) {
@@ -1266,6 +1277,9 @@ mod tests {
             line_starts: Arc::from(starts),
             plain: false,
             max_columns: 10,
+            line_ending: crate::files::code_buffer::LineEnding::Lf,
+            has_utf8_bom: false,
+            mtime: None,
         }
     }
 

@@ -82,6 +82,19 @@ pub enum HighlightRequest {
         first: u32,
         last: u32,
     },
+    /// Replaces a document's text after an edit starting at
+    /// `edited_from_line`, keeping all checkpoints before that line, and
+    /// optionally re-highlighting `visible` (`first..=last`) right away
+    /// (SPEC 18).
+    #[allow(dead_code)]
+    Update {
+        doc: DocId,
+        version: u64,
+        text: Arc<str>,
+        line_starts: Arc<[u32]>,
+        edited_from_line: u32,
+        visible: Option<(u32, u32)>,
+    },
     Close {
         doc: DocId,
     },
@@ -233,6 +246,7 @@ impl Checkpoint {
 
 /// A document in the worker: its text and checkpoints.
 struct DocState {
+    version: u64,
     text: Arc<str>,
     line_starts: Arc<[u32]>,
     syntax: Option<SyntaxReference>,
@@ -244,6 +258,23 @@ struct DocState {
 }
 
 impl DocState {
+    /// Replaces the text after an edit starting at `edited_from_line`,
+    /// preserving every checkpoint at or before `edited_from_line`.
+    fn update(
+        &mut self,
+        version: u64,
+        text: Arc<str>,
+        line_starts: Arc<[u32]>,
+        edited_from_line: usize,
+    ) {
+        self.version = version;
+        self.text = text;
+        self.line_starts = line_starts;
+        let keep = (edited_from_line / CHECKPOINT_EVERY) + 1;
+        if self.checkpoints.len() > keep {
+            self.checkpoints.truncate(keep);
+        }
+    }
     fn line(&self, i: usize) -> &str {
         let Some(&start) = self.line_starts.get(i) else {
             return "";
@@ -382,6 +413,7 @@ fn worker_loop(rx: &mpsc::Receiver<HighlightRequest>, send: &dyn Fn(UserEvent) -
                 docs.insert(
                     doc,
                     DocState {
+                        version: 0,
                         text,
                         line_starts,
                         syntax,
@@ -393,6 +425,7 @@ fn worker_loop(rx: &mpsc::Receiver<HighlightRequest>, send: &dyn Fn(UserEvent) -
                 if plain
                     && !send(UserEvent::Highlighted {
                         doc,
+                        version: 0,
                         lines: Vec::new(),
                         plain: true,
                     })
@@ -400,28 +433,79 @@ fn worker_loop(rx: &mpsc::Receiver<HighlightRequest>, send: &dyn Fn(UserEvent) -
                     break;
                 }
             }
+            HighlightRequest::Update {
+                doc,
+                version,
+                text,
+                line_starts,
+                edited_from_line,
+                visible,
+            } => {
+                let Some(state) = docs.get_mut(&doc) else {
+                    continue;
+                };
+                // Always apply the text + partial checkpoint truncation so
+                // coalesced edits never keep checkpoints invalidated by an
+                // earlier edit.
+                state.update(version, text, line_starts, edited_from_line as usize);
+                // If a newer update for this document is already queued, skip
+                // parsing the visible window for this stale version.
+                if queue
+                    .iter()
+                    .any(|r| matches!(r, HighlightRequest::Update { doc: d, .. } if *d == doc))
+                {
+                    continue;
+                }
+                if let Some((first, last)) = visible {
+                    let ver = state.version;
+                    let event = match state.range(first as usize, last as usize, syntax_set()) {
+                        Some(lines) => UserEvent::Highlighted {
+                            doc,
+                            version: ver,
+                            lines,
+                            plain: false,
+                        },
+                        None => UserEvent::Highlighted {
+                            doc,
+                            version: ver,
+                            lines: Vec::new(),
+                            plain: true,
+                        },
+                    };
+                    if !send(event) {
+                        break;
+                    }
+                }
+            }
             HighlightRequest::Close { doc } => {
                 docs.remove(&doc);
             }
             HighlightRequest::Range { doc, first, last } => {
-                // A newer range of the same document replaces this one.
-                if queue
-                    .iter()
-                    .any(|r| matches!(r, HighlightRequest::Range { doc: d, .. } if *d == doc))
-                {
+                // A newer range or update of the same document replaces this one.
+                if queue.iter().any(|r| {
+                    matches!(
+                        r,
+                        HighlightRequest::Range { doc: d, .. }
+                            | HighlightRequest::Update { doc: d, .. }
+                            if *d == doc
+                    )
+                }) {
                     continue;
                 }
                 let Some(state) = docs.get_mut(&doc) else {
                     continue;
                 };
+                let ver = state.version;
                 let event = match state.range(first as usize, last as usize, syntax_set()) {
                     Some(lines) => UserEvent::Highlighted {
                         doc,
+                        version: ver,
                         lines,
                         plain: false,
                     },
                     None => UserEvent::Highlighted {
                         doc,
+                        version: ver,
                         lines: Vec::new(),
                         plain: true,
                     },
@@ -443,6 +527,7 @@ mod tests {
         let starts = super::super::document::line_starts(text);
         let first = text.lines().next().unwrap_or("");
         DocState {
+            version: 0,
             text: Arc::from(text),
             line_starts: Arc::from(starts),
             syntax: detect(set, Path::new(path), first).cloned(),
@@ -546,5 +631,31 @@ mod tests {
     fn plain_text_has_no_highlighting() {
         let mut d = doc_state("a.unknownext", "just text\n");
         assert!(d.range(0, 0, syntax_set()).is_none());
+    }
+
+    #[test]
+    fn incremental_update_preserves_prior_checkpoints_and_matches_fresh_parse() {
+        let mut lines: Vec<String> = (0..900).map(|i| format!("let v{i}: u32 = {i};")).collect();
+        let initial = lines.join("\n");
+        let mut state = doc_state("edit.rs", &initial);
+        let _ = state.range(0, 899, syntax_set()).expect("highlighted");
+        assert!(state.checkpoints.len() >= 4);
+
+        // Edit at line 600: open a block comment spanning to line 610.
+        lines[600] = "/* start comment".to_owned();
+        lines[610] = "end comment */ let z = 9;".to_owned();
+        let edited = lines.join("\n");
+        let edited_starts = super::super::document::line_starts(&edited);
+        state.update(1, Arc::from(edited.as_str()), Arc::from(edited_starts), 600);
+        // Checkpoints for lines 0, 256, 512 stay; checkpoint 768 is dropped.
+        assert_eq!(state.checkpoints.len(), 600 / CHECKPOINT_EVERY + 1);
+        assert_eq!(state.version, 1);
+
+        let incremental = state.range(600, 620, syntax_set()).expect("highlighted");
+        let mut fresh = doc_state("edit.rs", &edited);
+        let reference = fresh.range(600, 620, syntax_set()).expect("highlighted");
+        assert_eq!(incremental, reference);
+        // Line 605 is now inside the block comment.
+        assert_eq!(incremental[5].1[0].color, SyntaxColor::Comment);
     }
 }

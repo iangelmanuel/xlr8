@@ -7012,7 +7012,13 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
-            UserEvent::Highlighted { doc, lines, plain } => self.on_highlighted(doc, lines, plain),
+            UserEvent::Highlighted {
+                doc,
+                version,
+                lines,
+                plain,
+            } => self.on_highlighted(doc, version, lines, plain),
+            UserEvent::FileSaved { .. } => {}
             UserEvent::SearchDone { request, matches } => self.on_search_done(request, matches),
             UserEvent::DiffReady { request, result } => self.on_diff_ready(request, result),
             UserEvent::IndexProgress {
