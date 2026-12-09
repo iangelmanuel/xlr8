@@ -694,7 +694,9 @@ pub(crate) fn render_files(
                 (icon, Some("Symbolic link".to_owned()), p.fg(0.7))
             }
         };
-        let FileIcon { icon, ansi: color } = icon;
+        let FileIcon {
+            icon, ansi: color, ..
+        } = icon;
         let icon_color = color.map_or(t.text_muted, |i| ansi[usize::from(i) & 15]);
         let icon_slot = Rect::new(x0 + chevron_w + gap * 0.5, rect.y, icon_px, rect.h);
         p.icon(icon, icon_slot, icon_px, rgba(icon_color, 1.0), clip);
@@ -810,7 +812,9 @@ fn render_hits(
             }
         }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        let FileIcon { icon, ansi: color } = file_icon(name);
+        let FileIcon {
+            icon, ansi: color, ..
+        } = file_icon(name);
         let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
         p.icon(
             icon,

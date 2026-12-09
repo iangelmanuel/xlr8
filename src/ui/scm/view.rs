@@ -1123,7 +1123,9 @@ pub(crate) fn render_scm(
                     p.rect(rect, tint, None, radius, list);
                 }
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-                let FileIcon { icon, ansi: color } = file_icon(name);
+                let FileIcon {
+                    icon, ansi: color, ..
+                } = file_icon(name);
                 let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
                 let x = inner_x + icon_px * 2.0;
                 p.icon(
@@ -1271,7 +1273,9 @@ pub(crate) fn render_scm(
             .path
             .rsplit_once('/')
             .map_or(("", file.path.as_str()), |(d, n)| (d, n));
-        let FileIcon { icon, ansi: color } = file_icon(name);
+        let FileIcon {
+            icon, ansi: color, ..
+        } = file_icon(name);
         let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
         let icon_x = inner_x;
         p.icon(

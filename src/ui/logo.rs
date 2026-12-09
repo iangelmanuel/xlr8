@@ -144,6 +144,59 @@ pub fn layers_of(
     out
 }
 
+/// One unpacked variant of an `XLB1` layered icon (`scripts/brands.py`,
+/// `scripts/file_icons.py`).
+pub(crate) struct PackedXlb1 {
+    pub side: u16,
+    pub palette: Vec<Rgb>,
+    pub index: Vec<u8>,
+    pub alpha: Vec<u8>,
+}
+
+/// Unpacks the variant for a light (`light`) or dark background from an
+/// `XLB1` buffer; artwork with one variant uses it for both. `None` when
+/// malformed.
+pub(crate) fn decode_xlb1(data: &[u8], light: bool) -> Option<PackedXlb1> {
+    let rest = data.strip_prefix(b"XLB1")?;
+    let (head, mut rest) = rest.split_at_checked(3)?;
+    let side = u16::from_le_bytes([head[0], head[1]]);
+    let variants = usize::from(head[2]);
+    let want = if light && variants > 1 { 1 } else { 0 };
+    let pixels = usize::from(side) * usize::from(side);
+    for v in 0..variants {
+        let (&k, tail) = rest.split_first()?;
+        let k = usize::from(k);
+        let (pal, tail) = tail.split_at_checked(k * 3)?;
+        let (count, tail) = tail.split_at_checked(4)?;
+        let runs = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
+        let (body, tail) = tail.split_at_checked(runs.checked_mul(3)?)?;
+        rest = tail;
+        if v != want {
+            continue;
+        }
+        let mut index = Vec::with_capacity(pixels);
+        let mut alpha = Vec::with_capacity(pixels);
+        for run in body.chunks_exact(3) {
+            let len = usize::from(run[0]);
+            if usize::from(run[1]) >= k.max(1) {
+                return None;
+            }
+            index.extend(std::iter::repeat_n(run[1], len));
+            alpha.extend(std::iter::repeat_n(run[2], len));
+        }
+        if index.len() != pixels {
+            return None;
+        }
+        return Some(PackedXlb1 {
+            side,
+            palette: pal.chunks_exact(3).map(|c| Rgb(c[0], c[1], c[2])).collect(),
+            index,
+            alpha,
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

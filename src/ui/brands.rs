@@ -14,7 +14,7 @@
 use crate::config::theme::Rgb;
 use crate::shell::profiles::{Profile, ShellKind};
 
-use super::logo::{Layer, layers_of};
+use super::logo::{Layer, decode_xlb1, layers_of};
 
 /// Largest size a logo is drawn at (its packed side).
 pub const MAX_SIZE: u16 = 128;
@@ -115,7 +115,7 @@ impl Brand {
     /// The color layers of the logo at `size` px, in the variant for a
     /// light (`light`) or dark background.
     pub fn layers(self, light: bool, size: u16) -> Vec<Layer> {
-        match decode(self.data(), light) {
+        match decode_xlb1(self.data(), light) {
             Some(img) => layers_of(
                 usize::from(img.side),
                 &img.palette,
@@ -168,57 +168,6 @@ impl Brand {
     pub fn index(self) -> u8 {
         Brand::ALL.iter().position(|&b| b == self).unwrap_or(0) as u8
     }
-}
-
-/// One variant of a packed logo, unpacked.
-struct Packed {
-    side: u16,
-    palette: Vec<Rgb>,
-    index: Vec<u8>,
-    alpha: Vec<u8>,
-}
-
-/// Unpacks the variant for a light (`light`) or dark background; a logo
-/// with one variant uses it for both. `None` when malformed.
-fn decode(data: &[u8], light: bool) -> Option<Packed> {
-    let rest = data.strip_prefix(b"XLB1")?;
-    let (head, mut rest) = rest.split_at_checked(3)?;
-    let side = u16::from_le_bytes([head[0], head[1]]);
-    let variants = usize::from(head[2]);
-    let want = if light && variants > 1 { 1 } else { 0 };
-    let pixels = usize::from(side) * usize::from(side);
-    for v in 0..variants {
-        let (&k, tail) = rest.split_first()?;
-        let k = usize::from(k);
-        let (pal, tail) = tail.split_at_checked(k * 3)?;
-        let (count, tail) = tail.split_at_checked(4)?;
-        let runs = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
-        let (body, tail) = tail.split_at_checked(runs.checked_mul(3)?)?;
-        rest = tail;
-        if v != want {
-            continue;
-        }
-        let mut index = Vec::with_capacity(pixels);
-        let mut alpha = Vec::with_capacity(pixels);
-        for run in body.chunks_exact(3) {
-            let len = usize::from(run[0]);
-            if usize::from(run[1]) >= k.max(1) {
-                return None;
-            }
-            index.extend(std::iter::repeat_n(run[1], len));
-            alpha.extend(std::iter::repeat_n(run[2], len));
-        }
-        if index.len() != pixels {
-            return None;
-        }
-        return Some(Packed {
-            side,
-            palette: pal.chunks_exact(3).map(|c| Rgb(c[0], c[1], c[2])).collect(),
-            index,
-            alpha,
-        });
-    }
-    None
 }
 
 /// Program name of a command line: the first word that is not an
@@ -379,7 +328,7 @@ mod tests {
     fn every_logo_decodes_in_both_variants() {
         for brand in Brand::ALL {
             for light in [false, true] {
-                let img = decode(brand.data(), light).expect("valid logo data");
+                let img = decode_xlb1(brand.data(), light).expect("valid logo data");
                 assert_eq!(img.side, MAX_SIZE, "{brand:?}");
                 let ink: u64 = img.alpha.iter().map(|&a| u64::from(a)).sum();
                 assert!(ink > 255 * 64, "{brand:?} is empty");

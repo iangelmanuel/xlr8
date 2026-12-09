@@ -376,7 +376,7 @@ fn file_row(
         .path
         .rsplit_once('/')
         .unwrap_or(("", file.path.as_str()));
-    let crate::ui::files::file_icons::FileIcon { icon, ansi } =
+    let crate::ui::files::file_icons::FileIcon { icon, ansi, .. } =
         crate::ui::files::file_icons::file_icon(name);
     let palette = p.theme.ansi.to_array();
     let icon_color = ansi.map_or(t.text_muted, |c| palette[usize::from(c) & 15]);
