@@ -21,6 +21,7 @@ use super::{
     RowKey, ScmPanel, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, ScmView,
     row_id, rows, stat_label,
 };
+use crate::git::{HeadState, RepoInfo};
 
 /// A square button showing `text` (a glyph the icon font lacks, like `…`).
 #[allow(clippy::too_many_arguments)]
@@ -214,7 +215,7 @@ pub(crate) fn render_scm(
     area: Rect,
     focused: bool,
     message_focused: bool,
-    branch: Option<&str>,
+    info: Option<&RepoInfo>,
     busy: &[ScmTarget],
     now: Instant,
     hits: &mut Vec<HitRegion>,
@@ -287,12 +288,89 @@ pub(crate) fn render_scm(
         "More Actions\u{2026}",
         area,
     );
+    // `↓N ↑M` of the branch against its upstream, left of `…`.
+    let mut right = more.x - p.s(SPACE[1]);
+    if let Some(info) = info.filter(|i| i.upstream.is_some()) {
+        let text = format!("\u{2193}{} \u{2191}{}", info.behind, info.ahead);
+        let shaped = p.styled(&text, CAPTION, None);
+        right -= shaped.width.ceil();
+        let color = if info.ahead + info.behind > 0 {
+            p.fg(0.9)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        p.emit_centered_y(&shaped, right, header.y, header.h, color, area);
+        hits.push(HitRegion {
+            id: WidgetId::ScmSync,
+            rect: Rect::new(right, header.y, shaped.width.ceil(), header.h),
+            cursor: CursorIcon::Default,
+            tooltip: info
+                .upstream
+                .as_ref()
+                .map(|u| format!("{} behind, {} ahead of {u}", info.behind, info.ahead)),
+            enabled: false,
+        });
+        right -= p.s(SPACE[2]);
+    }
     let name_x = icon_slot.right() + p.s(SPACE[2]);
-    let name_w = (more.x - p.s(SPACE[1]) - name_x).max(0.0);
+    let name_w = (right - name_x).max(0.0);
+    let mut x = name_x;
     if name_w > 4.0 {
-        let shaped = p.styled(&name, LABEL_STRONG, Some(name_w));
+        // The folder's name takes at most half; the branch chip the rest.
+        let shaped = p.styled(
+            &name,
+            LABEL_STRONG,
+            Some((name_w * 0.5).max(name_w - p.s(120.0))),
+        );
         let fg = p.fg(1.0);
         p.emit_centered_y(&shaped, name_x, header.y, header.h, fg, area);
+        x += shaped.width.ceil() + p.s(SPACE[2]);
+    }
+    if let Some(info) = info {
+        let label = match &info.head {
+            HeadState::Branch(b) | HeadState::Unborn(b) => b.clone(),
+            HeadState::Detached(h) => format!("{h} (detached)"),
+        };
+        let chip_h = p.s(CAPTION.line_height) + p.s(SPACE[1]) * 2.0;
+        let avail = right - x - icon_px - p.s(SPACE[1]) * 3.0;
+        if avail > p.s(SPACE[5]) {
+            let shaped = p.styled(&label, CAPTION, Some(avail));
+            let chip = Rect::new(
+                x,
+                header.y + ((header.h - chip_h) * 0.5).floor(),
+                (icon_px + shaped.width + p.s(SPACE[1]) * 3.0).ceil(),
+                chip_h,
+            );
+            p.rect(chip, p.fg(StateAlpha::SELECTED), None, chip_h * 0.5, area);
+            let slot = Rect::new(chip.x + p.s(SPACE[1]), chip.y, icon_px, chip.h);
+            p.icon(
+                Icon::GitBranch,
+                slot,
+                icon_px * 0.85,
+                rgba(t.text_muted, 1.0),
+                area,
+            );
+            let fg = p.fg(0.9);
+            p.emit_centered_y(
+                &shaped,
+                slot.right() + p.s(SPACE[1]),
+                chip.y,
+                chip.h,
+                fg,
+                area,
+            );
+            hits.push(HitRegion {
+                id: WidgetId::ScmBranchChip,
+                rect: chip,
+                cursor: CursorIcon::Default,
+                tooltip: Some(match &info.head {
+                    HeadState::Branch(b) => format!("On branch {b}"),
+                    HeadState::Unborn(b) => format!("On branch {b} (no commits yet)"),
+                    HeadState::Detached(h) => format!("HEAD detached at {h}"),
+                }),
+                enabled: false,
+            });
+        }
     }
 
     // The message box and the split Commit button.
@@ -305,7 +383,7 @@ pub(crate) fn render_scm(
     } else {
         "Ctrl+Enter"
     };
-    let placeholder = match branch {
+    let placeholder = match info.and_then(|i| i.head.branch()) {
         Some(branch) => format!("Message ({shortcut} to commit on \u{201c}{branch}\u{201d})"),
         None => format!("Message ({shortcut} to commit)"),
     };

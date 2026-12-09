@@ -145,6 +145,14 @@ pub enum UserEvent {
         entries: Result<Vec<DirEntryInfo>, String>,
         truncated: u32,
     },
+    /// The git worker read the branch, upstream, operation, branches, tags,
+    /// remotes and stashes of the repo containing `root` (SPEC 17); `None`
+    /// outside a repository. Sent just before its `ChangesUpdated`.
+    RepoInfoUpdated {
+        generation: u64,
+        root: PathBuf,
+        info: Option<crate::git::RepoInfo>,
+    },
     /// `scm-worker` finished operation `id` on the repo at `repo` (SPEC 17).
     ScmDone {
         id: u64,
@@ -348,6 +356,16 @@ impl fmt::Debug for UserEvent {
                 .field("node", node)
                 .field("entries", &entries.as_ref().map(Vec::len))
                 .field("truncated", truncated)
+                .finish(),
+            Self::RepoInfoUpdated {
+                generation,
+                root,
+                info,
+            } => f
+                .debug_struct("RepoInfoUpdated")
+                .field("generation", generation)
+                .field("root", root)
+                .field("head", &info.as_ref().map(|i| &i.head))
                 .finish(),
             Self::ScmDone { id, repo, result } => f
                 .debug_struct("ScmDone")

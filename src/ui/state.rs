@@ -155,6 +155,10 @@ pub enum WidgetId {
     ScmRefresh,
     /// `…` of the Source Control repo header: the panel's menu.
     ScmMore,
+    /// The branch chip of the Source Control repo header.
+    ScmBranchChip,
+    /// `↓N ↑M` of the Source Control repo header (the sync button).
+    ScmSync,
     /// The commit message box.
     ScmMessageBox,
     /// The main part of the split Commit button.

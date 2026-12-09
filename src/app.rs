@@ -209,6 +209,8 @@ pub struct App {
     /// git answered for the current tree root (`changes: None` then means
     /// «not a repository»).
     changes_answered: bool,
+    /// Branch, upstream, operation… of the same repo as `changes` (SPEC 17).
+    repo_info: Option<crate::git::RepoInfo>,
     /// The side panel whose inner edge is being dragged: its section, the
     /// pointer x and its width (logical) at the press.
     panel_resizing: Option<(SidebarSection, f32, f32)>,
@@ -678,6 +680,7 @@ impl App {
             changes: None,
             changes_generation: 0,
             changes_answered: false,
+            repo_info: None,
             panel_resizing: None,
             sidebar_resize_pending: false,
             tab_drag: None,
@@ -6636,6 +6639,11 @@ impl ApplicationHandler<UserEvent> for App {
                 truncated,
             } => self.on_dir_listed(generation, node, entries, truncated),
             UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
+            UserEvent::RepoInfoUpdated {
+                generation,
+                root,
+                info,
+            } => self.on_repo_info_updated(generation, &root, info),
             UserEvent::ChangesUpdated {
                 generation,
                 root,
@@ -8291,9 +8299,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
-                                scm_branch: git_status
-                                    .filter(|g| !g.detached)
-                                    .map(|g| g.branch.as_str()),
+                                scm_info: self.repo_info.as_ref(),
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,
@@ -8422,9 +8428,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
-                                scm_branch: git_status
-                                    .filter(|g| !g.detached)
-                                    .map(|g| g.branch.as_str()),
+                                scm_info: self.repo_info.as_ref(),
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,

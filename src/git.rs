@@ -333,16 +333,34 @@ fn worker_loop<Q, R, C, E>(
                             root.display()
                         );
                     }
-                    ChangesOutcome::NotRepo => emit(UserEvent::ChangesUpdated {
-                        generation,
-                        root,
-                        changes: None,
-                    }),
-                    ChangesOutcome::Changes(changes) => emit(UserEvent::ChangesUpdated {
-                        generation,
-                        root,
-                        changes: Some(changes),
-                    }),
+                    ChangesOutcome::NotRepo => {
+                        emit(UserEvent::RepoInfoUpdated {
+                            generation,
+                            root: root.clone(),
+                            info: None,
+                        });
+                        emit(UserEvent::ChangesUpdated {
+                            generation,
+                            root,
+                            changes: None,
+                        });
+                    }
+                    ChangesOutcome::Changes(changes) => {
+                        // The rest of the repo's state, with the same
+                        // triggers (SPEC 17).
+                        if let Some(info) = query_repo_info(&changes.repo_root) {
+                            emit(UserEvent::RepoInfoUpdated {
+                                generation,
+                                root: root.clone(),
+                                info: Some(info),
+                            });
+                        }
+                        emit(UserEvent::ChangesUpdated {
+                            generation,
+                            root,
+                            changes: Some(changes),
+                        });
+                    }
                 }
             }
             for root in std::mem::take(&mut queue.refs) {
@@ -501,6 +519,281 @@ fn run_git_outcome(cwd: &Path, args: &[&str], timeout: Duration) -> GitRun {
         RunEnd::Exited(_) => GitRun::Exited,
         RunEnd::SpawnFailed(_) | RunEnd::TimedOut | RunEnd::Cancelled => GitRun::Failed,
     }
+}
+
+/// What `HEAD` is (SPEC 17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadState {
+    /// On a branch.
+    Branch(String),
+    /// Detached, at this short hash.
+    Detached(String),
+    /// On a branch with no commits yet.
+    Unborn(String),
+}
+
+impl HeadState {
+    /// The branch name (`None` when detached).
+    pub fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Branch(name) | Self::Unborn(name) => Some(name),
+            Self::Detached(_) => None,
+        }
+    }
+}
+
+/// A merge or rebase in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoOperation {
+    /// `branch`: what is being merged (from `MERGE_MSG`, else the hash).
+    Merging { branch: String },
+    /// Step `step` of `total`.
+    Rebasing { step: u32, total: u32 },
+}
+
+/// A local or remote branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchInfo {
+    /// `main`, or `origin/main` for a remote one.
+    pub name: String,
+    pub remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Unix seconds of its last commit.
+    pub last_commit_time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInfo {
+    pub name: String,
+    /// Credentials redacted.
+    pub fetch_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashInfo {
+    pub index: u32,
+    pub message: String,
+    pub time: i64,
+}
+
+/// Everything the Source Control panel shows about a repository besides
+/// its changes (SPEC 17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoInfo {
+    pub head: HeadState,
+    /// `origin/main`.
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub operation: Option<RepoOperation>,
+    pub branches: Vec<BranchInfo>,
+    pub tags: Vec<String>,
+    pub remotes: Vec<RemoteInfo>,
+    pub stashes: Vec<StashInfo>,
+}
+
+/// The [`RepoInfo`] of the repository at `root` (its top level). `None`
+/// when git fails or times out.
+pub fn query_repo_info(root: &Path) -> Option<RepoInfo> {
+    let run = |args: &[&str]| run_git(root, args, CHANGES_TIMEOUT);
+    let status = run(&[
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=no",
+    ])?;
+    let mut info = parse_branch_header(&status)?;
+    if let Some(git_dir) = run(&["rev-parse", "--absolute-git-dir"]) {
+        info.operation = repo_operation(Path::new(git_dir.trim()));
+    }
+    let refs = run(&[
+        "for-each-ref",
+        "--format=%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)",
+        "refs/heads",
+        "refs/remotes",
+    ])
+    .unwrap_or_default();
+    info.branches = parse_branch_refs(&refs);
+    info.tags = run(&[
+        "for-each-ref",
+        "--sort=-creatordate",
+        "--format=%(refname:short)",
+        "refs/tags",
+    ])
+    .unwrap_or_default()
+    .lines()
+    .filter(|l| !l.is_empty())
+    .map(str::to_owned)
+    .collect();
+    info.remotes =
+        parse_remotes(&run(&["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default());
+    info.stashes =
+        parse_stashes(&run(&["stash", "list", "--format=%gd%x00%ct%x00%gs"]).unwrap_or_default());
+    Some(info)
+}
+
+/// Head, upstream and ahead/behind from the `# branch.*` lines of
+/// `git status --porcelain=v2 --branch`.
+fn parse_branch_header(out: &str) -> Option<RepoInfo> {
+    let (mut oid, mut head, mut upstream) = (None, None, None);
+    let (mut ahead, mut behind) = (0, 0);
+    for line in out.lines() {
+        if let Some(v) = line.strip_prefix("# branch.oid ") {
+            oid = Some(v.trim().to_owned());
+        } else if let Some(v) = line.strip_prefix("# branch.head ") {
+            head = Some(v.trim().to_owned());
+        } else if let Some(v) = line.strip_prefix("# branch.upstream ") {
+            upstream = Some(v.trim().to_owned());
+        } else if let Some(v) = line.strip_prefix("# branch.ab ") {
+            for part in v.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    behind = n.parse().unwrap_or(0);
+                }
+            }
+        }
+    }
+    let (oid, head) = (oid?, head?);
+    let head = if head == "(detached)" {
+        HeadState::Detached(oid.chars().take(7).collect())
+    } else if oid == "(initial)" {
+        HeadState::Unborn(head)
+    } else {
+        HeadState::Branch(head)
+    };
+    Some(RepoInfo {
+        head,
+        upstream,
+        ahead,
+        behind,
+        operation: None,
+        branches: Vec::new(),
+        tags: Vec::new(),
+        remotes: Vec::new(),
+        stashes: Vec::new(),
+    })
+}
+
+/// A merge (`MERGE_HEAD`) or rebase (`rebase-merge/`, `rebase-apply/`) in
+/// progress in `git_dir`.
+fn repo_operation(git_dir: &Path) -> Option<RepoOperation> {
+    let read = |rel: &str| std::fs::read_to_string(git_dir.join(rel)).ok();
+    let number = |rel: &str| read(rel).and_then(|s| s.trim().parse::<u32>().ok());
+    if git_dir.join("rebase-merge").is_dir() {
+        return Some(RepoOperation::Rebasing {
+            step: number("rebase-merge/msgnum").unwrap_or(0),
+            total: number("rebase-merge/end").unwrap_or(0),
+        });
+    }
+    if git_dir.join("rebase-apply").is_dir() {
+        return Some(RepoOperation::Rebasing {
+            step: number("rebase-apply/next").unwrap_or(0),
+            total: number("rebase-apply/last").unwrap_or(0),
+        });
+    }
+    let merge_head = read("MERGE_HEAD")?;
+    let branch = read("MERGE_MSG")
+        .and_then(|msg| merge_source(&msg))
+        .unwrap_or_else(|| merge_head.trim().chars().take(7).collect());
+    Some(RepoOperation::Merging { branch })
+}
+
+/// `Merge branch 'feature' into main` → `feature`; also `remote-tracking
+/// branch`, `tag` and `commit`.
+fn merge_source(msg: &str) -> Option<String> {
+    let first = msg.lines().next()?;
+    let start = first.find('\'')? + 1;
+    let end = first[start..].find('\'')? + start;
+    Some(first[start..end].to_owned())
+}
+
+/// `refname NUL upstream NUL track NUL time` per line.
+fn parse_branch_refs(out: &str) -> Vec<BranchInfo> {
+    let mut branches = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split('\0');
+        let (Some(refname), Some(upstream), Some(track), Some(time)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (name, remote) = if let Some(n) = refname.strip_prefix("refs/heads/") {
+            (n, false)
+        } else if let Some(n) = refname.strip_prefix("refs/remotes/") {
+            (n, true)
+        } else {
+            continue;
+        };
+        if remote && name.ends_with("/HEAD") {
+            continue;
+        }
+        let (mut ahead, mut behind) = (0, 0);
+        for part in track.split(',').map(str::trim) {
+            if let Some(n) = part.strip_prefix("ahead ") {
+                ahead = n.parse().unwrap_or(0);
+            } else if let Some(n) = part.strip_prefix("behind ") {
+                behind = n.parse().unwrap_or(0);
+            }
+        }
+        branches.push(BranchInfo {
+            name: name.to_owned(),
+            remote,
+            upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
+            ahead,
+            behind,
+            last_commit_time: time.trim().parse().unwrap_or(0),
+        });
+    }
+    branches
+}
+
+/// `remote.<name>.url <url>` lines; URLs redacted.
+fn parse_remotes(out: &str) -> Vec<RemoteInfo> {
+    let mut remotes: Vec<RemoteInfo> = Vec::new();
+    for line in out.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".url"))
+        else {
+            continue;
+        };
+        if remotes.iter().any(|r| r.name == name) {
+            continue;
+        }
+        remotes.push(RemoteInfo {
+            name: name.to_owned(),
+            fetch_url: crate::scm::output::redact(url.trim()).into_owned(),
+        });
+    }
+    remotes
+}
+
+/// `stash@{n} NUL time NUL message` per line.
+fn parse_stashes(out: &str) -> Vec<StashInfo> {
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\0');
+            let selector = parts.next()?;
+            let time = parts.next()?.trim().parse().unwrap_or(0);
+            let message = parts.next().unwrap_or("").to_owned();
+            let index = selector
+                .strip_prefix("stash@{")?
+                .strip_suffix('}')?
+                .parse()
+                .ok()?;
+            Some(StashInfo {
+                index,
+                message,
+                time,
+            })
+        })
+        .collect()
 }
 
 /// The changed files of the repository containing `root` (SPEC 13):
@@ -1175,5 +1468,188 @@ u UU N... 100644 100644 100644 100644 ggg hhh iii conflict.rs\0\
             }
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // SPEC 17: RepoInfo.
+
+    use crate::scm::testutil::TempRepo;
+
+    #[test]
+    fn repo_info_parsers() {
+        let header = "# branch.oid 0123456789abcdef\n# branch.head main\n\
+                      # branch.upstream origin/main\n# branch.ab +2 -3\n";
+        let info = parse_branch_header(header).expect("info");
+        assert_eq!(info.head, HeadState::Branch("main".to_owned()));
+        assert_eq!(info.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((info.ahead, info.behind), (2, 3));
+        let detached = parse_branch_header("# branch.oid abcdef123456\n# branch.head (detached)\n")
+            .expect("detached");
+        assert_eq!(detached.head, HeadState::Detached("abcdef1".to_owned()));
+        let unborn =
+            parse_branch_header("# branch.oid (initial)\n# branch.head dev\n").expect("unborn");
+        assert_eq!(unborn.head, HeadState::Unborn("dev".to_owned()));
+
+        let refs = [
+            "refs/heads/main\x00origin/main\x00ahead 1, behind 2\x00100",
+            "refs/heads/topic\x00\x00\x00200",
+            "refs/remotes/origin/HEAD\x00\x00\x00300",
+            "refs/remotes/origin/main\x00\x00\x00400",
+        ]
+        .join("\n");
+        let branches = parse_branch_refs(&refs);
+        assert_eq!(branches.len(), 3);
+        assert_eq!(
+            (
+                branches[0].ahead,
+                branches[0].behind,
+                branches[0].upstream.as_deref()
+            ),
+            (1, 2, Some("origin/main"))
+        );
+        assert!(!branches[1].remote && branches[1].upstream.is_none());
+        assert!(branches[2].remote && branches[2].name == "origin/main");
+        assert_eq!(branches[2].last_commit_time, 400);
+
+        let remotes = parse_remotes(
+            "remote.origin.url https://me:tok@host/r.git\nremote.up.url git@h:o/r.git\n",
+        );
+        assert_eq!(remotes[0].fetch_url, "https://***@host/r.git");
+        assert_eq!(remotes[1].name, "up");
+
+        let stashes =
+            parse_stashes("stash@{0}\x0050\x00WIP on main: x\nstash@{1}\x0040\x00On dev: y\n");
+        assert_eq!(stashes.len(), 2);
+        assert_eq!((stashes[1].index, stashes[1].time), (1, 40));
+        assert_eq!(stashes[0].message, "WIP on main: x");
+
+        assert_eq!(
+            merge_source("Merge branch 'feature/x' into main\n"),
+            Some("feature/x".to_owned())
+        );
+    }
+
+    #[test]
+    fn repo_info_of_unborn_branch_and_detached_head() {
+        let Some(repo) = TempRepo::new("info-heads") else {
+            return;
+        };
+        let info = query_repo_info(repo.path()).expect("info");
+        assert_eq!(info.head, HeadState::Unborn("main".to_owned()));
+        assert!(info.branches.is_empty() && info.operation.is_none());
+
+        repo.write("a.txt", "a\n");
+        repo.commit_all("one");
+        repo.git(&["tag", "v1"]);
+        repo.write("a.txt", "b\n");
+        repo.commit_all("two");
+        let info = query_repo_info(repo.path()).expect("info");
+        assert_eq!(info.head, HeadState::Branch("main".to_owned()));
+        assert_eq!(info.tags, ["v1"]);
+        assert!(info.upstream.is_none());
+
+        repo.git(&["checkout", "-q", "v1"]);
+        let info = query_repo_info(repo.path()).expect("info");
+        assert!(matches!(info.head, HeadState::Detached(ref h) if h.len() == 7));
+        assert_eq!(info.head.branch(), None);
+    }
+
+    #[test]
+    fn repo_info_upstream_remotes_and_stashes() {
+        let Some(repo) = TempRepo::new("info-upstream") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@example.com/r.git",
+        ]);
+        // origin/main one commit behind: main is 1 ahead.
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.git(&["config", "branch.main.remote", "origin"]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+        repo.write("a.txt", "changed\n");
+        repo.commit_all("local");
+        repo.write("a.txt", "dirty\n");
+        repo.git(&["stash", "push", "-q", "-m", "keep this"]);
+
+        let info = query_repo_info(repo.path()).expect("info");
+        assert_eq!(info.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((info.ahead, info.behind), (1, 0));
+        assert_eq!(info.remotes.len(), 1);
+        assert_eq!(info.remotes[0].fetch_url, "https://***@example.com/r.git");
+        assert_eq!(info.stashes.len(), 1);
+        assert!(info.stashes[0].message.contains("keep this"));
+        let main = info
+            .branches
+            .iter()
+            .find(|b| b.name == "main")
+            .expect("main");
+        assert_eq!(
+            (main.ahead, main.upstream.as_deref()),
+            (1, Some("origin/main"))
+        );
+        assert!(
+            info.branches
+                .iter()
+                .any(|b| b.remote && b.name == "origin/main")
+        );
+    }
+
+    /// `main` and `other` change the same line.
+    fn conflicting(name: &str) -> Option<TempRepo> {
+        let repo = TempRepo::new(name)?;
+        repo.write("c.txt", "base\n");
+        repo.commit_all("base");
+        repo.git(&["checkout", "-q", "-b", "other"]);
+        repo.write("c.txt", "theirs\n");
+        repo.commit_all("theirs");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.write("c.txt", "ours\n");
+        repo.commit_all("ours");
+        Some(repo)
+    }
+
+    fn git_fails(repo: &TempRepo, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env("GIT_EDITOR", "true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(!ok, "{args:?} should stop on the conflict");
+    }
+
+    #[test]
+    fn repo_info_sees_a_merge_in_progress() {
+        let Some(repo) = conflicting("info-merge") else {
+            return;
+        };
+        git_fails(&repo, &["merge", "other"]);
+        let info = query_repo_info(repo.path()).expect("info");
+        assert_eq!(
+            info.operation,
+            Some(RepoOperation::Merging {
+                branch: "other".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn repo_info_sees_a_rebase_in_progress() {
+        let Some(repo) = conflicting("info-rebase") else {
+            return;
+        };
+        git_fails(&repo, &["rebase", "other"]);
+        let info = query_repo_info(repo.path()).expect("info");
+        assert_eq!(
+            info.operation,
+            Some(RepoOperation::Rebasing { step: 1, total: 1 })
+        );
     }
 }

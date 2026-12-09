@@ -785,6 +785,29 @@ impl App {
         self.refresh_all_git_statuses();
     }
 
+    /// `UserEvent::RepoInfoUpdated`: kept when it answers the explorer's
+    /// current root (it comes just before that root's `ChangesUpdated`).
+    pub(super) fn on_repo_info_updated(
+        &mut self,
+        generation: u64,
+        root: &Path,
+        info: Option<crate::git::RepoInfo>,
+    ) {
+        if generation <= self.changes_generation {
+            return;
+        }
+        if self
+            .sidebar
+            .files
+            .tree
+            .as_ref()
+            .is_none_or(|t| t.root != root)
+        {
+            return;
+        }
+        self.repo_info = info;
+    }
+
     /// New changes arrived: the selection keeps the rows still listed.
     pub(super) fn scm_changes_arrived(&mut self) {
         let (_, order) = self.scm_rows();

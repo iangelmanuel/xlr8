@@ -300,6 +300,7 @@ impl App {
         }
         self.changes = None;
         self.changes_answered = false;
+        self.repo_info = None;
         match root {
             None => {
                 // No folder: nothing to ask git about.
