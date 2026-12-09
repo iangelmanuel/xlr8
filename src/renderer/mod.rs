@@ -135,6 +135,9 @@ const LOGO_SHAPE_BASE: u32 = 0x100;
 /// First atlas shape slot of the tool logos' color layers: brand, variant
 /// and color in the bits below.
 const BRAND_SHAPE_BASE: u32 = 0x10000;
+/// First atlas shape slot of the colored file and folder icons (SPEC 18):
+/// icon index, variant and color layer in the bits below.
+const FILE_ICON_SHAPE_BASE: u32 = 0x40000;
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -151,6 +154,10 @@ pub struct Renderer {
     /// Layers of the tool logos per brand, variant and pixel size.
     #[allow(clippy::type_complexity)]
     brand_layers: std::collections::HashMap<(u8, bool, u16), Vec<(u8, crate::config::theme::Rgb)>>,
+    /// Layers of the colored file/folder icons per icon, variant and pixel size.
+    #[allow(clippy::type_complexity)]
+    file_icon_layers:
+        std::collections::HashMap<(u8, bool, u16), Vec<(u8, crate::config::theme::Rgb)>>,
     grid: GridInstances,
     pipelines: Pipelines,
     cell: CellMetrics,
@@ -317,6 +324,7 @@ impl Renderer {
             atlas,
             logo_layers: std::collections::HashMap::new(),
             brand_layers: std::collections::HashMap::new(),
+            file_icon_layers: std::collections::HashMap::new(),
             grid,
             pipelines,
             cell,
@@ -398,6 +406,85 @@ impl Renderer {
             self.brand_layers.insert(cache_key, present);
         }
         let Some(layers) = self.brand_layers.get(&cache_key) else {
+            return;
+        };
+        let pos = [pos[0].round(), pos[1].round()];
+        for &(slot, color) in layers {
+            let Some(entry) = self.atlas.get_shape((slot_key(slot), size)) else {
+                continue;
+            };
+            let w = f32::from(entry.size[0]);
+            let h = f32::from(entry.size[1]);
+            let u0 = f32::from(entry.uv[0]);
+            let v0 = f32::from(entry.uv[1]);
+            out.push_glyph(UiGlyphInstance {
+                pos,
+                size: [w, h],
+                uv_min: [u0, v0],
+                uv_max: [u0 + w, v0 + h],
+                color: crate::ui::layout::rgba(color, alpha),
+                clip,
+            });
+        }
+    }
+
+    /// Draws a colored file or folder icon at `px` (square, integer pixels)
+    /// with its top-left at `pos`, at `alpha`. Its color layers are rasterized
+    /// once per size into the glyph atlas (shape slots from
+    /// [`FILE_ICON_SHAPE_BASE`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_file_icon(
+        &mut self,
+        icon: crate::ui::files::file_icons::ColorIcon,
+        light: bool,
+        pos: [f32; 2],
+        px: f32,
+        alpha: f32,
+        clip: [f32; 4],
+        out: &mut UiDrawList,
+    ) {
+        let size =
+            px.round()
+                .clamp(1.0, f32::from(crate::ui::files::file_icons::MAX_SIZE)) as u16;
+        let slot_key = |slot: u8| {
+            FILE_ICON_SHAPE_BASE
+                | (u32::from(icon.index()) << 9)
+                | (u32::from(light) << 8)
+                | u32::from(slot)
+        };
+        let cache_key = (icon.index(), light, size);
+        let cached = self.file_icon_layers.get(&cache_key).is_some_and(|layers| {
+            layers
+                .iter()
+                .all(|&(slot, _)| self.atlas.get_shape((slot_key(slot), size)).is_some())
+        });
+        if !cached {
+            let mut present = Vec::new();
+            for layer in icon.layers(light, size) {
+                let bitmap = atlas::GlyphBitmap {
+                    width: u32::from(size),
+                    height: u32::from(size),
+                    left: 0,
+                    top: 0,
+                    alpha: &layer.mask,
+                };
+                if self
+                    .atlas
+                    .insert_shape(
+                        &self.device,
+                        &self.queue,
+                        (slot_key(layer.slot), size),
+                        &bitmap,
+                    )
+                    .is_none()
+                {
+                    return;
+                }
+                present.push((layer.slot, layer.color));
+            }
+            self.file_icon_layers.insert(cache_key, present);
+        }
+        let Some(layers) = self.file_icon_layers.get(&cache_key) else {
             return;
         };
         let pos = [pos[0].round(), pos[1].round()];

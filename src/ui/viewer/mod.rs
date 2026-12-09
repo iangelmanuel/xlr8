@@ -1035,16 +1035,12 @@ fn render_header(
             .as_deref()
             .unwrap_or(""),
     );
-    let ansi = p.theme.ansi.to_array();
-    let icon_color = icon
-        .ansi
-        .map_or(t.text_muted, |i| ansi[usize::from(i) & 15]);
     let icon_px = if compact { p.s(ICON_SM) } else { p.s(ICON_MD) };
-    p.icon(
-        icon.icon,
+    p.file_icon(
+        icon,
         Rect::new(x, header.y, icon_px, header.h),
         icon_px,
-        rgba(icon_color, 1.0),
+        1.0,
         header,
     );
     x += icon_px + p.s(SPACE[2]);

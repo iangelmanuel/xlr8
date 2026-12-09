@@ -202,6 +202,40 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// Draws a file or folder icon centered in `slot` at integer `size` px:
+    /// uses its layered colored artwork when available, falling back to the
+    /// Lucide icon in its ANSI tint (SPEC 18).
+    pub fn file_icon(
+        &mut self,
+        file_icon: super::files::file_icons::FileIcon,
+        slot: Rect,
+        size: f32,
+        alpha: f32,
+        clip: Rect,
+    ) {
+        if let Some(sprite) = file_icon.sprite {
+            let size = size.round();
+            let x = slot.x + ((slot.w - size) * 0.5).floor();
+            let y = slot.y + ((slot.h - size) * 0.5).floor();
+            let light = self.theme.variant == crate::config::theme::Variant::Light;
+            self.renderer.emit_file_icon(
+                sprite,
+                light,
+                [x, y],
+                size,
+                alpha,
+                clip.clip_array(),
+                self.out,
+            );
+        } else {
+            let ansi = self.theme.ansi.to_array();
+            let color = file_icon
+                .ansi
+                .map_or(self.theme.ui.text_muted, |i| ansi[usize::from(i) & 15]);
+            self.icon(file_icon.icon, slot, size, rgba(color, alpha), clip);
+        }
+    }
+
     /// The xlr8 logo, `size` px square, centered in `slot`.
     pub fn logo(&mut self, slot: Rect, size: f32, alpha: f32, clip: Rect) {
         let size = size.round();

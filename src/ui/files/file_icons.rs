@@ -220,7 +220,6 @@ impl ColorIcon {
 
     /// The color layers of the icon at `size` px, in the variant for a light
     /// (`light`) or dark background.
-    #[allow(dead_code)]
     pub fn layers(self, light: bool, size: u16) -> Vec<Layer> {
         match decode_xlb1(self.data(), light) {
             Some(img) => layers_of(
@@ -238,7 +237,6 @@ impl ColorIcon {
     }
 
     /// Stable index, for the glyph atlas key.
-    #[allow(dead_code)]
     pub fn index(self) -> u8 {
         ColorIcon::ALL.iter().position(|&c| c == self).unwrap_or(0) as u8
     }
@@ -249,7 +247,6 @@ impl ColorIcon {
 pub struct FileIcon {
     /// Layered colored icon when the file or folder type is recognized.
     /// `None` falls back to drawing the Lucide [`icon`](Self::icon).
-    #[allow(dead_code)]
     pub sprite: Option<ColorIcon>,
     pub icon: Icon,
     /// ANSI palette index (0..=15); `None`: `ui.text_muted`.
@@ -280,6 +277,7 @@ const fn colored(sprite: ColorIcon, icon: Icon, ansi: Option<u8>) -> FileIcon {
 }
 
 /// Generic folder icon (open while expanded).
+#[allow(dead_code)]
 pub fn folder_icon(expanded: bool) -> FileIcon {
     let (sprite, icon) = if expanded {
         (ColorIcon::FolderOpen, Icon::FolderOpen)
@@ -291,7 +289,6 @@ pub fn folder_icon(expanded: bool) -> FileIcon {
 
 /// Semantic folder icon resolved from the directory name (case-insensitive),
 /// falling back to the base colored folder icon when unrecognized.
-#[allow(dead_code)]
 pub fn folder_icon_named(name: &str, expanded: bool) -> FileIcon {
     let lower = name.to_ascii_lowercase();
     let pair = match lower.as_str() {

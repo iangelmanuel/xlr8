@@ -376,16 +376,12 @@ fn file_row(
         .path
         .rsplit_once('/')
         .unwrap_or(("", file.path.as_str()));
-    let crate::ui::files::file_icons::FileIcon { icon, ansi, .. } =
-        crate::ui::files::file_icons::file_icon(name);
-    let palette = p.theme.ansi.to_array();
-    let icon_color = ansi.map_or(t.text_muted, |c| palette[usize::from(c) & 15]);
     let x = cell.right() + p.s(SPACE[3]);
-    p.icon(
-        icon,
+    p.file_icon(
+        crate::ui::files::file_icons::file_icon(name),
         Rect::new(x, rect.y, icon_px, rect.h),
         icon_px,
-        rgba(icon_color, 1.0),
+        1.0,
         clip,
     );
     let mut right = rect.right() - p.s(SPACE[2]);

@@ -10,7 +10,7 @@ use crate::ui::design::{
     CAPTION, CONTROL_H, ICON_MD, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE,
     StateAlpha, TITLE,
 };
-use crate::ui::files::file_icons::{FileIcon, file_icon};
+use crate::ui::files::file_icons::file_icon;
 use crate::ui::files::panel::badge_color;
 use crate::ui::icons::Icon;
 use crate::ui::layout::{Rect, rgba};
@@ -977,7 +977,6 @@ pub(crate) fn render_scm(
     let row_w = (list.w - pad * 2.0).max(0.0);
     let gap = p.s(SPACE[2]);
     let badge_w = p.s(ICON_SM);
-    let ansi = p.theme.ansi.to_array();
     let radius = p.s(RADIUS_MD);
     for (i, row) in rows.iter().enumerate().skip(first).take(visible) {
         let rect = Rect::new(
@@ -1123,16 +1122,12 @@ pub(crate) fn render_scm(
                     p.rect(rect, tint, None, radius, list);
                 }
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-                let FileIcon {
-                    icon, ansi: color, ..
-                } = file_icon(name);
-                let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
                 let x = inner_x + icon_px * 2.0;
-                p.icon(
-                    icon,
+                p.file_icon(
+                    file_icon(name),
                     Rect::new(x, rect.y, icon_px, rect.h),
                     icon_px,
-                    rgba(icon_color, 1.0),
+                    1.0,
                     clip,
                 );
                 let name_x = x + icon_px + gap;
@@ -1273,16 +1268,12 @@ pub(crate) fn render_scm(
             .path
             .rsplit_once('/')
             .map_or(("", file.path.as_str()), |(d, n)| (d, n));
-        let FileIcon {
-            icon, ansi: color, ..
-        } = file_icon(name);
-        let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
         let icon_x = inner_x;
-        p.icon(
-            icon,
+        p.file_icon(
+            file_icon(name),
             Rect::new(icon_x, rect.y, icon_px, rect.h),
             icon_px,
-            rgba(icon_color, 1.0),
+            1.0,
             clip,
         );
         let name_x = icon_x + icon_px + gap;

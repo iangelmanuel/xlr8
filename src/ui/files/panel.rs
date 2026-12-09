@@ -22,7 +22,7 @@ use crate::ui::palette::FuzzyQuery;
 use crate::ui::state::{HitRegion, UiState, WidgetId};
 use crate::ui::widgets::{self, Painter};
 
-use super::file_icons::{FileIcon, file_icon, folder_icon};
+use super::file_icons::{file_icon, folder_icon_named};
 
 /// Where the shell integration is explained (empty state without a cwd).
 pub const SHELL_INTEGRATION_DOCS: &str =
@@ -622,7 +622,6 @@ pub(crate) fn render_files(
     let chevron_w = p.s(ICON_SM);
     let gap = p.s(SPACE[2]);
     let row_w = (list.w - pad * 2.0).max(0.0);
-    let ansi = p.theme.ansi.to_array();
     let tree = state.tree.as_ref().expect("checked above");
     for (i, row) in state.rows.iter().enumerate().skip(first).take(visible) {
         let rect = Rect::new(
@@ -678,28 +677,26 @@ pub(crate) fn render_files(
                 let slot = Rect::new(x0, rect.y, chevron_w, rect.h);
                 p.icon(chevron, slot, icon_px, rgba(t.text_muted, 1.0), clip);
                 match dir {
-                    DirState::Error(err) => {
-                        (folder_icon(expanded), Some(err.clone()), rgba(t.error, 1.0))
-                    }
-                    _ => (folder_icon(expanded), None, p.fg(0.9)),
+                    DirState::Error(err) => (
+                        folder_icon_named(&node.name, expanded),
+                        Some(err.clone()),
+                        rgba(t.error, 1.0),
+                    ),
+                    _ => (folder_icon_named(&node.name, expanded), None, p.fg(0.9)),
                 }
             }
             NodeKind::File { .. } => (file_icon(&node.name), None, p.fg(0.9)),
             NodeKind::Symlink { target_is_dir } => {
                 let icon = if *target_is_dir {
-                    folder_icon(false)
+                    folder_icon_named(&node.name, false)
                 } else {
                     file_icon(&node.name)
                 };
                 (icon, Some("Symbolic link".to_owned()), p.fg(0.7))
             }
         };
-        let FileIcon {
-            icon, ansi: color, ..
-        } = icon;
-        let icon_color = color.map_or(t.text_muted, |i| ansi[usize::from(i) & 15]);
         let icon_slot = Rect::new(x0 + chevron_w + gap * 0.5, rect.y, icon_px, rect.h);
-        p.icon(icon, icon_slot, icon_px, rgba(icon_color, 1.0), clip);
+        p.file_icon(icon, icon_slot, icon_px, 1.0, clip);
         let name_x = icon_slot.right() + gap;
         let mut name_right = rect.right() - p.s(SPACE[2]);
         if let Some(badge) = node.git {
@@ -773,7 +770,6 @@ fn render_hits(
     let pad = p.s(SPACE[2]);
     let gap = p.s(SPACE[2]);
     let icon_px = p.s(ICON_SM);
-    let ansi = p.theme.ansi.to_array();
     let query = state.filter.clone();
     for i in first..(first + visible).min(rows) {
         let rect = Rect::new(
@@ -812,15 +808,11 @@ fn render_hits(
             }
         }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        let FileIcon {
-            icon, ansi: color, ..
-        } = file_icon(name);
-        let icon_color = color.map_or(t.text_muted, |c| ansi[usize::from(c) & 15]);
-        p.icon(
-            icon,
+        p.file_icon(
+            file_icon(name),
             Rect::new(x0, rect.y, icon_px, rect.h),
             icon_px,
-            rgba(icon_color, 1.0),
+            1.0,
             clip,
         );
         let matched = match_positions(&query, &path);
