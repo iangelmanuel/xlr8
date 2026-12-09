@@ -149,6 +149,7 @@ impl DiffView {
         };
         match self.mode {
             DiffMode::Stash { index } => format!("{title} (stash@{{{index}}})"),
+            DiffMode::Commit { hash } => format!("{title} ({})", hash.short()),
             _ => title,
         }
     }
@@ -785,7 +786,7 @@ fn hunk_buttons(
             (HunkAction::Discard, "Discard"),
         ],
         DiffMode::Staged => &[(HunkAction::Unstage, "Unstage")],
-        DiffMode::All | DiffMode::Stash { .. } => return,
+        DiffMode::All | DiffMode::Stash { .. } | DiffMode::Commit { .. } => return,
     };
     let style = super::super::design::CAPTION;
     let pad = p.s(SPACE[2]);

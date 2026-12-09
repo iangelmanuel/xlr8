@@ -281,6 +281,74 @@ pub fn assign_lanes(rows: &mut [GraphRow], state: &mut LaneState) {
     }
 }
 
+/// A file a commit changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitFile {
+    pub path: String,
+    /// The old path of a rename.
+    pub old_path: Option<String>,
+    /// `(+, −)` lines; `None` for a binary file.
+    pub stat: Option<(u32, u32)>,
+}
+
+/// Parses `git show --numstat -z --format=`: `A<TAB>D<TAB>path NUL`, or for
+/// a rename `A<TAB>D<TAB> NUL old NUL new NUL`; `-` counts for binaries.
+pub fn parse_commit_numstat(out: &[u8]) -> Vec<CommitFile> {
+    let mut parts = out
+        .split(|&b| b == 0)
+        .map(|p| String::from_utf8_lossy(p).into_owned());
+    let mut files = Vec::new();
+    while let Some(entry) = parts.next() {
+        let entry = entry.trim_start_matches('\n');
+        if entry.is_empty() {
+            continue;
+        }
+        let mut fields = entry.splitn(3, '\t');
+        let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        let stat = match (a.parse::<u32>(), d.parse::<u32>()) {
+            (Ok(a), Ok(d)) => Some((a, d)),
+            _ => None,
+        };
+        let (path, old_path) = if path.is_empty() {
+            let old = parts.next().unwrap_or_default();
+            let new = parts.next().unwrap_or_default();
+            (new, Some(old))
+        } else {
+            (path.to_owned(), None)
+        };
+        files.push(CommitFile {
+            path,
+            old_path,
+            stat,
+        });
+    }
+    files
+}
+
+/// The files `hash` changed against its first parent (`-m --first-parent`
+/// for a merge; a root commit against the empty tree).
+pub fn commit_files(repo: &Path, hash: &str, merge: bool) -> Result<Vec<CommitFile>, ScmError> {
+    let mut cmd = GitCmd::new(repo).args([
+        "-c",
+        "core.quotepath=false",
+        "show",
+        "--numstat",
+        "-z",
+        "-M",
+        "--format=",
+    ]);
+    if merge {
+        cmd = cmd.args(["-m", "--first-parent"]);
+    }
+    let out = cmd.arg(hash).read_only().timeout(LOCAL_TIMEOUT).run();
+    if !out.success() {
+        return super::ops::result_of(out).map(|()| Vec::new());
+    }
+    Ok(parse_commit_numstat(&out.stdout))
+}
+
 /// Reads and lays out one page: `count` commits after `skip`, going on
 /// from `state` (updated for the next page).
 pub fn load_page(
@@ -465,6 +533,82 @@ mod tests {
             [RefBadge::LocalBranch("feature/x".to_owned())]
         );
         assert!(parse_refs("").is_empty());
+    }
+
+    #[test]
+    fn commit_numstat_parses_counts_binaries_and_renames() {
+        let out = b"3\t1\tsrc/a.rs\x00-\t-\tlogo.png\x001\t0\t\x00old.txt\x00new.txt\x00";
+        let files = parse_commit_numstat(out);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].stat, Some((3, 1)));
+        assert_eq!(files[1].stat, None);
+        assert_eq!(
+            (files[2].path.as_str(), files[2].old_path.as_deref()),
+            ("new.txt", Some("old.txt"))
+        );
+    }
+
+    #[test]
+    fn commit_files_of_normal_root_and_merge_commits() {
+        use crate::files::diff::{CommitId, DiffMode, load};
+        let Some(repo) = TempRepo::new("graph-commit-files") else {
+            return;
+        };
+        repo.write("a.txt", "1\n2\n3\n");
+        repo.commit_all("root");
+        let root = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        repo.write("a.txt", "1\nTWO\n3\n");
+        repo.write("b.txt", "b\n");
+        repo.commit_all("change");
+        let change = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        // +N −M equal to git show --numstat.
+        let files = commit_files(repo.path(), &change, false).expect("files");
+        let expected = repo.git(&["show", "--numstat", "--format=", &change]);
+        for f in &files {
+            let (a, d) = f.stat.expect("text");
+            assert!(
+                expected.contains(&format!("{a}\t{d}\t{}", f.path)),
+                "{expected}"
+            );
+        }
+        assert_eq!(files.len(), 2);
+
+        // The root commit: against the empty tree.
+        let files = commit_files(repo.path(), &root, false).expect("root files");
+        assert_eq!(files[0].stat, Some((3, 0)));
+        let id = CommitId::new(&root).expect("id");
+        let diff = load(repo.path(), "a.txt", None, DiffMode::Commit { hash: id }).expect("diff");
+        assert_eq!(&*diff.old_text, "");
+        assert_eq!(&*diff.new_text, "1\n2\n3\n");
+
+        // Against the first parent.
+        let id = CommitId::new(&change).expect("id");
+        let diff = load(repo.path(), "a.txt", None, DiffMode::Commit { hash: id }).expect("diff");
+        assert_eq!(&*diff.old_text, "1\n2\n3\n");
+        assert_eq!(&*diff.new_text, "1\nTWO\n3\n");
+
+        // A merge lists what it brought into the first parent.
+        repo.git(&["switch", "-q", "-c", "side", &root]);
+        repo.write("s.txt", "side\n");
+        repo.commit_all("side");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--no-edit", "side"]);
+        let merge = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let files = commit_files(repo.path(), &merge, true).expect("merge files");
+        let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["s.txt"]);
+    }
+
+    #[test]
+    fn commit_ids_round_trip() {
+        use crate::files::diff::CommitId;
+        let id = CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("sha1");
+        assert_eq!(id.short(), "0123456");
+        let json = serde_json::to_string(&id).expect("ser");
+        assert_eq!(serde_json::from_str::<CommitId>(&json).expect("de"), id);
+        assert!(CommitId::new("not hex").is_none());
+        assert!(CommitId::new("abc").is_none());
     }
 
     #[test]

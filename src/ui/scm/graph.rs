@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use winit::window::CursorIcon;
 
-use crate::scm::graph::{EdgeKind, GraphRow, GraphScope, LaneState, RefBadge};
+use crate::scm::graph::{CommitFile, EdgeKind, GraphRow, GraphScope, LaneState, RefBadge};
 use crate::ui::design::{
     CAPTION, CONTROL_H, ICON_SM, LABEL, LABEL_STRONG, RADIUS_MD, ROW_COMPACT_H, SPACE, StateAlpha,
 };
@@ -57,6 +57,34 @@ pub struct GraphState {
     pub row_h: f32,
     /// The section's whole rectangle last frame.
     pub rect: Rect,
+    /// The commit whose files are shown under it.
+    pub expanded: Option<String>,
+    /// Files of the commits listed so far, by hash.
+    pub files: std::collections::HashMap<String, Vec<CommitFile>>,
+}
+
+/// A row of the list: a commit, or a file of the expanded commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphItem {
+    Commit(usize),
+    File(usize, usize),
+}
+
+impl GraphState {
+    /// The rows shown: each commit, the expanded one followed by its files
+    /// (once listed).
+    pub fn items(&self) -> Vec<GraphItem> {
+        let mut items = Vec::with_capacity(self.rows.len() + 8);
+        for (i, row) in self.rows.iter().enumerate() {
+            items.push(GraphItem::Commit(i));
+            if self.expanded.as_deref() == Some(row.hash.as_str())
+                && let Some(files) = self.files.get(&row.hash)
+            {
+                items.extend((0..files.len()).map(|j| GraphItem::File(i, j)));
+            }
+        }
+        items
+    }
 }
 
 impl Default for GraphState {
@@ -74,6 +102,8 @@ impl Default for GraphState {
             list_rect: Rect::default(),
             row_h: 0.0,
             rect: Rect::default(),
+            expanded: None,
+            files: std::collections::HashMap::new(),
         }
     }
 }
@@ -82,6 +112,8 @@ impl GraphState {
     /// Drops the loaded rows (a new scope, or the repo changed).
     pub fn reset(&mut self) {
         self.rows.clear();
+        self.expanded = None;
+        self.files.clear();
         self.lanes = LaneState::default();
         self.has_more = false;
         self.loading = None;
@@ -281,6 +313,111 @@ fn badge(p: &mut Painter, badge: &RefBadge, x: f32, row: Rect, max_w: f32, clip:
     w
 }
 
+/// A file of the expanded commit: the lanes that go on below the commit,
+/// then the file's icon, name, folder and `+N −M`.
+#[allow(clippy::too_many_arguments)]
+fn file_row(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    commit: &GraphRow,
+    file: &CommitFile,
+    at: (usize, usize),
+    rect: Rect,
+    cell: Rect,
+    list: Rect,
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let clip = rect.intersect(list);
+    let id = WidgetId::ScmGraphFile(
+        u32::try_from(at.0).unwrap_or(u32::MAX),
+        u32::try_from(at.1).unwrap_or(u32::MAX),
+    );
+    hits.push(HitRegion {
+        id,
+        rect: clip,
+        cursor: CursorIcon::Pointer,
+        tooltip: Some(match &file.old_path {
+            Some(old) => format!("{old} \u{2192} {}", file.path),
+            None => file.path.clone(),
+        }),
+        enabled: true,
+    });
+    let hover = ui_state.hover_t(id, now);
+    if hover > 0.001 {
+        let tint = p.fg(StateAlpha::HOVER * hover);
+        p.rect(rect, tint, None, p.s(RADIUS_MD), list);
+    }
+    // The lanes leaving the commit downwards keep going through its files.
+    let lane_w = p.s(LANE_W);
+    let w = p.s(1.5).max(1.0);
+    let mut lanes: Vec<u16> = commit
+        .edges
+        .iter()
+        .filter(|e| e.kind != EdgeKind::MergeIn)
+        .map(|e| e.to_lane)
+        .collect();
+    lanes.sort_unstable();
+    lanes.dedup();
+    for lane in lanes {
+        let x = cell.x + (f32::from(lane) + 0.5) * lane_w;
+        let color = lane_color(p, lane);
+        p.rect(
+            Rect::new(x - w * 0.5, rect.y, w, rect.h),
+            color,
+            None,
+            0.0,
+            clip,
+        );
+    }
+    let icon_px = p.s(ICON_SM);
+    let (dir, name) = file
+        .path
+        .rsplit_once('/')
+        .unwrap_or(("", file.path.as_str()));
+    let crate::ui::files::file_icons::FileIcon { icon, ansi } =
+        crate::ui::files::file_icons::file_icon(name);
+    let palette = p.theme.ansi.to_array();
+    let icon_color = ansi.map_or(t.text_muted, |c| palette[usize::from(c) & 15]);
+    let x = cell.right() + p.s(SPACE[3]);
+    p.icon(
+        icon,
+        Rect::new(x, rect.y, icon_px, rect.h),
+        icon_px,
+        rgba(icon_color, 1.0),
+        clip,
+    );
+    let mut right = rect.right() - p.s(SPACE[2]);
+    let (plus, minus) = match file.stat {
+        Some((a, d)) => (
+            (a > 0).then(|| format!("+{a}")),
+            (d > 0).then(|| format!("\u{2212}{d}")),
+        ),
+        None => (Some("binary".to_owned()), None),
+    };
+    for (text, color) in [(minus, t.git_deleted), (plus, t.git_added)] {
+        if let Some(text) = text {
+            let shaped = p.styled(&text, CAPTION, None);
+            right -= shaped.width.ceil();
+            p.emit_centered_y(&shaped, right, rect.y, rect.h, rgba(color, 1.0), clip);
+            right -= p.s(SPACE[1]);
+        }
+    }
+    let name_x = x + icon_px + p.s(SPACE[2]);
+    let avail = (right - p.s(SPACE[2]) - name_x).max(0.0);
+    if avail > 4.0 {
+        let shaped = p.styled(name, LABEL, Some(avail));
+        let fg = p.fg(0.9);
+        p.emit_centered_y(&shaped, name_x, rect.y, rect.h, fg, clip);
+        let dir_x = name_x + shaped.width + p.s(SPACE[2]);
+        if !dir.is_empty() && right - dir_x > p.s(SPACE[5]) {
+            let d = p.styled(dir, CAPTION, Some(right - dir_x));
+            p.emit_centered_y(&d, dir_x, rect.y, rect.h, rgba(t.text_muted, 1.0), clip);
+        }
+    }
+}
+
 /// The tooltip of a commit: full hash, author and email, absolute date and
 /// the whole message.
 pub fn commit_tooltip(row: &GraphRow, offset_secs: i32) -> String {
@@ -470,7 +607,8 @@ pub fn render_graph(
     }
     let row_h = state.row_h;
     let extra = usize::from(state.has_more);
-    state.max_scroll = ((state.rows.len() + extra) as f32 * row_h - list.h).max(0.0);
+    let items = state.items();
+    state.max_scroll = ((items.len() + extra) as f32 * row_h - list.h).max(0.0);
     state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll);
     let first = (state.scroll_y / row_h).floor() as usize;
     let visible = (list.h / row_h).ceil() as usize + 1;
@@ -495,16 +633,54 @@ pub fn render_graph(
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    for (i, row) in state.rows.iter().enumerate().skip(first).take(visible) {
+    for (slot, item) in items.iter().enumerate().skip(first).take(visible) {
         let rect_row = Rect::new(
             list.x + pad,
-            list.y + i as f32 * row_h - state.scroll_y,
+            list.y + slot as f32 * row_h - state.scroll_y,
             (list.w - pad * 2.0).max(0.0),
             row_h,
         );
         let clip = rect_row.intersect(list);
         if clip.is_empty() {
             continue;
+        }
+        let i = match *item {
+            GraphItem::Commit(i) => i,
+            GraphItem::File(i, j) => {
+                let Some(row) = state.rows.get(i) else {
+                    continue;
+                };
+                let Some(file) = state.files.get(&row.hash).and_then(|f| f.get(j)) else {
+                    continue;
+                };
+                let cell = Rect::new(rect_row.x, rect_row.y, graph_w, row_h);
+                file_row(
+                    p,
+                    ui_state,
+                    hits,
+                    row,
+                    file,
+                    (i, j),
+                    rect_row,
+                    cell,
+                    list,
+                    now,
+                );
+                continue;
+            }
+        };
+        let Some(row) = state.rows.get(i) else {
+            continue;
+        };
+        let expanded = state.expanded.as_deref() == Some(row.hash.as_str());
+        if expanded {
+            p.rect(
+                rect_row,
+                rgba(t.accent_soft, 0.6),
+                None,
+                p.s(RADIUS_MD),
+                list,
+            );
         }
         let id = WidgetId::ScmGraphRow(u32::try_from(i).unwrap_or(u32::MAX));
         hits.push(HitRegion {
@@ -557,7 +733,7 @@ pub fn render_graph(
     }
     // The row of the page being loaded.
     if state.has_more {
-        let y = list.y + state.rows.len() as f32 * row_h - state.scroll_y;
+        let y = list.y + items.len() as f32 * row_h - state.scroll_y;
         let slot = Rect::new(list.x, y, list.w, row_h);
         if !slot.intersect(list).is_empty() {
             widgets::spinner(p, slot, icon_px * 0.8, rgba(t.text_muted, 1.0), list, now);
@@ -610,6 +786,37 @@ mod tests {
         state.loading = None;
         state.has_more = false;
         assert!(!state.wants_more());
+    }
+
+    #[test]
+    fn the_expanded_commit_lists_its_files_under_it() {
+        let mut state = GraphState {
+            rows: vec![row("a"), row("b"), row("c")],
+            ..GraphState::default()
+        };
+        assert_eq!(state.items().len(), 3);
+        state.expanded = Some("b".to_owned());
+        assert_eq!(state.items().len(), 3, "files not listed yet");
+        let file = |p: &str| CommitFile {
+            path: p.to_owned(),
+            old_path: None,
+            stat: Some((1, 0)),
+        };
+        state
+            .files
+            .insert("b".to_owned(), vec![file("x"), file("y")]);
+        assert_eq!(
+            state.items(),
+            [
+                GraphItem::Commit(0),
+                GraphItem::Commit(1),
+                GraphItem::File(1, 0),
+                GraphItem::File(1, 1),
+                GraphItem::Commit(2)
+            ]
+        );
+        state.reset();
+        assert!(state.expanded.is_none() && state.files.is_empty());
     }
 
     #[test]

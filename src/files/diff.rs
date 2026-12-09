@@ -50,6 +50,61 @@ pub enum DiffMode {
     /// What stash `index` changed: its base against the stash (untracked
     /// files from its third parent) (SPEC 17).
     Stash { index: u32 },
+    /// What commit `hash` changed against its first parent (the empty tree
+    /// for a root commit) (SPEC 17).
+    Commit { hash: CommitId },
+}
+
+/// A commit hash kept inline (SHA-1 or SHA-256, hex), so [`DiffMode`] stays
+/// `Copy`. Saved as its text.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CommitId {
+    bytes: [u8; 64],
+    len: u8,
+}
+
+impl CommitId {
+    /// `None` unless `hex` is 4 to 64 hex digits.
+    pub fn new(hex: &str) -> Option<Self> {
+        let hex = hex.trim();
+        if !(4..=64).contains(&hex.len()) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut bytes = [0u8; 64];
+        bytes[..hex.len()].copy_from_slice(hex.as_bytes());
+        Some(Self {
+            bytes,
+            len: hex.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    /// The first 7 digits.
+    pub fn short(&self) -> &str {
+        &self.as_str()[..usize::from(self.len).min(7)]
+    }
+}
+
+impl std::fmt::Debug for CommitId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for CommitId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CommitId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        CommitId::new(&text).ok_or_else(|| serde::de::Error::custom("not a commit hash"))
+    }
 }
 
 impl DiffMode {
@@ -61,12 +116,13 @@ impl DiffMode {
             DiffMode::Unstaged => "Unstaged",
             DiffMode::Staged => "Staged",
             DiffMode::Stash { .. } => "Stash",
+            DiffMode::Commit { .. } => "Commit",
         }
     }
 
     /// Whether the view offers the All / Unstaged / Staged switch.
     pub fn selectable(self) -> bool {
-        !matches!(self, DiffMode::Stash { .. })
+        !matches!(self, DiffMode::Stash { .. } | DiffMode::Commit { .. })
     }
 }
 
@@ -427,6 +483,14 @@ pub fn load(
             git_side(repo_root, &format!("HEAD:{head_path}"))?,
             git_side(repo_root, &format!(":{path}"))?,
         ),
+        DiffMode::Commit { hash } => {
+            // The first parent (none for a root commit: an empty side).
+            let hash = hash.as_str();
+            (
+                git_side(repo_root, &format!("{hash}^:{head_path}"))?,
+                git_side(repo_root, &format!("{hash}:{path}"))?,
+            )
+        }
         DiffMode::Stash { index } => {
             let stash = format!("stash@{{{index}}}");
             let new = match git_side(repo_root, &format!("{stash}:{path}"))? {

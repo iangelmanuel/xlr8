@@ -177,6 +177,8 @@ pub enum WidgetId {
     ScmGraphButton(super::scm::graph::GraphButton),
     /// A commit row of the Graph (its index in the loaded rows).
     ScmGraphRow(u32),
+    /// A file of the expanded commit: commit index, file index.
+    ScmGraphFile(u32, u32),
     /// Continue of the merge/rebase banner.
     ScmContinue,
     /// Abort of the merge/rebase banner.

@@ -4289,6 +4289,10 @@ impl App {
                             WidgetId::StatusScmCancel => self.scm_cancel(),
                             WidgetId::ScmContinue => self.scm_continue(false),
                             WidgetId::ScmGraphButton(button) => self.scm_graph_button(button),
+                            WidgetId::ScmGraphRow(index) => self.scm_graph_row_click(index),
+                            WidgetId::ScmGraphFile(commit, file) => {
+                                self.scm_graph_file_click(commit, file);
+                            }
                             WidgetId::ScmStash(index) => self.scm_stash_click(index),
                             WidgetId::ScmStashAction(index, action) => {
                                 self.scm_stash_action(index, action);

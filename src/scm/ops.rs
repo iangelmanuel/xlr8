@@ -152,6 +152,12 @@ pub enum ScmOp {
         count: usize,
         lanes: super::graph::LaneState,
     },
+    /// The files commit `hash` changed (first parent; `merge` adds `-m
+    /// --first-parent`); answers [`ScmReply::CommitFiles`].
+    CommitFiles {
+        hash: String,
+        merge: bool,
+    },
     /// `git tag <name>` at HEAD; with a message, an annotated tag
     /// (`-a -m`).
     CreateTag {
@@ -227,6 +233,11 @@ pub enum ScmReply {
     },
     /// Undo Last Commit found the commit on a remote branch: ask first.
     ConfirmUndoPublished,
+    /// The files of a commit of the graph.
+    CommitFiles {
+        hash: String,
+        files: Vec<super::graph::CommitFile>,
+    },
     /// A page of the graph and the lanes open after it.
     Graph {
         page: super::graph::GraphPage,
@@ -340,6 +351,13 @@ pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<Scm
         ScmOp::PushTags => remote::push_tags(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
         ScmOp::StashFiles { index } => stash_files(repo, *index),
+        ScmOp::CommitFiles { hash, merge } => {
+            let files = super::graph::commit_files(repo, hash, *merge)?;
+            Ok(ScmReply::CommitFiles {
+                hash: hash.clone(),
+                files,
+            })
+        }
         ScmOp::GraphPage {
             scope,
             has_upstream,
@@ -614,7 +632,7 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
             stop_on_conflicts(repo, git(repo, &["stash", verb, &stash]))
         }
         ScmOp::StashDrop { index } => git(repo, &["stash", "drop", &format!("stash@{{{index}}}")]),
-        ScmOp::StashFiles { .. } | ScmOp::GraphPage { .. } => Ok(()),
+        ScmOp::StashFiles { .. } | ScmOp::GraphPage { .. } | ScmOp::CommitFiles { .. } => Ok(()),
         ScmOp::Merge { branch } => {
             stop_on_conflicts(repo, git(repo, &["merge", "--no-edit", branch]))
         }

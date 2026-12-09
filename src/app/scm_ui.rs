@@ -1260,6 +1260,54 @@ impl App {
         }
     }
 
+    /// A click on a commit of the Graph: its files open under it (listed
+    /// the first time), or close.
+    pub(super) fn scm_graph_row_click(&mut self, index: u32) {
+        let graph = &mut self.sidebar.scm.graph;
+        let Some(row) = graph.rows.get(index as usize) else {
+            return;
+        };
+        let hash = row.hash.clone();
+        let merge = row.parents.len() > 1;
+        if graph.expanded.as_deref() == Some(hash.as_str()) {
+            graph.expanded = None;
+        } else {
+            graph.expanded = Some(hash.clone());
+            if !graph.files.contains_key(&hash) {
+                self.scm_submit(
+                    ScmOp::CommitFiles { hash, merge },
+                    "",
+                    "Read Commit",
+                    ScmTarget::Panel,
+                );
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// A file of the expanded commit: its diff against the first parent.
+    pub(super) fn scm_graph_file_click(&mut self, commit: u32, file: u32) {
+        let Some(root) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
+            return;
+        };
+        let graph = &self.sidebar.scm.graph;
+        let Some(row) = graph.rows.get(commit as usize) else {
+            return;
+        };
+        let Some(f) = graph
+            .files
+            .get(&row.hash)
+            .and_then(|f| f.get(file as usize))
+        else {
+            return;
+        };
+        let Some(hash) = crate::files::diff::CommitId::new(&row.hash) else {
+            return;
+        };
+        let (path, old_path) = (f.path.clone(), f.old_path.clone());
+        self.open_diff(root, path, old_path, DiffMode::Commit { hash }, None);
+    }
+
     /// A button of the Graph bar.
     pub(super) fn scm_graph_button(&mut self, button: GraphButton) {
         match button {
@@ -1629,6 +1677,15 @@ impl App {
                 self.scm_graph_more();
                 self.schedule_redraw();
                 // A read: nothing to refresh.
+                return;
+            }
+            Ok(ScmReply::CommitFiles { hash, files }) => {
+                self.sidebar
+                    .scm
+                    .graph
+                    .files
+                    .insert(hash.clone(), files.clone());
+                self.schedule_redraw();
                 return;
             }
             Ok(ScmReply::StashFiles { index, files }) => {
