@@ -191,6 +191,8 @@ pub enum WidgetId {
     ScmAbort,
     /// The commit message box.
     ScmMessageBox,
+    /// The AI (sparkle) button of the message box.
+    ScmAiGenerate,
     /// The main part of the split Commit button.
     ScmCommit,
     /// `▾` of the split Commit button.

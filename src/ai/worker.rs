@@ -10,6 +10,7 @@ use std::thread;
 use winit::event_loop::EventLoopProxy;
 
 use super::AiError;
+use super::generate;
 use super::models::{self, ModelInfo};
 use super::openrouter;
 use super::secret::{self, ApiKey, KeyStatus, KeyringStore, SecretStore};
@@ -28,6 +29,14 @@ pub enum AiJob {
     DeleteKey,
     /// Settings' «Test» with `model`.
     Test { model: String },
+    /// A commit message for the repo at `repo` (cancels the one running).
+    Generate {
+        repo: PathBuf,
+        model: String,
+        max_diff_kb: u32,
+        recent_commits: u32,
+        system_prompt: Option<String>,
+    },
 }
 
 /// What `ai-worker` answers.
@@ -39,6 +48,10 @@ pub enum AiReply {
     KeyStatus(KeyStatus, Option<String>),
     /// «Test»: the model that answered.
     Test(Result<String, AiError>),
+    /// A piece of the message being generated.
+    Delta(String),
+    /// The generation ended: the whole (tidied) message, or why not.
+    Generated(Result<String, AiError>),
 }
 
 /// Handle to the `ai-worker` thread (started the first time it is needed).
@@ -100,6 +113,35 @@ impl AiWorker {
                             };
                             emit(AiReply::Test(result));
                         }
+                        AiJob::Generate {
+                            repo,
+                            model,
+                            max_diff_kb,
+                            recent_commits,
+                            system_prompt,
+                        } => {
+                            let env = secret::env_key();
+                            let Some((key, _)) = secret::resolve(&KeyringStore, env.as_deref())
+                            else {
+                                emit(AiReply::Generated(Err(AiError::NoKey)));
+                                continue;
+                            };
+                            let input = generate::collect_input(&repo, recent_commits, max_diff_kb);
+                            let (system, user) =
+                                generate::build_messages(&input, system_prompt.as_deref());
+                            let body = generate::request_body(&model, &system, &user);
+                            let mut text = String::new();
+                            let result = generate::stream(&key, &body, &cancel, |delta| {
+                                text.push_str(&delta);
+                                emit(AiReply::Delta(delta));
+                            });
+                            let result = match result {
+                                Ok(()) if cancel.load(Ordering::Acquire) => Err(AiError::Cancelled),
+                                Ok(()) => Ok(generate::tidy_message(&text)),
+                                Err(err) => Err(err),
+                            };
+                            emit(AiReply::Generated(result));
+                        }
                         AiJob::Models { force } => {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
@@ -129,13 +171,16 @@ impl AiWorker {
 
     /// Queues `job`. Only a new generation cancels the one running.
     pub fn send(&mut self, job: AiJob) {
+        if matches!(job, AiJob::Generate { .. }) {
+            self.current.store(true, Ordering::Release);
+            self.current = Arc::new(AtomicBool::new(false));
+        }
         if self.tx.send((job, Arc::clone(&self.current))).is_err() {
             log::warn!("ai-worker is gone");
         }
     }
 
     /// Cancels the running job.
-    #[allow(dead_code)] // the generator's spinner (SPEC 17, step 24)
     pub fn cancel(&self) {
         self.current.store(true, Ordering::Release);
     }

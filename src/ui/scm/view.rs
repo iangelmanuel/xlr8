@@ -221,6 +221,80 @@ fn render_banner(
     p.emit_centered_y(&shaped, text_x, rect.y, rect.h, fg, clip);
 }
 
+/// What the AI button can do now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiButton {
+    /// No key or no model: disabled, the tooltip says what to set.
+    Unavailable,
+    /// Ready with this model.
+    Ready(String),
+    /// Generating: a spinner that cancels.
+    Generating,
+}
+
+/// The sparkle button of the message box (`✦`: the icon font has no
+/// sparkles).
+#[allow(clippy::too_many_arguments)]
+fn ai_button(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    state: &AiButton,
+    clip: Rect,
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let id = WidgetId::ScmAiGenerate;
+    let hovered = ui_state.hovered == Some(id);
+    let (enabled, tip) = match state {
+        AiButton::Unavailable => (
+            false,
+            "Set an OpenRouter API key and model in Settings \u{203a} Source Control".to_owned(),
+        ),
+        AiButton::Ready(model) => (
+            true,
+            format!("Generate a commit message with {model}. The diff is sent to OpenRouter."),
+        ),
+        AiButton::Generating => (true, "Generating\u{2026} Click to cancel".to_owned()),
+    };
+    if hovered && enabled {
+        let tint = p.fg(StateAlpha::HOVER);
+        p.rect(rect, tint, None, p.s(RADIUS_MD), clip);
+    }
+    let color = if !enabled {
+        rgba(t.text_muted, 0.45)
+    } else if hovered {
+        rgba(t.accent, 1.0)
+    } else {
+        rgba(t.accent, 0.85)
+    };
+    if *state == AiButton::Generating {
+        widgets::spinner(p, rect, p.s(ICON_SM) * 0.8, color, clip, now);
+    } else {
+        let shaped = p.styled("\u{2726}", LABEL_STRONG, None);
+        p.emit_centered_y(
+            &shaped,
+            rect.x + ((rect.w - shaped.width) * 0.5).floor(),
+            rect.y,
+            rect.h,
+            color,
+            clip,
+        );
+    }
+    hits.push(HitRegion {
+        id,
+        rect,
+        cursor: if enabled {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::NotAllowed
+        },
+        tooltip: Some(tip),
+        enabled,
+    });
+}
+
 /// A square button showing `text` (a glyph the icon font lacks, like `…`).
 #[allow(clippy::too_many_arguments)]
 fn text_button(
@@ -414,6 +488,7 @@ pub(crate) fn render_scm(
     focused: bool,
     message_focused: bool,
     info: Option<&RepoInfo>,
+    ai: &AiButton,
     busy: &[ScmTarget],
     now: Instant,
     hits: &mut Vec<HitRegion>,
@@ -705,7 +780,24 @@ pub(crate) fn render_scm(
         Some(branch) => format!("Message ({shortcut} to commit on \u{201c}{branch}\u{201d})"),
         None => format!("Message ({shortcut} to commit)"),
     };
-    message::render(p, draft, box_rect, &placeholder, message_focused, hits);
+    // The AI button inside the box, top right (a spinner while it runs).
+    let ai_btn = p.s(CONTROL_H) - p.s(SPACE[1]) * 2.0;
+    message::render(
+        p,
+        draft,
+        box_rect,
+        &placeholder,
+        message_focused,
+        ai_btn + p.s(SPACE[1]),
+        hits,
+    );
+    let ai_rect = Rect::new(
+        box_rect.right() - p.s(SPACE[1]) - ai_btn,
+        box_rect.y + p.s(SPACE[1]),
+        ai_btn,
+        ai_btn,
+    );
+    ai_button(p, ui_state, hits, ai_rect, ai, area, now);
     let mut y = box_rect.bottom();
     if draft.required {
         let shaped = p.styled("Message required", CAPTION, Some(header.w));

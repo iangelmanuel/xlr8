@@ -2172,6 +2172,8 @@ impl App {
 
     /// New changes arrived: the selection keeps the rows still listed.
     pub(super) fn scm_changes_arrived(&mut self) {
+        // The AI button needs to know whether a key exists.
+        self.ai_ask_key_status();
         let (_, order) = self.scm_rows();
         self.sidebar.scm.retain_existing(&order);
     }

@@ -363,6 +363,11 @@ pub struct App {
     /// OpenRouter requests (SPEC 17), started the first time they are
     /// needed.
     ai_worker: Option<crate::ai::worker::AiWorker>,
+    /// Where the API key comes from (`None` until asked once).
+    ai_key_status: Option<crate::ai::secret::KeyStatus>,
+    ai_key_asked: bool,
+    /// The message being generated: its repo and the box's text before.
+    ai_generating: Option<ai_ui::Generating>,
     /// The settings screen (SPEC 10); `None` while closed (no cost).
     settings_ui: Option<SettingsState>,
     /// `HistoryLoaded` arrived; before that, recorded commands are also kept
@@ -780,6 +785,9 @@ impl App {
             session_meta_sent_at: None,
             settings_worker,
             ai_worker: None,
+            ai_key_status: None,
+            ai_key_asked: false,
+            ai_generating: None,
             settings_ui: None,
             history_loaded: false,
             preload_records: Vec::new(),
@@ -4304,6 +4312,7 @@ impl App {
                             WidgetId::ToastAction(id) => self.toast_action(id),
                             WidgetId::ScmCommit => self.scm_commit(false),
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
+                            WidgetId::ScmAiGenerate => self.ai_generate(),
                             WidgetId::ScmSync => self.scm_sync_click(),
                             WidgetId::ScmPublishRepo => self.scm_publish_repo(),
                             WidgetId::ScmInit => self.scm_init(),
@@ -8384,6 +8393,11 @@ impl ApplicationHandler<UserEvent> for App {
                                 }
                             };
                             self.panel_rects.push((section, rect));
+                            let scm_ai = ai_ui::ai_button_for(
+                                self.ai_generating.is_some(),
+                                &self.settings.config.source_control.ai.model,
+                                self.ai_key_status.as_ref(),
+                            );
                             let scm_busy: Vec<_> =
                                 self.scm_pending.iter().map(|p| p.target.clone()).collect();
                             let params = SidebarParams {
@@ -8411,6 +8425,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
                                 scm_info: self.repo_info.as_ref(),
+                                scm_ai: &scm_ai,
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,
@@ -8530,6 +8545,11 @@ impl ApplicationHandler<UserEvent> for App {
                             );
                         }
                         crate::ui::float::PanelKind::Explorer => {
+                            let scm_ai = ai_ui::ai_button_for(
+                                self.ai_generating.is_some(),
+                                &self.settings.config.source_control.ai.model,
+                                self.ai_key_status.as_ref(),
+                            );
                             let scm_busy: Vec<_> =
                                 self.scm_pending.iter().map(|p| p.target.clone()).collect();
                             let params = SidebarParams {
@@ -8548,6 +8568,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 scm_busy: &scm_busy,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
                                 scm_info: self.repo_info.as_ref(),
+                                scm_ai: &scm_ai,
                                 changes: match (&self.changes, self.changes_answered) {
                                     (_, false) => ScmView::Unknown,
                                     (None, true) => ScmView::NotRepo,

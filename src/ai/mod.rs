@@ -2,6 +2,7 @@
 //! ([`secret`]), the model list ([`models`]) and the `ai-worker` thread
 //! that does the network work ([`worker`]).
 
+pub mod generate;
 pub mod models;
 pub mod openrouter;
 pub mod secret;
@@ -9,7 +10,6 @@ pub mod worker;
 
 /// Why an OpenRouter request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // NoKey and Cancelled come with the generator (SPEC 17, step 24)
 pub enum AiError {
     /// No API key in the keyring nor in `OPENROUTER_API_KEY`.
     NoKey,

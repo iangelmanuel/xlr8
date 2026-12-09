@@ -292,6 +292,8 @@ pub struct SidebarParams<'a> {
     pub scm_message_focused: bool,
     /// Branch, upstream and the rest of the panel's repo (SPEC 17).
     pub scm_info: Option<&'a crate::git::RepoInfo>,
+    /// What the message box's AI button can do.
+    pub scm_ai: &'a super::scm::view::AiButton,
     /// Buttons of the Source Control panel whose operation is running.
     pub scm_busy: &'a [super::scm::ScmTarget],
     /// Changed files: the badge of the Changes switcher icon.
@@ -611,6 +613,7 @@ pub fn render_panel(
                 params.scm_focused,
                 params.scm_message_focused,
                 params.scm_info,
+                params.scm_ai,
                 params.scm_busy,
                 now,
                 hits,
@@ -858,6 +861,7 @@ pub fn render_explorer_float(
             params.scm_focused,
             params.scm_message_focused,
             params.scm_info,
+            params.scm_ai,
             params.scm_busy,
             now,
             hits,

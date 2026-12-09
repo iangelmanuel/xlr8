@@ -59,6 +59,23 @@ impl MessageBox {
         self.follow = true;
     }
 
+    /// Shows `text` while a message streams in (no undo step per piece).
+    pub fn show_streaming(&mut self, text: &str) {
+        self.editor = InputEditor::new();
+        self.editor.insert_str(text);
+        self.follow = true;
+    }
+
+    /// The generated `text` replaces `previous` as one edit: `Ctrl+Z`
+    /// brings `previous` back.
+    pub fn finish_generated(&mut self, previous: &str, text: &str) {
+        self.editor = InputEditor::new();
+        if !previous.is_empty() {
+            self.editor.insert_str(previous);
+        }
+        self.set_text(text);
+    }
+
     /// Empties the box after a commit (not undoable: a new message starts).
     pub fn clear(&mut self) {
         self.editor = InputEditor::new();
@@ -208,6 +225,7 @@ pub fn render(
     rect: Rect,
     placeholder: &str,
     focused: bool,
+    right_pad: f32,
     hits: &mut Vec<HitRegion>,
 ) {
     let t = *p.tokens();
@@ -217,7 +235,7 @@ pub fn render(
     let text_rect = Rect::new(
         rect.x + pad,
         rect.y + pad,
-        (rect.w - pad * 2.0).max(0.0),
+        (rect.w - pad * 2.0 - right_pad).max(0.0),
         (rect.h - pad * 2.0).max(0.0),
     );
     mb.text_rect = text_rect;
@@ -303,5 +321,28 @@ pub fn render(
                 text_rect,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generated_message_is_one_undoable_edit() {
+        let mut mb = MessageBox::default();
+        mb.editor.insert_str("my draft");
+        mb.show_streaming("feat: par");
+        assert_eq!(mb.text(), "feat: par");
+        mb.finish_generated("my draft", "feat: parse things");
+        assert_eq!(mb.text(), "feat: parse things");
+        assert!(mb.editor.undo());
+        assert_eq!(mb.text(), "my draft", "Ctrl+Z brings the old text back");
+
+        let mut empty = MessageBox::default();
+        empty.finish_generated("", "fix: x");
+        assert_eq!(empty.text(), "fix: x");
+        empty.clear();
+        assert!(empty.text().is_empty());
     }
 }
