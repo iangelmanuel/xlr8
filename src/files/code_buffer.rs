@@ -11,8 +11,6 @@
 //! `Tab`/`Shift+Tab`, language-aware comment toggling, move/duplicate lines,
 //! matching bracket lookup, and single / Replace All operations.
 
-#![allow(dead_code)] // Wired into viewer/editor UI in Steps 8–11.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -205,6 +203,7 @@ impl CodeBuffer {
     }
 
     /// Parses UTF-8 text (detecting optional BOM and `LF`/`CRLF` line endings).
+    #[cfg(test)]
     pub fn from_str_with_meta(raw: &str, disk_mtime: Option<SystemTime>) -> Self {
         let (has_utf8_bom, text) = match raw.strip_prefix('\u{FEFF}') {
             Some(stripped) => (true, stripped),
@@ -234,6 +233,7 @@ impl CodeBuffer {
     }
 
     /// Parses raw UTF-8 bytes into a [`CodeBuffer`].
+    #[cfg(test)]
     pub fn from_bytes(
         bytes: &[u8],
         disk_mtime: Option<SystemTime>,
@@ -1334,6 +1334,7 @@ impl CodeBuffer {
 
     /// Finds up to `limit` non-overlapping occurrences of `needle`, returning
     /// `(line, byte_start, byte_end)`.
+    #[cfg(test)]
     pub fn find_matches(
         &self,
         needle: &str,

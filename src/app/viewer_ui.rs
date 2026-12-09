@@ -3,20 +3,22 @@
 //! buttons and reloading when the watcher reports a change.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 use super::files_ui::{EditorRequest, FileMenu, FileMenuAction};
 use super::{App, Prompt};
-use crate::clipboard::ClipboardKind;
-use crate::event::UserEvent;
+use crate::clipboard::{ClipboardKind, PasteTarget};
+use crate::event::{TabId, UserEvent};
+use crate::files::code_buffer::{EditOptions, ExternalFileState, comment_style_for_path};
 use crate::files::document::{Document, OpenError};
 use crate::files::highlight::{HighlightRequest, HighlightWorker, StyledSpan};
 use crate::files::worker::{FsRequest, FsWorker};
 use crate::input::Mods;
 use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
+use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
@@ -25,9 +27,33 @@ use crate::ui::viewer::code::modeled_range;
 use crate::ui::viewer::{
     EditorTabDrag, EditorWindow, FileView, TabView, TextRange, ViewerAction, ViewerSearch,
 };
+use crate::ui::widgets::ButtonKind;
 
 /// Lines per wheel notch.
 const WHEEL_LINES: f32 = 3.0;
+/// Debounce window before sending an incremental highlight update after edits.
+const HIGHLIGHT_DEBOUNCE: Duration = Duration::from_millis(30);
+/// Window after our own atomic save during which watcher reloads for that path
+/// are suppressed so we do not show a false «Changed on disk» banner.
+const SELF_SAVE_SUPPRESS: Duration = Duration::from_millis(1500);
+/// Double/triple-click threshold inside the code editor.
+const VIEWER_MULTI_CLICK_MS: u64 = 400;
+
+/// Deferred close operation waiting on in-flight editor saves to succeed.
+#[derive(Debug, Clone)]
+pub(super) enum CloseAfterSave {
+    EditorTab { pane_id: TabId, path: PathBuf },
+    Pane(TabId),
+    Window,
+}
+
+/// Purpose payload for `Prompt::EditorConfirm`.
+#[derive(Debug, Clone)]
+pub(super) enum EditorConfirm {
+    Tab { pane_id: TabId, index: usize },
+    Pane { pane_id: TabId },
+    Window,
+}
 
 impl App {
     /// Whether the active tab shows a view instead of its grid.
@@ -141,8 +167,11 @@ impl App {
         let changed = after.map(|(id, _)| id) != before;
         let research = changed && view.search.as_ref().is_some_and(|s| !s.query.is_empty());
         if changed {
+            view.highlight_due = None;
+            view.auto_save_due = None;
             // A new text: the worker highlights it from scratch.
             let close = view.highlight.reset();
+            view.highlight.version = view.buffer.as_ref().map_or(0, |b| b.version);
             let open = match (&view.doc, after) {
                 (Some(doc), Some((_, false))) => {
                     view.highlight.doc = Some(doc.id);
@@ -229,7 +258,11 @@ impl App {
         if cache.plain || cache.pending || cache.doc != Some(doc.id) {
             return;
         }
-        let range = modeled_range(top, view.layout.visible_lines(), doc.line_count());
+        let line_count = view
+            .buffer
+            .as_ref()
+            .map_or(doc.line_count(), |b| b.line_count());
+        let range = modeled_range(top, view.layout.visible_lines(), line_count);
         let Some((first, last)) = cache.missing(range) else {
             return;
         };
@@ -272,11 +305,26 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Back to the grid of the active tab (it gets the keyboard).
+    /// Back to the grid of the active tab (it gets the keyboard). Asks first
+    /// if the active editor pane has unsaved edits.
     pub(super) fn close_viewer(&mut self) {
+        if let Some(tab) = self.active_tab()
+            && tab
+                .view
+                .editor()
+                .is_some_and(|ed| ed.tabs.iter().any(FileView::is_dirty))
+        {
+            self.confirm_close_editor_pane(tab.id);
+            return;
+        }
+        self.close_viewer_now();
+    }
+
+    /// Immediately closes the active viewer without asking about dirty buffers.
+    pub(super) fn close_viewer_now(&mut self) {
         // A file or diff window closes with its view.
         if let Some(id) = self.active_tab().filter(|t| t.is_viewer()).map(|t| t.id) {
-            self.pending_closes.push(id);
+            self.pending_force_closes.push(id);
             self.schedule_redraw();
             return;
         }
@@ -327,13 +375,21 @@ impl App {
     }
 
     /// `FsChanged`: reads again every open file in a changed folder,
-    /// keeping its scroll.
+    /// keeping its scroll. Suppresses files we just saved ourselves.
     pub(super) fn reload_open_files(&mut self, dirs: &[PathBuf]) {
+        let now = Instant::now();
+        self.editor_recent_saves
+            .retain(|_, at| now.saturating_duration_since(*at) < SELF_SAVE_SUPPRESS);
         let mut wanted: Vec<(usize, usize, PathBuf, bool)> = Vec::new();
         for (i, t) in self.tabs.tabs().iter().enumerate() {
             if let Some(ed) = t.view.editor() {
                 for (j, view) in ed.tabs.iter().enumerate() {
                     if view.git_output.is_some() {
+                        continue;
+                    }
+                    if self.editor_saves.values().any(|p| p == &view.path)
+                        || self.editor_recent_saves.contains_key(&view.path)
+                    {
                         continue;
                     }
                     if let Some(parent) = view.path.parent()
@@ -503,28 +559,65 @@ impl App {
         true
     }
 
-    /// A left press on the text: places the caret (Shift extends).
+    /// A left press on the text: places the caret (Shift extends), double-click
+    /// selects word, triple-click selects line.
     pub(super) fn viewer_press(&mut self, pos: [f32; 2]) {
-        let top = self.viewer_top(Instant::now());
+        let now = Instant::now();
+        let top = self.viewer_top(now);
         let extend = Mods::from_winit(&self.modifiers).shift();
-        let Some(view) = self.active_file_view_mut() else {
-            return;
-        };
-        view.goto = None;
-        if let Some(search) = &mut view.search {
-            search.focused = false;
+        let tab_size = self.editor_options().tab_width();
+        let prev_click = self.viewer_last_click;
+        let mut next_click = prev_click;
+        let dragging;
+        {
+            let Some(view) = self.active_file_view_mut() else {
+                return;
+            };
+            view.goto = None;
+            if let Some(search) = &mut view.search {
+                search.focused = false;
+                search.replace_focused = false;
+            }
+            if view.buffer.is_some() {
+                let Some(at) = view.cursor_pos_at(pos[0], pos[1], top, tab_size) else {
+                    return;
+                };
+                let clicks = match prev_click {
+                    Some((t, prev_pos, count))
+                        if prev_pos == (at.line, at.byte_col)
+                            && now.saturating_duration_since(t)
+                                < Duration::from_millis(VIEWER_MULTI_CLICK_MS) =>
+                    {
+                        count % 3 + 1
+                    }
+                    _ => 1,
+                };
+                next_click = Some((now, (at.line, at.byte_col), clicks));
+                if let Some(buf) = &mut view.buffer {
+                    buf.break_undo_group();
+                    match clicks {
+                        2 => buf.select_word_at(at),
+                        3 => buf.select_line(at.line),
+                        _ => buf.set_cursor(at, extend),
+                    }
+                }
+                dragging = clicks == 1;
+            } else {
+                let Some(at) = view.pos_at(pos[0], pos[1], top) else {
+                    return;
+                };
+                view.selection = match view.selection {
+                    Some(sel) if extend => Some(TextRange {
+                        anchor: sel.anchor,
+                        head: at,
+                    }),
+                    _ => Some(TextRange::caret(at)),
+                };
+                dragging = true;
+            }
         }
-        let Some(at) = view.pos_at(pos[0], pos[1], top) else {
-            return;
-        };
-        view.selection = match view.selection {
-            Some(sel) if extend => Some(TextRange {
-                anchor: sel.anchor,
-                head: at,
-            }),
-            _ => Some(TextRange::caret(at)),
-        };
-        self.viewer_dragging = true;
+        self.viewer_last_click = next_click;
+        self.viewer_dragging = dragging;
         if !matches!(self.prompt, Prompt::None) {
             self.prompt = Prompt::None;
         }
@@ -535,6 +628,7 @@ impl App {
     /// scrolls when it leaves the text.
     pub(super) fn viewer_drag(&mut self, pos: [f32; 2]) {
         let top = self.viewer_top(Instant::now());
+        let tab_size = self.editor_options().tab_width();
         let Some(view) = self.active_file_view_mut() else {
             return;
         };
@@ -546,7 +640,13 @@ impl App {
         } else {
             0.0
         };
-        if let Some(at) = view.pos_at(pos[0], pos[1], top)
+        if view.buffer.is_some() {
+            if let Some(at) = view.cursor_pos_at(pos[0], pos[1], top, tab_size)
+                && let Some(buf) = &mut view.buffer
+            {
+                buf.set_cursor(at, true);
+            }
+        } else if let Some(at) = view.pos_at(pos[0], pos[1], top)
             && let Some(sel) = &mut view.selection
         {
             sel.head = at;
@@ -570,9 +670,8 @@ impl App {
             return;
         };
         let text = view.selected_text().or_else(|| {
-            let doc = view.doc.as_ref()?;
             let i = line?.checked_sub(1)? as usize;
-            Some(doc.line(i).to_owned())
+            (i < view.line_count()).then(|| view.line_str(i).to_owned())
         });
         if let Some(text) = text {
             self.clipboard.store(ClipboardKind::Clipboard, text);
@@ -701,10 +800,32 @@ impl App {
                     if let Some(view) = self.active_file_view_mut() {
                         view.buffer = None;
                         view.doc = None;
+                        view.highlight_due = None;
+                        view.auto_save_due = None;
                         view.request = req;
                     }
                 }
             }
+            ViewerAction::ToggleReplace => {
+                if self.active_file_view().is_some_and(FileView::is_editable) {
+                    if let Some(search) = self.active_search_mut() {
+                        search.replace_open = !search.replace_open;
+                        search.focused = true;
+                        search.replace_focused = search.replace_open && !search.query.is_empty();
+                    }
+                }
+            }
+            ViewerAction::ReplaceField => {
+                if self.active_file_view().is_some_and(FileView::is_editable) {
+                    if let Some(search) = self.active_search_mut() {
+                        search.replace_open = true;
+                        search.focused = true;
+                        search.replace_focused = true;
+                    }
+                }
+            }
+            ViewerAction::ReplaceOne => self.editor_replace_one(),
+            ViewerAction::ReplaceAll => self.editor_replace_all(),
         }
         self.schedule_redraw();
     }
@@ -741,8 +862,9 @@ impl App {
         let page = (layout.visible_lines() - 1.0).max(1.0);
         let char_w = layout.char_w.max(1.0);
         let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
+
+        // Shared editor-window tab & save shortcuts.
         match &event.logical_key {
-            Key::Named(NamedKey::Escape) => self.close_viewer(),
             Key::Named(NamedKey::Tab) if mods.ctrl() && !mods.alt() && !mods.super_key() => {
                 let delta = if mods.shift() { -1 } else { 1 };
                 if let Some(tab) = self.active_tab_mut() {
@@ -754,6 +876,7 @@ impl App {
                         self.schedule_redraw();
                     }
                 }
+                return true;
             }
             Key::Character(c)
                 if primary && !mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("w") =>
@@ -766,13 +889,36 @@ impl App {
                 } else {
                     self.close_viewer();
                 }
+                return true;
             }
-            Key::Character(c) if primary && c.eq_ignore_ascii_case(goto_key) => {
+            Key::Character(c) if primary && !mods.alt() && c.eq_ignore_ascii_case("s") => {
+                if mods.shift() {
+                    self.editor_save_all();
+                } else {
+                    self.editor_save_active();
+                }
+                return true;
+            }
+            Key::Character(c)
+                if primary && !mods.shift() && !mods.alt() && c.eq_ignore_ascii_case(goto_key) =>
+            {
                 if let Some(view) = self.active_file_view_mut() {
                     view.goto = Some(String::new());
                 }
                 self.schedule_redraw();
+                return true;
             }
+            _ => {}
+        }
+
+        // Editable code buffer takes full keyboard editing & navigation.
+        if self.active_file_view().is_some_and(FileView::is_editable) {
+            return self.editor_code_key(event, mods, primary, page as isize);
+        }
+
+        // Read-only file view / diff fallback navigation.
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => self.close_viewer(),
             Key::Character(c) if primary && !mods.shift() && c.eq_ignore_ascii_case("c") => {
                 self.viewer_copy();
             }
@@ -863,15 +1009,62 @@ impl App {
     }
 
     /// `Ctrl+F` (`Cmd+F`) or the header's button: opens the search field
-    /// (or gives it the keyboard back).
+    /// (or gives it the keyboard back). Prefills from a single-line selection.
     pub(super) fn open_viewer_search(&mut self) {
+        let seed = self
+            .active_file_view()
+            .and_then(FileView::selected_text)
+            .filter(|s| !s.is_empty() && !s.contains('\n'));
         if let Some(view) = self.active_file_view_mut() {
             view.goto = None;
         }
         let Some(slot) = self.active_tab_mut().and_then(|t| t.view.search_slot()) else {
             return;
         };
-        slot.get_or_insert_with(ViewerSearch::default).focused = true;
+        let search = slot.get_or_insert_with(ViewerSearch::default);
+        search.focused = true;
+        search.replace_focused = false;
+        let seeded = if let Some(text) = seed {
+            search.query = text;
+            true
+        } else {
+            false
+        };
+        if seeded {
+            self.run_viewer_search();
+        }
+        self.schedule_redraw();
+    }
+
+    /// `Ctrl+H` (`Cmd+Option+F`): opens Find & Replace on editable files.
+    pub(super) fn open_viewer_replace(&mut self) {
+        if !self.active_file_view().is_some_and(FileView::is_editable) {
+            self.open_viewer_search();
+            return;
+        }
+        let seed = self
+            .active_file_view()
+            .and_then(FileView::selected_text)
+            .filter(|s| !s.is_empty() && !s.contains('\n'));
+        if let Some(view) = self.active_file_view_mut() {
+            view.goto = None;
+        }
+        let Some(slot) = self.active_tab_mut().and_then(|t| t.view.search_slot()) else {
+            return;
+        };
+        let search = slot.get_or_insert_with(ViewerSearch::default);
+        let seeded = if let Some(text) = seed {
+            search.query = text;
+            true
+        } else {
+            false
+        };
+        search.replace_open = true;
+        search.focused = true;
+        search.replace_focused = !search.query.is_empty();
+        if seeded {
+            self.run_viewer_search();
+        }
         self.schedule_redraw();
     }
 
@@ -960,7 +1153,8 @@ impl App {
                 };
                 (
                     line as f32,
-                    v.doc.as_ref().map(|d| d.line(line as usize).to_owned()),
+                    ((line as usize) < v.line_count())
+                        .then(|| v.line_str(line as usize).to_owned()),
                 )
             }
             TabView::Diff(v) => (
@@ -999,23 +1193,32 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Keys of the search: `Ctrl+F` opens it; with it open, `Enter`/`F3`
-    /// go to the next match and `Shift` to the previous, `Esc` closes it;
-    /// while its field has the keyboard, typing edits the query. `true`
-    /// when the key was taken.
+    /// Keys of the search & replace bar: `Ctrl+F` opens Find, `Ctrl+H` (or
+    /// `Cmd+Option+F`) opens Find & Replace; `Tab` switches between Find and
+    /// Replace; `Enter`/`F3` steps matches (or replaces current match when
+    /// Replace is focused); `Ctrl+Alt+Enter` runs Replace All; `Esc` closes.
     fn viewer_search_key(&mut self, event: &KeyEvent, mods: Mods, primary: bool) -> bool {
-        if let Key::Character(c) = &event.logical_key
-            && primary
-            && !mods.shift()
-            && c.eq_ignore_ascii_case("f")
-        {
-            self.open_viewer_search();
-            return true;
+        if let Key::Character(c) = &event.logical_key {
+            let open_replace = if cfg!(target_os = "macos") {
+                primary && mods.alt() && !mods.shift() && c.eq_ignore_ascii_case("f")
+            } else {
+                primary && !mods.alt() && !mods.shift() && c.eq_ignore_ascii_case("h")
+            };
+            if open_replace {
+                self.open_viewer_replace();
+                return true;
+            }
+            if primary && !mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("f") {
+                self.open_viewer_search();
+                return true;
+            }
         }
         let Some(search) = self.active_search_mut() else {
             return false;
         };
         let focused = search.focused;
+        let replace_open = search.replace_open;
+        let replace_focused = search.replace_focused;
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 if let Some(slot) = self.active_tab_mut().and_then(|t| t.view.search_slot()) {
@@ -1027,13 +1230,44 @@ impl App {
                 self.step_viewer_search(!mods.shift());
                 true
             }
+            Key::Named(NamedKey::Enter)
+                if replace_open && primary && mods.alt() && !mods.shift() =>
+            {
+                self.editor_replace_all();
+                true
+            }
             Key::Named(NamedKey::Enter) if focused => {
-                self.step_viewer_search(!mods.shift());
+                if replace_open && replace_focused {
+                    self.editor_replace_one();
+                } else {
+                    self.step_viewer_search(!mods.shift());
+                }
+                true
+            }
+            Key::Named(NamedKey::Tab) if focused && replace_open && !mods.ctrl() && !mods.alt() => {
+                if let Some(search) = self.active_search_mut() {
+                    search.replace_focused = !search.replace_focused;
+                }
+                true
+            }
+            Key::Character(c)
+                if focused
+                    && primary
+                    && !mods.shift()
+                    && !mods.alt()
+                    && c.eq_ignore_ascii_case("v") =>
+            {
+                self.clipboard
+                    .load(ClipboardKind::Clipboard, PasteTarget::ViewerSearch);
                 true
             }
             Key::Named(NamedKey::Backspace) if focused => {
-                search.query.pop();
-                self.run_viewer_search();
+                if replace_open && replace_focused {
+                    search.replace.pop();
+                } else {
+                    search.query.pop();
+                    self.run_viewer_search();
+                }
                 true
             }
             _ if focused && !primary && !mods.ctrl() && !mods.alt() => {
@@ -1044,12 +1278,39 @@ impl App {
                 if typed.is_empty() {
                     return false;
                 }
-                search.query.push_str(&typed);
-                self.run_viewer_search();
+                if replace_open && replace_focused {
+                    search.replace.push_str(&typed);
+                } else {
+                    search.query.push_str(&typed);
+                    self.run_viewer_search();
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    /// Pastes clipboard text into the focused Find or Replace field.
+    pub(super) fn viewer_search_paste(&mut self, text: &str) {
+        let first_line = text.lines().next().unwrap_or_default();
+        if first_line.is_empty() {
+            return;
+        }
+        let mut rerun = false;
+        if let Some(search) = self.active_search_mut()
+            && search.focused
+        {
+            if search.replace_open && search.replace_focused {
+                search.replace.push_str(first_line);
+            } else {
+                search.query.push_str(first_line);
+                rerun = true;
+            }
+        }
+        if rerun {
+            self.run_viewer_search();
+        }
+        self.schedule_redraw();
     }
 
     fn step_viewer_search(&mut self, forward: bool) {
@@ -1175,9 +1436,40 @@ impl App {
         was_active
     }
 
-    /// Closes internal tab `index` of editor pane `pane_id`; if it was the
-    /// last tab, closes the editor pane itself.
-    pub(super) fn editor_tab_close(&mut self, pane_id: crate::event::TabId, index: usize) {
+    /// Closes internal tab `index` of editor pane `pane_id`; asks first if
+    /// that tab has unsaved edits.
+    pub(super) fn editor_tab_close(&mut self, pane_id: TabId, index: usize) {
+        let dirty_name = self
+            .tabs
+            .tabs()
+            .iter()
+            .find(|t| t.id == pane_id)
+            .and_then(|t| t.view.editor())
+            .and_then(|ed| ed.tabs.get(index))
+            .filter(|v| v.is_dirty())
+            .map(FileView::file_name);
+        if let Some(name) = dirty_name {
+            self.prompt = Prompt::EditorConfirm(Box::new(ConfirmDialog {
+                title: format!("Save changes to {name}?"),
+                message: Some("Your changes will be lost if you don't save them.".to_owned()),
+                warning: None,
+                buttons: vec![
+                    DialogButton::new("Save", ButtonKind::Primary),
+                    DialogButton::new("Don't Save", ButtonKind::Secondary),
+                    DialogButton::new("Cancel", ButtonKind::Ghost),
+                ],
+                cancel: 2,
+                dont_ask: None,
+                purpose: EditorConfirm::Tab { pane_id, index },
+            }));
+            self.schedule_redraw();
+            return;
+        }
+        self.editor_tab_close_now(pane_id, index);
+    }
+
+    /// Immediately closes internal tab `index` of editor pane `pane_id`.
+    fn editor_tab_close_now(&mut self, pane_id: TabId, index: usize) {
         let mut removed = None;
         let mut became_empty = false;
         if let Some(tab) = self.tabs.tabs_mut().iter_mut().find(|t| t.id == pane_id)
@@ -1192,10 +1484,898 @@ impl App {
         self.ui_state.anims.remove(AnimKey::ViewerScroll(pane_id.0));
         if became_empty {
             self.focus_pane(pane_id);
-            self.close_viewer();
+            self.close_viewer_now();
         } else {
             self.sync_watch();
             self.schedule_redraw();
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Code editor keyboard, clipboard, replace, save, timers & confirm (SPEC 18)
+    // -----------------------------------------------------------------------
+
+    pub(super) fn editor_options(&self) -> EditOptions {
+        // Connected to `settings.config.code_editor` in Step 12.
+        EditOptions::default()
+    }
+
+    fn editor_auto_save_delay(&self) -> Option<Duration> {
+        // Connected to `settings.config.code_editor.auto_save` in Step 12.
+        None
+    }
+
+    fn editor_trim_trailing_whitespace(&self) -> bool {
+        // Connected to `settings.config.code_editor.trim_trailing_whitespace` in Step 12.
+        false
+    }
+
+    /// Handles keyboard editing and navigation on the active editable buffer.
+    fn editor_code_key(
+        &mut self,
+        event: &KeyEvent,
+        mods: Mods,
+        primary: bool,
+        page: isize,
+    ) -> bool {
+        let opts = self.editor_options();
+        let tab_size = opts.tab_width();
+        let word_mod = if cfg!(target_os = "macos") {
+            mods.alt()
+        } else {
+            mods.ctrl()
+        };
+        let select = mods.shift();
+
+        // Comment toggle (`Ctrl+/` / `Cmd+/`, supporting both logical `/` and physical Slash).
+        let is_slash = matches!(&event.logical_key, Key::Character(c) if c == "/")
+            || matches!(event.physical_key, PhysicalKey::Code(KeyCode::Slash));
+        if primary && !mods.alt() && is_slash {
+            self.editor_toggle_comment();
+            return true;
+        }
+
+        // Move / duplicate lines (`Alt+Up/Down`, `Shift+Alt+Down`).
+        if mods.alt() && !mods.ctrl() && !mods.super_key() {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowUp) if !mods.shift() => {
+                    if let Some(edited) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.move_lines(false))
+                    {
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowDown) if !mods.shift() => {
+                    if let Some(edited) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.move_lines(true))
+                    {
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowDown) if mods.shift() => {
+                    if let Some(edited) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .map(|b| b.duplicate_lines())
+                    {
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Clipboard, select-all, undo, redo.
+        if primary && !mods.alt() {
+            if let Key::Character(c) = &event.logical_key {
+                if !mods.shift() && c.eq_ignore_ascii_case("c") {
+                    self.viewer_copy();
+                    return true;
+                }
+                if !mods.shift() && c.eq_ignore_ascii_case("x") {
+                    let cut = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.cut_selection());
+                    if let Some((text, edited)) = cut {
+                        self.clipboard.store(ClipboardKind::Clipboard, text);
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+                if !mods.shift() && c.eq_ignore_ascii_case("v") {
+                    self.clipboard
+                        .load(ClipboardKind::Clipboard, PasteTarget::CodeEditor);
+                    return true;
+                }
+                if !mods.shift() && c.eq_ignore_ascii_case("a") {
+                    if let Some(view) = self.active_file_view_mut() {
+                        view.select_all();
+                    }
+                    self.schedule_redraw();
+                    return true;
+                }
+                if !mods.shift() && c.eq_ignore_ascii_case("z") {
+                    if let Some(edited) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.undo())
+                    {
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+                if (mods.shift() && c.eq_ignore_ascii_case("z"))
+                    || (!mods.shift() && c.eq_ignore_ascii_case("y"))
+                {
+                    if let Some(edited) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.redo())
+                    {
+                        self.note_active_buffer_edited(edited);
+                    }
+                    return true;
+                }
+            }
+        }
+
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.anchor = None;
+                }
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::Tab) if !mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                let edited = self
+                    .active_file_view_mut()
+                    .and_then(|v| v.buffer.as_mut())
+                    .and_then(|b| {
+                        if mods.shift() {
+                            b.unindent(opts)
+                        } else {
+                            b.indent(opts)
+                        }
+                    });
+                if let Some(line) = edited {
+                    self.note_active_buffer_edited(line);
+                }
+                true
+            }
+            Key::Named(NamedKey::Enter) if !mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                if let Some(edited) = self
+                    .active_file_view_mut()
+                    .and_then(|v| v.buffer.as_mut())
+                    .map(|b| b.insert_newline(opts))
+                {
+                    self.note_active_buffer_edited(edited);
+                }
+                true
+            }
+            Key::Named(NamedKey::Backspace) => {
+                let edited = self
+                    .active_file_view_mut()
+                    .and_then(|v| v.buffer.as_mut())
+                    .and_then(|b| {
+                        if word_mod {
+                            b.delete_word_backward()
+                        } else {
+                            b.backspace(opts)
+                        }
+                    });
+                if let Some(line) = edited {
+                    self.note_active_buffer_edited(line);
+                }
+                true
+            }
+            Key::Named(NamedKey::Delete) => {
+                let edited = self
+                    .active_file_view_mut()
+                    .and_then(|v| v.buffer.as_mut())
+                    .and_then(|b| {
+                        if word_mod {
+                            b.delete_word_forward()
+                        } else {
+                            b.delete()
+                        }
+                    });
+                if let Some(line) = edited {
+                    self.note_active_buffer_edited(line);
+                }
+                true
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    if word_mod {
+                        buf.move_word_left(select);
+                    } else {
+                        buf.move_left(select);
+                    }
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    if word_mod {
+                        buf.move_word_right(select);
+                    } else {
+                        buf.move_right(select);
+                    }
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.move_vertical(-1, select, tab_size);
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.move_vertical(1, select, tab_size);
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::PageUp) => {
+                let delta = -page.max(1);
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.move_vertical(delta, select, tab_size);
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::PageDown) => {
+                let delta = page.max(1);
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    buf.move_vertical(delta, select, tab_size);
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::Home) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    if primary {
+                        buf.move_doc_start(select);
+                    } else {
+                        buf.move_home(select);
+                    }
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            Key::Named(NamedKey::End) => {
+                if let Some(buf) = self.active_file_view_mut().and_then(|v| v.buffer.as_mut()) {
+                    if primary {
+                        buf.move_doc_end(select);
+                    } else {
+                        buf.move_end(select);
+                    }
+                }
+                self.ensure_editor_cursor_visible();
+                self.schedule_redraw();
+                true
+            }
+            _ if !primary && !mods.ctrl() && !mods.alt() => {
+                let Some(raw) = event.text.as_deref() else {
+                    return false;
+                };
+                let typed: String = raw.chars().filter(|c| !c.is_control()).collect();
+                if typed.is_empty() {
+                    return false;
+                }
+                let mut chars = typed.chars();
+                let edited = if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    self.active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.type_char(ch, opts))
+                } else {
+                    self.active_file_view_mut()
+                        .and_then(|v| v.buffer.as_mut())
+                        .and_then(|b| b.insert_text(&typed))
+                };
+                if let Some(line) = edited {
+                    self.note_active_buffer_edited(line);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Toggles line/block comments on the active editable buffer.
+    pub(super) fn editor_toggle_comment(&mut self) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        if !view.is_editable() {
+            return;
+        }
+        let style = comment_style_for_path(&view.path);
+        if let Some(edited) = view.buffer.as_mut().and_then(|b| b.toggle_comment(style)) {
+            self.note_active_buffer_edited(edited);
+        }
+    }
+
+    /// Pastes clipboard text into the active editable buffer.
+    pub(super) fn editor_paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let edited = self
+            .active_file_view_mut()
+            .filter(|v| v.is_editable())
+            .and_then(|v| v.buffer.as_mut())
+            .and_then(|b| b.insert_text(text));
+        if let Some(line) = edited {
+            self.note_active_buffer_edited(line);
+        }
+    }
+
+    /// Replaces the currently selected search match in the active editable file.
+    pub(super) fn editor_replace_one(&mut self) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        if !view.is_editable() {
+            return;
+        }
+        let Some((line, start, end, replacement)) = view.search.as_ref().and_then(|s| {
+            let idx = s.current?;
+            let &(l, a, b) = s.matches.get(idx)?;
+            Some((l as usize, a as usize, b as usize, s.replace.clone()))
+        }) else {
+            return;
+        };
+        if let Some(edited) = view
+            .buffer
+            .as_mut()
+            .and_then(|b| b.replace_match(line, start, end, &replacement))
+        {
+            self.note_active_buffer_edited(edited);
+        }
+    }
+
+    /// Replaces every search match in the active editable file as one undo step.
+    pub(super) fn editor_replace_all(&mut self) {
+        let Some(view) = self.active_file_view_mut() else {
+            return;
+        };
+        if !view.is_editable() {
+            return;
+        }
+        let Some((needle, replacement, case_sensitive)) = view
+            .search
+            .as_ref()
+            .filter(|s| !s.query.is_empty())
+            .map(|s| (s.query.clone(), s.replace.clone(), s.case_sensitive))
+        else {
+            return;
+        };
+        let (count, earliest) = view.buffer.as_mut().map_or((0, None), |b| {
+            b.replace_all(&needle, &replacement, case_sensitive)
+        });
+        if count > 0
+            && let Some(line) = earliest
+        {
+            self.note_active_buffer_edited(line);
+        }
+    }
+
+    /// Marks the active buffer as edited from `edited_from_line`: invalidates
+    /// cached highlight lines, schedules debounced incremental highlighting and
+    /// optional auto-save, keeps the cursor visible, and refreshes active search.
+    fn note_active_buffer_edited(&mut self, edited_from_line: usize) {
+        let now = Instant::now();
+        let auto_save = self.editor_auto_save_delay();
+        let mut rerun_search = false;
+        if let Some(view) = self.active_file_view_mut()
+            && let Some(buf) = &view.buffer
+        {
+            let version = buf.version;
+            view.highlight
+                .invalidate_from(edited_from_line as u32, version);
+            let hl_deadline = now + HIGHLIGHT_DEBOUNCE;
+            view.highlight_due = Some(match view.highlight_due {
+                Some((_, prev_line)) => (hl_deadline, prev_line.min(edited_from_line)),
+                None => (hl_deadline, edited_from_line),
+            });
+            if let Some(delay) = auto_save {
+                view.auto_save_due = Some(now + delay);
+            }
+            rerun_search = view.search.as_ref().is_some_and(|s| !s.query.is_empty());
+        }
+        self.ensure_editor_cursor_visible();
+        if rerun_search {
+            self.run_viewer_search();
+        }
+        self.schedule_redraw();
+    }
+
+    /// Scrolls the active editor tab vertically and horizontally so its cursor
+    /// stays visible.
+    fn ensure_editor_cursor_visible(&mut self) {
+        let tab_size = self.editor_options().tab_width();
+        let mut stop_anim_for: Option<u64> = None;
+        {
+            let Some(tab) = self.active_tab_mut() else {
+                return;
+            };
+            let tab_id = tab.id.0;
+            let Some(view) = tab.view.file_mut() else {
+                return;
+            };
+            let Some(buf) = &view.buffer else {
+                return;
+            };
+            let visible = view.layout.visible_lines().max(1.0);
+            let line_f = buf.cursor.line as f32;
+            if line_f < view.scroll_line {
+                view.scroll_line = line_f.clamp(0.0, view.max_scroll_line());
+                stop_anim_for = Some(tab_id);
+            } else if line_f + 1.0 > view.scroll_line + visible {
+                view.scroll_line = (line_f + 1.0 - visible).clamp(0.0, view.max_scroll_line());
+                stop_anim_for = Some(tab_id);
+            }
+            let col = buf.visual_col(buf.cursor, tab_size);
+            if col + 2 > view.max_columns {
+                view.max_columns = col + 2;
+            }
+            let char_w = view.layout.char_w.max(1.0);
+            let cx = col as f32 * char_w;
+            let text_w = view.layout.text.w;
+            if text_w > char_w * 2.0 {
+                let margin = char_w * 4.0;
+                if cx < view.scroll_x {
+                    view.scroll_x = (cx - margin).max(0.0);
+                } else if cx + char_w > view.scroll_x + text_w {
+                    view.scroll_x = (cx + margin - text_w).clamp(0.0, view.max_scroll_x());
+                }
+            }
+        }
+        if let Some(tab_id) = stop_anim_for {
+            self.ui_state.anims.remove(AnimKey::ViewerScroll(tab_id));
+        }
+    }
+
+    /// Fires due incremental highlight and auto-save timers across all open
+    /// editor tabs, returning the earliest remaining timer deadline (or `None`
+    /// when idle).
+    pub(super) fn editor_timers_tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut hl_updates: Vec<HighlightRequest> = Vec::new();
+        let mut to_save: Vec<(TabId, usize)> = Vec::new();
+
+        for tab in self.tabs.tabs_mut() {
+            let pane_id = tab.id;
+            let Some(ed) = tab.view.editor_mut() else {
+                continue;
+            };
+            for (idx, view) in ed.tabs.iter_mut().enumerate() {
+                if let Some((deadline, from_line)) = view.highlight_due {
+                    if now >= deadline {
+                        view.highlight_due = None;
+                        if let (Some(buf), Some(doc_id)) = (&view.buffer, view.highlight.doc)
+                            && !view.highlight.plain
+                        {
+                            let (text, line_starts) = buf.to_arc_text_and_line_starts();
+                            let range = modeled_range(
+                                view.scroll_line,
+                                view.layout.visible_lines().max(1.0),
+                                buf.line_count(),
+                            );
+                            let visible = (!range.is_empty())
+                                .then(|| (range.start as u32, (range.end - 1) as u32));
+                            view.highlight.pending = true;
+                            hl_updates.push(HighlightRequest::Update {
+                                doc: doc_id,
+                                version: buf.version,
+                                text,
+                                line_starts,
+                                edited_from_line: from_line as u32,
+                                visible,
+                            });
+                        }
+                    } else {
+                        next = Some(next.map_or(deadline, |cur| cur.min(deadline)));
+                    }
+                }
+                if let Some(deadline) = view.auto_save_due {
+                    if now >= deadline {
+                        view.auto_save_due = None;
+                        if view.is_editable() && view.is_dirty() {
+                            to_save.push((pane_id, idx));
+                        }
+                    } else {
+                        next = Some(next.map_or(deadline, |cur| cur.min(deadline)));
+                    }
+                }
+            }
+        }
+
+        if !hl_updates.is_empty() {
+            let proxy = &self.proxy;
+            let worker = self
+                .highlight_worker
+                .get_or_insert_with(|| HighlightWorker::spawn(proxy.clone()));
+            for req in hl_updates {
+                worker.request(req);
+            }
+        }
+        for (pane_id, idx) in to_save {
+            self.save_editor_tab(pane_id, idx);
+        }
+        if !self.editor_recent_saves.is_empty() {
+            self.editor_recent_saves
+                .retain(|_, at| now.saturating_duration_since(*at) < SELF_SAVE_SUPPRESS);
+        }
+        next
+    }
+
+    /// Saves the active editor tab atomically via `fs-worker` (`Ctrl+S`).
+    pub(super) fn editor_save_active(&mut self) {
+        let Some((pane_id, idx)) = self
+            .active_tab()
+            .and_then(|t| t.view.editor().map(|ed| (t.id, ed.active)))
+        else {
+            return;
+        };
+        self.save_editor_tab(pane_id, idx);
+    }
+
+    /// Saves every dirty editable tab across all open editor panes (`Ctrl+Shift+S`).
+    pub(super) fn editor_save_all(&mut self) {
+        let targets: Vec<(TabId, usize)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .flat_map(|t| {
+                let pane_id = t.id;
+                t.view.editor().into_iter().flat_map(move |ed| {
+                    ed.tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| {
+                            v.is_editable()
+                                && (v.is_dirty()
+                                    || v.buffer.as_ref().is_some_and(|b| {
+                                        b.external_state == ExternalFileState::DeletedOnDisk
+                                    }))
+                        })
+                        .map(move |(i, _)| (pane_id, i))
+                })
+            })
+            .collect();
+        for (pane_id, idx) in targets {
+            self.save_editor_tab(pane_id, idx);
+        }
+    }
+
+    /// Dispatches an atomic `FsRequest::WriteFile` for `(pane_id, index)`.
+    fn save_editor_tab(&mut self, pane_id: TabId, index: usize) -> bool {
+        let trim = self.editor_trim_trailing_whitespace();
+        let payload = self
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .find(|t| t.id == pane_id)
+            .and_then(|t| t.view.editor_mut())
+            .and_then(|ed| ed.tabs.get_mut(index))
+            .and_then(|view| {
+                if !view.is_editable() {
+                    return None;
+                }
+                let buf = view.buffer.as_mut()?;
+                if !buf.is_dirty() && buf.external_state != ExternalFileState::DeletedOnDisk {
+                    return None;
+                }
+                buf.break_undo_group();
+                view.auto_save_due = None;
+                Some((view.path.clone(), buf.serialize_bytes(trim), buf.version))
+            });
+        let Some((path, bytes, version)) = payload else {
+            return false;
+        };
+        self.viewer_request += 1;
+        let request = self.viewer_request;
+        self.editor_saves.insert(request, path.clone());
+        let proxy = &self.proxy;
+        self.files_worker
+            .get_or_insert_with(|| FsWorker::spawn(proxy.clone()))
+            .request(FsRequest::WriteFile {
+                request,
+                path,
+                bytes,
+                version,
+            });
+        true
+    }
+
+    /// `UserEvent::FileSaved`: marks the matching buffer clean, records recent
+    /// save suppression for the watcher, and completes any pending close.
+    pub(super) fn on_file_saved(
+        &mut self,
+        request: u64,
+        path: PathBuf,
+        version: u64,
+        mtime: Option<SystemTime>,
+        error: Option<String>,
+    ) {
+        let _ = self.editor_saves.remove(&request);
+        match error {
+            None => {
+                self.editor_recent_saves
+                    .insert(path.clone(), Instant::now());
+                for tab in self.tabs.tabs_mut() {
+                    if let Some(ed) = tab.view.editor_mut() {
+                        for view in &mut ed.tabs {
+                            if view.path == path
+                                && let Some(buf) = &mut view.buffer
+                            {
+                                buf.mark_saved(version, mtime);
+                            }
+                        }
+                    }
+                }
+                if self.editor_saves.is_empty()
+                    && let Some(action) = self.editor_close_after_save.take()
+                {
+                    match action {
+                        CloseAfterSave::EditorTab { pane_id, path } => {
+                            let idx = self
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .find(|t| t.id == pane_id)
+                                .and_then(|t| t.view.editor())
+                                .and_then(|ed| ed.find_path(&path));
+                            if let Some(i) = idx {
+                                self.editor_tab_close_now(pane_id, i);
+                            }
+                        }
+                        CloseAfterSave::Pane(pane_id) => {
+                            if !self.pane_has_dirty_editor_tabs(pane_id) {
+                                self.pending_force_closes.push(pane_id);
+                            }
+                        }
+                        CloseAfterSave::Window => {
+                            if !self.has_dirty_editor_tabs() {
+                                self.pending_window_close = true;
+                            }
+                        }
+                    }
+                }
+                self.schedule_redraw();
+            }
+            Some(err) => {
+                self.editor_close_after_save = None;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.push_toast(ToastKind::Error, format!("Could not save {name}: {err}"));
+                self.schedule_redraw();
+            }
+        }
+    }
+
+    /// Whether editor pane `pane_id` contains at least one dirty tab.
+    pub(super) fn pane_has_dirty_editor_tabs(&self, pane_id: TabId) -> bool {
+        self.tabs
+            .get(pane_id)
+            .and_then(|t| t.view.editor())
+            .is_some_and(|ed| ed.tabs.iter().any(FileView::is_dirty))
+    }
+
+    /// Whether any open editor pane across the whole app has unsaved edits.
+    pub(super) fn has_dirty_editor_tabs(&self) -> bool {
+        self.tabs.tabs().iter().any(|t| {
+            t.view
+                .editor()
+                .is_some_and(|ed| ed.tabs.iter().any(FileView::is_dirty))
+        })
+    }
+
+    /// Opens the confirmation dialog before closing an editor pane with dirty tabs.
+    pub(super) fn confirm_close_editor_pane(&mut self, pane_id: TabId) {
+        let dirty: Vec<String> = self
+            .tabs
+            .get(pane_id)
+            .and_then(|t| t.view.editor())
+            .map(|ed| {
+                ed.tabs
+                    .iter()
+                    .filter(|v| v.is_dirty())
+                    .map(FileView::file_name)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if dirty.is_empty() {
+            return;
+        }
+        let (title, message) = dirty_confirm_copy(&dirty);
+        self.prompt = Prompt::EditorConfirm(Box::new(ConfirmDialog {
+            title,
+            message: Some(message),
+            warning: None,
+            buttons: vec![
+                DialogButton::new("Save", ButtonKind::Primary),
+                DialogButton::new("Don't Save", ButtonKind::Secondary),
+                DialogButton::new("Cancel", ButtonKind::Ghost),
+            ],
+            cancel: 2,
+            dont_ask: None,
+            purpose: EditorConfirm::Pane { pane_id },
+        }));
+        self.schedule_redraw();
+    }
+
+    /// Opens the confirmation dialog before closing `xlr8` with dirty editor tabs.
+    pub(super) fn confirm_close_window_dirty(&mut self) {
+        let dirty: Vec<String> = self
+            .tabs
+            .tabs()
+            .iter()
+            .flat_map(|t| {
+                t.view.editor().into_iter().flat_map(|ed| {
+                    ed.tabs
+                        .iter()
+                        .filter(|v| v.is_dirty())
+                        .map(FileView::file_name)
+                })
+            })
+            .collect();
+        if dirty.is_empty() {
+            return;
+        }
+        let (title, message) = dirty_confirm_copy(&dirty);
+        self.prompt = Prompt::EditorConfirm(Box::new(ConfirmDialog {
+            title,
+            message: Some(message),
+            warning: None,
+            buttons: vec![
+                DialogButton::new("Save", ButtonKind::Primary),
+                DialogButton::new("Don't Save", ButtonKind::Secondary),
+                DialogButton::new("Cancel", ButtonKind::Ghost),
+            ],
+            cancel: 2,
+            dont_ask: None,
+            purpose: EditorConfirm::Window,
+        }));
+        self.schedule_redraw();
+    }
+
+    /// Keyboard handler while `Prompt::EditorConfirm` is open.
+    pub(super) fn editor_confirm_key(&mut self, event: &KeyEvent) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => self.editor_confirm_button(0),
+            Key::Named(NamedKey::Escape) => self.editor_confirm_button(2),
+            _ => {}
+        }
+    }
+
+    /// Handles a button press in `Prompt::EditorConfirm` (`0` = Save, `1` =
+    /// Don't Save, `2` = Cancel).
+    pub(super) fn editor_confirm_button(&mut self, button: u8) {
+        if button == confirm_dialog::SURFACE || button == confirm_dialog::DONT_ASK {
+            return;
+        }
+        let Prompt::EditorConfirm(dialog) = std::mem::replace(&mut self.prompt, Prompt::None)
+        else {
+            return;
+        };
+        if button == dialog.cancel {
+            self.schedule_redraw();
+            return;
+        }
+        match (dialog.purpose, button) {
+            (EditorConfirm::Tab { pane_id, index }, 0) => {
+                let path = self
+                    .tabs
+                    .get(pane_id)
+                    .and_then(|t| t.view.editor())
+                    .and_then(|ed| ed.tabs.get(index))
+                    .map(|v| v.path.clone());
+                if let Some(path) = path {
+                    if self.save_editor_tab(pane_id, index) {
+                        self.editor_close_after_save =
+                            Some(CloseAfterSave::EditorTab { pane_id, path });
+                    } else {
+                        self.editor_tab_close_now(pane_id, index);
+                    }
+                }
+            }
+            (EditorConfirm::Tab { pane_id, index }, 1) => {
+                self.editor_tab_close_now(pane_id, index);
+            }
+            (EditorConfirm::Pane { pane_id }, 0) => {
+                let dirty_indices: Vec<usize> = self
+                    .tabs
+                    .get(pane_id)
+                    .and_then(|t| t.view.editor())
+                    .map(|ed| {
+                        ed.tabs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, v)| v.is_dirty())
+                            .map(|(i, _)| i)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut dispatched = false;
+                for idx in dirty_indices {
+                    dispatched |= self.save_editor_tab(pane_id, idx);
+                }
+                if dispatched {
+                    self.editor_close_after_save = Some(CloseAfterSave::Pane(pane_id));
+                } else {
+                    self.pending_force_closes.push(pane_id);
+                }
+            }
+            (EditorConfirm::Pane { pane_id }, 1) => {
+                if self.tabs.get(pane_id).is_some_and(|t| t.is_viewer()) {
+                    self.pending_force_closes.push(pane_id);
+                } else {
+                    self.focus_pane(pane_id);
+                    self.close_viewer_now();
+                }
+            }
+            (EditorConfirm::Window, 0) => {
+                let before = self.editor_saves.len();
+                self.editor_save_all();
+                if self.editor_saves.len() > before {
+                    self.editor_close_after_save = Some(CloseAfterSave::Window);
+                } else {
+                    self.pending_window_close = true;
+                }
+            }
+            (EditorConfirm::Window, 1) => {
+                self.discard_dirty_on_close = true;
+                self.pending_window_close = true;
+            }
+            _ => {}
+        }
+        self.schedule_redraw();
+    }
+}
+
+fn dirty_confirm_copy(names: &[String]) -> (String, String) {
+    if names.len() == 1 {
+        (
+            format!("Save changes to {}?", names[0]),
+            "Your changes will be lost if you don't save them.".to_owned(),
+        )
+    } else {
+        let preview = if names.len() <= 4 {
+            names.join(", ")
+        } else {
+            format!("{} and {} more", names[..3].join(", "), names.len() - 3)
+        };
+        (
+            format!("Save changes to {} files?", names.len()),
+            format!("Unsaved files: {preview}. Changes will be lost if you don't save them."),
+        )
     }
 }

@@ -219,6 +219,14 @@ pub enum ViewerAction {
     BannerReload,
     /// «Keep Mine» button in the external-change banner (SPEC 18).
     BannerKeep,
+    /// Expands or collapses the Replace row under Find (SPEC 18).
+    ToggleReplace,
+    /// The Replace input field (SPEC 18).
+    ReplaceField,
+    /// Replaces the current search match (SPEC 18).
+    ReplaceOne,
+    /// Replaces all search matches in one undo step (SPEC 18).
+    ReplaceAll,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -226,7 +234,12 @@ pub enum ViewerAction {
 #[derive(Debug, Default)]
 pub struct ViewerSearch {
     pub query: String,
+    pub replace: String,
     pub case_sensitive: bool,
+    /// Whether the Replace row is expanded below the Find field (SPEC 18).
+    pub replace_open: bool,
+    /// Whether keyboard focus is inside the Replace field instead of Find.
+    pub replace_focused: bool,
     /// `(line, start byte, end byte)`, in document order.
     pub matches: Vec<(u32, u32, u32)>,
     pub current: Option<usize>,
@@ -234,7 +247,7 @@ pub struct ViewerSearch {
     pub request: u64,
     /// The matches belong to the current query.
     pub done: bool,
-    /// The field has the keyboard (typing edits the query).
+    /// Either the Find or Replace field has keyboard focus.
     pub focused: bool,
 }
 
@@ -375,7 +388,6 @@ impl HighlightCache {
 
     /// Drops cached lines at or after `from_line` and advances `version` so
     /// older worker replies are discarded (SPEC 18).
-    #[allow(dead_code)]
     pub fn invalidate_from(&mut self, from_line: u32, version: u64) {
         self.version = version;
         self.pending = false;
@@ -598,8 +610,9 @@ pub struct FileView {
     /// Widest observed line width in display columns (for horizontal scroll).
     pub max_columns: usize,
     /// Pending auto-save deadline when `code_editor.auto_save` is enabled.
-    #[allow(dead_code)]
     pub auto_save_due: Option<Instant>,
+    /// Pending debounced incremental highlight `(deadline, earliest_edited_line)`.
+    pub highlight_due: Option<(Instant, usize)>,
     pub error: Option<OpenError>,
     /// The read in flight (its answer is the one kept).
     pub request: u64,
@@ -631,6 +644,7 @@ impl FileView {
             read_only: false,
             max_columns: 0,
             auto_save_due: None,
+            highlight_due: None,
             error: None,
             request,
             scroll_line: 0.0,
@@ -801,6 +815,24 @@ impl FileView {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             byte: u32::try_from(byte).unwrap_or(u32::MAX),
         })
+    }
+
+    /// Cursor position under `(x, y)` using `tab_size` stops for editable buffers.
+    pub fn cursor_pos_at(&self, x: f32, y: f32, top: f32, tab_size: usize) -> Option<CursorPos> {
+        let buf = self.buffer.as_ref()?;
+        let count = buf.line_count();
+        if count == 0 {
+            return None;
+        }
+        let l = self.layout;
+        if l.line_h <= 0.0 || l.char_w <= 0.0 {
+            return None;
+        }
+        let row = ((y - l.body.y) / l.line_h + top).floor().max(0.0) as usize;
+        let line = row.min(count.saturating_sub(1));
+        let col = ((x - l.text.x + self.scroll_x) / l.char_w).round().max(0.0) as usize;
+        let byte_col = buf.byte_col_at_visual(line, col, tab_size);
+        Some(CursorPos::new(line, byte_col))
     }
 
     fn offset_of(doc: &Document, pos: TextPos) -> usize {
@@ -1007,6 +1039,19 @@ pub fn render_viewer(
             };
             render_header(&mut p, &info, params, ui, hits, header);
             let mut body = body;
+            if view.is_editable()
+                && let Some(search) = view.search.as_ref().filter(|s| s.replace_open)
+            {
+                let bar_h = p.s(CONTROL_H + SPACE[2] * 2.0).min(body.h);
+                let replace_bar = Rect::new(body.x, body.y, body.w, bar_h);
+                render_replace_bar(&mut p, search, ui, hits, replace_bar);
+                body = Rect::new(
+                    body.x,
+                    replace_bar.bottom(),
+                    body.w,
+                    (body.bottom() - replace_bar.bottom()).max(0.0),
+                );
+            }
             if let Some(ext_state) = view
                 .buffer
                 .as_ref()
@@ -1600,7 +1645,7 @@ fn render_header(
         let w = p.s(220.0);
         right -= w;
         let rect = Rect::new(right, by, w, button);
-        let edit = search.focused.then_some(EditView {
+        let edit = (search.focused && !search.replace_focused).then_some(EditView {
             text: &search.query,
             cursor: search.query.len(),
             all_selected: false,
@@ -1617,6 +1662,35 @@ fn render_header(
             header,
         );
         right -= gap;
+        if !info.read_only && !info.in_memory && info.diff.is_none() {
+            right -= button;
+            let toggle_rect = Rect::new(right, by, button, button);
+            let chevron = if search.replace_open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            let tip = if search.replace_open {
+                "Hide Replace"
+            } else if cfg!(target_os = "macos") {
+                "Show Replace (Cmd+Option+F)"
+            } else {
+                "Show Replace (Ctrl+H)"
+            };
+            widgets::bar_button(
+                p,
+                ui,
+                hits,
+                toggle_rect,
+                chevron,
+                p.s(ICON_SM),
+                WidgetId::ViewerAction(ViewerAction::ToggleReplace),
+                search.replace_open,
+                Some(tip.to_owned()),
+                header,
+            );
+            right -= gap;
+        }
     }
     if let Some(text) = info.goto {
         let w = p.s(140.0);
@@ -1699,6 +1773,95 @@ fn render_header(
             header,
         );
     }
+}
+
+/// Draws the expandable Replace bar below the tab bar when `replace_open` is
+/// active on an editable file (SPEC 18).
+fn render_replace_bar(
+    p: &mut Painter,
+    search: &ViewerSearch,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    bar: Rect,
+) {
+    if bar.h <= 1.0 || bar.w <= 1.0 {
+        return;
+    }
+    let t = *p.tokens();
+    let hl = p.hairline();
+    p.rect(bar, rgba(t.surface, 1.0), None, 0.0, bar);
+    p.rect(
+        Rect::new(bar.x, bar.bottom() - hl, bar.w, hl),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        bar,
+    );
+
+    let pad = p.s(SPACE[3]);
+    let gap = p.s(SPACE[2]);
+    let ctrl_h = p.s(CONTROL_H).min((bar.h - p.s(SPACE[2])).max(1.0));
+    let cy = bar.y + ((bar.h - ctrl_h) * 0.5).floor();
+    let mut right = bar.right() - pad;
+
+    let all_tip = if cfg!(target_os = "macos") {
+        "Replace All (Cmd+Option+Enter)"
+    } else {
+        "Replace All (Ctrl+Alt+Enter)"
+    };
+    for (label, action, tip) in [
+        ("Replace All", ViewerAction::ReplaceAll, all_tip),
+        ("Replace", ViewerAction::ReplaceOne, "Replace (Enter)"),
+    ] {
+        let shaped = p.styled(label, CAPTION, None);
+        let bw = (shaped.width + p.s(SPACE[3]) * 2.0).ceil();
+        right -= bw;
+        let rect = Rect::new(right, cy, bw, ctrl_h);
+        let id = WidgetId::ViewerAction(action);
+        let hovered = ui.hovered == Some(id);
+        let bg = if hovered {
+            p.fg(StateAlpha::HOVER * 1.4)
+        } else {
+            p.fg(0.05)
+        };
+        p.rect(rect, bg, Some(rgba(t.border, 1.0)), p.s(RADIUS_SM), bar);
+        p.emit_centered_y(
+            &shaped,
+            rect.x + ((rect.w - shaped.width) * 0.5).floor(),
+            rect.y,
+            rect.h,
+            p.fg(0.95),
+            bar,
+        );
+        hits.push(HitRegion {
+            id,
+            rect,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(tip.to_owned()),
+            enabled: true,
+        });
+        right -= gap;
+    }
+
+    let field_w = p.s(260.0).min((right - (bar.x + pad)).max(80.0));
+    let field_x = (right - field_w).max(bar.x + pad);
+    let field_rect = Rect::new(field_x, cy, (right - field_x).max(0.0), ctrl_h);
+    let edit = (search.focused && search.replace_focused).then_some(EditView {
+        text: &search.replace,
+        cursor: search.replace.len(),
+        all_selected: false,
+    });
+    widgets::text_field(
+        p,
+        hits,
+        field_rect,
+        &search.replace,
+        edit,
+        "Replace",
+        false,
+        WidgetId::ViewerAction(ViewerAction::ReplaceField),
+        bar,
+    );
 }
 
 /// Draws the non-blocking external-change / deletion banner above the code body.

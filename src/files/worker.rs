@@ -54,7 +54,6 @@ pub enum FsRequest {
         case_sensitive: bool,
     },
     /// Atomically writes `bytes` to `path`; answered as `FileSaved` (SPEC 18).
-    #[allow(dead_code)]
     WriteFile {
         request: u64,
         path: PathBuf,

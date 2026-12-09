@@ -334,6 +334,20 @@ pub struct App {
     spawn_slots: std::collections::HashMap<TabId, tabs_ui::SpawnSlot>,
     /// Terminals to close at the next `about_to_wait` (from a menu).
     pending_closes: Vec<TabId>,
+    /// Panes confirmed to close without further dirty-buffer prompts (SPEC 18).
+    pending_force_closes: Vec<TabId>,
+    /// Deferred window close triggered once dirty saves finish or are discarded.
+    pending_window_close: bool,
+    /// User chose «Don't Save» on window close; skip dirty-buffer re-prompt.
+    discard_dirty_on_close: bool,
+    /// Last click inside the code editor for double/triple-click selection.
+    viewer_last_click: Option<(Instant, (usize, usize), u8)>,
+    /// In-flight atomic `FsRequest::WriteFile` paths by request id.
+    editor_saves: std::collections::HashMap<u64, PathBuf>,
+    /// Recently saved file paths (to suppress self-triggered watcher reloads).
+    editor_recent_saves: std::collections::HashMap<PathBuf, Instant>,
+    /// Close action waiting for in-flight editor saves to succeed.
+    editor_close_after_save: Option<viewer_ui::CloseAfterSave>,
     /// Expanded folders of the roots shown before, most recent first
     /// (SPEC 14): restored when their root shows again, and saved.
     expanded_roots: Vec<crate::restore::model::ExpandedDirs>,
@@ -781,6 +795,13 @@ impl App {
             group_focus: std::collections::HashMap::new(),
             spawn_slots: std::collections::HashMap::new(),
             pending_closes: Vec::new(),
+            pending_force_closes: Vec::new(),
+            pending_window_close: false,
+            discard_dirty_on_close: false,
+            viewer_last_click: None,
+            editor_saves: std::collections::HashMap::new(),
+            editor_recent_saves: std::collections::HashMap::new(),
+            editor_close_after_save: None,
             shutdown: crate::shutdown::ShutdownState::Running,
             closing_records: std::collections::HashSet::new(),
             background_close: crate::shutdown::BackgroundClose::default(),
@@ -2590,6 +2611,10 @@ impl App {
             self.files_confirm_key(event);
             return;
         }
+        if matches!(self.prompt, Prompt::EditorConfirm(_)) {
+            self.editor_confirm_key(event);
+            return;
+        }
         if event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Escape)
             && self.sidebar.files.drag.as_ref().is_some_and(|d| d.active)
@@ -3911,6 +3936,19 @@ impl App {
                     .map(|h| h.id);
                 if let Some(WidgetId::ConfirmButton(button)) = hit {
                     self.files_confirm_button(button);
+                }
+            }
+            return;
+        }
+        if matches!(self.prompt, Prompt::EditorConfirm(_)) {
+            if pressed && button == MouseButton::Left {
+                let hit = self
+                    .ui_state
+                    .hit_test(pos[0], pos[1])
+                    .filter(|h| h.enabled)
+                    .map(|h| h.id);
+                if let Some(WidgetId::ConfirmButton(button)) = hit {
+                    self.editor_confirm_button(button);
                 }
             }
             return;
@@ -6270,6 +6308,8 @@ enum Prompt {
     FilesInlineEdit,
     /// Confirmation dialog for deleting files or folders in Files (SPEC 18).
     FilesConfirm(Box<crate::ui::confirm_dialog::ConfirmDialog<files_ui::FilesConfirm>>),
+    /// Confirmation dialog for unsaved code editor changes (SPEC 18).
+    EditorConfirm(Box<crate::ui::confirm_dialog::ConfirmDialog<viewer_ui::EditorConfirm>>),
     /// The Source Control file list has the keyboard (SPEC 17).
     ScmList,
     /// The commit message box has the keyboard (SPEC 17).
@@ -6812,6 +6852,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Paste(PasteTarget::PtyOrLiteral, text) => self.request_paste(text),
             UserEvent::Paste(PasteTarget::ScmMessage, text) => self.scm_message_paste(&text),
+            UserEvent::Paste(PasteTarget::CodeEditor, text) => self.editor_paste(&text),
+            UserEvent::Paste(PasteTarget::ViewerSearch, text) => self.viewer_search_paste(&text),
             UserEvent::Paste(PasteTarget::SettingsJson, text) => {
                 if let Some(json) = self.settings_ui.as_mut().and_then(|s| s.json.as_mut()) {
                     json.paste(&text, Instant::now());
@@ -7032,7 +7074,13 @@ impl ApplicationHandler<UserEvent> for App {
                 lines,
                 plain,
             } => self.on_highlighted(doc, version, lines, plain),
-            UserEvent::FileSaved { .. } => {}
+            UserEvent::FileSaved {
+                request,
+                path,
+                version,
+                mtime,
+                error,
+            } => self.on_file_saved(request, path, version, mtime, error),
             UserEvent::SearchDone { request, matches } => self.on_search_done(request, matches),
             UserEvent::DiffReady { request, result } => self.on_diff_ready(request, result),
             UserEvent::IndexProgress {
@@ -7114,8 +7162,15 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        for id in std::mem::take(&mut self.pending_force_closes) {
+            self.close_tab(id, event_loop);
+        }
         for id in std::mem::take(&mut self.pending_closes) {
             self.request_close_tab(id, event_loop);
+        }
+        if self.pending_window_close {
+            self.pending_window_close = false;
+            self.request_close(event_loop);
         }
         // A scrollbar or bell flash past its deadline costs one redraw to
         // remove it.
@@ -7207,6 +7262,7 @@ impl ApplicationHandler<UserEvent> for App {
         let spinner_at = (!self.scm_pending.is_empty()).then_some(now + scm_ui::SPINNER_FRAME);
         let auto_fetch_at = self.auto_fetch_tick(now);
         let files_drag_at = self.files_drag_tick(now);
+        let editor_timers_at = self.editor_timers_tick(now);
         // The copy check mark goes back with one wakeup, no frames between.
         let copy_at = self.copied_feedback.map(|(_, at)| at + COPY_FEEDBACK);
         let session_at = self.flush_session_meta(now);
@@ -7232,6 +7288,7 @@ impl ApplicationHandler<UserEvent> for App {
             spinner_at,
             auto_fetch_at,
             files_drag_at,
+            editor_timers_at,
         ]
         .into_iter()
         .flatten()
@@ -9302,6 +9359,23 @@ impl App {
                     );
                 }
                 if let Prompt::FilesConfirm(dialog) = &self.prompt {
+                    self.ui_draw.finish_layer();
+                    let mut p = Painter::new(
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &self.settings.theme,
+                        ui_scale,
+                    );
+                    crate::ui::confirm_dialog::render(
+                        &mut p,
+                        &self.ui_state,
+                        &mut hits,
+                        viewport,
+                        dialog,
+                    );
+                }
+                if let Prompt::EditorConfirm(dialog) = &self.prompt {
                     self.ui_draw.finish_layer();
                     let mut p = Painter::new(
                         renderer,

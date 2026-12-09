@@ -37,6 +37,10 @@ pub enum PasteTarget {
     SettingsJson,
     /// The Source Control commit message box (SPEC 17).
     ScmMessage,
+    /// The built-in code editor buffer (SPEC 18).
+    CodeEditor,
+    /// The viewer/editor Find or Replace field (SPEC 18).
+    ViewerSearch,
     /// `paste_or_literal` (Ctrl+V): the PTY, or `^V` when the clipboard
     /// has no text (an empty [`UserEvent::Paste`]).
     PtyOrLiteral,

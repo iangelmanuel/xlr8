@@ -255,8 +255,13 @@ impl App {
     }
 
     /// The close button of a tab, `close_tab` or `Ctrl+W`: asks first when
-    /// `session.confirm_close` says so and the tab is busy.
+    /// an editor pane has unsaved edits or when `session.confirm_close` says
+    /// so and a terminal tab is busy.
     pub(super) fn request_close_tab(&mut self, id: TabId, event_loop: &ActiveEventLoop) {
+        if self.pane_has_dirty_editor_tabs(id) {
+            self.confirm_close_editor_pane(id);
+            return;
+        }
         let busy = self
             .tabs
             .get(id)
@@ -274,9 +279,17 @@ impl App {
         }
     }
 
-    /// The window's close when nothing runs yet: the dialog first if
-    /// `session.confirm_close` asks for it.
+    /// The window's close when nothing runs yet: asks about unsaved editor
+    /// files first, then `session.confirm_close` for busy terminals.
     fn confirm_window_close(&mut self, now: Instant, event_loop: &ActiveEventLoop) {
+        if matches!(self.prompt, Prompt::EditorConfirm(_)) {
+            // Closing again while the dirty-save dialog is up discards and closes.
+            self.prompt = Prompt::None;
+            self.discard_dirty_on_close = true;
+        } else if !self.discard_dirty_on_close && self.has_dirty_editor_tabs() {
+            self.confirm_close_window_dirty();
+            return;
+        }
         if matches!(
             &self.prompt,
             Prompt::CloseConfirm(CloseDialog {

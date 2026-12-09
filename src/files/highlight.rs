@@ -86,7 +86,6 @@ pub enum HighlightRequest {
     /// `edited_from_line`, keeping all checkpoints before that line, and
     /// optionally re-highlighting `visible` (`first..=last`) right away
     /// (SPEC 18).
-    #[allow(dead_code)]
     Update {
         doc: DocId,
         version: u64,
