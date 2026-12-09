@@ -50,6 +50,9 @@ similar = "3.2.1"
 swash = "0.2"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+# OpenRouter over HTTPS (SPEC 17): blocking, on `ai-worker`; rustls with
+# ring (no OpenSSL, no aws-lc build), no async runtime.
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 wgpu = "25"
 winit = "0.30"
 # The built-in browser (SPEC 14): a native child webview over the window.

@@ -156,6 +156,8 @@ pub enum UserEvent {
     /// The folder dialog of «Clone Repository» answered (`None`:
     /// cancelled) (SPEC 17).
     ScmCloneFolder { url: String, dir: Option<PathBuf> },
+    /// `ai-worker` answered (SPEC 17).
+    Ai(crate::ai::worker::AiReply),
     /// `scm-worker` finished operation `id` on the repo at `repo` (SPEC 17).
     ScmDone {
         id: u64,
@@ -360,6 +362,7 @@ impl fmt::Debug for UserEvent {
                 .field("entries", &entries.as_ref().map(Vec::len))
                 .field("truncated", truncated)
                 .finish(),
+            Self::Ai(reply) => f.debug_tuple("Ai").field(reply).finish(),
             Self::ScmCloneFolder { dir, .. } => {
                 f.debug_struct("ScmCloneFolder").field("dir", dir).finish()
             }

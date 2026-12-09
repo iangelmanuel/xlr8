@@ -6723,6 +6723,8 @@ impl ApplicationHandler<UserEvent> for App {
             } => self.on_dir_listed(generation, node, entries, truncated),
             UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
             UserEvent::ScmCloneFolder { url, dir } => self.scm_clone_into(url, dir),
+            // The Settings page and the generator use it (SPEC 17, steps 23–24).
+            UserEvent::Ai(reply) => log::debug!("ai: {reply:?}"),
             UserEvent::RepoInfoUpdated {
                 generation,
                 root,
