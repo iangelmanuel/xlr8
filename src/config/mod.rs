@@ -60,6 +60,7 @@ const CONFIG_KEYS: &[&str] = &[
     "session",
     "browser",
     "notifications",
+    "source_control",
     "keybindings",
 ];
 
@@ -76,6 +77,10 @@ pub const SESSION_MAX_LINES_RANGE: (u64, u64) = (0, 50_000);
 pub const SESSION_MAX_SAVE_DELAY_RANGE: (u64, u64) = (2, 60);
 pub const SESSION_CLOSE_TIMEOUT_RANGE: (u64, u64) = (500, 10_000);
 pub const LONG_COMMAND_SECS_RANGE: (u64, u64) = (0, 3_600);
+pub const AUTO_FETCH_MINUTES_RANGE: (u64, u64) = (0, 1_440);
+pub const GRAPH_PAGE_SIZE_RANGE: (u64, u64) = (50, 2_000);
+pub const AI_MAX_DIFF_KB_RANGE: (u64, u64) = (4, 512);
+pub const AI_RECENT_COMMITS_RANGE: (u64, u64) = (0, 50);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -137,6 +142,8 @@ pub struct Config {
     pub browser: BrowserConfig,
     /// Desktop notifications (SPEC 14).
     pub notifications: NotificationsConfig,
+    /// Source Control panel and AI commit messages (SPEC 17).
+    pub source_control: SourceControlConfig,
     /// Shortcut overrides: action → combination (`"ctrl+shift+c"`), `null`
     /// disables it. `windows`, `linux` and `macos` override the general map on
     /// their OS.
@@ -168,6 +175,7 @@ impl Default for Config {
             session: SessionConfig::default(),
             browser: BrowserConfig::default(),
             notifications: NotificationsConfig::default(),
+            source_control: SourceControlConfig::default(),
             keybindings: KeybindingsConfig::default(),
         }
     }
@@ -652,6 +660,79 @@ impl Default for NotificationsConfig {
             enabled: true,
             osc: true,
             long_command_secs: 10,
+        }
+    }
+}
+
+/// Source Control panel (SPEC 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct SourceControlConfig {
+    /// Minutes between automatic fetches while the window is focused
+    /// (clamped to 0..=1440); 0 turns it off.
+    #[schemars(range(min = 0, max = 1440))]
+    pub auto_fetch_minutes: u32,
+    /// Ask before discarding changes.
+    pub confirm_discard: bool,
+    /// Committing with nothing staged: "ask", "always" (stage everything and
+    /// commit) or "never" (show an error).
+    pub smart_commit: SmartCommit,
+    /// Commits loaded per page in the Graph section (clamped to 50..=2000).
+    #[schemars(range(min = 50, max = 2000))]
+    pub graph_page_size: u32,
+    /// AI commit messages through OpenRouter. The API key lives in the OS
+    /// keyring (or `OPENROUTER_API_KEY`), never here.
+    pub ai: AiConfig,
+}
+
+impl Default for SourceControlConfig {
+    fn default() -> Self {
+        Self {
+            auto_fetch_minutes: 0,
+            confirm_discard: true,
+            smart_commit: SmartCommit::Ask,
+            graph_page_size: 200,
+            ai: AiConfig::default(),
+        }
+    }
+}
+
+/// What Commit does when nothing is staged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartCommit {
+    #[default]
+    Ask,
+    Always,
+    Never,
+}
+
+/// AI commit message generation (SPEC 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct AiConfig {
+    /// OpenRouter model id (`"vendor/model"`); empty disables the button.
+    pub model: String,
+    /// Largest diff sent, in KB (clamped to 4..=512); a longer diff is cut
+    /// and the full file list is added.
+    #[schemars(range(min = 4, max = 512))]
+    pub max_diff_kb: u32,
+    /// Recent commit subjects sent as a style guide (clamped to 0..=50).
+    #[schemars(range(min = 0, max = 50))]
+    pub recent_commits: u32,
+    /// System prompt; `null` uses the bundled one.
+    pub system_prompt: Option<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            max_diff_kb: 60,
+            recent_commits: 10,
+            system_prompt: None,
         }
     }
 }
@@ -1229,6 +1310,11 @@ pub fn parse_config(
         None => d.notifications,
     };
 
+    let source_control = match r.section(root, "source_control", "") {
+        Some(obj) => r.source_control(obj, &d.source_control),
+        None => d.source_control.clone(),
+    };
+
     let profiles = match root.get("profiles") {
         Some(value) => r.profiles(value),
         None => d.profiles.clone(),
@@ -1268,6 +1354,7 @@ pub fn parse_config(
         session,
         browser,
         notifications,
+        source_control,
         keybindings,
     })
 }
@@ -1541,6 +1628,91 @@ impl Reader<'_> {
             ),
         );
         default
+    }
+
+    fn source_control(
+        &mut self,
+        obj: &Map<String, Value>,
+        d: &SourceControlConfig,
+    ) -> SourceControlConfig {
+        let p = "source_control";
+        self.unknown_keys(
+            obj,
+            p,
+            &[
+                "auto_fetch_minutes",
+                "confirm_discard",
+                "smart_commit",
+                "graph_page_size",
+                "ai",
+            ],
+        );
+        let ai = match self.section(obj, "ai", p) {
+            Some(ai) => {
+                let p = "source_control.ai";
+                self.unknown_keys(
+                    ai,
+                    p,
+                    &["model", "max_diff_kb", "recent_commits", "system_prompt"],
+                );
+                AiConfig {
+                    model: self
+                        .string(ai, "model", p, d.ai.model.clone())
+                        .trim()
+                        .to_owned(),
+                    max_diff_kb: self.int(
+                        ai,
+                        "max_diff_kb",
+                        p,
+                        d.ai.max_diff_kb.into(),
+                        AI_MAX_DIFF_KB_RANGE,
+                    ) as u32,
+                    recent_commits: self.int(
+                        ai,
+                        "recent_commits",
+                        p,
+                        d.ai.recent_commits.into(),
+                        AI_RECENT_COMMITS_RANGE,
+                    ) as u32,
+                    system_prompt: self.opt_string(
+                        ai,
+                        "system_prompt",
+                        p,
+                        d.ai.system_prompt.clone(),
+                    ),
+                }
+            }
+            None => d.ai.clone(),
+        };
+        SourceControlConfig {
+            auto_fetch_minutes: self.int(
+                obj,
+                "auto_fetch_minutes",
+                p,
+                d.auto_fetch_minutes.into(),
+                AUTO_FETCH_MINUTES_RANGE,
+            ) as u32,
+            confirm_discard: self.boolean(obj, "confirm_discard", p, d.confirm_discard),
+            smart_commit: self.choice(
+                obj,
+                "smart_commit",
+                p,
+                d.smart_commit,
+                &[
+                    ("ask", SmartCommit::Ask),
+                    ("always", SmartCommit::Always),
+                    ("never", SmartCommit::Never),
+                ],
+            ),
+            graph_page_size: self.int(
+                obj,
+                "graph_page_size",
+                p,
+                d.graph_page_size.into(),
+                GRAPH_PAGE_SIZE_RANGE,
+            ) as u32,
+            ai,
+        }
     }
 
     /// Map action → combo (string or null). Values of other types are
@@ -2793,5 +2965,121 @@ mod tests {
         assert!(second.config.history.enabled);
         assert_eq!(second.config.history.max_entries, 300);
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn source_control_defaults() {
+        let d = Config::default().source_control;
+        assert_eq!(d.auto_fetch_minutes, 0);
+        assert!(d.confirm_discard);
+        assert_eq!(d.smart_commit, SmartCommit::Ask);
+        assert_eq!(d.graph_page_size, 200);
+        assert_eq!(d.ai.model, "");
+        assert_eq!(d.ai.max_diff_kb, 60);
+        assert_eq!(d.ai.recent_commits, 10);
+        assert_eq!(d.ai.system_prompt, None);
+
+        let (cfg, warnings) = parse(r#"{"source_control": {}}"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.source_control, SourceControlConfig::default());
+    }
+
+    #[test]
+    fn source_control_parses_valid_values() {
+        let (cfg, warnings) = parse(
+            r#"{"source_control": {
+                "auto_fetch_minutes": 15, "confirm_discard": false,
+                "smart_commit": "always", "graph_page_size": 500,
+                "ai": {"model": " openai/gpt-4o-mini ", "max_diff_kb": 128,
+                       "recent_commits": 0, "system_prompt": "Be terse."}
+            }}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let sc = cfg.source_control;
+        assert_eq!(sc.auto_fetch_minutes, 15);
+        assert!(!sc.confirm_discard);
+        assert_eq!(sc.smart_commit, SmartCommit::Always);
+        assert_eq!(sc.graph_page_size, 500);
+        assert_eq!(sc.ai.model, "openai/gpt-4o-mini");
+        assert_eq!(sc.ai.max_diff_kb, 128);
+        assert_eq!(sc.ai.recent_commits, 0);
+        assert_eq!(sc.ai.system_prompt.as_deref(), Some("Be terse."));
+
+        let (cfg, _) = parse(r#"{"source_control": {"smart_commit": "never"}}"#);
+        assert_eq!(cfg.source_control.smart_commit, SmartCommit::Never);
+        let (cfg, _) = parse(r#"{"source_control": {"ai": {"system_prompt": null}}}"#);
+        assert_eq!(cfg.source_control.ai.system_prompt, None);
+    }
+
+    #[test]
+    fn source_control_clamps_with_warnings() {
+        let (cfg, warnings) = parse(
+            r#"{"source_control": {
+                "auto_fetch_minutes": 5000, "graph_page_size": 10,
+                "ai": {"max_diff_kb": 1, "recent_commits": 99}
+            }}"#,
+        );
+        let sc = cfg.source_control;
+        assert_eq!(sc.auto_fetch_minutes, 1_440);
+        assert_eq!(sc.graph_page_size, 50);
+        assert_eq!(sc.ai.max_diff_kb, 4);
+        assert_eq!(sc.ai.recent_commits, 50);
+        for path in [
+            "source_control.auto_fetch_minutes",
+            "source_control.graph_page_size",
+            "source_control.ai.max_diff_kb",
+            "source_control.ai.recent_commits",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, _) =
+            parse(r#"{"source_control": {"graph_page_size": 9000, "ai": {"max_diff_kb": 4096}}}"#);
+        assert_eq!(cfg.source_control.graph_page_size, 2_000);
+        assert_eq!(cfg.source_control.ai.max_diff_kb, 512);
+    }
+
+    #[test]
+    fn source_control_invalid_values_fall_back() {
+        let (cfg, warnings) = parse(
+            r#"{"source_control": {
+                "auto_fetch_minutes": "often", "confirm_discard": 1,
+                "smart_commit": "maybe", "graph_page_size": 1.5, "extra": true,
+                "ai": {"model": 3, "system_prompt": [], "api_key": "sk-x"}
+            }}"#,
+        );
+        assert_eq!(cfg.source_control, SourceControlConfig::default());
+        for path in [
+            "source_control.auto_fetch_minutes",
+            "source_control.confirm_discard",
+            "source_control.smart_commit",
+            "source_control.graph_page_size",
+            "source_control.extra",
+            "source_control.ai.model",
+            "source_control.ai.system_prompt",
+            "source_control.ai.api_key",
+        ] {
+            assert!(warned(&warnings, path), "{path}: {warnings:?}");
+        }
+
+        let (cfg, warnings) = parse(r#"{"source_control": {"ai": "x"}}"#);
+        assert_eq!(cfg.source_control.ai, AiConfig::default());
+        assert!(warned(&warnings, "source_control.ai"), "{warnings:?}");
+        let (cfg, warnings) = parse(r#"{"source_control": false}"#);
+        assert_eq!(cfg.source_control, SourceControlConfig::default());
+        assert!(warned(&warnings, "source_control"), "{warnings:?}");
+    }
+
+    #[test]
+    fn source_control_round_trips_through_serde() {
+        let mut cfg = Config::default();
+        cfg.source_control.smart_commit = SmartCommit::Never;
+        cfg.source_control.ai.model = "x/y".to_owned();
+        cfg.source_control.ai.system_prompt = Some("p".to_owned());
+        let text = serde_json::to_string(&cfg).expect("serialize");
+        assert!(text.contains(r#""smart_commit":"never""#), "{text}");
+        let (back, warnings) = parse(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(back.source_control, cfg.source_control);
     }
 }

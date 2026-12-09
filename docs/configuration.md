@@ -140,6 +140,14 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `notifications.enabled` | boolean | `true` | | Desktop notifications, taskbar/Dock attention and the tab badge for events of tabs you are not looking at. `false` turns all of them off. |
 | `notifications.osc` | boolean | `true` | | Accept notifications sent by programs with `OSC 9` and `OSC 777;notify`. `false` keeps only the long command notification. |
 | `notifications.long_command_secs` | integer | `10` | 0–3600 | Notify when a command that ran at least this many seconds finishes. `0` turns it off. |
+| `source_control.auto_fetch_minutes` | integer | `0` | 0–1440 | Minutes between automatic `git fetch` runs of the focused terminal's repo. Runs only while the window is focused and no other git operation is running. `0` turns it off. |
+| `source_control.confirm_discard` | boolean | `true` | | Ask before discarding changes (files, selections, hunks, Discard All). The dialog's "Don't ask again" sets it to `false`. |
+| `source_control.smart_commit` | string | `"ask"` | `"ask"`, `"always"`, `"never"` | Commit with nothing staged: ask to stage everything first, always stage everything, or show an error. |
+| `source_control.graph_page_size` | integer | `200` | 50–2000 | Commits loaded per page in the Graph section. |
+| `source_control.ai.model` | string | `""` | | OpenRouter model id for AI commit messages (for example `"openai/gpt-4o-mini"`). Empty disables the AI button. The API key is not stored here: it lives in the OS keyring (Settings › Source Control) or in `OPENROUTER_API_KEY`. |
+| `source_control.ai.max_diff_kb` | integer | `60` | 4–512 | Largest diff sent to the model, in KB. A longer diff is cut and the full list of changed files with their `+N −M` is added. |
+| `source_control.ai.recent_commits` | integer | `10` | 0–50 | Subjects of recent commits sent as a style guide. |
+| `source_control.ai.system_prompt` | string or `null` | `null` | | Replaces the bundled system prompt. `null` uses the bundled one (Conventional Commits in English). |
 | `keybindings` | object | `{}` | see [shortcuts](shortcuts.md) | Shortcut overrides. |
 
 The default `word_separators` is Alacritty's set: comma, `│`, backtick, pipe, colon,

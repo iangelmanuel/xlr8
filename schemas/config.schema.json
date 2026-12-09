@@ -247,6 +247,26 @@
         }
       ]
     },
+    "source_control": {
+      "default": {
+        "auto_fetch_minutes": 0,
+        "confirm_discard": true,
+        "smart_commit": "ask",
+        "graph_page_size": 200,
+        "ai": {
+          "model": "",
+          "max_diff_kb": 60,
+          "recent_commits": 10,
+          "system_prompt": null
+        }
+      },
+      "description": "Source Control panel and AI commit messages (SPEC 17).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/SourceControlConfig"
+        }
+      ]
+    },
     "keybindings": {
       "default": {},
       "description": "Shortcut overrides: action → combination (`\"ctrl+shift+c\"`), `null` disables it. `windows`, `linux` and `macos` override the general map on their OS.",
@@ -843,6 +863,102 @@
         }
       },
       "description": "Desktop notifications (SPEC 14)."
+    },
+    "SourceControlConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auto_fetch_minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Minutes between automatic fetches while the window is focused (clamped to 0..=1440); 0 turns it off.",
+          "maximum": 1440,
+          "default": 0
+        },
+        "confirm_discard": {
+          "type": "boolean",
+          "description": "Ask before discarding changes.",
+          "default": true
+        },
+        "smart_commit": {
+          "default": "ask",
+          "description": "Committing with nothing staged: \"ask\", \"always\" (stage everything and commit) or \"never\" (show an error).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SmartCommit"
+            }
+          ]
+        },
+        "graph_page_size": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 50,
+          "description": "Commits loaded per page in the Graph section (clamped to 50..=2000).",
+          "maximum": 2000,
+          "default": 200
+        },
+        "ai": {
+          "default": {
+            "model": "",
+            "max_diff_kb": 60,
+            "recent_commits": 10,
+            "system_prompt": null
+          },
+          "description": "AI commit messages through OpenRouter. The API key lives in the OS keyring (or `OPENROUTER_API_KEY`), never here.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AiConfig"
+            }
+          ]
+        }
+      },
+      "description": "Source Control panel (SPEC 17)."
+    },
+    "SmartCommit": {
+      "type": "string",
+      "enum": [
+        "ask",
+        "always",
+        "never"
+      ],
+      "description": "What Commit does when nothing is staged."
+    },
+    "AiConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "OpenRouter model id (`\"vendor/model\"`); empty disables the button.",
+          "default": ""
+        },
+        "max_diff_kb": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 4,
+          "description": "Largest diff sent, in KB (clamped to 4..=512); a longer diff is cut and the full file list is added.",
+          "maximum": 512,
+          "default": 60
+        },
+        "recent_commits": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Recent commit subjects sent as a style guide (clamped to 0..=50).",
+          "maximum": 50,
+          "default": 10
+        },
+        "system_prompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "System prompt; `null` uses the bundled one.",
+          "default": null
+        }
+      },
+      "description": "AI commit message generation (SPEC 17)."
     },
     "KeybindingsConfig": {
       "type": "object",
