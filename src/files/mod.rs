@@ -9,6 +9,7 @@ pub mod diff;
 pub mod document;
 pub mod editors;
 pub mod highlight;
+pub mod ops;
 pub mod reveal;
 pub mod tree;
 pub mod watch;

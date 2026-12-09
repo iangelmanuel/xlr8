@@ -213,6 +213,12 @@ pub enum UserEvent {
     },
     /// `fs-watch` saw entries change in these watched folders (SPEC 13).
     FsChanged { dirs: Vec<PathBuf> },
+    /// `fs-worker` finished a CRUD operation on the workspace (SPEC 18).
+    FsOpDone {
+        request: u64,
+        kind: crate::files::ops::FsOpKind,
+        result: Result<crate::files::ops::FsOpOutcome, String>,
+    },
 }
 
 impl fmt::Debug for UserEvent {
@@ -447,6 +453,16 @@ impl fmt::Debug for UserEvent {
                 .field("message", message)
                 .finish(),
             Self::FsChanged { dirs } => f.debug_struct("FsChanged").field("dirs", dirs).finish(),
+            Self::FsOpDone {
+                request,
+                kind,
+                result,
+            } => f
+                .debug_struct("FsOpDone")
+                .field("request", request)
+                .field("kind", kind)
+                .field("result", result)
+                .finish(),
         }
     }
 }

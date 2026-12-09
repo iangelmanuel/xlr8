@@ -6938,6 +6938,7 @@ impl ApplicationHandler<UserEvent> for App {
                 changes,
             } => self.on_changes_updated(generation, root, changes),
             UserEvent::FsChanged { dirs } => self.on_fs_changed(&dirs),
+            UserEvent::FsOpDone { .. } => {}
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),

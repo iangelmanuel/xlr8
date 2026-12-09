@@ -53,6 +53,36 @@ pub enum FsRequest {
         needle: String,
         case_sensitive: bool,
     },
+    /// Creates a new empty file (creating intermediate parents); answered as `FsOpDone`.
+    #[allow(dead_code)]
+    CreateFile { request: u64, path: PathBuf },
+    /// Creates a new folder (creating intermediate parents); answered as `FsOpDone`.
+    #[allow(dead_code)]
+    CreateDir { request: u64, path: PathBuf },
+    /// Renames a file or folder; answered as `FsOpDone`.
+    #[allow(dead_code)]
+    RenamePath {
+        request: u64,
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Duplicates a file or folder in place; answered as `FsOpDone`.
+    #[allow(dead_code)]
+    DuplicatePath { request: u64, source: PathBuf },
+    /// Moves a file or folder into `dest_dir`; answered as `FsOpDone`.
+    #[allow(dead_code)]
+    MovePath {
+        request: u64,
+        source: PathBuf,
+        dest_dir: PathBuf,
+    },
+    /// Deletes a file or folder (to OS trash when `to_trash` is true); answered as `FsOpDone`.
+    #[allow(dead_code)]
+    DeletePath {
+        request: u64,
+        path: PathBuf,
+        to_trash: bool,
+    },
 }
 
 /// Filters of a walk, from `config.json` → `files`.
@@ -119,7 +149,13 @@ impl FsWorker {
                                     match next {
                                         list @ (FsRequest::ListDir { .. }
                                         | FsRequest::ReadFile { .. }
-                                        | FsRequest::Search { .. }) => handle(list, emit),
+                                        | FsRequest::Search { .. }
+                                        | FsRequest::CreateFile { .. }
+                                        | FsRequest::CreateDir { .. }
+                                        | FsRequest::RenamePath { .. }
+                                        | FsRequest::DuplicatePath { .. }
+                                        | FsRequest::MovePath { .. }
+                                        | FsRequest::DeletePath { .. }) => handle(list, emit),
                                         other => queue.push_back(other),
                                     }
                                 }
@@ -269,6 +305,56 @@ fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
                 super::document::MAX_MATCHES,
             );
             emit(UserEvent::SearchDone { request, matches });
+        }
+        FsRequest::CreateFile { request, path } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::CreateFile,
+                result: super::ops::create_file(&path),
+            });
+        }
+        FsRequest::CreateDir { request, path } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::CreateDir,
+                result: super::ops::create_dir(&path),
+            });
+        }
+        FsRequest::RenamePath { request, from, to } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::Rename,
+                result: super::ops::rename(&from, &to),
+            });
+        }
+        FsRequest::DuplicatePath { request, source } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::Duplicate,
+                result: super::ops::duplicate(&source),
+            });
+        }
+        FsRequest::MovePath {
+            request,
+            source,
+            dest_dir,
+        } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::Move,
+                result: super::ops::move_path(&source, &dest_dir),
+            });
+        }
+        FsRequest::DeletePath {
+            request,
+            path,
+            to_trash,
+        } => {
+            emit(UserEvent::FsOpDone {
+                request,
+                kind: super::ops::FsOpKind::Delete { to_trash },
+                result: super::ops::delete(&path, to_trash),
+            });
         }
     }
 }
@@ -743,6 +829,63 @@ mod tests {
                 panic!("no answer")
             }
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_executes_crud_requests_and_emits_fs_op_done() {
+        let dir = temp_dir("worker-crud");
+        let (tx, rx) = mpsc::channel();
+        let worker = FsWorker::spawn_with(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        let file = dir.join("sub").join("hello.rs");
+        worker.request(FsRequest::CreateFile {
+            request: 1,
+            path: file.clone(),
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(UserEvent::FsOpDone {
+                request: 1,
+                kind: super::super::ops::FsOpKind::CreateFile,
+                result: Ok(out),
+            }) => assert_eq!(out.path, file),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let renamed = dir.join("sub").join("lib.rs");
+        worker.request(FsRequest::RenamePath {
+            request: 2,
+            from: file.clone(),
+            to: renamed.clone(),
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(UserEvent::FsOpDone {
+                request: 2,
+                kind: super::super::ops::FsOpKind::Rename,
+                result: Ok(out),
+            }) => {
+                assert_eq!(out.path, renamed);
+                assert_eq!(out.from.as_deref(), Some(file.as_path()));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        worker.request(FsRequest::DeletePath {
+            request: 3,
+            path: renamed.clone(),
+            to_trash: false,
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(UserEvent::FsOpDone {
+                request: 3,
+                kind: super::super::ops::FsOpKind::Delete { to_trash: false },
+                result: Ok(_),
+            }) => assert!(!renamed.exists()),
+            other => panic!("unexpected {other:?}"),
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
