@@ -20,7 +20,7 @@ use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
 use crate::scm::autofetch::FetchConditions;
-use crate::scm::ops::{CheckoutMode, CommitFollowUp, ScmError, ScmOp, ScmReply};
+use crate::scm::ops::{CheckoutMode, CommitFollowUp, ConflictSide, ScmError, ScmOp, ScmReply};
 use crate::scm::output;
 use crate::scm::patch::{HunkAction, HunkRange};
 use crate::ui::anim::AnimKey;
@@ -102,6 +102,11 @@ pub(super) enum ScmMenuAction {
     RemoteAdd,
     RemoteRemove,
     RemoteRename,
+    MergeInto,
+    RebaseOnto,
+    AcceptOurs,
+    AcceptTheirs,
+    MarkResolved,
 }
 
 /// What a successful operation does besides refreshing.
@@ -459,6 +464,16 @@ impl App {
                 Some(Icon::Upload),
                 ScmMenuAction::BranchPublish,
             ));
+            items.push(scm(
+                "Branch: Merge into current\u{2026}",
+                Some(Icon::GitCompare),
+                ScmMenuAction::MergeInto,
+            ));
+            items.push(scm(
+                "Branch: Rebase current onto\u{2026}",
+                None,
+                ScmMenuAction::RebaseOnto,
+            ));
             items.push(
                 scm(
                     "Undo Last Commit",
@@ -664,6 +679,24 @@ impl App {
                     "Renaming branch\u{2026}",
                     "Rename Branch",
                     ScmTarget::Panel,
+                );
+            }
+            PickOutcome::Merge(branch) => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::Merge { branch },
+                    "Merging\u{2026}",
+                    "Merge",
+                    ScmTarget::Operation,
+                );
+            }
+            PickOutcome::Rebase(onto) => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::Rebase { onto },
+                    "Rebasing\u{2026}",
+                    "Rebase",
+                    ScmTarget::Operation,
                 );
             }
             PickOutcome::Remote(name) => {
@@ -983,6 +1016,69 @@ impl App {
         );
     }
 
+    /// Accept one side of the conflicted file `key`, and the other
+    /// selected conflicted files with it.
+    fn scm_take_side(&mut self, key: &RowKey, side: ConflictSide, target: ScmTarget) {
+        let paths = Self::scm_paths(&self.scm_conflicted(&self.scm_targets(key)));
+        for path in paths {
+            self.scm_submit(
+                ScmOp::TakeSide { path, side },
+                "Resolving\u{2026}",
+                match side {
+                    ConflictSide::Ours => "Accept Ours",
+                    ConflictSide::Theirs => "Accept Theirs",
+                },
+                target.clone(),
+            );
+        }
+    }
+
+    fn scm_mark_resolved(&mut self, keys: &[RowKey], target: ScmTarget) {
+        let paths = Self::scm_paths(&self.scm_conflicted(keys));
+        if !paths.is_empty() {
+            self.scm_submit(
+                ScmOp::MarkResolved(paths),
+                "Resolving\u{2026}",
+                "Mark Resolved",
+                target,
+            );
+        }
+    }
+
+    /// The keys among `keys` whose file is in conflict.
+    fn scm_conflicted(&self, keys: &[RowKey]) -> Vec<RowKey> {
+        let Some(changes) = &self.changes else {
+            return Vec::new();
+        };
+        keys.iter()
+            .filter(|k| {
+                changes.files.iter().any(|f| {
+                    f.path == k.path && f.unstaged == Some(crate::git::ChangeKind::Conflict)
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Continue or Abort of the merge/rebase banner.
+    pub(super) fn scm_continue(&mut self, abort: bool) {
+        if abort {
+            self.scm_submit(
+                ScmOp::Abort,
+                "Aborting\u{2026}",
+                "Abort",
+                ScmTarget::Operation,
+            );
+        } else {
+            self.scm_submit(
+                ScmOp::Continue,
+                "Continuing\u{2026}",
+                "Continue",
+                ScmTarget::Operation,
+            );
+        }
+    }
+
     /// The branch picker for one of the `…` › Branch items.
     fn open_branch_picker_for(&mut self, action: ScmMenuAction) {
         let Some(info) = &self.repo_info else {
@@ -1000,6 +1096,8 @@ impl App {
             ScmMenuAction::BranchDelete => {
                 BranchPicker::for_branches(info, now, PickPurpose::Delete)
             }
+            ScmMenuAction::MergeInto => BranchPicker::for_merge(info, now, PickPurpose::Merge),
+            ScmMenuAction::RebaseOnto => BranchPicker::for_merge(info, now, PickPurpose::Rebase),
             _ => return,
         };
         self.prompt = Prompt::BranchPicker(Box::new(picker));
@@ -1368,6 +1466,17 @@ impl App {
             self.schedule_redraw();
             return;
         }
+        if let Err(ScmError::Conflicts) = &result {
+            // Not a failure: the flow goes on in Merge Changes.
+            let verb = pending.as_ref().map_or("Git", |p| p.verb);
+            self.push_toast(
+                ToastKind::Warning,
+                format!("{verb} stopped on conflicts: resolve them in Merge Changes"),
+            );
+            self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
+        }
         if let Err(err) = &result {
             log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());
             let verb = pending.as_ref().map_or("Git operation", |p| p.verb);
@@ -1421,7 +1530,16 @@ impl App {
         self.sidebar.scm.click(key, mode, &order);
         self.prompt = Prompt::ScmList;
         if mode == ClickMode::Single {
-            self.open_change(index, staged);
+            // A conflicted file opens with its markers; the rest, the diff.
+            let conflict = self.changes.as_ref().and_then(|c| {
+                let f = c.files.get(index)?;
+                (f.unstaged == Some(crate::git::ChangeKind::Conflict))
+                    .then(|| c.repo_root.join(&f.path))
+            });
+            match conflict {
+                Some(path) => self.open_file(path),
+                None => self.open_change(index, staged),
+            }
         }
         self.schedule_redraw();
     }
@@ -1449,6 +1567,18 @@ impl App {
             ScmRowAction::Discard => {
                 let targets = self.scm_targets(&key);
                 self.scm_request_discard(&targets, false, ScmTarget::Row(key, action));
+            }
+            ScmRowAction::AcceptOurs | ScmRowAction::AcceptTheirs => {
+                let side = if action == ScmRowAction::AcceptOurs {
+                    ConflictSide::Ours
+                } else {
+                    ConflictSide::Theirs
+                };
+                self.scm_take_side(&key, side, ScmTarget::Row(key.clone(), action));
+            }
+            ScmRowAction::MarkResolved => {
+                let targets = self.scm_targets(&key);
+                self.scm_mark_resolved(&targets, ScmTarget::Row(key, action));
             }
         }
     }
@@ -1526,6 +1656,14 @@ impl App {
             return;
         };
         let (index, staged) = row_of_id(id);
+        let conflicted = self
+            .changes
+            .as_ref()
+            .and_then(|c| c.files.get(index))
+            .is_some_and(|f| f.unstaged == Some(crate::git::ChangeKind::Conflict));
+        if conflicted {
+            return self.open_conflict_menu(id, anchor, root, key);
+        }
         let mut side = vec![
             if staged {
                 MenuItem::new(
@@ -1595,6 +1733,55 @@ impl App {
         self.schedule_redraw();
     }
 
+    /// The context menu of a conflicted file row.
+    fn open_conflict_menu(&mut self, id: u32, anchor: Rect, root: PathBuf, key: RowKey) {
+        let (index, staged) = row_of_id(id);
+        self.detect_editors(false);
+        let editor = format!("Open in {}", self.editor_name());
+        let scm = |label: &str, icon: Option<Icon>, action| {
+            MenuItem::new(label.to_owned(), icon, FileMenuAction::Scm(action))
+        };
+        let mut items = vec![
+            MenuItem::new("Open", Some(Icon::FileText), FileMenuAction::Open),
+            MenuItem::new(
+                editor,
+                Some(Icon::ExternalLink),
+                FileMenuAction::OpenInEditor,
+            ),
+            scm(
+                "Accept Ours",
+                Some(Icon::ArrowLeft),
+                ScmMenuAction::AcceptOurs,
+            )
+            .group(),
+            scm(
+                "Accept Theirs",
+                Some(Icon::ArrowRight),
+                ScmMenuAction::AcceptTheirs,
+            ),
+            scm(
+                "Mark Resolved",
+                Some(Icon::Check),
+                ScmMenuAction::MarkResolved,
+            ),
+            MenuItem::new("Copy path", Some(Icon::Copy), FileMenuAction::CopyPath).group(),
+            MenuItem::new("Copy relative path", None, FileMenuAction::CopyRelativePath),
+        ];
+        let editors = self.open_with_items(false, &mut items);
+        self.prompt = Prompt::ContextMenu(Box::new(FileMenu {
+            menu: ContextMenu::new(items, anchor),
+            path: root.join(&key.path),
+            relative: key.path,
+            is_dir: false,
+            change: Some((index, staged)),
+            from_tree: false,
+            line: None,
+            editors,
+            tab: None,
+        }));
+        self.schedule_redraw();
+    }
+
     /// A Source Control item of a row's context menu: on the selection
     /// when the row is selected.
     pub(super) fn scm_menu_action(&mut self, action: ScmMenuAction, change: Option<(usize, bool)>) {
@@ -1629,7 +1816,9 @@ impl App {
             ScmMenuAction::BranchCreate
             | ScmMenuAction::BranchCreateFrom
             | ScmMenuAction::BranchRename
-            | ScmMenuAction::BranchDelete => return self.open_branch_picker_for(action),
+            | ScmMenuAction::BranchDelete
+            | ScmMenuAction::MergeInto
+            | ScmMenuAction::RebaseOnto => return self.open_branch_picker_for(action),
             _ => {}
         }
         let Some((index, staged)) = change else {
@@ -1677,7 +1866,21 @@ impl App {
             | ScmMenuAction::Sync
             | ScmMenuAction::RemoteAdd
             | ScmMenuAction::RemoteRemove
-            | ScmMenuAction::RemoteRename => {}
+            | ScmMenuAction::RemoteRename
+            | ScmMenuAction::MergeInto
+            | ScmMenuAction::RebaseOnto => {}
+            ScmMenuAction::AcceptOurs | ScmMenuAction::AcceptTheirs => {
+                let (side, row) = if action == ScmMenuAction::AcceptOurs {
+                    (ConflictSide::Ours, ScmRowAction::AcceptOurs)
+                } else {
+                    (ConflictSide::Theirs, ScmRowAction::AcceptTheirs)
+                };
+                self.scm_take_side(&key, side, ScmTarget::Row(key.clone(), row));
+            }
+            ScmMenuAction::MarkResolved => {
+                let target = ScmTarget::Row(key, ScmRowAction::MarkResolved);
+                self.scm_mark_resolved(&targets, target);
+            }
             ScmMenuAction::AddToGitignore => {
                 let paths = Self::scm_paths(&targets);
                 self.scm_submit(

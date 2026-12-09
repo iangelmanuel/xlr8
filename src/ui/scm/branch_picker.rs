@@ -60,6 +60,10 @@ pub enum PickPurpose {
     RenameRemote,
     /// «Remote: Add…»: a name, then the URL.
     AddRemote,
+    /// «Branch: Merge into current…».
+    Merge,
+    /// «Branch: Rebase current onto…».
+    Rebase,
 }
 
 /// Where the picker is.
@@ -96,6 +100,8 @@ pub enum PickOutcome {
         to: String,
     },
     Delete(String),
+    Merge(String),
+    Rebase(String),
     Remote(String),
     RemoveRemote(String),
     RenameRemote {
@@ -225,6 +231,16 @@ impl BranchPicker {
         picker.refs.retain(|r| {
             r.kind == PickKind::Local && !(purpose == PickPurpose::Delete && r.current)
         });
+        picker.refilter();
+        picker
+    }
+
+    /// Branches (local but the current, remote) and tags to merge into or
+    /// rebase the current branch onto.
+    pub fn for_merge(info: &RepoInfo, now: i64, purpose: PickPurpose) -> Self {
+        let mut picker = Self::new(info, now);
+        picker.purpose = purpose;
+        picker.refs.retain(|r| !r.current);
         picker.refilter();
         picker
     }
@@ -425,6 +441,8 @@ impl BranchPicker {
                 PickPurpose::Checkout => PickOutcome::Checkout(item.name),
                 PickPurpose::Delete => PickOutcome::Delete(item.name),
                 PickPurpose::ChooseRemote => PickOutcome::Remote(item.name),
+                PickPurpose::Merge => PickOutcome::Merge(item.name),
+                PickPurpose::Rebase => PickOutcome::Rebase(item.name),
                 PickPurpose::RemoveRemote => PickOutcome::RemoveRemote(item.name),
                 PickPurpose::RenameRemote => {
                     self.query = item.name.clone();
@@ -452,6 +470,8 @@ impl BranchPicker {
                 PickPurpose::Rename => "Select a branch to rename".to_owned(),
                 PickPurpose::Delete => "Select a branch to delete".to_owned(),
                 PickPurpose::ChooseRemote => "Select a remote".to_owned(),
+                PickPurpose::Merge => "Select a branch to merge into the current one".to_owned(),
+                PickPurpose::Rebase => "Select a branch to rebase the current one onto".to_owned(),
                 PickPurpose::RemoveRemote => "Select a remote to remove".to_owned(),
                 PickPurpose::RenameRemote => "Select a remote to rename".to_owned(),
                 PickPurpose::AddRemote => String::new(),

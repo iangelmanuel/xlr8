@@ -4269,6 +4269,8 @@ impl App {
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
                             WidgetId::ScmSync => self.scm_sync_click(),
                             WidgetId::StatusScmCancel => self.scm_cancel(),
+                            WidgetId::ScmContinue => self.scm_continue(false),
+                            WidgetId::ScmAbort => self.scm_continue(true),
                             WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
                                 self.open_scm_menu(clicked);
                             }

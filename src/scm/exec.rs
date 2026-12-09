@@ -39,7 +39,6 @@ impl GitOutput {
         self.end.success()
     }
 
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn stdout_text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
@@ -74,13 +73,12 @@ impl GitCmd {
     }
 
     /// Runs another program (`gh`) with the same environment and logging.
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
+    #[allow(dead_code)] // `gh` (SPEC 17, step 20)
     pub fn program(mut self, program: impl AsRef<OsStr>) -> Self {
         self.program = program.as_ref().to_owned();
         self
     }
 
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.args.push(arg.as_ref().to_owned());
         self
@@ -102,7 +100,6 @@ impl GitCmd {
     }
 
     /// Setting the flag kills the process; the result is `Cancelled`.
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn cancel(mut self, flag: Arc<AtomicBool>) -> Self {
         self.cancel = Some(flag);
         self
@@ -110,13 +107,11 @@ impl GitCmd {
 
     /// Bytes written to stdin (a patch for `git apply`). Without it stdin is
     /// null.
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn stdin(mut self, bytes: Vec<u8>) -> Self {
         self.stdin = Some(bytes);
         self
     }
 
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.env
             .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
@@ -149,7 +144,6 @@ impl GitCmd {
     }
 
     /// Argument list (for "Run in Terminal").
-    #[allow(dead_code)] // used by scm-worker (SPEC 17, later steps)
     pub fn arg_strings(&self) -> Vec<String> {
         std::iter::once(&self.program)
             .chain(&self.args)

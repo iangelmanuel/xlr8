@@ -23,6 +23,99 @@ use super::{
 };
 use crate::git::{HeadState, RepoInfo};
 
+/// «Merging x» / «Rebasing (3/7)» with Continue (disabled while conflicts
+/// remain) and Abort.
+#[allow(clippy::too_many_arguments)]
+fn render_banner(
+    p: &mut Painter,
+    ui_state: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    op: &crate::git::RepoOperation,
+    conflicts: bool,
+    busy: &[ScmTarget],
+    clip: Rect,
+    now: Instant,
+) {
+    let t = *p.tokens();
+    let radius = p.s(RADIUS_MD);
+    p.rect(
+        rect,
+        rgba(t.warning, 0.12),
+        Some(rgba(t.warning, 0.6)),
+        radius,
+        clip,
+    );
+    let text = match op {
+        crate::git::RepoOperation::Merging { branch } => format!("Merging {branch}"),
+        crate::git::RepoOperation::Rebasing { step, total } => {
+            format!("Rebasing ({step}/{total})")
+        }
+    };
+    let pad = p.s(SPACE[2]);
+    let mut right = rect.right() - pad;
+    let spinning = busy.contains(&ScmTarget::Operation);
+    for (label, id, enabled) in [
+        ("Abort", WidgetId::ScmAbort, !spinning),
+        ("Continue", WidgetId::ScmContinue, !conflicts && !spinning),
+    ] {
+        let shaped = p.styled(label, CAPTION, None);
+        let w = (shaped.width + pad * 2.0).ceil();
+        right -= w;
+        let b = Rect::new(
+            right,
+            rect.y + p.s(SPACE[1]),
+            w,
+            rect.h - p.s(SPACE[1]) * 2.0,
+        );
+        right -= p.s(SPACE[1]);
+        let hovered = enabled && ui_state.hovered == Some(id);
+        let fill = if hovered {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.surface_elevated, 1.0)
+        };
+        p.rect(
+            b,
+            fill,
+            Some(rgba(t.border, 1.0)),
+            p.s(crate::ui::design::RADIUS_SM),
+            clip,
+        );
+        let color = if hovered {
+            rgba(t.on_accent, 1.0)
+        } else if enabled {
+            p.fg(0.9)
+        } else {
+            rgba(t.text_muted, 0.6)
+        };
+        p.emit_centered_y(&shaped, b.x + pad, b.y, b.h, color, clip);
+        hits.push(HitRegion {
+            id,
+            rect: b,
+            cursor: if enabled {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::NotAllowed
+            },
+            tooltip: (id == WidgetId::ScmContinue && conflicts)
+                .then(|| "Resolve the conflicts in Merge Changes first".to_owned()),
+            enabled,
+        });
+    }
+    let icon_px = p.s(ICON_SM);
+    let slot = Rect::new(rect.x + pad, rect.y, icon_px, rect.h);
+    if spinning {
+        widgets::spinner(p, slot, icon_px * 0.8, rgba(t.warning, 1.0), clip, now);
+    } else {
+        p.icon(Icon::Warning, slot, icon_px, rgba(t.warning, 1.0), clip);
+    }
+    let text_x = slot.right() + pad;
+    let shaped = p.styled(&text, LABEL_STRONG, Some((right - text_x).max(0.0)));
+    let fg = p.fg(1.0);
+    p.emit_centered_y(&shaped, text_x, rect.y, rect.h, fg, clip);
+}
+
 /// A square button showing `text` (a glyph the icon font lacks, like `…`).
 #[allow(clippy::too_many_arguments)]
 fn text_button(
@@ -427,11 +520,28 @@ pub(crate) fn render_scm(
         }
     }
 
+    // A merge or rebase in progress: its banner with Continue and Abort.
+    let mut top = header.bottom();
+    if let Some(op) = info.and_then(|i| i.operation.as_ref()) {
+        let conflicts = changes
+            .files
+            .iter()
+            .any(|f| f.unstaged == Some(crate::git::ChangeKind::Conflict));
+        let banner = Rect::new(
+            header.x,
+            top + p.s(SPACE[2]),
+            header.w,
+            p.s(CONTROL_H) + p.s(SPACE[2]),
+        );
+        render_banner(p, ui_state, hits, banner, op, conflicts, busy, area, now);
+        top = banner.bottom();
+    }
+
     // The message box and the split Commit button.
     let draft = state.drafts.entry(changes.repo_root.clone()).or_default();
     let (_, line_h) = message::line_height(p);
     let box_h = message::box_height(p, draft, line_h);
-    let box_rect = Rect::new(header.x, header.bottom() + p.s(SPACE[2]), header.w, box_h);
+    let box_rect = Rect::new(header.x, top + p.s(SPACE[2]), header.w, box_h);
     let shortcut = if cfg!(target_os = "macos") {
         "Cmd+Enter"
     } else {
@@ -565,6 +675,7 @@ pub(crate) fn render_scm(
                 // Its actions left of the count, while hovered (or running),
                 // right to left.
                 let actions: &[(ScmSectionAction, Icon, &str)] = match section {
+                    ScmSection::Merge => &[],
                     ScmSection::Staged => {
                         &[(ScmSectionAction::Unstage, Icon::Minus, "Unstage All")]
                     }
@@ -684,7 +795,19 @@ pub(crate) fn render_scm(
             // discard (unstaged only), open file.
             let size = rect.h - p.s(SPACE[1]);
             let y = rect.y + ((rect.h - size) * 0.5).floor();
-            let actions: &[(ScmRowAction, Icon, &str)] = if staged {
+            let conflicted = file.unstaged == Some(crate::git::ChangeKind::Conflict);
+            let actions: &[(ScmRowAction, Icon, &str)] = if conflicted {
+                &[
+                    (ScmRowAction::MarkResolved, Icon::Check, "Mark Resolved"),
+                    (
+                        ScmRowAction::AcceptTheirs,
+                        Icon::ArrowRight,
+                        "Accept Theirs",
+                    ),
+                    (ScmRowAction::AcceptOurs, Icon::ArrowLeft, "Accept Ours"),
+                    (ScmRowAction::OpenFile, Icon::FileText, "Open File"),
+                ]
+            } else if staged {
                 &[
                     (ScmRowAction::Unstage, Icon::Minus, "Unstage Changes"),
                     (ScmRowAction::OpenFile, Icon::FileText, "Open File"),

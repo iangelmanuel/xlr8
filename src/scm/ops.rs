@@ -102,6 +102,27 @@ pub enum ScmOp {
         from: Option<String>,
         checkout: bool,
     },
+    /// `git merge --no-edit <branch>` into the current branch.
+    Merge {
+        branch: String,
+    },
+    /// `git rebase <onto>` of the current branch.
+    Rebase {
+        onto: String,
+    },
+    /// Continue the merge (`git commit --no-edit`) or rebase (`git rebase
+    /// --continue`) in progress, with `GIT_EDITOR=true`.
+    Continue,
+    /// `git merge --abort` or `git rebase --abort`.
+    Abort,
+    /// Accept one side of a conflicted file (`git checkout --ours/--theirs`
+    /// and `git add`).
+    TakeSide {
+        path: PathBuf,
+        side: ConflictSide,
+    },
+    /// `git add` of conflicted files the user resolved.
+    MarkResolved(Vec<PathBuf>),
     /// `git branch -m from to`.
     RenameBranch {
         from: String,
@@ -124,6 +145,13 @@ pub enum ScmOp {
     UndoLastCommit {
         confirmed: bool,
     },
+}
+
+/// A side of a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
 }
 
 /// What runs after a successful commit.
@@ -399,6 +427,37 @@ fn checkout(repo: &Path, target: &str, mode: CheckoutMode) -> Result<(), ScmErro
     Ok(())
 }
 
+/// The merge or rebase in progress in `repo`.
+fn operation(repo: &Path) -> Option<crate::git::RepoOperation> {
+    let dir = GitCmd::new(repo)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .read_only()
+        .timeout(LOCAL_TIMEOUT)
+        .run()
+        .stdout_text();
+    crate::git::repo_operation(Path::new(dir.trim()))
+}
+
+/// `git <args>` that may open an editor: it does not (`GIT_EDITOR=true`
+/// keeps the prepared message).
+fn git_editor_true(repo: &Path, args: &[&str]) -> Result<(), ScmError> {
+    run_cmd(
+        &GitCmd::new(repo)
+            .args(args)
+            .env("GIT_EDITOR", "true")
+            .timeout(COMMIT_TIMEOUT),
+    )
+}
+
+/// A merge or rebase that stopped with conflicts answers
+/// [`ScmError::Conflicts`] (the flow goes on in Merge Changes).
+fn stop_on_conflicts(repo: &Path, result: Result<(), ScmError>) -> Result<(), ScmError> {
+    match result {
+        Err(ScmError::Git { .. }) if has_conflicts(repo) => Err(ScmError::Conflicts),
+        other => other,
+    }
+}
+
 /// Whether the index has unmerged entries.
 pub(super) fn has_conflicts(repo: &Path) -> bool {
     !GitCmd::new(repo)
@@ -425,6 +484,47 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
         ScmOp::RenameRemote { from, to } => git(repo, &["remote", "rename", from, to]),
         ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
         ScmOp::Checkout { target, mode } => checkout(repo, target, *mode),
+        ScmOp::Merge { branch } => {
+            stop_on_conflicts(repo, git(repo, &["merge", "--no-edit", branch]))
+        }
+        ScmOp::Rebase { onto } => stop_on_conflicts(repo, git_editor_true(repo, &["rebase", onto])),
+        ScmOp::Continue => match operation(repo) {
+            Some(crate::git::RepoOperation::Rebasing { .. }) => {
+                stop_on_conflicts(repo, git_editor_true(repo, &["rebase", "--continue"]))
+            }
+            Some(crate::git::RepoOperation::Merging { .. }) => {
+                if has_conflicts(repo) {
+                    return Err(ScmError::Conflicts);
+                }
+                git_editor_true(repo, &["commit", "--no-edit"])
+            }
+            None => Err(ScmError::Git {
+                code: -1,
+                stderr: "No merge or rebase in progress".to_owned(),
+            }),
+        },
+        ScmOp::Abort => match operation(repo) {
+            Some(crate::git::RepoOperation::Rebasing { .. }) => git(repo, &["rebase", "--abort"]),
+            Some(crate::git::RepoOperation::Merging { .. }) => git(repo, &["merge", "--abort"]),
+            None => Ok(()),
+        },
+        ScmOp::TakeSide { path, side } => {
+            let flag = match side {
+                ConflictSide::Ours => "--ours",
+                ConflictSide::Theirs => "--theirs",
+            };
+            let rel = path_bytes(path);
+            let checkout = git(repo, &["checkout", flag, "--", &rel]);
+            match checkout {
+                Ok(()) => git(repo, &["add", "--", &rel]),
+                // That side deleted the file: taking it means deleting.
+                Err(ScmError::Git { stderr, .. }) if stderr.contains("does not have") => {
+                    git(repo, &["rm", "-q", "--", &rel])
+                }
+                Err(err) => Err(err),
+            }
+        }
+        ScmOp::MarkResolved(paths) => git_paths(repo, &["add"], paths),
         ScmOp::RenameBranch { from, to } => git(repo, &["branch", "-m", from, to]),
         ScmOp::DeleteBranch { name, force } => {
             let flag = if *force { "-D" } else { "-d" };
@@ -1258,6 +1358,121 @@ mod tests {
         let upstream = repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]);
         assert_eq!(upstream.trim(), "origin/main");
         let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// `main` and `other` change `c.txt` differently.
+    fn conflict_repo(name: &str) -> Option<TempRepo> {
+        let repo = TempRepo::new(name)?;
+        repo.write("c.txt", "base\n");
+        repo.write("other.txt", "o\n");
+        repo.commit_all("base");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        repo.write("c.txt", "theirs\n");
+        repo.commit_all("theirs");
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("c.txt", "ours\n");
+        repo.commit_all("ours");
+        Some(repo)
+    }
+
+    fn read(repo: &TempRepo, rel: &str) -> String {
+        std::fs::read_to_string(repo.path().join(rel)).expect("read")
+    }
+
+    #[test]
+    fn merge_conflict_accept_theirs_and_continue() {
+        let Some(repo) = conflict_repo("ops-merge") else {
+            return;
+        };
+        let err = run(
+            repo.path(),
+            &ScmOp::Merge {
+                branch: "other".to_owned(),
+            },
+        )
+        .expect_err("conflict");
+        assert_eq!(err, ScmError::Conflicts);
+        assert!(matches!(
+            operation(repo.path()),
+            Some(crate::git::RepoOperation::Merging { .. })
+        ));
+        // Continue is refused while conflicts remain.
+        assert_eq!(run(repo.path(), &ScmOp::Continue), Err(ScmError::Conflicts));
+
+        run(
+            repo.path(),
+            &ScmOp::TakeSide {
+                path: PathBuf::from("c.txt"),
+                side: ConflictSide::Theirs,
+            },
+        )
+        .expect("theirs");
+        assert_eq!(read(&repo, "c.txt"), "theirs\n");
+        assert_eq!(repo.staged(), ["c.txt"]);
+        assert!(!has_conflicts(repo.path()));
+
+        run(repo.path(), &ScmOp::Continue).expect("continue");
+        assert!(operation(repo.path()).is_none());
+        let parents = repo.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+        assert_eq!(parents.split_whitespace().count(), 3, "a merge commit");
+    }
+
+    #[test]
+    fn mark_resolved_after_editing_and_abort_merge() {
+        let Some(repo) = conflict_repo("ops-merge-abort") else {
+            return;
+        };
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let _ = run(
+            repo.path(),
+            &ScmOp::Merge {
+                branch: "other".to_owned(),
+            },
+        );
+        repo.write("c.txt", "both\n");
+        run(
+            repo.path(),
+            &ScmOp::MarkResolved(vec![PathBuf::from("c.txt")]),
+        )
+        .expect("resolved");
+        assert!(!has_conflicts(repo.path()));
+        run(repo.path(), &ScmOp::Abort).expect("abort");
+        assert!(operation(repo.path()).is_none());
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(read(&repo, "c.txt"), "ours\n");
+    }
+
+    #[test]
+    fn rebase_conflict_abort_returns_head_and_continue_finishes() {
+        let Some(repo) = conflict_repo("ops-rebase") else {
+            return;
+        };
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let rebase = ScmOp::Rebase {
+            onto: "other".to_owned(),
+        };
+        assert_eq!(run(repo.path(), &rebase), Err(ScmError::Conflicts));
+        assert!(matches!(
+            operation(repo.path()),
+            Some(crate::git::RepoOperation::Rebasing { step: 1, total: 1 })
+        ));
+        run(repo.path(), &ScmOp::Abort).expect("abort");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head, "HEAD back");
+
+        assert_eq!(run(repo.path(), &rebase), Err(ScmError::Conflicts));
+        // In a rebase git's "theirs" is the commit being replayed (ours).
+        run(
+            repo.path(),
+            &ScmOp::TakeSide {
+                path: PathBuf::from("c.txt"),
+                side: ConflictSide::Theirs,
+            },
+        )
+        .expect("ours");
+        run(repo.path(), &ScmOp::Continue).expect("continue");
+        assert!(operation(repo.path()).is_none());
+        let log = repo.git(&["log", "--format=%s"]);
+        assert!(log.starts_with("ours\ntheirs\n"), "{log}");
     }
 
     #[test]

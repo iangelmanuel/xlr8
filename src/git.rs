@@ -679,7 +679,7 @@ fn parse_branch_header(out: &str) -> Option<RepoInfo> {
 
 /// A merge (`MERGE_HEAD`) or rebase (`rebase-merge/`, `rebase-apply/`) in
 /// progress in `git_dir`.
-fn repo_operation(git_dir: &Path) -> Option<RepoOperation> {
+pub(crate) fn repo_operation(git_dir: &Path) -> Option<RepoOperation> {
     let read = |rel: &str| std::fs::read_to_string(git_dir.join(rel)).ok();
     let number = |rel: &str| read(rel).and_then(|s| s.trim().parse::<u32>().ok());
     if git_dir.join("rebase-merge").is_dir() {

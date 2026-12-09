@@ -18,6 +18,8 @@ use crate::ui::layout::Rect;
 /// A collapsible section of the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScmSection {
+    /// Conflicted files of a merge or rebase in progress.
+    Merge,
     /// Index vs HEAD.
     Staged,
     /// Working tree vs index, untracked and conflicts included.
@@ -27,6 +29,7 @@ pub enum ScmSection {
 impl ScmSection {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Merge => "Merge Changes",
             Self::Staged => "Staged Changes",
             Self::Changes => "Changes",
         }
@@ -45,6 +48,9 @@ pub enum ScmRowAction {
     Discard,
     Stage,
     Unstage,
+    AcceptOurs,
+    AcceptTheirs,
+    MarkResolved,
 }
 
 /// A button shown on a hovered section header: on all of its files.
@@ -66,8 +72,10 @@ pub enum ScmTarget {
     Panel,
     /// The Commit button (any commit kind, Undo Last Commit).
     Commit,
-    /// The sync button (Publish Branch, and Sync from SPEC 17 step 12).
+    /// The sync button (Publish Branch, Sync, Pull, Push, Fetch).
     Sync,
+    /// The merge/rebase banner (Continue, Abort, Merge, Rebase).
+    Operation,
 }
 
 /// What the panel knows about the repository.
@@ -127,22 +135,21 @@ pub fn rows(files: &[FileChange], filter: &str, collapsed: &HashSet<ScmSection>)
     let needle = filter.trim().to_lowercase();
     let keep = |f: &FileChange| needle.is_empty() || f.path.to_lowercase().contains(&needle);
     let mut out = Vec::new();
-    for section in [ScmSection::Staged, ScmSection::Changes] {
+    let conflict = |f: &FileChange| f.unstaged == Some(crate::git::ChangeKind::Conflict);
+    for section in [ScmSection::Merge, ScmSection::Staged, ScmSection::Changes] {
         let staged = section.staged();
         let members: Vec<usize> = files
             .iter()
             .enumerate()
             .filter(|(_, f)| keep(f))
-            .filter(|(_, f)| {
-                if staged {
-                    f.staged.is_some()
-                } else {
-                    f.unstaged.is_some()
-                }
+            .filter(|(_, f)| match section {
+                ScmSection::Merge => conflict(f),
+                ScmSection::Staged => f.staged.is_some(),
+                ScmSection::Changes => f.unstaged.is_some() && !conflict(f),
             })
             .map(|(i, _)| i)
             .collect();
-        if staged && members.is_empty() {
+        if section != ScmSection::Changes && members.is_empty() {
             continue;
         }
         let is_collapsed = collapsed.contains(&section);
@@ -513,6 +520,37 @@ mod tests {
         assert_eq!(panel.selection, [key("b.rs", false)]);
         assert_eq!(panel.cursor, Some(key("b.rs", false)));
         assert_eq!(panel.anchor, Some(key("b.rs", false)));
+    }
+
+    #[test]
+    fn conflicts_go_to_merge_changes_first() {
+        let mut files = sample();
+        files.push(change("x.rs", None, Some(ChangeKind::Conflict)));
+        let r = rows(&files, "", &HashSet::new());
+        assert_eq!(
+            r[0],
+            ScmRow::Header {
+                section: ScmSection::Merge,
+                count: 1,
+                collapsed: false
+            }
+        );
+        assert_eq!(
+            r[1],
+            ScmRow::File {
+                index: 4,
+                staged: false
+            }
+        );
+        let changes_count = r.iter().find_map(|row| match row {
+            ScmRow::Header {
+                section: ScmSection::Changes,
+                count,
+                ..
+            } => Some(*count),
+            _ => None,
+        });
+        assert_eq!(changes_count, Some(3), "the conflict is not repeated");
     }
 
     #[test]

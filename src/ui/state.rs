@@ -165,6 +165,10 @@ pub enum WidgetId {
     BranchPickerSurface,
     /// `↓N ↑M` of the Source Control repo header (the sync button).
     ScmSync,
+    /// Continue of the merge/rebase banner.
+    ScmContinue,
+    /// Abort of the merge/rebase banner.
+    ScmAbort,
     /// The commit message box.
     ScmMessageBox,
     /// The main part of the split Commit button.
