@@ -8,6 +8,8 @@
 
 pub mod autofetch;
 pub mod exec;
+#[allow(dead_code)] // drawn by the Graph section (SPEC 17, step 18)
+pub mod graph;
 pub mod ops;
 pub mod output;
 pub mod patch;
