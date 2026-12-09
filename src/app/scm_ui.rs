@@ -19,7 +19,7 @@ use crate::config::SmartCommit;
 use crate::files::document;
 use crate::git::ChangeKind;
 use crate::input::Mods;
-use crate::scm::ops::{ScmError, ScmOp, ScmReply};
+use crate::scm::ops::{CheckoutMode, ScmError, ScmOp, ScmReply};
 use crate::scm::output;
 use crate::scm::patch::{HunkAction, HunkRange};
 use crate::ui::anim::AnimKey;
@@ -27,6 +27,7 @@ use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
 use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
+use crate::ui::scm::branch_picker::{self, BranchPicker, PickOutcome};
 use crate::ui::scm::message::BoxKey;
 use crate::ui::scm::{
     ClickMode, RowKey, ScmRow, ScmRowAction, ScmSection, ScmSectionAction, ScmTarget, file_keys,
@@ -74,6 +75,9 @@ pub(super) enum ScmFollow {
     None,
     /// A commit: the repo's message box empties.
     ClearDraft(PathBuf),
+    /// A checkout to this target: if it would overwrite local changes, the
+    /// dialog offers Stash & Checkout and Migrate Changes.
+    Checkout(String),
 }
 
 /// What answering a Source Control question does.
@@ -85,6 +89,8 @@ pub(super) enum ScmConfirm {
     SmartCommit { message: String },
     /// Undo a commit that is already on a remote branch.
     UndoPublished,
+    /// The checkout to `target` would overwrite local changes.
+    CheckoutClash { target: String },
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -500,6 +506,137 @@ impl App {
         self.scm_submit_in(repo, op, label, verb, ScmTarget::Panel, ScmFollow::None);
     }
 
+    /// The branch chip: the branch picker over the panel's repo.
+    pub(super) fn open_branch_picker(&mut self) {
+        let Some(info) = &self.repo_info else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.prompt = Prompt::BranchPicker(Box::new(BranchPicker::new(info, now)));
+        self.schedule_redraw();
+    }
+
+    /// What the picker's accepted row asks for.
+    fn branch_picker_outcome(&mut self, outcome: PickOutcome) {
+        match outcome {
+            PickOutcome::Stay => {}
+            PickOutcome::Checkout(target) => {
+                self.prompt = Prompt::None;
+                self.scm_checkout(target, CheckoutMode::Plain);
+            }
+            PickOutcome::Create { name, from } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::CreateBranch {
+                        name,
+                        from,
+                        checkout: true,
+                    },
+                    "Creating branch\u{2026}",
+                    "Create Branch",
+                    ScmTarget::Panel,
+                );
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Checks out `target` in the panel's repo.
+    fn scm_checkout(&mut self, target: String, mode: CheckoutMode) {
+        self.scm_submit_then(
+            ScmOp::Checkout {
+                target: target.clone(),
+                mode,
+            },
+            "Checking out\u{2026}",
+            "Checkout",
+            ScmTarget::Panel,
+            ScmFollow::Checkout(target),
+        );
+    }
+
+    /// Keys of the branch picker: typing filters, `↑`/`↓` move, `Enter`
+    /// accepts, `Esc` goes back a step or closes.
+    pub(super) fn branch_picker_key(&mut self, event: &KeyEvent) {
+        if event.state != winit::event::ElementState::Pressed {
+            return;
+        }
+        let mods = Mods::from_winit(&self.modifiers);
+        let Prompt::BranchPicker(picker) = &mut self.prompt else {
+            return;
+        };
+        let outcome = match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if !picker.back() {
+                    self.prompt = Prompt::None;
+                }
+                None
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                picker.move_by(-1);
+                None
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                picker.move_by(1);
+                None
+            }
+            Key::Named(NamedKey::PageUp) => {
+                picker.move_by(-(branch_picker::MAX_VISIBLE_ROWS as isize));
+                None
+            }
+            Key::Named(NamedKey::PageDown) => {
+                picker.move_by(branch_picker::MAX_VISIBLE_ROWS as isize);
+                None
+            }
+            Key::Named(NamedKey::Enter) => Some(picker.accept()),
+            Key::Named(NamedKey::Backspace) => {
+                picker.backspace();
+                None
+            }
+            _ => {
+                if let Some(text) = event
+                    .text
+                    .as_ref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                    && !mods.ctrl()
+                    && !mods.super_key()
+                {
+                    picker.type_text(text);
+                }
+                None
+            }
+        };
+        if let Some(outcome) = outcome {
+            self.branch_picker_outcome(outcome);
+        }
+        self.schedule_redraw();
+    }
+
+    /// A left press while the picker is open: a row is accepted, outside
+    /// the modal closes it.
+    pub(super) fn branch_picker_press(&mut self, pos: [f32; 2]) {
+        let hit = self
+            .ui_state
+            .hit_test(pos[0], pos[1])
+            .filter(|h| h.enabled)
+            .map(|h| h.id);
+        let Prompt::BranchPicker(picker) = &mut self.prompt else {
+            return;
+        };
+        if let Some(crate::ui::state::WidgetId::BranchPickerItem(vis)) = hit {
+            picker.selected = vis as usize;
+            let outcome = picker.accept();
+            self.branch_picker_outcome(outcome);
+            return;
+        }
+        if !picker.modal_rect.contains(pos[0], pos[1]) {
+            self.prompt = Prompt::None;
+        }
+        self.schedule_redraw();
+    }
+
     /// Writes `value` at `path` of `config.json` (through `settings-worker`).
     fn set_config_value(&mut self, path: &str, value: serde_json::Value) {
         let patch = crate::config::patch::ConfigPatch::Set {
@@ -541,6 +678,13 @@ impl App {
             Prompt::ScmList
         };
         self.schedule_redraw();
+        // «Migrate Changes» of the checkout question.
+        if button == 1
+            && let ScmConfirm::CheckoutClash { target } = &dialog.purpose
+        {
+            self.scm_checkout(target.clone(), CheckoutMode::Migrate);
+            return;
+        }
         // «Always» of the smart commit question: stage and commit from
         // now on without asking.
         if button == 1
@@ -577,6 +721,9 @@ impl App {
                 }
             }
             ScmConfirm::UndoPublished => self.scm_undo_last_commit(true),
+            ScmConfirm::CheckoutClash { target } => {
+                self.scm_checkout(target, CheckoutMode::StashFirst);
+            }
         }
     }
 
@@ -657,6 +804,32 @@ impl App {
                 }));
             }
             Err(_) => {}
+        }
+        if let (Err(ScmError::WouldOverwrite), Some(ScmFollow::Checkout(target))) =
+            (&result, pending.as_ref().map(|p| &p.follow))
+        {
+            self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                title: format!("Checkout to \u{201c}{target}\u{201d}?"),
+                message: Some(
+                    "Your local changes would be overwritten by the checkout. Stash them \
+                     first, or take them to the other branch."
+                        .to_owned(),
+                ),
+                warning: None,
+                buttons: vec![
+                    DialogButton::new("Stash & Checkout", ButtonKind::Primary),
+                    DialogButton::new("Migrate Changes", ButtonKind::Secondary),
+                    DialogButton::new("Cancel", ButtonKind::Secondary),
+                ],
+                cancel: 2,
+                dont_ask: None,
+                purpose: ScmConfirm::CheckoutClash {
+                    target: target.clone(),
+                },
+            }));
+            self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
         }
         if let Err(ScmError::HunkMismatch) = &result {
             // The diff was out of date: compute it again.

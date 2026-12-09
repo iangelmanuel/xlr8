@@ -467,7 +467,8 @@ impl App {
             | Prompt::Stats(_)
             | Prompt::Welcome(_)
             | Prompt::CloseConfirm(_)
-            | Prompt::ScmConfirm(_) => return true,
+            | Prompt::ScmConfirm(_)
+            | Prompt::BranchPicker(_) => return true,
             Prompt::ContextMenu(m) => Some(m.menu.rect),
             Prompt::ProfileMenu(m) => Some(m.menu_rect),
             Prompt::BrowserMenu(m) => Some(m.rect),

@@ -362,13 +362,13 @@ pub(crate) fn render_scm(
             hits.push(HitRegion {
                 id: WidgetId::ScmBranchChip,
                 rect: chip,
-                cursor: CursorIcon::Default,
+                cursor: CursorIcon::Pointer,
                 tooltip: Some(match &info.head {
                     HeadState::Branch(b) => format!("On branch {b}"),
                     HeadState::Unborn(b) => format!("On branch {b} (no commits yet)"),
                     HeadState::Detached(h) => format!("HEAD detached at {h}"),
                 }),
-                enabled: false,
+                enabled: true,
             });
         }
     }

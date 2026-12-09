@@ -5,6 +5,7 @@
 //! This module holds the panel state and its row/selection model; [`view`]
 //! draws it.
 
+pub mod branch_picker;
 pub mod message;
 pub mod view;
 

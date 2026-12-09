@@ -1,0 +1,570 @@
+//! The branch picker of the Source Control panel (SPEC 17): opened from the
+//! branch chip (and «Git: Checkout to…»). Fuzzy search (the palette's
+//! [`FuzzyQuery`]) over «Create new branch…», «Create new branch from…»,
+//! the local branches (with `↓N ↑M` and the age of their last commit), the
+//! remote ones and the tags.
+
+use crate::config::theme::Theme;
+use crate::git::RepoInfo;
+use crate::renderer::Renderer;
+use crate::ui::design::*;
+use crate::ui::icons::Icon;
+use crate::ui::layout::{Rect, rgba};
+use crate::ui::palette::FuzzyQuery;
+use crate::ui::primitives::UiDrawList;
+use crate::ui::state::{HitRegion, UiState, WidgetId};
+use crate::ui::text::TextCache;
+use crate::ui::widgets::{self, Painter};
+
+/// Rows shown before the list scrolls.
+pub const MAX_VISIBLE_ROWS: usize = 10;
+
+/// What a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    CreateBranch,
+    CreateBranchFrom,
+    Local,
+    Remote,
+    Tag,
+}
+
+/// One row of the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    pub kind: PickKind,
+    /// The ref (`main`, `origin/main`, `v1.0`), or the fixed entry's text.
+    pub name: String,
+    /// `↓1 ↑2 · 3 days ago`, `remote branch`, `tag`.
+    pub detail: String,
+    /// The checked-out branch.
+    pub current: bool,
+}
+
+/// Where the picker is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickStep {
+    /// Choosing where to go (or to create a branch).
+    Pick,
+    /// «Create new branch from…»: choosing the base.
+    PickFrom,
+    /// Typing the new branch's name (`from`: its base, HEAD when `None`).
+    NewName { from: Option<String> },
+}
+
+/// What accepting a row asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickOutcome {
+    /// Nothing more (the picker moved to another step).
+    Stay,
+    Checkout(String),
+    Create {
+        name: String,
+        from: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct BranchPicker {
+    pub step: PickStep,
+    pub query: String,
+    /// Every ref (no fixed entries).
+    refs: Vec<PickItem>,
+    /// What is listed now (fixed entries included in [`PickStep::Pick`]).
+    pub items: Vec<PickItem>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub modal_rect: Rect,
+    pub list_rect: Rect,
+}
+
+/// `3 days ago`, `just now`, `2 years ago` for `time` (Unix seconds).
+pub fn relative_time(time: i64, now: i64) -> String {
+    let secs = (now - time).max(0);
+    let (n, unit) = match secs {
+        0..60 => return "just now".to_owned(),
+        60..3_600 => (secs / 60, "minute"),
+        3_600..86_400 => (secs / 3_600, "hour"),
+        86_400..604_800 => (secs / 86_400, "day"),
+        604_800..2_629_746 => (secs / 604_800, "week"),
+        2_629_746..31_556_952 => (secs / 2_629_746, "month"),
+        _ => (secs / 31_556_952, "year"),
+    };
+    if n == 1 {
+        format!("1 {unit} ago")
+    } else {
+        format!("{n} {unit}s ago")
+    }
+}
+
+/// A typed name as a valid-looking branch name: spaces become `-`.
+pub fn branch_name(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join("-")
+}
+
+impl BranchPicker {
+    /// The picker over `info`'s refs; `now` dates the branches.
+    pub fn new(info: &RepoInfo, now: i64) -> Self {
+        let current = info.head.branch();
+        let mut refs = Vec::new();
+        let mut locals: Vec<_> = info.branches.iter().filter(|b| !b.remote).collect();
+        // The checked-out branch first, then the most recent.
+        locals.sort_by_key(|b| (Some(b.name.as_str()) != current, -b.last_commit_time));
+        for b in locals {
+            let mut detail = String::new();
+            if b.upstream.is_some() && b.ahead + b.behind > 0 {
+                detail.push_str(&format!("\u{2193}{} \u{2191}{} \u{b7} ", b.behind, b.ahead));
+            }
+            detail.push_str(&relative_time(b.last_commit_time, now));
+            refs.push(PickItem {
+                kind: PickKind::Local,
+                name: b.name.clone(),
+                detail,
+                current: Some(b.name.as_str()) == current,
+            });
+        }
+        let mut remotes: Vec<_> = info.branches.iter().filter(|b| b.remote).collect();
+        remotes.sort_by_key(|b| -b.last_commit_time);
+        for b in remotes {
+            refs.push(PickItem {
+                kind: PickKind::Remote,
+                name: b.name.clone(),
+                detail: format!(
+                    "remote branch \u{b7} {}",
+                    relative_time(b.last_commit_time, now)
+                ),
+                current: false,
+            });
+        }
+        for tag in &info.tags {
+            refs.push(PickItem {
+                kind: PickKind::Tag,
+                name: tag.clone(),
+                detail: "tag".to_owned(),
+                current: false,
+            });
+        }
+        let mut picker = Self {
+            step: PickStep::Pick,
+            query: String::new(),
+            refs,
+            items: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            modal_rect: Rect::default(),
+            list_rect: Rect::default(),
+        };
+        picker.refilter();
+        picker
+    }
+
+    /// The rows for the query: fixed entries first (in [`PickStep::Pick`]),
+    /// then the matching refs, best first (ties keep their order).
+    pub fn refilter(&mut self) {
+        self.selected = 0;
+        self.scroll = 0;
+        if let PickStep::NewName { .. } = self.step {
+            self.items.clear();
+            return;
+        }
+        let mut items = Vec::new();
+        if self.step == PickStep::Pick {
+            items.push(PickItem {
+                kind: PickKind::CreateBranch,
+                name: "Create new branch\u{2026}".to_owned(),
+                detail: String::new(),
+                current: false,
+            });
+            items.push(PickItem {
+                kind: PickKind::CreateBranchFrom,
+                name: "Create new branch from\u{2026}".to_owned(),
+                detail: String::new(),
+                current: false,
+            });
+        }
+        let query = FuzzyQuery::new(&self.query);
+        let mut buf = Vec::new();
+        let mut scored: Vec<(i32, usize)> = self
+            .refs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| query.score(&r.name, &mut buf).map(|s| (s, i)))
+            .collect();
+        scored.sort_by_key(|&(s, i)| (-s, i));
+        items.extend(scored.into_iter().map(|(_, i)| self.refs[i].clone()));
+        // With a query, the first ref is selected (not «Create…»).
+        if !self.query.trim().is_empty() && items.len() > 2 && self.step == PickStep::Pick {
+            self.selected = 2;
+        }
+        self.items = items;
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let n = self.items.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + MAX_VISIBLE_ROWS {
+            self.scroll = self.selected + 1 - MAX_VISIBLE_ROWS;
+        }
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        self.query.push_str(text);
+        self.refilter();
+    }
+
+    pub fn backspace(&mut self) {
+        self.query.pop();
+        self.refilter();
+    }
+
+    /// `Esc`: back to the first step, `false` when already there (close).
+    pub fn back(&mut self) -> bool {
+        if self.step == PickStep::Pick {
+            return false;
+        }
+        self.step = PickStep::Pick;
+        self.query.clear();
+        self.refilter();
+        true
+    }
+
+    /// `Enter` (or a click) on the selected row.
+    pub fn accept(&mut self) -> PickOutcome {
+        if let PickStep::NewName { from } = &self.step {
+            let name = branch_name(&self.query);
+            if name.is_empty() {
+                return PickOutcome::Stay;
+            }
+            return PickOutcome::Create {
+                name,
+                from: from.clone(),
+            };
+        }
+        let Some(item) = self.items.get(self.selected).cloned() else {
+            return PickOutcome::Stay;
+        };
+        match (item.kind, &self.step) {
+            (PickKind::CreateBranch, _) => {
+                self.step = PickStep::NewName { from: None };
+                self.query.clear();
+                self.refilter();
+                PickOutcome::Stay
+            }
+            (PickKind::CreateBranchFrom, _) => {
+                self.step = PickStep::PickFrom;
+                self.query.clear();
+                self.refilter();
+                PickOutcome::Stay
+            }
+            (_, PickStep::PickFrom) => {
+                self.step = PickStep::NewName {
+                    from: Some(item.name),
+                };
+                self.query.clear();
+                self.refilter();
+                PickOutcome::Stay
+            }
+            _ => PickOutcome::Checkout(item.name),
+        }
+    }
+
+    /// Placeholder of the search field.
+    fn placeholder(&self) -> String {
+        match &self.step {
+            PickStep::Pick => "Select a branch or tag to checkout".to_owned(),
+            PickStep::PickFrom => "Select a ref to create the branch from".to_owned(),
+            PickStep::NewName { from: None } => {
+                "Branch name (Enter to create and checkout)".to_owned()
+            }
+            PickStep::NewName { from: Some(from) } => {
+                format!("Branch name, from {from} (Enter to create and checkout)")
+            }
+        }
+    }
+}
+
+/// Draws the picker (a palette-like modal) and its hit regions.
+#[allow(clippy::too_many_arguments)]
+pub fn render_picker(
+    picker: &mut BranchPicker,
+    ui_state: &UiState,
+    theme: &Theme,
+    viewport: Rect,
+    scale: f32,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    if viewport.w <= 0.0 || viewport.h <= 0.0 {
+        return;
+    }
+    out.finish_layer();
+    let mut p = Painter::new(renderer, text_cache, out, theme, scale);
+    let t = *p.tokens();
+    let style = p.design.elevation(Elevation::Overlay);
+    if let Some(scrim) = style.scrim {
+        p.rect(viewport, scrim, None, 0.0, viewport);
+    }
+    let margin = p.s(SPACE[7]);
+    let modal_w = p
+        .s(PALETTE_W)
+        .min((viewport.w - margin).max(p.s(MIN_DIALOG_W)));
+    let input_h = p.s(INPUT_H + SPACE[3]);
+    let row_h = p.s(ROW_H);
+    let list_pad = p.s(SPACE[2]);
+    let line = p.hairline();
+    let rows = picker.items.len().min(MAX_VISIBLE_ROWS);
+    let list_h = if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * row_h + list_pad * 2.0
+    };
+    let modal_h = (input_h + if rows > 0 { line } else { 0.0 } + list_h)
+        .min((viewport.h - margin).max(p.s(MIN_POPUP_W)));
+    let modal = Rect::new(
+        (viewport.x + (viewport.w - modal_w) * 0.5).round(),
+        (viewport.y + (viewport.h * 0.14).max(p.s(SPACE[7] + SPACE[4]))).round(),
+        modal_w,
+        modal_h,
+    );
+    picker.modal_rect = modal;
+    hits.push(HitRegion {
+        id: WidgetId::BranchPickerSurface,
+        rect: modal,
+        cursor: winit::window::CursorIcon::Default,
+        tooltip: None,
+        enabled: true,
+    });
+    p.surface(modal, &style, p.s(RADIUS_LG), viewport);
+
+    // The field.
+    let input = Rect::new(modal.x, modal.y, modal.w, input_h);
+    let pad_x = p.s(SPACE[5]);
+    let icon_px = p.s(ICON_MD);
+    let field_icon = match picker.step {
+        PickStep::NewName { .. } => Icon::Plus,
+        _ => Icon::GitBranch,
+    };
+    p.icon(
+        field_icon,
+        Rect::new(input.x + pad_x, input.y, icon_px, input.h),
+        icon_px,
+        rgba(t.accent, 1.0),
+        input,
+    );
+    let text_x = input.x + pad_x + icon_px + p.s(SPACE[3]);
+    let text_w = (input.right() - pad_x - text_x).max(8.0);
+    let query_style = TypeStyle {
+        size: TITLE.size,
+        ..BODY
+    };
+    let (display, color) = if picker.query.is_empty() {
+        (picker.placeholder(), rgba(t.text_muted, 1.0))
+    } else {
+        (format!("{}|", picker.query), p.fg(1.0))
+    };
+    let shaped = p.styled(&display, query_style, Some(text_w));
+    p.emit_centered_y(&shaped, text_x, input.y, input.h, color, input);
+    picker.list_rect = Rect::default();
+    if rows == 0 {
+        return;
+    }
+    p.rect(
+        Rect::new(
+            modal.x + line,
+            input.bottom(),
+            (modal.w - line * 2.0).max(0.0),
+            line,
+        ),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        modal,
+    );
+
+    let list = Rect::new(
+        modal.x,
+        input.bottom() + line,
+        modal.w,
+        (modal.bottom() - input.bottom() - line).max(0.0),
+    );
+    picker.list_rect = list;
+    let item_pad = p.s(SPACE[2]);
+    let max_scroll = picker.items.len().saturating_sub(MAX_VISIBLE_ROWS);
+    picker.scroll = picker.scroll.min(max_scroll);
+    for (vis, item) in picker
+        .items
+        .iter()
+        .enumerate()
+        .skip(picker.scroll)
+        .take(MAX_VISIBLE_ROWS)
+    {
+        let y = list.y + list_pad + (vis - picker.scroll) as f32 * row_h;
+        let row = Rect::new(
+            list.x + item_pad,
+            y,
+            (list.w - item_pad * 2.0).max(0.0),
+            row_h,
+        );
+        let selected = vis == picker.selected;
+        let id = WidgetId::BranchPickerItem(u32::try_from(vis).unwrap_or(u32::MAX));
+        widgets::list_row(&mut p, ui_state, hits, row, selected, Some(id), list);
+        let icon = match item.kind {
+            PickKind::CreateBranch | PickKind::CreateBranchFrom => Icon::Plus,
+            PickKind::Local | PickKind::Remote => Icon::GitBranch,
+            PickKind::Tag => Icon::History,
+        };
+        let icon_color = if selected {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.text_muted, 1.0)
+        };
+        let x = row.x + p.s(SPACE[3]);
+        p.icon(
+            icon,
+            Rect::new(x, row.y, icon_px, row.h),
+            icon_px,
+            icon_color,
+            row,
+        );
+        let mut right = row.right() - p.s(SPACE[3]);
+        if !item.detail.is_empty() {
+            let d = p.styled(&item.detail, CAPTION, Some(row.w * 0.45));
+            right -= d.width.ceil();
+            p.emit_centered_y(&d, right, row.y, row.h, rgba(t.text_muted, 1.0), row);
+            right -= p.s(SPACE[3]);
+        }
+        let name_x = x + icon_px + p.s(SPACE[3]);
+        let name_w = (right - name_x).max(0.0);
+        if name_w > 4.0 {
+            let style = if item.current { LABEL_STRONG } else { BODY };
+            let name = p.styled(&item.name, style, Some(name_w));
+            let fg = p.fg(1.0);
+            p.emit_centered_y(&name, name_x, row.y, row.h, fg, row);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::{BranchInfo, HeadState};
+
+    fn info() -> RepoInfo {
+        let branch = |name: &str, remote: bool, time: i64| BranchInfo {
+            name: name.to_owned(),
+            remote,
+            upstream: (!remote && name == "main").then(|| "origin/main".to_owned()),
+            ahead: u32::from(name == "main"),
+            behind: 0,
+            last_commit_time: time,
+        };
+        RepoInfo {
+            head: HeadState::Branch("main".to_owned()),
+            upstream: Some("origin/main".to_owned()),
+            ahead: 1,
+            behind: 0,
+            operation: None,
+            branches: vec![
+                branch("feature/login", false, 900),
+                branch("main", false, 100),
+                branch("origin/main", true, 50),
+                branch("origin/release", true, 60),
+            ],
+            tags: vec!["v1.0".to_owned()],
+            remotes: Vec::new(),
+            stashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lists_fixed_entries_then_locals_remotes_and_tags() {
+        let picker = BranchPicker::new(&info(), 1_000);
+        let names: Vec<&str> = picker.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Create new branch\u{2026}",
+                "Create new branch from\u{2026}",
+                "main",
+                "feature/login",
+                "origin/release",
+                "origin/main",
+                "v1.0"
+            ]
+        );
+        assert!(picker.items[2].current);
+        assert!(picker.items[2].detail.starts_with("\u{2193}0 \u{2191}1"));
+        assert_eq!(picker.items[6].kind, PickKind::Tag);
+    }
+
+    #[test]
+    fn typing_filters_and_selects_the_best_ref() {
+        let mut picker = BranchPicker::new(&info(), 1_000);
+        picker.type_text("rel");
+        assert_eq!(picker.items[picker.selected].name, "origin/release");
+        assert!(picker.items.iter().all(|i| i.kind != PickKind::Tag));
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Checkout("origin/release".to_owned())
+        );
+    }
+
+    #[test]
+    fn create_and_create_from_ask_for_a_name() {
+        let mut picker = BranchPicker::new(&info(), 1_000);
+        assert_eq!(picker.accept(), PickOutcome::Stay);
+        assert_eq!(picker.step, PickStep::NewName { from: None });
+        picker.type_text("my new branch");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Create {
+                name: "my-new-branch".to_owned(),
+                from: None
+            }
+        );
+
+        let mut picker = BranchPicker::new(&info(), 1_000);
+        picker.move_by(1);
+        picker.accept();
+        assert_eq!(picker.step, PickStep::PickFrom);
+        assert!(
+            picker
+                .items
+                .iter()
+                .all(|i| !matches!(i.kind, PickKind::CreateBranch | PickKind::CreateBranchFrom))
+        );
+        picker.type_text("v1");
+        picker.accept();
+        assert_eq!(
+            picker.step,
+            PickStep::NewName {
+                from: Some("v1.0".to_owned())
+            }
+        );
+        picker.type_text("hotfix");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Create {
+                name: "hotfix".to_owned(),
+                from: Some("v1.0".to_owned())
+            }
+        );
+        assert!(picker.back());
+        assert!(!picker.back());
+    }
+
+    #[test]
+    fn relative_times() {
+        assert_eq!(relative_time(100, 110), "just now");
+        assert_eq!(relative_time(0, 3 * 86_400), "3 days ago");
+        assert_eq!(relative_time(0, 3_600), "1 hour ago");
+        assert_eq!(relative_time(0, 2 * 31_556_952), "2 years ago");
+    }
+}

@@ -157,6 +157,10 @@ pub enum WidgetId {
     ScmMore,
     /// The branch chip of the Source Control repo header.
     ScmBranchChip,
+    /// A row of the branch picker (its visible index).
+    BranchPickerItem(u32),
+    /// The branch picker's surface (clicks on it do nothing).
+    BranchPickerSurface,
     /// `↓N ↑M` of the Source Control repo header (the sync button).
     ScmSync,
     /// The commit message box.

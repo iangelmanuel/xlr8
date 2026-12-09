@@ -3893,6 +3893,15 @@ impl App {
             }
             return;
         }
+        if pressed && matches!(self.prompt, Prompt::BranchPicker(_)) {
+            if button == MouseButton::Left {
+                self.branch_picker_press(pos);
+            } else {
+                self.prompt = Prompt::None;
+                self.schedule_redraw();
+            }
+            return;
+        }
         if pressed && matches!(self.prompt, Prompt::Palette(_)) {
             let hit_id = self
                 .ui_state
@@ -4245,6 +4254,7 @@ impl App {
                             }
                             WidgetId::ToastAction(id) => self.toast_action(id),
                             WidgetId::ScmCommit => self.scm_commit(false),
+                            WidgetId::ScmBranchChip => self.open_branch_picker(),
                             WidgetId::ScmCommitMenu | WidgetId::ScmMore => {
                                 self.open_scm_menu(clicked);
                             }
@@ -4855,6 +4865,10 @@ impl App {
         }
         if matches!(self.prompt, Prompt::ScmMessage) {
             self.scm_message_key(event);
+            return;
+        }
+        if matches!(self.prompt, Prompt::BranchPicker(_)) {
+            self.branch_picker_key(event);
             return;
         }
         if matches!(self.prompt, Prompt::Palette(_)) {
@@ -5935,6 +5949,8 @@ enum Prompt {
     ContextMenu(Box<files_ui::FileMenu>),
     /// `Close xlr8?` / `Close this tab?` (SPEC 14, `session.confirm_close`).
     CloseConfirm(crate::ui::close_dialog::CloseDialog),
+    /// The branch picker of the Source Control panel (SPEC 17).
+    BranchPicker(Box<crate::ui::scm::branch_picker::BranchPicker>),
     /// A Source Control question (SPEC 17): discard, and later the others.
     ScmConfirm(Box<crate::ui::confirm_dialog::ConfirmDialog<scm_ui::ScmConfirm>>),
     /// The Browser menu (SPEC 14).
@@ -8678,6 +8694,19 @@ impl ApplicationHandler<UserEvent> for App {
                         );
                     }
                     overlay_drawn = Some((OverlayKind::Stats, from, self.ui_draw.mark()));
+                }
+                if let Prompt::BranchPicker(picker) = &mut self.prompt {
+                    crate::ui::scm::branch_picker::render_picker(
+                        picker,
+                        &self.ui_state,
+                        &self.settings.theme,
+                        viewport,
+                        ui_scale,
+                        renderer,
+                        &mut self.text_cache,
+                        &mut self.ui_draw,
+                        &mut hits,
+                    );
                 }
                 if let Prompt::Palette(palette) = &mut self.prompt {
                     let from = self.ui_draw.mark();

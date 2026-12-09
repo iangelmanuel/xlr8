@@ -50,12 +50,40 @@ pub enum ScmOp {
         amend: bool,
         stage_all: bool,
     },
+    /// Switch to `target`: a local branch, a remote one (a local branch
+    /// tracking it is created, `git switch --track`), a tag or a commit
+    /// (detached HEAD). `mode` says what happens to local changes.
+    Checkout {
+        target: String,
+        mode: CheckoutMode,
+    },
+    /// `git switch -c` (or `git branch` without `checkout`) at `from` (HEAD
+    /// when `None`).
+    CreateBranch {
+        name: String,
+        from: Option<String>,
+        checkout: bool,
+    },
     /// `git reset --soft HEAD~1` (the first commit: HEAD is deleted, the
     /// index stays). Unless `confirmed`, a commit already on a remote branch
     /// answers [`ScmReply::ConfirmUndoPublished`] and changes nothing.
     UndoLastCommit {
         confirmed: bool,
     },
+}
+
+/// What a checkout does with local changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutMode {
+    /// Plain `git switch`: if it would overwrite local changes, the answer
+    /// is [`ScmError::WouldOverwrite`] and nothing changes.
+    Plain,
+    /// «Stash & Checkout»: stash (untracked included), switch; the stash
+    /// stays.
+    StashFirst,
+    /// «Migrate Changes»: stash, switch, `stash pop`. Conflicts leave the
+    /// stash and answer [`ScmError::Conflicts`].
+    Migrate,
 }
 
 /// What a successful operation answers.
@@ -90,6 +118,10 @@ pub enum ScmError {
     Cancelled,
     /// The hunk is not in git's diff any more: the view refreshes.
     HunkMismatch,
+    /// A checkout would overwrite local changes: the dialog asks.
+    WouldOverwrite,
+    /// The operation stopped on conflicts; they show in Merge Changes.
+    Conflicts,
 }
 
 impl fmt::Display for ScmError {
@@ -107,6 +139,10 @@ impl fmt::Display for ScmError {
             Self::Timeout => f.write_str("git took too long and was stopped"),
             Self::Cancelled => f.write_str("Cancelled"),
             Self::HunkMismatch => f.write_str("Hunk changed, refreshing"),
+            Self::WouldOverwrite => {
+                f.write_str("Your local changes would be overwritten by checkout")
+            }
+            Self::Conflicts => f.write_str("Conflicts: resolve them in Merge Changes"),
         }
     }
 }
@@ -176,11 +212,126 @@ fn undo_last_commit(repo: &Path, confirmed: bool) -> Result<ScmReply, ScmError> 
     })
 }
 
+/// How `git switch` should reach `target`.
+fn switch_args(repo: &Path, target: &str) -> Vec<String> {
+    let exists = |r: &str| {
+        GitCmd::new(repo)
+            .args(["show-ref", "--verify", "--quiet", r])
+            .read_only()
+            .timeout(LOCAL_TIMEOUT)
+            .run()
+            .success()
+    };
+    let s = |v: &[&str]| v.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+    if exists(&format!("refs/heads/{target}")) {
+        return s(&["switch", target]);
+    }
+    if exists(&format!("refs/remotes/{target}")) {
+        // `origin/feature` → a local `feature` tracking it (or the existing
+        // local one).
+        let local = target.split_once('/').map_or(target, |(_, b)| b);
+        if exists(&format!("refs/heads/{local}")) {
+            return s(&["switch", local]);
+        }
+        return s(&["switch", "--track", target]);
+    }
+    // A tag or a commit: detached HEAD.
+    s(&["switch", "--detach", target])
+}
+
+/// The number of stash entries.
+fn stash_count(repo: &Path) -> usize {
+    GitCmd::new(repo)
+        .args(["stash", "list", "--format=%gd"])
+        .read_only()
+        .timeout(LOCAL_TIMEOUT)
+        .run()
+        .stdout_text()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .count()
+}
+
+/// See [`ScmOp::Checkout`].
+fn checkout(repo: &Path, target: &str, mode: CheckoutMode) -> Result<(), ScmError> {
+    let args = switch_args(repo, target);
+    let switch = || {
+        let cmd = GitCmd::new(repo).args(&args).timeout(LOCAL_TIMEOUT);
+        match run_cmd(&cmd) {
+            Err(ScmError::Git { stderr, .. })
+                if stderr.contains("would be overwritten by checkout")
+                    || stderr.contains("Please commit your changes or stash them")
+                    || stderr.contains("would be removed by checkout") =>
+            {
+                Err(ScmError::WouldOverwrite)
+            }
+            other => other,
+        }
+    };
+    if mode == CheckoutMode::Plain {
+        return switch();
+    }
+    let before = stash_count(repo);
+    let message = format!("xlr8: checkout to {target}");
+    git(
+        repo,
+        &["stash", "push", "--include-untracked", "-m", &message],
+    )?;
+    let stashed = stash_count(repo) > before;
+    if let Err(err) = switch() {
+        // Put the changes back where they were.
+        if stashed {
+            let _ = git(repo, &["stash", "pop", "--index"]);
+        }
+        return Err(err);
+    }
+    if mode == CheckoutMode::Migrate && stashed {
+        return match git(repo, &["stash", "pop"]) {
+            Ok(()) => Ok(()),
+            Err(ScmError::Git { stderr, .. })
+                if stderr.contains("CONFLICT") || has_conflicts(repo) =>
+            {
+                Err(ScmError::Conflicts)
+            }
+            Err(err) => Err(err),
+        };
+    }
+    Ok(())
+}
+
+/// Whether the index has unmerged entries.
+fn has_conflicts(repo: &Path) -> bool {
+    !GitCmd::new(repo)
+        .args(["diff", "--name-only", "--diff-filter=U"])
+        .read_only()
+        .timeout(LOCAL_TIMEOUT)
+        .run()
+        .stdout_text()
+        .trim()
+        .is_empty()
+}
+
 /// The operations that answer nothing but success.
 fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
     match op {
         ScmOp::Commit { .. } | ScmOp::UndoLastCommit { .. } => Ok(()),
         ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
+        ScmOp::Checkout { target, mode } => checkout(repo, target, *mode),
+        ScmOp::CreateBranch {
+            name,
+            from,
+            checkout,
+        } => {
+            let mut args = if *checkout {
+                vec!["switch", "-c", name.as_str()]
+            } else {
+                vec!["branch", name.as_str()]
+            };
+            if let Some(from) = from {
+                args.push(from);
+            }
+            git(repo, &args)
+        }
         ScmOp::Stage(paths) => git_paths(repo, &["add", "-A"], paths),
         ScmOp::Unstage(paths) => {
             if has_head(repo) {
@@ -751,6 +902,145 @@ mod tests {
             .into_iter()
             .any(|e| e.output.contains("xlr8-hook-said-no"));
         assert!(logged, "the hook's output is in Git Output");
+    }
+
+    fn head_name(repo: &TempRepo) -> String {
+        repo.git(&["rev-parse", "--abbrev-ref", "HEAD"])
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn create_branch_and_checkout_local_remote_and_tag() {
+        let Some(repo) = TempRepo::new("ops-branches") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.git(&["tag", "v1"]);
+        let create = |name: &str, from: Option<&str>, checkout: bool| ScmOp::CreateBranch {
+            name: name.to_owned(),
+            from: from.map(str::to_owned),
+            checkout,
+        };
+        run(repo.path(), &create("feature", None, true)).expect("create");
+        assert_eq!(head_name(&repo), "feature");
+        run(repo.path(), &create("later", Some("main"), false)).expect("create");
+        assert_eq!(head_name(&repo), "feature");
+        assert!(repo.git(&["branch", "--list", "later"]).contains("later"));
+
+        let checkout = |target: &str| ScmOp::Checkout {
+            target: target.to_owned(),
+            mode: CheckoutMode::Plain,
+        };
+        run(repo.path(), &checkout("main")).expect("local");
+        assert_eq!(head_name(&repo), "main");
+
+        // A remote branch: a local one tracking it.
+        repo.git(&["remote", "add", "origin", "https://example.com/r.git"]);
+        repo.git(&["update-ref", "refs/remotes/origin/remote-only", "HEAD"]);
+        run(repo.path(), &checkout("origin/remote-only")).expect("remote");
+        assert_eq!(head_name(&repo), "remote-only");
+        let upstream = repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]);
+        assert_eq!(upstream.trim(), "origin/remote-only");
+
+        run(repo.path(), &checkout("v1")).expect("tag");
+        assert_eq!(head_name(&repo), "HEAD", "detached");
+    }
+
+    /// `main` and `other` with different `c.txt`; `c.txt` edited locally.
+    fn clashing(name: &str) -> Option<TempRepo> {
+        let repo = TempRepo::new(name)?;
+        repo.write("c.txt", "base\n");
+        repo.commit_all("base");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        repo.write("c.txt", "other\n");
+        repo.commit_all("other");
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("c.txt", "local edit\n");
+        Some(repo)
+    }
+
+    #[test]
+    fn checkout_over_local_changes_asks_and_can_stash_or_migrate() {
+        let Some(repo) = clashing("ops-checkout-clash") else {
+            return;
+        };
+        let op = |mode| ScmOp::Checkout {
+            target: "other".to_owned(),
+            mode,
+        };
+        let err = run(repo.path(), &op(CheckoutMode::Plain)).expect_err("clash");
+        assert_eq!(err, ScmError::WouldOverwrite);
+        assert_eq!(head_name(&repo), "main");
+
+        run(repo.path(), &op(CheckoutMode::StashFirst)).expect("stash & checkout");
+        assert_eq!(head_name(&repo), "other");
+        assert_eq!(stash_count(repo.path()), 1);
+        let text = std::fs::read_to_string(repo.path().join("c.txt")).expect("read");
+        assert_eq!(text, "other\n");
+    }
+
+    #[test]
+    fn migrate_changes_brings_them_along() {
+        let Some(repo) = TempRepo::new("ops-migrate") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.git(&["branch", "next"]);
+        repo.write("a.txt", "edited\n");
+        repo.write("new.txt", "untracked\n");
+        run(
+            repo.path(),
+            &ScmOp::Checkout {
+                target: "next".to_owned(),
+                mode: CheckoutMode::Migrate,
+            },
+        )
+        .expect("migrate");
+        assert_eq!(head_name(&repo), "next");
+        let a = std::fs::read_to_string(repo.path().join("a.txt")).expect("read");
+        assert_eq!(a, "edited\n");
+        assert!(repo.path().join("new.txt").is_file());
+        assert_eq!(stash_count(repo.path()), 0);
+
+        // With conflicts: they land in the working tree, the stash stays.
+        let Some(repo) = clashing("ops-migrate-conflict") else {
+            return;
+        };
+        let err = run(
+            repo.path(),
+            &ScmOp::Checkout {
+                target: "other".to_owned(),
+                mode: CheckoutMode::Migrate,
+            },
+        )
+        .expect_err("conflict");
+        assert_eq!(err, ScmError::Conflicts);
+        assert_eq!(head_name(&repo), "other");
+        assert!(has_conflicts(repo.path()));
+    }
+
+    #[test]
+    fn migrate_without_changes_does_not_pop_an_old_stash() {
+        let Some(repo) = TempRepo::new("ops-migrate-clean") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        repo.git(&["branch", "next"]);
+        repo.write("a.txt", "old work\n");
+        repo.git(&["stash", "push", "-q", "-m", "older"]);
+        run(
+            repo.path(),
+            &ScmOp::Checkout {
+                target: "next".to_owned(),
+                mode: CheckoutMode::Migrate,
+            },
+        )
+        .expect("migrate");
+        assert_eq!(stash_count(repo.path()), 1, "the older stash stays");
     }
 
     #[test]
