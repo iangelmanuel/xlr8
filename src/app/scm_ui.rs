@@ -106,6 +106,9 @@ pub(super) enum ScmMenuAction {
     RemoteRename,
     MergeInto,
     RebaseOnto,
+    TagCreate,
+    TagDelete,
+    TagPush,
     StashPush,
     StashPushUntracked,
     StashApplyLatest,
@@ -151,6 +154,8 @@ pub(super) enum ScmConfirm {
     RemoveRemote { name: String },
     /// Drop `stash@{index}`.
     DropStash { index: u32 },
+    /// Delete local tag `name`.
+    DeleteTag { name: String },
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -451,6 +456,20 @@ impl App {
             ));
             items.push(
                 scm(
+                    "Tags: Create\u{2026}",
+                    Some(Icon::History),
+                    ScmMenuAction::TagCreate,
+                )
+                .group(),
+            );
+            items.push(scm("Tags: Delete\u{2026}", None, ScmMenuAction::TagDelete));
+            items.push(scm(
+                "Tags: Push Tags",
+                Some(Icon::Upload),
+                ScmMenuAction::TagPush,
+            ));
+            items.push(
+                scm(
                     "Remote: Add\u{2026}",
                     Some(Icon::Globe),
                     ScmMenuAction::RemoteAdd,
@@ -726,6 +745,32 @@ impl App {
                     "Stash",
                     ScmTarget::Panel,
                 );
+            }
+            PickOutcome::CreateTag { name, message } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::CreateTag { name, message },
+                    "Creating tag\u{2026}",
+                    "Create Tag",
+                    ScmTarget::Panel,
+                );
+            }
+            PickOutcome::DeleteTag(name) => {
+                self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                    title: format!("Delete tag \u{201c}{name}\u{201d}?"),
+                    message: Some(
+                        "Only the local tag is deleted; a pushed one stays on the remote."
+                            .to_owned(),
+                    ),
+                    warning: None,
+                    buttons: vec![
+                        DialogButton::new("Delete Tag", ButtonKind::Danger),
+                        DialogButton::new("Cancel", ButtonKind::Secondary),
+                    ],
+                    cancel: 1,
+                    dont_ask: None,
+                    purpose: ScmConfirm::DeleteTag { name },
+                }));
             }
             PickOutcome::Merge(branch) => {
                 self.prompt = Prompt::None;
@@ -1410,6 +1455,12 @@ impl App {
                 },
                 remote,
             ),
+            ScmConfirm::DeleteTag { name } => self.scm_submit(
+                ScmOp::DeleteTag { name },
+                "Deleting tag\u{2026}",
+                "Delete Tag",
+                ScmTarget::Panel,
+            ),
             ScmConfirm::DropStash { index } => self.scm_submit(
                 ScmOp::StashDrop { index },
                 "Dropping stash\u{2026}",
@@ -1955,6 +2006,31 @@ impl App {
             | ScmMenuAction::BranchDelete
             | ScmMenuAction::MergeInto
             | ScmMenuAction::RebaseOnto => return self.open_branch_picker_for(action),
+            ScmMenuAction::TagCreate | ScmMenuAction::TagDelete => {
+                let Some(info) = &self.repo_info else {
+                    return;
+                };
+                let purpose = if action == ScmMenuAction::TagCreate {
+                    PickPurpose::CreateTag
+                } else {
+                    if info.tags.is_empty() {
+                        self.push_toast(ToastKind::Info, "This repository has no tags".to_owned());
+                        return;
+                    }
+                    PickPurpose::DeleteTag
+                };
+                self.prompt = Prompt::BranchPicker(Box::new(BranchPicker::for_tags(info, purpose)));
+                self.schedule_redraw();
+                return;
+            }
+            ScmMenuAction::TagPush => {
+                return self.scm_submit(
+                    ScmOp::PushTags,
+                    "Pushing tags\u{2026}",
+                    "Push Tags",
+                    ScmTarget::Sync,
+                );
+            }
             ScmMenuAction::StashPush | ScmMenuAction::StashPushUntracked => {
                 let untracked = action == ScmMenuAction::StashPushUntracked;
                 self.prompt =
@@ -2019,7 +2095,10 @@ impl App {
             | ScmMenuAction::StashPush
             | ScmMenuAction::StashPushUntracked
             | ScmMenuAction::StashApplyLatest
-            | ScmMenuAction::StashPopLatest => {}
+            | ScmMenuAction::StashPopLatest
+            | ScmMenuAction::TagCreate
+            | ScmMenuAction::TagDelete
+            | ScmMenuAction::TagPush => {}
             ScmMenuAction::AcceptOurs | ScmMenuAction::AcceptTheirs => {
                 let (side, row) = if action == ScmMenuAction::AcceptOurs {
                     (ConflictSide::Ours, ScmRowAction::AcceptOurs)

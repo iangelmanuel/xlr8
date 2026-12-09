@@ -179,6 +179,18 @@ pub fn push(
     network(repo, &args, cancel)
 }
 
+/// `git push --tags` to the upstream's remote (or the default one).
+pub fn push_tags(repo: &Path, cancel: &Arc<AtomicBool>) -> Result<(), ScmError> {
+    let remote = upstream(repo)
+        .and_then(|u| u.split_once('/').map(|(r, _)| r.to_owned()))
+        .or_else(|| default_remote(repo))
+        .ok_or_else(|| ScmError::Git {
+            code: -1,
+            stderr: "No remote to push the tags to".to_owned(),
+        })?;
+    network(repo, &["push", &remote, "--tags"], cancel)
+}
+
 /// Pull, then push.
 pub fn sync(repo: &Path, cancel: &Arc<AtomicBool>) -> Result<(), ScmError> {
     pull(repo, false, None, cancel)?;
@@ -318,6 +330,19 @@ mod tests {
         p.b.commit_all("b");
         let err = pull(p.b.path(), false, None, &c).expect_err("conflict");
         assert_eq!(err, ScmError::Conflicts);
+    }
+
+    #[test]
+    fn tags_are_pushed() {
+        let Some(p) = pair("remote-tags") else {
+            return;
+        };
+        let c = no_cancel();
+        push(p.a.path(), false, None, &c).expect("publish");
+        p.a.git(&["tag", "-a", "v1", "-m", "one"]);
+        push_tags(p.a.path(), &c).expect("push tags");
+        let remote_tags = p.a.git(&["ls-remote", "--tags", "origin"]);
+        assert!(remote_tags.contains("refs/tags/v1"), "{remote_tags}");
     }
 
     #[test]

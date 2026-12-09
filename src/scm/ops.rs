@@ -142,6 +142,18 @@ pub enum ScmOp {
     StashFiles {
         index: u32,
     },
+    /// `git tag <name>` at HEAD; with a message, an annotated tag
+    /// (`-a -m`).
+    CreateTag {
+        name: String,
+        message: Option<String>,
+    },
+    /// `git tag -d <name>` (local only).
+    DeleteTag {
+        name: String,
+    },
+    /// `git push --tags` to the default remote.
+    PushTags,
     /// `git branch -m from to`.
     RenameBranch {
         from: String,
@@ -310,6 +322,7 @@ pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<Scm
         } => remote::push(repo, *force_with_lease, remote.as_deref(), cancel)
             .map(|()| ScmReply::Done),
         ScmOp::Sync => remote::sync(repo, cancel).map(|()| ScmReply::Done),
+        ScmOp::PushTags => remote::push_tags(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
         ScmOp::StashFiles { index } => stash_files(repo, *index),
         _ => run_simple(repo, op).map(|()| ScmReply::Done),
@@ -541,7 +554,15 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
         | ScmOp::Fetch { .. }
         | ScmOp::Pull { .. }
         | ScmOp::Push { .. }
-        | ScmOp::Sync => Ok(()),
+        | ScmOp::Sync
+        | ScmOp::PushTags => Ok(()),
+        ScmOp::CreateTag { name, message } => {
+            match message.as_deref().filter(|m| !m.trim().is_empty()) {
+                Some(message) => git(repo, &["tag", "-a", name, "-m", message]),
+                None => git(repo, &["tag", name]),
+            }
+        }
+        ScmOp::DeleteTag { name } => git(repo, &["tag", "-d", name]),
         ScmOp::AddRemote { name, url } => git(repo, &["remote", "add", name, url]),
         ScmOp::RemoveRemote { name } => git(repo, &["remote", "remove", name]),
         ScmOp::RenameRemote { from, to } => git(repo, &["remote", "rename", from, to]),
@@ -1646,6 +1667,36 @@ mod tests {
             load(repo.path(), "n.txt", None, DiffMode::Stash { index: 0 }).expect("diff");
         assert_eq!(&*untracked.old_text, "");
         assert_eq!(&*untracked.new_text, "new\n");
+    }
+
+    #[test]
+    fn tags_lightweight_annotated_and_deleted() {
+        let Some(repo) = TempRepo::new("ops-tags") else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+        let create = |name: &str, message: Option<&str>| ScmOp::CreateTag {
+            name: name.to_owned(),
+            message: message.map(str::to_owned),
+        };
+        run(repo.path(), &create("light", None)).expect("light");
+        run(repo.path(), &create("v1.0", Some("First release"))).expect("annotated");
+        assert_eq!(repo.git(&["cat-file", "-t", "light"]).trim(), "commit");
+        assert_eq!(repo.git(&["cat-file", "-t", "v1.0"]).trim(), "tag");
+        assert_eq!(
+            repo.git(&["tag", "-l", "--format=%(contents:subject)", "v1.0"])
+                .trim(),
+            "First release"
+        );
+        run(
+            repo.path(),
+            &ScmOp::DeleteTag {
+                name: "light".to_owned(),
+            },
+        )
+        .expect("delete");
+        assert_eq!(repo.git(&["tag"]).trim(), "v1.0");
     }
 
     #[test]
