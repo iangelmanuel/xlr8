@@ -3555,6 +3555,9 @@ impl App {
         if self.files_drag_move([position.x as f32, position.y as f32], drag_threshold) {
             return;
         }
+        if self.editor_tab_drag_move(position.x as f32, drag_threshold) {
+            return;
+        }
         if self.viewer_dragging {
             self.viewer_drag([position.x as f32, position.y as f32]);
             return;
@@ -4178,6 +4181,10 @@ impl App {
                         self.request_close_tab(id, event_loop);
                         return;
                     }
+                    WidgetId::EditorTab(pane, idx) | WidgetId::EditorTabClose(pane, idx) => {
+                        self.editor_tab_close(pane, usize::from(idx));
+                        return;
+                    }
                     _ => {}
                 }
             }
@@ -4339,6 +4346,9 @@ impl App {
                             }
                         }
                         Some(WidgetId::FileRow(node)) => self.files_drag_start(node, pos),
+                        Some(WidgetId::EditorTab(pane, idx)) => {
+                            self.editor_tab_press(pane, usize::from(idx), pos[0]);
+                        }
                         Some(WidgetId::ViewerText) => self.viewer_press(pos),
                         Some(WidgetId::InputEditor) => {
                             if let Some(tab) = self.tabs.active_mut() {
@@ -4424,7 +4434,8 @@ impl App {
                 }
                 let was_dragging = self.tab_drag.take().is_some_and(|d| d.active)
                     || self.sidebar_tab_drag.take().is_some_and(|d| d.active)
-                    || self.files_drag_finish();
+                    || self.files_drag_finish()
+                    || self.editor_tab_drag_finish();
                 if self.ui_state.pressed.is_some() || was_dragging {
                     if let Some(clicked) = self.ui_state.on_mouse_up(pos)
                         && !was_dragging
@@ -4535,6 +4546,9 @@ impl App {
                             WidgetId::FilesHeaderAction(action) => self.files_header_action(action),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
+                            WidgetId::EditorTabClose(pane, idx) => {
+                                self.editor_tab_close(pane, usize::from(idx));
+                            }
                             WidgetId::DiffModeSelect(mode) => self.set_diff_mode(mode),
                             WidgetId::DiffFold(row) => self.expand_diff_fold(row),
                             WidgetId::DiffHunk(hunk, action) => self.scm_hunk_action(hunk, action),

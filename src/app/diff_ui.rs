@@ -312,7 +312,10 @@ impl App {
                     view.scroll_line = line.saturating_sub(1) as f32;
                 }
             }
-            TabView::File(v) => {
+            TabView::File(ed) => {
+                let Some(v) = ed.active_view() else {
+                    return;
+                };
                 let (path, line) = (v.path.clone(), v.editor_line());
                 let Some(changes) = &self.changes else {
                     return;

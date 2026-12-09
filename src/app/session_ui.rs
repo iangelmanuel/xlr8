@@ -23,7 +23,7 @@ use crate::shell::detect::RealSystem;
 use crate::shell::profiles::{Profile, resolve_saved};
 use crate::shell::record::{AbsLine, CommandRecord};
 use crate::tabs::Tab;
-use crate::ui::viewer::{DiffView, FileView, TabView};
+use crate::ui::viewer::{DiffView, EditorWindow, FileView, TabView};
 
 /// The grid line of `abs` when `lines_to_history` lines entered the
 /// history (negative in the scrollback).
@@ -311,7 +311,7 @@ impl App {
                 let request = self.request_file(path.clone(), false);
                 let mut file = FileView::new(path.clone(), relative, request);
                 file.scroll_line = *top_line as f32;
-                TabView::File(Box::new(file))
+                TabView::File(Box::new(EditorWindow::single(file)))
             }
             ViewSnapshot::Diff {
                 path,
@@ -547,8 +547,8 @@ fn tab_meta(
     let view = match &tab.view {
         TabView::Terminal => None,
         // The Git Output window has no file to reopen.
-        TabView::File(view) if view.git_output.is_some() => None,
-        TabView::File(view) => Some(ViewSnapshot::File {
+        TabView::File(ed) if ed.is_git_output() => None,
+        TabView::File(ed) => ed.active_view().map(|view| ViewSnapshot::File {
             path: view.path.clone(),
             top_line: view.scroll_line.max(0.0) as u32,
         }),

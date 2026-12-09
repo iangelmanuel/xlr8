@@ -22,7 +22,9 @@ use crate::ui::icons::Icon;
 use crate::ui::layout::Rect;
 use crate::ui::toast::ToastKind;
 use crate::ui::viewer::code::modeled_range;
-use crate::ui::viewer::{FileView, TabView, TextRange, ViewerAction, ViewerSearch};
+use crate::ui::viewer::{
+    EditorTabDrag, EditorWindow, FileView, TabView, TextRange, ViewerAction, ViewerSearch,
+};
 
 /// Lines per wheel notch.
 const WHEEL_LINES: f32 = 3.0;
@@ -41,22 +43,46 @@ impl App {
         self.active_tab_mut().and_then(|t| t.view.file_mut())
     }
 
-    /// Opens `path` in the active tab's viewer; the viewer gets the
-    /// keyboard.
+    /// Opens `path` as a tab inside the active group's editor window (or
+    /// activates its existing tab if already open).
     pub(super) fn open_file(&mut self, path: PathBuf) {
         // In a window of its own, next to the terminal (v0.17.0).
         self.ensure_viewer_tab(false);
+        // If `path` is already open in this editor window, activate that tab.
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(editor) = tab.view.editor_mut()
+            && let Some(idx) = editor.find_path(&path)
+        {
+            let id = tab.id.0;
+            if editor.activate(idx) {
+                self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
+            }
+            self.viewer_dragging = false;
+            if matches!(self.prompt, Prompt::FilesTree) {
+                self.prompt = Prompt::None;
+            }
+            self.schedule_redraw();
+            return;
+        }
+
         let relative = self.viewer_relative(&path);
         let request = self.request_file(path.clone(), false);
+        let new_view = FileView::new(path, relative, request);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
         let id = tab.id.0;
-        let old = std::mem::replace(
-            &mut tab.view,
-            TabView::File(Box::new(FileView::new(path, relative, request))),
-        );
-        self.forget_highlights(old);
+        if let Some(editor) = tab.view.editor_mut() {
+            editor.tabs.push(new_view);
+            editor.active = editor.tabs.len() - 1;
+            editor.ensure_active_tab_visible();
+        } else {
+            let old = std::mem::replace(
+                &mut tab.view,
+                TabView::File(Box::new(EditorWindow::single(new_view))),
+            );
+            self.forget_highlights(old);
+        }
         self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
         self.viewer_dragging = false;
         if matches!(self.prompt, Prompt::FilesTree) {
@@ -103,7 +129,8 @@ impl App {
             .tabs
             .tabs_mut()
             .iter_mut()
-            .filter_map(|t| t.view.file_mut())
+            .filter_map(|t| t.view.editor_mut())
+            .flat_map(|ed| ed.tabs.iter_mut())
             .find(|v| v.request == request);
         let Some(view) = view else {
             return;
@@ -154,10 +181,14 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// A view left its tab: the worker drops its document.
+    /// A view left its tab: the worker drops its document(s).
     pub(super) fn forget_highlights(&mut self, mut view: TabView) {
         let docs: Vec<u64> = match &mut view {
-            TabView::File(v) => v.highlight.reset().into_iter().collect(),
+            TabView::File(ed) => ed
+                .tabs
+                .iter_mut()
+                .filter_map(|v| v.highlight.reset())
+                .collect(),
             TabView::Diff(v) => v
                 .hl_old
                 .reset()
@@ -170,6 +201,14 @@ impl App {
             for doc in docs {
                 worker.request(HighlightRequest::Close { doc });
             }
+        }
+    }
+
+    fn forget_file_highlight(&mut self, view: &mut FileView) {
+        if let Some(doc) = view.highlight.reset()
+            && let Some(worker) = &self.highlight_worker
+        {
+            worker.request(HighlightRequest::Close { doc });
         }
     }
 
@@ -214,7 +253,7 @@ impl App {
             .tabs_mut()
             .iter_mut()
             .flat_map(|t| match &mut t.view {
-                TabView::File(v) => vec![&mut v.highlight],
+                TabView::File(ed) => ed.tabs.iter_mut().map(|v| &mut v.highlight).collect(),
                 TabView::Diff(v) => vec![&mut v.hl_old, &mut v.hl_new],
                 TabView::Terminal => Vec::new(),
             })
@@ -260,15 +299,28 @@ impl App {
         self.schedule_redraw();
     }
 
-    /// Folders of the files open in any tab's viewer (the watcher reloads
-    /// them).
+    /// Folders of the files open in any tab's viewer or editor tabs (the
+    /// watcher reloads them).
     pub(super) fn viewer_watch_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for tab in self.tabs.tabs() {
-            if let Some(dir) = tab.view.path().and_then(|p| p.parent())
+        let mut push_parent = |path: &std::path::Path| {
+            if let Some(dir) = path.parent()
                 && !dirs.iter().any(|d| d == dir)
             {
                 dirs.push(dir.to_path_buf());
+            }
+        };
+        for tab in self.tabs.tabs() {
+            match &tab.view {
+                TabView::File(ed) => {
+                    for v in &ed.tabs {
+                        if v.git_output.is_none() {
+                            push_parent(&v.path);
+                        }
+                    }
+                }
+                TabView::Diff(v) => push_parent(&v.path),
+                TabView::Terminal => {}
             }
         }
         dirs
@@ -277,19 +329,21 @@ impl App {
     /// `FsChanged`: reads again every open file in a changed folder,
     /// keeping its scroll.
     pub(super) fn reload_open_files(&mut self, dirs: &[PathBuf]) {
-        let wanted: Vec<(usize, PathBuf, bool)> = self
-            .tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                let view = t.view.file().filter(|v| v.git_output.is_none())?;
-                let parent = view.path.parent()?;
-                dirs.iter()
-                    .any(|d| d == parent)
-                    .then(|| (i, view.path.clone(), view.force_plain))
-            })
-            .collect();
+        let mut wanted: Vec<(usize, usize, PathBuf, bool)> = Vec::new();
+        for (i, t) in self.tabs.tabs().iter().enumerate() {
+            if let Some(ed) = t.view.editor() {
+                for (j, view) in ed.tabs.iter().enumerate() {
+                    if view.git_output.is_some() {
+                        continue;
+                    }
+                    if let Some(parent) = view.path.parent()
+                        && dirs.iter().any(|d| d == parent)
+                    {
+                        wanted.push((i, j, view.path.clone(), view.force_plain));
+                    }
+                }
+            }
+        }
         // Diffs of files in those folders are computed again.
         let diffs: Vec<usize> = self
             .tabs
@@ -307,13 +361,14 @@ impl App {
         for i in diffs {
             self.request_diff_at(i);
         }
-        for (i, path, plain) in wanted {
+        for (i, j, path, plain) in wanted {
             let request = self.request_file(path, plain);
             if let Some(view) = self
                 .tabs
                 .tabs_mut()
                 .get_mut(i)
-                .and_then(|t| t.view.file_mut())
+                .and_then(|t| t.view.editor_mut())
+                .and_then(|ed| ed.tabs.get_mut(j))
             {
                 view.request = request;
             }
@@ -393,6 +448,28 @@ impl App {
 
     /// The wheel over the viewer; `false` when the pointer is elsewhere.
     pub(super) fn viewer_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
+        // Horizontal scroll over an editor window's internal tab bar (even if
+        // another pane currently has focus).
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut()
+                && ed.tab_bar_rect.contains(x, y)
+            {
+                let shift_px = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => {
+                        let v = if dx.abs() > dy.abs() { -dx } else { -dy };
+                        v * 40.0
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let v = if p.x.abs() > p.y.abs() { -p.x } else { -p.y };
+                        v as f32
+                    }
+                };
+                if ed.scroll_tabs_by(shift_px) {
+                    self.schedule_redraw();
+                }
+                return true;
+            }
+        }
         let Some(tab) = self.active_tab().filter(|t| !t.view.is_terminal()) else {
             return false;
         };
@@ -648,6 +725,30 @@ impl App {
         let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_viewer(),
+            Key::Named(NamedKey::Tab) if mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                let delta = if mods.shift() { -1 } else { 1 };
+                if let Some(tab) = self.active_tab_mut() {
+                    let id = tab.id.0;
+                    if let Some(ed) = tab.view.editor_mut()
+                        && ed.cycle(delta)
+                    {
+                        self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
+                        self.schedule_redraw();
+                    }
+                }
+            }
+            Key::Character(c)
+                if primary && !mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("w") =>
+            {
+                if let Some((pane_id, active_idx)) = self
+                    .active_tab()
+                    .and_then(|t| t.view.editor().map(|ed| (t.id, ed.active)))
+                {
+                    self.editor_tab_close(pane_id, active_idx);
+                } else {
+                    self.close_viewer();
+                }
+            }
             Key::Character(c) if primary && c.eq_ignore_ascii_case(goto_key) => {
                 if let Some(view) = self.active_file_view_mut() {
                     view.goto = Some(String::new());
@@ -835,10 +936,15 @@ impl App {
         };
         let layout = tab.view.layout();
         let (row, text) = match &tab.view {
-            TabView::File(v) => (
-                line as f32,
-                v.doc.as_ref().map(|d| d.line(line as usize).to_owned()),
-            ),
+            TabView::File(ed) => {
+                let Some(v) = ed.active_view() else {
+                    return;
+                };
+                (
+                    line as f32,
+                    v.doc.as_ref().map(|d| d.line(line as usize).to_owned()),
+                )
+            }
             TabView::Diff(v) => (
                 v.display_row(line as usize, v.shown) as f32,
                 v.search_text.as_ref().map(|(t, s)| {
@@ -861,7 +967,7 @@ impl App {
             let b = crate::files::document::column_of_byte(&text, end as usize) as f32 * char_w;
             let w = layout.text.w;
             let current = match &tab.view {
-                TabView::File(v) => v.scroll_x,
+                TabView::File(ed) => ed.active_view().map_or(0.0, |v| v.scroll_x),
                 TabView::Diff(v) => v.scroll_x,
                 TabView::Terminal => 0.0,
             };
@@ -935,36 +1041,38 @@ impl App {
         }
     }
 
-    /// Updates the path and relative label of any open file viewer whose file
+    /// Updates the path and relative label of any open editor tab whose file
     /// (or ancestor folder) was renamed or moved from `from` to `to` (SPEC 18).
     pub(super) fn remap_open_file_paths(&mut self, from: &std::path::Path, to: &std::path::Path) {
-        let updates: Vec<(usize, PathBuf, String)> = self
-            .tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                let view = t.view.file().filter(|v| v.git_output.is_none())?;
-                let new_path = if view.path == from {
-                    to.to_path_buf()
-                } else if let Ok(rel) = view.path.strip_prefix(from) {
-                    to.join(rel)
-                } else {
-                    return None;
-                };
-                let relative = self.viewer_relative(&new_path);
-                Some((i, new_path, relative))
-            })
-            .collect();
+        let mut updates: Vec<(usize, usize, PathBuf, String)> = Vec::new();
+        for (i, t) in self.tabs.tabs().iter().enumerate() {
+            if let Some(ed) = t.view.editor() {
+                for (j, view) in ed.tabs.iter().enumerate() {
+                    if view.git_output.is_some() {
+                        continue;
+                    }
+                    let new_path = if view.path == from {
+                        to.to_path_buf()
+                    } else if let Ok(rel) = view.path.strip_prefix(from) {
+                        to.join(rel)
+                    } else {
+                        continue;
+                    };
+                    let relative = self.viewer_relative(&new_path);
+                    updates.push((i, j, new_path, relative));
+                }
+            }
+        }
         if updates.is_empty() {
             return;
         }
-        for (i, new_path, relative) in updates {
+        for (i, j, new_path, relative) in updates {
             if let Some(view) = self
                 .tabs
                 .tabs_mut()
                 .get_mut(i)
-                .and_then(|t| t.view.file_mut())
+                .and_then(|t| t.view.editor_mut())
+                .and_then(|ed| ed.tabs.get_mut(j))
             {
                 view.path = new_path;
                 view.relative = relative;
@@ -972,5 +1080,104 @@ impl App {
         }
         self.sync_watch();
         self.schedule_redraw();
+    }
+
+    // -----------------------------------------------------------------------
+    // Editor internal tab interactions (SPEC 18)
+    // -----------------------------------------------------------------------
+
+    /// Activates tab `index` inside editor pane `pane_id` and begins a
+    /// potential horizontal drag-to-reorder.
+    pub(super) fn editor_tab_press(&mut self, pane_id: crate::event::TabId, index: usize, x: f32) {
+        self.focus_pane(pane_id);
+        if let Some(tab) = self.tabs.tabs_mut().iter_mut().find(|t| t.id == pane_id)
+            && let Some(ed) = tab.view.editor_mut()
+        {
+            if ed.activate(index) {
+                self.ui_state.anims.remove(AnimKey::ViewerScroll(pane_id.0));
+            }
+            if index < ed.tabs.len() {
+                ed.drag_tab = Some(EditorTabDrag {
+                    index,
+                    start_x: x,
+                    x,
+                    active: false,
+                });
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Updates horizontal drag-to-reorder of an internal editor tab. Returns
+    /// `true` while an active tab drag consumes cursor motion.
+    pub(super) fn editor_tab_drag_move(&mut self, x: f32, threshold: f32) -> bool {
+        for tab in self.tabs.tabs_mut() {
+            let Some(ed) = tab.view.editor_mut() else {
+                continue;
+            };
+            let Some(drag) = ed.drag_tab.as_mut() else {
+                continue;
+            };
+            drag.x = x;
+            if !drag.active && (x - drag.start_x).abs() >= threshold {
+                drag.active = true;
+            }
+            if drag.active {
+                let from = drag.index;
+                if let Some(to) = ed.nearest_tab_index(x)
+                    && to != from
+                {
+                    ed.reorder(from, to);
+                    if let Some(drag) = ed.drag_tab.as_mut() {
+                        drag.index = to;
+                    }
+                }
+                self.schedule_redraw();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Finishes any in-progress internal editor tab drag on mouse release.
+    /// Returns `true` if a drag was active.
+    pub(super) fn editor_tab_drag_finish(&mut self) -> bool {
+        let mut was_active = false;
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut()
+                && let Some(drag) = ed.drag_tab.take()
+                && drag.active
+            {
+                was_active = true;
+            }
+        }
+        if was_active {
+            self.schedule_redraw();
+        }
+        was_active
+    }
+
+    /// Closes internal tab `index` of editor pane `pane_id`; if it was the
+    /// last tab, closes the editor pane itself.
+    pub(super) fn editor_tab_close(&mut self, pane_id: crate::event::TabId, index: usize) {
+        let mut removed = None;
+        let mut became_empty = false;
+        if let Some(tab) = self.tabs.tabs_mut().iter_mut().find(|t| t.id == pane_id)
+            && let Some(ed) = tab.view.editor_mut()
+        {
+            removed = ed.close_tab(index);
+            became_empty = ed.tabs.is_empty();
+        }
+        if let Some(mut view) = removed {
+            self.forget_file_highlight(&mut view);
+        }
+        self.ui_state.anims.remove(AnimKey::ViewerScroll(pane_id.0));
+        if became_empty {
+            self.focus_pane(pane_id);
+            self.close_viewer();
+        } else {
+            self.sync_watch();
+            self.schedule_redraw();
+        }
     }
 }

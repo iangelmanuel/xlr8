@@ -215,6 +215,12 @@ pub enum WidgetId {
     ContextMenuItem(u16),
     /// A button of the file viewer (SPEC 13).
     ViewerAction(super::viewer::ViewerAction),
+    /// An internal tab in an editor window (`pane_id`, tab index) (SPEC 18).
+    EditorTab(TabId, u16),
+    /// The `×` close button of an internal editor tab (SPEC 18).
+    EditorTabClose(TabId, u16),
+    /// The horizontal tab strip background of an editor window (SPEC 18).
+    EditorTabBar(TabId),
     /// The text of the file viewer (selection, context menu).
     ViewerText,
     /// A mode of the diff view's selector (SPEC 13).

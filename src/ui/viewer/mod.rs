@@ -10,19 +10,22 @@ pub mod code;
 pub mod diff;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use winit::window::CursorIcon;
 
 use crate::config::theme::Theme;
+use crate::event::TabId;
+use crate::files::code_buffer::CodeBuffer;
 use crate::files::document::{self, DocId, Document, OpenError};
 use crate::files::highlight::{LINE_CACHE, StyledSpan};
 use crate::files::tree::GitBadge;
 use crate::renderer::Renderer;
 
 use super::design::{
-    self, CAPTION, CONTROL_H, ICON_MD, ICON_SM, LABEL, LABEL_STRONG, MONO, SPACE, TITLEBAR_H,
-    TypeStyle,
+    self, CAPTION, CONTROL_H, ICON_MD, ICON_SM, LABEL, LABEL_STRONG, MONO, RADIUS_SM,
+    ROW_COMPACT_H, SPACE, StateAlpha, TITLEBAR_H, TypeStyle,
 };
 use super::files::file_icons::file_icon;
 use super::files::panel::badge_color;
@@ -40,7 +43,7 @@ pub use diff::{DiffLayout, DiffView};
 pub enum TabView {
     #[default]
     Terminal,
-    File(Box<FileView>),
+    File(Box<EditorWindow>),
     Diff(Box<DiffView>),
 }
 
@@ -49,16 +52,35 @@ impl TabView {
         matches!(self, TabView::Terminal)
     }
 
+    pub fn editor(&self) -> Option<&EditorWindow> {
+        match self {
+            TabView::File(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub fn editor_mut(&mut self) -> Option<&mut EditorWindow> {
+        match self {
+            TabView::File(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// Whether this view is the in-memory Git Output window (SPEC 17).
+    pub fn is_git_output(&self) -> bool {
+        self.editor().is_some_and(EditorWindow::is_git_output)
+    }
+
     pub fn file(&self) -> Option<&FileView> {
         match self {
-            TabView::File(view) => Some(view),
+            TabView::File(editor) => editor.active_view(),
             _ => None,
         }
     }
 
     pub fn file_mut(&mut self) -> Option<&mut FileView> {
         match self {
-            TabView::File(view) => Some(view),
+            TabView::File(editor) => editor.active_view_mut(),
             _ => None,
         }
     }
@@ -80,7 +102,7 @@ impl TabView {
     /// The file shown (by either view).
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
-            TabView::File(v) => Some(&v.path),
+            TabView::File(ed) => ed.active_view().map(|v| v.path.as_path()),
             TabView::Diff(v) => Some(&v.path),
             TabView::Terminal => None,
         }
@@ -89,7 +111,7 @@ impl TabView {
     /// First visible line or row (the scroll's target).
     pub fn scroll(&self) -> f32 {
         match self {
-            TabView::File(v) => v.scroll_line,
+            TabView::File(ed) => ed.active_view().map_or(0.0, |v| v.scroll_line),
             TabView::Diff(v) => v.scroll_row,
             TabView::Terminal => 0.0,
         }
@@ -97,7 +119,7 @@ impl TabView {
 
     pub fn max_scroll(&self) -> f32 {
         match self {
-            TabView::File(v) => v.max_scroll_line(),
+            TabView::File(ed) => ed.active_view().map_or(0.0, FileView::max_scroll_line),
             TabView::Diff(v) => v.max_scroll(),
             TabView::Terminal => 0.0,
         }
@@ -107,7 +129,11 @@ impl TabView {
     pub fn set_scroll(&mut self, target: f32) -> f32 {
         let target = target.clamp(0.0, self.max_scroll());
         match self {
-            TabView::File(v) => v.scroll_line = target,
+            TabView::File(ed) => {
+                if let Some(v) = ed.active_view_mut() {
+                    v.scroll_line = target;
+                }
+            }
             TabView::Diff(v) => v.scroll_row = target,
             TabView::Terminal => {}
         }
@@ -116,7 +142,9 @@ impl TabView {
 
     pub fn layout(&self) -> ViewerLayout {
         match self {
-            TabView::File(v) => v.layout,
+            TabView::File(ed) => ed
+                .active_view()
+                .map_or_else(ViewerLayout::default, |v| v.layout),
             TabView::Diff(v) => v.layout,
             TabView::Terminal => ViewerLayout::default(),
         }
@@ -125,7 +153,11 @@ impl TabView {
     /// Moves the horizontal scroll by `dx` pixels (clamped).
     pub fn scroll_x_by(&mut self, dx: f32) {
         match self {
-            TabView::File(v) => v.scroll_x = (v.scroll_x + dx).clamp(0.0, v.max_scroll_x()),
+            TabView::File(ed) => {
+                if let Some(v) = ed.active_view_mut() {
+                    v.scroll_x = (v.scroll_x + dx).clamp(0.0, v.max_scroll_x());
+                }
+            }
             TabView::Diff(v) => v.scroll_x = (v.scroll_x + dx).clamp(0.0, v.max_scroll_x()),
             TabView::Terminal => {}
         }
@@ -134,7 +166,7 @@ impl TabView {
     /// The search slot of the view (`None` for the terminal).
     pub fn search_slot(&mut self) -> Option<&mut Option<ViewerSearch>> {
         match self {
-            TabView::File(v) => Some(&mut v.search),
+            TabView::File(ed) => ed.active_view_mut().map(|v| &mut v.search),
             TabView::Diff(v) => Some(&mut v.search),
             TabView::Terminal => None,
         }
@@ -143,9 +175,9 @@ impl TabView {
     /// What the search runs on: the document, or the diff's rows.
     pub fn search_source(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>)> {
         match self {
-            TabView::File(v) => v
-                .doc
-                .as_ref()
+            TabView::File(ed) => ed
+                .active_view()
+                .and_then(|v| v.doc.as_ref())
                 .map(|d| (d.text.clone(), d.line_starts.clone())),
             TabView::Diff(v) => v.search_text.clone(),
             TabView::Terminal => None,
@@ -378,7 +410,169 @@ impl HighlightCache {
     }
 }
 
-/// A file open in the viewer.
+/// Drag-to-reorder state for internal editor tabs (SPEC 18).
+#[derive(Debug, Clone)]
+pub struct EditorTabDrag {
+    pub index: usize,
+    pub start_x: f32,
+    pub x: f32,
+    pub active: bool,
+}
+
+/// Multi-tab file editor window (one per mosaic group, SPEC 18).
+#[derive(Debug)]
+pub struct EditorWindow {
+    pub tabs: Vec<FileView>,
+    pub active: usize,
+    pub tab_scroll_x: f32,
+    pub max_tab_scroll_x: f32,
+    pub tab_bar_rect: Rect,
+    pub tab_rects: Vec<Rect>,
+    pub drag_tab: Option<EditorTabDrag>,
+}
+
+impl EditorWindow {
+    pub fn single(view: FileView) -> Self {
+        Self {
+            tabs: vec![view],
+            active: 0,
+            tab_scroll_x: 0.0,
+            max_tab_scroll_x: 0.0,
+            tab_bar_rect: Rect::default(),
+            tab_rects: Vec::new(),
+            drag_tab: None,
+        }
+    }
+
+    pub fn active_view(&self) -> Option<&FileView> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_view_mut(&mut self) -> Option<&mut FileView> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub fn is_git_output(&self) -> bool {
+        self.tabs.len() == 1 && self.tabs[0].git_output.is_some()
+    }
+
+    /// Index of an open tab matching `path`, if any.
+    pub fn find_path(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|t| paths_equal(&t.path, path))
+    }
+
+    /// Activates tab `index` if in bounds; returns whether the active tab changed.
+    pub fn activate(&mut self, index: usize) -> bool {
+        if index >= self.tabs.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        self.ensure_active_tab_visible();
+        true
+    }
+
+    /// Moves to the next (`delta > 0`) or previous (`delta < 0`) tab, wrapping.
+    pub fn cycle(&mut self, delta: isize) -> bool {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return false;
+        }
+        let next = (self.active as isize + delta).rem_euclid(len as isize) as usize;
+        self.activate(next)
+    }
+
+    /// Removes and returns tab `index`, adjusting `active`.
+    pub fn close_tab(&mut self, index: usize) -> Option<FileView> {
+        if index >= self.tabs.len() {
+            return None;
+        }
+        let removed = self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.active = 0;
+        } else if index < self.active {
+            self.active -= 1;
+        } else if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        self.drag_tab = None;
+        Some(removed)
+    }
+
+    /// Moves tab `from` to slot `to`, keeping the active tab selected.
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let item = self.tabs.remove(from);
+        self.tabs.insert(to, item);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && to >= self.active {
+            self.active - 1
+        } else if from > self.active && to <= self.active {
+            self.active + 1
+        } else {
+            self.active
+        };
+    }
+
+    /// Horizontal scroll over the internal tab bar.
+    pub fn scroll_tabs_by(&mut self, dx: f32) -> bool {
+        let next = (self.tab_scroll_x + dx).clamp(0.0, self.max_tab_scroll_x);
+        if (next - self.tab_scroll_x).abs() < 0.5 {
+            return false;
+        }
+        self.tab_scroll_x = next;
+        true
+    }
+
+    /// Scrolls the tab strip so the active tab is visible.
+    pub fn ensure_active_tab_visible(&mut self) {
+        let Some(rect) = self.tab_rects.get(self.active).copied() else {
+            return;
+        };
+        if self.tab_bar_rect.w <= 0.0 {
+            return;
+        }
+        if rect.x < self.tab_bar_rect.x {
+            self.tab_scroll_x = (self.tab_scroll_x - (self.tab_bar_rect.x - rect.x))
+                .clamp(0.0, self.max_tab_scroll_x);
+        } else if rect.right() > self.tab_bar_rect.right() {
+            self.tab_scroll_x = (self.tab_scroll_x + (rect.right() - self.tab_bar_rect.right()))
+                .clamp(0.0, self.max_tab_scroll_x);
+        }
+    }
+
+    /// Nearest tab index for horizontal drag-to-reorder at screen coordinate `x`.
+    pub fn nearest_tab_index(&self, x: f32) -> Option<usize> {
+        if self.tab_rects.is_empty() {
+            return None;
+        }
+        for (i, r) in self.tab_rects.iter().enumerate() {
+            if x < r.x + r.w * 0.5 {
+                return Some(i);
+            }
+        }
+        Some(self.tab_rects.len() - 1)
+    }
+}
+
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// A file open in the editor/viewer.
 #[derive(Debug)]
 pub struct FileView {
     pub path: PathBuf,
@@ -386,6 +580,15 @@ pub struct FileView {
     pub relative: String,
     /// `None` while it loads (or when it failed: see `error`).
     pub doc: Option<Document>,
+    /// Editable buffer for files within size/line limits (Steps 10–11).
+    #[allow(dead_code)]
+    pub buffer: Option<CodeBuffer>,
+    /// Whether edits are disallowed (large files, Git Output).
+    #[allow(dead_code)]
+    pub read_only: bool,
+    /// Pending auto-save deadline when `code_editor.auto_save` is enabled.
+    #[allow(dead_code)]
+    pub auto_save_due: Option<Instant>,
     pub error: Option<OpenError>,
     /// The read in flight (its answer is the one kept).
     pub request: u64,
@@ -413,6 +616,9 @@ impl FileView {
             path,
             relative,
             doc: None,
+            buffer: None,
+            read_only: false,
+            auto_save_due: None,
             error: None,
             request,
             scroll_line: 0.0,
@@ -425,6 +631,20 @@ impl FileView {
             highlight: HighlightCache::default(),
             git_output: None,
         }
+    }
+
+    /// Whether this tab has unsaved edits.
+    pub fn is_dirty(&self) -> bool {
+        self.buffer.as_ref().is_some_and(CodeBuffer::is_dirty)
+    }
+
+    /// Short file name shown on an internal editor tab.
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.relative.clone())
     }
 
     pub fn line_count(&self) -> usize {
@@ -638,7 +858,27 @@ pub fn render_viewer(
     };
     match view {
         TabView::Terminal => {}
-        TabView::File(view) => {
+        TabView::File(editor) => {
+            let show_tabs = !editor.is_git_output();
+            let pane_id = params.window.map_or(TabId(0), |w| w.id);
+            let body = if show_tabs {
+                let tab_h = p.s(ROW_COMPACT_H + 2.0).min(body.h);
+                let tab_bar = Rect::new(body.x, body.y, body.w, tab_h);
+                render_editor_tab_bar(&mut p, editor, pane_id, ui, hits, tab_bar);
+                Rect::new(
+                    body.x,
+                    tab_bar.bottom(),
+                    body.w,
+                    (body.bottom() - tab_bar.bottom()).max(0.0),
+                )
+            } else {
+                editor.tab_bar_rect = Rect::default();
+                editor.tab_rects.clear();
+                body
+            };
+            let Some(view) = editor.active_view_mut() else {
+                return;
+            };
             let info = HeaderInfo {
                 path: &view.path,
                 title: view.relative.clone(),
@@ -649,7 +889,13 @@ pub fn render_viewer(
                 in_memory: view.git_output.is_some(),
             };
             render_header(&mut p, &info, params, ui, hits, header);
-            view.layout = layout;
+            view.layout = ViewerLayout {
+                area,
+                body,
+                text: body,
+                line_h: params.line_h.max(1.0),
+                char_w,
+            };
             if let Some(err) = view.error.clone() {
                 render_error(&mut p, ui, hits, body, &err, false);
                 return;
@@ -703,6 +949,213 @@ pub fn render_viewer(
                 return;
             }
             diff::render_diff_body(&mut p, view, params, ui, hits, body);
+        }
+    }
+}
+
+/// Draws the horizontal internal tab strip of an [`EditorWindow`] (SPEC 18).
+fn render_editor_tab_bar(
+    p: &mut Painter,
+    editor: &mut EditorWindow,
+    pane_id: TabId,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    bar: Rect,
+) {
+    let t = *p.tokens();
+    editor.tab_bar_rect = bar;
+    editor.tab_rects.clear();
+    if bar.h <= 1.0 || bar.w <= 1.0 {
+        return;
+    }
+    p.rect(bar, rgba(t.surface, 1.0), None, 0.0, bar);
+    let hl = p.hairline();
+    p.rect(
+        Rect::new(bar.x, bar.bottom() - hl, bar.w, hl),
+        rgba(t.border, 1.0),
+        None,
+        0.0,
+        bar,
+    );
+    hits.push(HitRegion {
+        id: WidgetId::EditorTabBar(pane_id),
+        rect: bar,
+        cursor: CursorIcon::Default,
+        tooltip: None,
+        enabled: true,
+    });
+
+    // Disambiguate duplicate file names with their immediate parent directory.
+    let names: Vec<String> = editor.tabs.iter().map(FileView::file_name).collect();
+    let labels: Vec<String> = editor
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| {
+            let dup = names
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != i && other.eq_ignore_ascii_case(&names[i]));
+            if dup
+                && let Some(parent) = tab
+                    .path
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .map(|n| n.to_string_lossy())
+            {
+                format!("{parent}/{}", names[i])
+            } else {
+                names[i].clone()
+            }
+        })
+        .collect();
+
+    let pad_x = p.s(SPACE[3]);
+    let gap = p.s(SPACE[2]);
+    let icon_px = p.s(ICON_SM);
+    let close_px = p.s(ICON_SM + 4.0);
+    let min_w = p.s(84.0);
+    let max_w = p.s(220.0);
+
+    let widths: Vec<f32> = labels
+        .iter()
+        .map(|label| {
+            let shaped = p.styled(label, LABEL, None);
+            (pad_x + icon_px + gap + shaped.width + gap + close_px + pad_x * 0.6)
+                .clamp(min_w, max_w)
+                .ceil()
+        })
+        .collect();
+    let total_w: f32 = widths.iter().sum();
+    editor.max_tab_scroll_x = (total_w - bar.w).max(0.0);
+    editor.tab_scroll_x = editor.tab_scroll_x.clamp(0.0, editor.max_tab_scroll_x);
+
+    let mut x = bar.x - editor.tab_scroll_x;
+    for (i, tab) in editor.tabs.iter().enumerate() {
+        let w = widths[i];
+        let rect = Rect::new(x, bar.y, w, bar.h - hl);
+        editor.tab_rects.push(rect);
+        x += w;
+
+        let clip = rect.intersect(bar);
+        if clip.is_empty() {
+            continue;
+        }
+        let active = i == editor.active;
+        let tab_id = WidgetId::EditorTab(pane_id, i as u16);
+        let close_id = WidgetId::EditorTabClose(pane_id, i as u16);
+        let hovered = ui.hovered == Some(tab_id) || ui.hovered == Some(close_id);
+        let is_dragged = editor
+            .drag_tab
+            .as_ref()
+            .is_some_and(|d| d.active && d.index == i);
+
+        if active {
+            p.rect(rect, rgba(p.theme.background, 1.0), None, 0.0, clip);
+            let bar_h = p.s(2.0).max(2.0);
+            p.rect(
+                Rect::new(rect.x, rect.bottom() - bar_h, rect.w, bar_h),
+                rgba(t.accent, 1.0),
+                None,
+                0.0,
+                clip,
+            );
+        } else if hovered || is_dragged {
+            p.rect(rect, p.fg(StateAlpha::HOVER), None, 0.0, clip);
+        }
+        p.rect(
+            Rect::new(
+                rect.right() - hl,
+                rect.y + p.s(4.0),
+                hl,
+                (rect.h - p.s(8.0)).max(0.0),
+            ),
+            rgba(t.border, 0.7),
+            None,
+            0.0,
+            clip,
+        );
+
+        let icon = file_icon(&names[i]);
+        let icon_slot = Rect::new(rect.x + pad_x, rect.y, icon_px, rect.h);
+        p.file_icon(
+            icon,
+            icon_slot,
+            icon_px,
+            if active { 1.0 } else { 0.8 },
+            clip,
+        );
+
+        let close_rect = Rect::new(
+            rect.right() - pad_x * 0.6 - close_px,
+            rect.y + ((rect.h - close_px) * 0.5).floor(),
+            close_px,
+            close_px,
+        );
+        let text_x = icon_slot.right() + gap;
+        let text_w = (close_rect.x - gap * 0.5 - text_x).max(0.0);
+        if text_w > 4.0 {
+            let style = if active { LABEL_STRONG } else { LABEL };
+            let shaped = p.styled(&labels[i], style, Some(text_w));
+            let color = if active {
+                p.fg(0.95)
+            } else {
+                rgba(t.text_muted, 1.0)
+            };
+            p.emit_centered_y(&shaped, text_x, rect.y, rect.h, color, clip);
+        }
+
+        let dirty = tab.is_dirty();
+        let show_close = hovered || (active && !dirty);
+        if dirty && !hovered {
+            let dot = p.s(7.0).max(5.0);
+            let dot_rect = Rect::new(
+                close_rect.x + ((close_rect.w - dot) * 0.5).floor(),
+                close_rect.y + ((close_rect.h - dot) * 0.5).floor(),
+                dot,
+                dot,
+            );
+            p.rect(dot_rect, rgba(t.accent, 1.0), None, dot * 0.5, clip);
+        } else if show_close {
+            if ui.hovered == Some(close_id) {
+                p.rect(
+                    close_rect,
+                    p.fg(StateAlpha::HOVER * 1.3),
+                    None,
+                    p.s(RADIUS_SM),
+                    clip,
+                );
+            }
+            let close_color = if ui.hovered == Some(close_id) {
+                p.fg(1.0)
+            } else {
+                rgba(t.text_muted, 0.9)
+            };
+            p.icon(
+                Icon::Close,
+                close_rect,
+                p.s(ICON_SM - 2.0),
+                close_color,
+                clip,
+            );
+        }
+
+        hits.push(HitRegion {
+            id: tab_id,
+            rect: clip,
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(tab.relative.clone()),
+            enabled: true,
+        });
+        let close_clip = close_rect.intersect(clip);
+        if !close_clip.is_empty() && (show_close || dirty) {
+            hits.push(HitRegion {
+                id: close_id,
+                rect: close_clip,
+                cursor: CursorIcon::Pointer,
+                tooltip: Some("Close tab".to_owned()),
+                enabled: true,
+            });
         }
     }
 }
@@ -1394,5 +1847,31 @@ mod tests {
     fn sizes() {
         assert_eq!(size_label(10), "1 KB");
         assert_eq!(size_label(6 * 1024 * 1024), "6.0 MB");
+    }
+
+    #[test]
+    fn editor_window_manages_tabs_dedup_reorder_cycle_and_close() {
+        let a = FileView::new(PathBuf::from("/p/a.rs"), "a.rs".into(), 1);
+        let b = FileView::new(PathBuf::from("/p/b.rs"), "b.rs".into(), 2);
+        let c = FileView::new(PathBuf::from("/p/c.rs"), "c.rs".into(), 3);
+        let mut ed = EditorWindow::single(a);
+        ed.tabs.push(b);
+        ed.tabs.push(c);
+        ed.active = 2;
+
+        assert_eq!(ed.find_path(Path::new("/p/b.rs")), Some(1));
+        assert!(ed.cycle(1));
+        assert_eq!(ed.active, 0);
+        assert!(ed.cycle(-1));
+        assert_eq!(ed.active, 2);
+
+        ed.reorder(2, 0);
+        assert_eq!(ed.active, 0);
+        assert_eq!(ed.tabs[0].file_name(), "c.rs");
+
+        let closed = ed.close_tab(0).expect("closed");
+        assert_eq!(closed.file_name(), "c.rs");
+        assert_eq!(ed.active, 0);
+        assert_eq!(ed.active_view().unwrap().file_name(), "a.rs");
     }
 }

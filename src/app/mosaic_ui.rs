@@ -479,12 +479,19 @@ impl App {
         let existing = self.tabs.tabs().iter().find(|t| {
             t.is_viewer()
                 && Some(t.group) == group
+                && !t.view.is_git_output()
                 && (t.view.is_terminal() || t.view.diff().is_some() == diff)
         });
         if let Some(id) = existing.map(|t| t.id) {
             self.focus_pane(id);
             return;
         }
+        self.spawn_viewer_tab();
+    }
+
+    /// Creates a new viewer pane in the active group (used for a new editor,
+    /// diff, or dedicated Git Output window).
+    pub(super) fn spawn_viewer_tab(&mut self) {
         let Some(active) = self.tabs.active() else {
             return;
         };

@@ -38,7 +38,7 @@ use crate::ui::scm::{
     row_of_id, rows,
 };
 use crate::ui::toast::{ToastAction, ToastKind};
-use crate::ui::viewer::{FileView, TabView};
+use crate::ui::viewer::{EditorWindow, FileView, TabView};
 use crate::ui::widgets::ButtonKind;
 
 /// Frame interval of the spinners while an operation runs.
@@ -2652,7 +2652,7 @@ impl App {
             self.schedule_redraw();
             return;
         }
-        self.ensure_viewer_tab(false);
+        self.spawn_viewer_tab();
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -2662,8 +2662,12 @@ impl App {
             GIT_OUTPUT_TITLE.to_owned(),
             0,
         );
+        view.read_only = true;
         view.git_output = Some(0);
-        let old = std::mem::replace(&mut tab.view, TabView::File(Box::new(view)));
+        let old = std::mem::replace(
+            &mut tab.view,
+            TabView::File(Box::new(EditorWindow::single(view))),
+        );
         self.forget_highlights(old);
         self.ui_state.anims.remove(AnimKey::ViewerScroll(id));
         self.viewer_dragging = false;
