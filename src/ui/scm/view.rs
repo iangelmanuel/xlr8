@@ -427,12 +427,45 @@ pub(crate) fn render_scm(
     let changes = match view {
         ScmView::Unknown => return,
         ScmView::NotRepo => {
-            widgets::empty_state(
+            let bottom = widgets::empty_state(
                 p,
-                area,
+                Rect::new(area.x, area.y, area.w, (area.h * 0.7).max(0.0)),
                 Icon::GitBranch,
                 "Not a git repository",
-                "Source control shows up in a folder under git",
+                "Start one in this folder, or clone one",
+            );
+            // «Initialize Repository» and «Clone Repository», centered.
+            let gap = p.s(SPACE[3]);
+            let label_w = |p: &mut Painter, s: &str| {
+                (p.styled(s, LABEL, None).width + p.s(SPACE[4]) * 2.0).ceil()
+            };
+            let w1 = label_w(p, "Initialize Repository");
+            let w2 = label_w(p, "Clone Repository");
+            let x = area.x + ((area.w - w1 - gap - w2) * 0.5).floor().max(p.s(SPACE[2]));
+            let y = bottom + p.s(SPACE[5]);
+            let r = widgets::button(
+                p,
+                ui_state,
+                hits,
+                x,
+                y,
+                "Initialize Repository",
+                None,
+                widgets::ButtonKind::Primary,
+                WidgetId::ScmInit,
+                area,
+            );
+            widgets::button(
+                p,
+                ui_state,
+                hits,
+                r.right() + gap,
+                y,
+                "Clone Repository",
+                None,
+                widgets::ButtonKind::Secondary,
+                WidgetId::ScmClone,
+                area,
             );
             return;
         }
@@ -489,11 +522,27 @@ pub(crate) fn render_scm(
     // `↓N ↑M` of the branch against its upstream, left of `…`; without an
     // upstream, «Publish Branch».
     let mut right = more.x - p.s(SPACE[1]);
-    let publishable = info.is_some_and(|i| {
-        i.upstream.is_none() && matches!(i.head, HeadState::Branch(_)) && !i.remotes.is_empty()
-    });
-    if publishable {
-        let shaped = p.styled("Publish Branch", CAPTION, None);
+    // Without an upstream: «Publish Branch» to a remote; without any
+    // remote: «Publish Repository» (GitHub, through gh).
+    let publish = info
+        .filter(|i| i.upstream.is_none() && matches!(i.head, HeadState::Branch(_)))
+        .map(|i| {
+            if i.remotes.is_empty() {
+                (
+                    "Publish Repository",
+                    WidgetId::ScmPublishRepo,
+                    "Create a GitHub repository for this one and push it",
+                )
+            } else {
+                (
+                    "Publish Branch",
+                    WidgetId::ScmSync,
+                    "Publish this branch to the remote and track it",
+                )
+            }
+        });
+    if let Some((label, publish_id, publish_tip)) = publish {
+        let shaped = p.styled(label, CAPTION, None);
         let w = (shaped.width + icon_px + p.s(SPACE[2]) * 3.0).ceil();
         let rect = Rect::new(
             right - w,
@@ -501,7 +550,7 @@ pub(crate) fn render_scm(
             w,
             header.h - p.s(SPACE[1]) * 2.0,
         );
-        let hovered = ui_state.hovered == Some(WidgetId::ScmSync);
+        let hovered = ui_state.hovered == Some(publish_id);
         let spinning = busy.contains(&ScmTarget::Sync);
         p.rect(
             rect,
@@ -534,10 +583,10 @@ pub(crate) fn render_scm(
             area,
         );
         hits.push(HitRegion {
-            id: WidgetId::ScmSync,
+            id: publish_id,
             rect,
             cursor: CursorIcon::Pointer,
-            tooltip: Some("Publish this branch to the remote and track it".to_owned()),
+            tooltip: Some(publish_tip.to_owned()),
             enabled: !spinning,
         });
         right = rect.x - p.s(SPACE[2]);

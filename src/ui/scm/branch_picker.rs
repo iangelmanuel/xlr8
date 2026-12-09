@@ -29,6 +29,8 @@ pub enum PickKind {
     Tag,
     /// A remote (`origin`), with its URL as detail.
     RemoteName,
+    /// A plain choice (Private, Public).
+    Choice,
 }
 
 /// One row of the picker.
@@ -70,6 +72,10 @@ pub enum PickPurpose {
     CreateTag,
     /// «Tags: Delete…»: a tag.
     DeleteTag,
+    /// «Clone Repository»: the URL (the folder comes next, natively).
+    Clone,
+    /// «Publish Repository»: name, description, visibility.
+    Publish,
 }
 
 /// Where the picker is.
@@ -89,6 +95,17 @@ pub enum PickStep {
     RemoteName,
     /// Typing the optional message of a stash.
     StashMessage,
+    /// Typing a clone's URL.
+    CloneUrl,
+    /// Typing the GitHub repository's name (`org/name` accepted).
+    PublishName,
+    /// Typing its optional description.
+    PublishDescription { name: String },
+    /// Choosing Private or Public.
+    PublishVisibility {
+        name: String,
+        description: Option<String>,
+    },
     /// Typing a new tag's name.
     TagName,
     /// Typing the optional message of new tag `name` (annotated with one).
@@ -123,6 +140,12 @@ pub enum PickOutcome {
         message: Option<String>,
     },
     DeleteTag(String),
+    Clone(String),
+    Publish {
+        name: String,
+        description: Option<String>,
+        private: bool,
+    },
     Remote(String),
     RemoveRemote(String),
     RenameRemote {
@@ -278,6 +301,20 @@ impl BranchPicker {
         picker
     }
 
+    /// «Clone Repository» (the URL) or «Publish Repository» (its name
+    /// starts as `default_name`).
+    pub fn for_repo(purpose: PickPurpose, default_name: &str) -> Self {
+        let mut picker = Self::stash_message(false);
+        picker.purpose = purpose;
+        picker.step = if purpose == PickPurpose::Clone {
+            PickStep::CloneUrl
+        } else {
+            picker.query = default_name.to_owned();
+            PickStep::PublishName
+        };
+        picker
+    }
+
     /// «Stash…»: just the optional message.
     pub fn stash_message(include_untracked: bool) -> Self {
         let info = RepoInfo {
@@ -335,11 +372,29 @@ impl BranchPicker {
                 | PickStep::StashMessage
                 | PickStep::TagName
                 | PickStep::TagMessage { .. }
+                | PickStep::CloneUrl
+                | PickStep::PublishName
+                | PickStep::PublishDescription { .. }
         ) {
             self.items.clear();
             return;
         }
         let mut items = Vec::new();
+        if let PickStep::PublishVisibility { .. } = self.step {
+            for (name, detail) in [
+                ("Private", "Only you and the people you add can see it"),
+                ("Public", "Anyone on the internet can see it"),
+            ] {
+                items.push(PickItem {
+                    kind: PickKind::Choice,
+                    name: name.to_owned(),
+                    detail: detail.to_owned(),
+                    current: false,
+                });
+            }
+            self.items = items;
+            return;
+        }
         let fixed = self.step == PickStep::Pick && self.purpose == PickPurpose::Checkout;
         if fixed {
             items.push(PickItem {
@@ -425,6 +480,41 @@ impl BranchPicker {
                 return PickOutcome::RenameRemote {
                     from: from.clone(),
                     to,
+                };
+            }
+            PickStep::CloneUrl => {
+                let url = self.query.trim();
+                if url.is_empty() {
+                    return PickOutcome::Stay;
+                }
+                return PickOutcome::Clone(url.to_owned());
+            }
+            PickStep::PublishName => {
+                // `org/name` keeps its slash; spaces become dashes.
+                let name = branch_name(&self.query);
+                if name.is_empty() {
+                    return PickOutcome::Stay;
+                }
+                self.step = PickStep::PublishDescription { name };
+                self.query.clear();
+                self.refilter();
+                return PickOutcome::Stay;
+            }
+            PickStep::PublishDescription { name } => {
+                let description = self.query.trim();
+                self.step = PickStep::PublishVisibility {
+                    name: name.clone(),
+                    description: (!description.is_empty()).then(|| description.to_owned()),
+                };
+                self.query.clear();
+                self.refilter();
+                return PickOutcome::Stay;
+            }
+            PickStep::PublishVisibility { name, description } => {
+                return PickOutcome::Publish {
+                    name: name.clone(),
+                    description: description.clone(),
+                    private: self.selected == 0,
                 };
             }
             PickStep::TagName => {
@@ -528,7 +618,10 @@ impl BranchPicker {
                 PickPurpose::Delete => PickOutcome::Delete(item.name),
                 PickPurpose::ChooseRemote => PickOutcome::Remote(item.name),
                 PickPurpose::Merge => PickOutcome::Merge(item.name),
-                PickPurpose::Stash { .. } | PickPurpose::CreateTag => PickOutcome::Stay,
+                PickPurpose::Stash { .. }
+                | PickPurpose::CreateTag
+                | PickPurpose::Clone
+                | PickPurpose::Publish => PickOutcome::Stay,
                 PickPurpose::DeleteTag => PickOutcome::DeleteTag(item.name),
                 PickPurpose::Rebase => PickOutcome::Rebase(item.name),
                 PickPurpose::RemoveRemote => PickOutcome::RemoveRemote(item.name),
@@ -559,7 +652,10 @@ impl BranchPicker {
                 PickPurpose::Delete => "Select a branch to delete".to_owned(),
                 PickPurpose::ChooseRemote => "Select a remote".to_owned(),
                 PickPurpose::Merge => "Select a branch to merge into the current one".to_owned(),
-                PickPurpose::Stash { .. } | PickPurpose::CreateTag => String::new(),
+                PickPurpose::Stash { .. }
+                | PickPurpose::CreateTag
+                | PickPurpose::Clone
+                | PickPurpose::Publish => String::new(),
                 PickPurpose::DeleteTag => "Select a tag to delete".to_owned(),
                 PickPurpose::Rebase => "Select a branch to rebase the current one onto".to_owned(),
                 PickPurpose::RemoveRemote => "Select a remote to remove".to_owned(),
@@ -568,6 +664,14 @@ impl BranchPicker {
             },
             PickStep::RemoteRenameTo { from } => format!("New name for remote {from}"),
             PickStep::RemoteName => "Remote name (for example origin)".to_owned(),
+            PickStep::CloneUrl => {
+                "Repository URL to clone (Enter, then choose the folder)".to_owned()
+            }
+            PickStep::PublishName => "GitHub repository name (name or org/name)".to_owned(),
+            PickStep::PublishDescription { name } => {
+                format!("Description of {name}, optional")
+            }
+            PickStep::PublishVisibility { name, .. } => format!("Visibility of {name}"),
             PickStep::TagName => "Tag name (on HEAD)".to_owned(),
             PickStep::TagMessage { name } => {
                 format!("Message for {name}, optional (with one: an annotated tag)")
@@ -658,6 +762,10 @@ pub fn render_picker(
         PickStep::RemoteName | PickStep::RemoteUrl { .. } => Icon::Globe,
         PickStep::StashMessage => Icon::Download,
         PickStep::TagName | PickStep::TagMessage { .. } => Icon::History,
+        PickStep::CloneUrl => Icon::Download,
+        PickStep::PublishName
+        | PickStep::PublishDescription { .. }
+        | PickStep::PublishVisibility { .. } => Icon::Upload,
         _ => Icon::GitBranch,
     };
     p.icon(
@@ -728,6 +836,7 @@ pub fn render_picker(
             PickKind::CreateBranch | PickKind::CreateBranchFrom => Icon::Plus,
             PickKind::Local | PickKind::Remote => Icon::GitBranch,
             PickKind::RemoteName => Icon::Globe,
+            PickKind::Choice => Icon::Check,
             PickKind::Tag => Icon::History,
         };
         let icon_color = if selected {
@@ -969,6 +1078,43 @@ mod tests {
         let mut picker = BranchPicker::for_tags(&info(), PickPurpose::DeleteTag);
         assert_eq!(picker.items.len(), 1);
         assert_eq!(picker.accept(), PickOutcome::DeleteTag("v1.0".to_owned()));
+    }
+
+    #[test]
+    fn clone_and_publish_steps() {
+        let mut picker = BranchPicker::for_repo(PickPurpose::Clone, "");
+        assert_eq!(picker.accept(), PickOutcome::Stay, "a URL is needed");
+        picker.type_text("https://example.com/r.git");
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Clone("https://example.com/r.git".to_owned())
+        );
+
+        let mut picker = BranchPicker::for_repo(PickPurpose::Publish, "my-app");
+        assert_eq!(picker.query, "my-app");
+        picker.backspace();
+        picker.backspace();
+        picker.backspace();
+        picker.backspace();
+        picker.backspace();
+        picker.backspace();
+        picker.type_text("org/tool");
+        picker.accept();
+        picker.type_text("A tool");
+        picker.accept();
+        assert_eq!(picker.items.len(), 2);
+        assert_eq!(
+            picker.items[0].name, "Private",
+            "private first (the default)"
+        );
+        assert_eq!(
+            picker.accept(),
+            PickOutcome::Publish {
+                name: "org/tool".to_owned(),
+                description: Some("A tool".to_owned()),
+                private: true
+            }
+        );
     }
 
     #[test]

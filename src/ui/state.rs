@@ -165,6 +165,12 @@ pub enum WidgetId {
     BranchPickerSurface,
     /// `↓N ↑M` of the Source Control repo header (the sync button).
     ScmSync,
+    /// «Publish Repository» of a repo without remotes.
+    ScmPublishRepo,
+    /// «Initialize Repository» outside a repo.
+    ScmInit,
+    /// «Clone Repository» outside a repo.
+    ScmClone,
     /// A stash entry row (its index): opens or closes its files.
     ScmStash(u32),
     /// A button of a hovered stash row.

@@ -4286,6 +4286,9 @@ impl App {
                             WidgetId::ScmCommit => self.scm_commit(false),
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
                             WidgetId::ScmSync => self.scm_sync_click(),
+                            WidgetId::ScmPublishRepo => self.scm_publish_repo(),
+                            WidgetId::ScmInit => self.scm_init(),
+                            WidgetId::ScmClone => self.scm_clone(),
                             WidgetId::StatusScmCancel => self.scm_cancel(),
                             WidgetId::ScmContinue => self.scm_continue(false),
                             WidgetId::ScmGraphButton(button) => self.scm_graph_button(button),
@@ -6719,6 +6722,7 @@ impl ApplicationHandler<UserEvent> for App {
                 truncated,
             } => self.on_dir_listed(generation, node, entries, truncated),
             UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
+            UserEvent::ScmCloneFolder { url, dir } => self.scm_clone_into(url, dir),
             UserEvent::RepoInfoUpdated {
                 generation,
                 root,

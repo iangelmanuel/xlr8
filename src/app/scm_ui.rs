@@ -157,6 +157,10 @@ pub(super) enum ScmConfirm {
     DropStash { index: u32 },
     /// Delete local tag `name`.
     DeleteTag { name: String },
+    /// Publish needs `gh`, which is not installed.
+    GhMissing,
+    /// `gh` is not signed in.
+    GhSignedOut,
 }
 
 /// The discard dialog's title, message and warning for `files` changed
@@ -745,6 +749,27 @@ impl App {
                     "Stashing\u{2026}",
                     "Stash",
                     ScmTarget::Panel,
+                );
+            }
+            PickOutcome::Clone(url) => {
+                self.prompt = Prompt::None;
+                self.pick_clone_folder(url);
+            }
+            PickOutcome::Publish {
+                name,
+                description,
+                private,
+            } => {
+                self.prompt = Prompt::None;
+                self.scm_submit(
+                    ScmOp::Publish {
+                        name,
+                        description,
+                        private,
+                    },
+                    "Publishing repository\u{2026}",
+                    "Publish Repository",
+                    ScmTarget::Sync,
                 );
             }
             PickOutcome::CreateTag { name, message } => {
@@ -1342,6 +1367,97 @@ impl App {
         self.schedule_redraw();
     }
 
+    /// «Initialize Repository»: `git init` in the focused terminal's folder.
+    pub(super) fn scm_init(&mut self) {
+        let Some(dir) = self.active_tab().and_then(|t| t.cwd.clone()) else {
+            self.push_toast(
+                ToastKind::Warning,
+                "No folder: the shell did not report its directory".to_owned(),
+            );
+            return;
+        };
+        self.scm_submit_in(
+            dir.clone(),
+            ScmOp::Init { dir },
+            "Initializing\u{2026}",
+            "Initialize Repository",
+            ScmTarget::Panel,
+            ScmFollow::None,
+        );
+    }
+
+    /// «Clone Repository»: the URL first.
+    pub(super) fn scm_clone(&mut self) {
+        let picker = BranchPicker::for_repo(PickPurpose::Clone, "");
+        self.prompt = Prompt::BranchPicker(Box::new(picker));
+        self.schedule_redraw();
+    }
+
+    /// The native folder dialog for the clone of `url` (awaited off the UI
+    /// thread). Without a dialog (Linux without the portal): the focused
+    /// terminal's folder.
+    fn pick_clone_folder(&mut self, url: String) {
+        let proxy = self.proxy.clone();
+        let fallback = self.active_tab().and_then(|t| t.cwd.clone());
+        #[cfg(not(target_os = "linux"))]
+        let future = {
+            let _ = &fallback;
+            let mut dialog = rfd::AsyncFileDialog::new().set_title("Clone into\u{2026}");
+            if let Some(window) = self.window.as_deref() {
+                dialog = dialog.set_parent(window);
+            }
+            dialog.pick_folder()
+        };
+        let spawned = std::thread::Builder::new()
+            .name("clone-dialog".to_owned())
+            .spawn(move || {
+                #[cfg(not(target_os = "linux"))]
+                let dir = pollster::block_on(future).map(|h| h.path().to_path_buf());
+                #[cfg(target_os = "linux")]
+                let dir = if crate::ui::settings::transfer::portal_available() {
+                    let future = rfd::AsyncFileDialog::new()
+                        .set_title("Clone into\u{2026}")
+                        .pick_folder();
+                    pollster::block_on(future).map(|h| h.path().to_path_buf())
+                } else {
+                    fallback
+                };
+                let _ = proxy.send_event(crate::event::UserEvent::ScmCloneFolder { url, dir });
+            });
+        if let Err(err) = spawned {
+            log::warn!("clone: cannot start the folder dialog: {err}");
+        }
+    }
+
+    /// The clone's folder was chosen: clone there.
+    pub(super) fn scm_clone_into(&mut self, url: String, dir: Option<PathBuf>) {
+        let Some(dest) = dir else {
+            return;
+        };
+        self.scm_submit_in(
+            dest.clone(),
+            ScmOp::Clone { url, dest },
+            "Cloning\u{2026}",
+            "Clone",
+            ScmTarget::Panel,
+            ScmFollow::None,
+        );
+    }
+
+    /// «Publish Repository»: name (the folder's by default), description,
+    /// visibility.
+    pub(super) fn scm_publish_repo(&mut self) {
+        let name = self
+            .changes
+            .as_ref()
+            .and_then(|c| c.repo_root.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let picker = BranchPicker::for_repo(PickPurpose::Publish, &name);
+        self.prompt = Prompt::BranchPicker(Box::new(picker));
+        self.schedule_redraw();
+    }
+
     /// The stash list changed: listed files and opened entries start over
     /// (the indices moved).
     pub(super) fn scm_stashes_changed(&mut self) {
@@ -1528,6 +1644,20 @@ impl App {
             Prompt::ScmList
         };
         self.schedule_redraw();
+        // The gh questions: their second button is «Add Remote…».
+        if button == 1
+            && matches!(
+                dialog.purpose,
+                ScmConfirm::GhMissing | ScmConfirm::GhSignedOut
+            )
+        {
+            self.prompt = Prompt::None;
+            if let Some(info) = &self.repo_info {
+                let picker = BranchPicker::for_remotes(info, PickPurpose::AddRemote);
+                self.prompt = Prompt::BranchPicker(Box::new(picker));
+            }
+            return;
+        }
         // «Migrate Changes» of the checkout question.
         if button == 1
             && let ScmConfirm::CheckoutClash { target } = &dialog.purpose
@@ -1576,6 +1706,14 @@ impl App {
                 },
                 remote,
             ),
+            ScmConfirm::GhMissing => {
+                let _ = open::that_detached("https://cli.github.com");
+            }
+            ScmConfirm::GhSignedOut => {
+                if let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) {
+                    self.run_in_terminal(repo, "gh auth login".to_owned());
+                }
+            }
             ScmConfirm::DeleteTag { name } => self.scm_submit(
                 ScmOp::DeleteTag { name },
                 "Deleting tag\u{2026}",
@@ -1688,6 +1826,19 @@ impl App {
                 self.schedule_redraw();
                 return;
             }
+            Ok(ScmReply::Cloned { path }) => {
+                // A terminal in the clone, in the active group.
+                let group = self.current_group();
+                let index = self.group_end(group);
+                self.spawn_tab_at(
+                    self.default_profile(),
+                    Some(path.clone()),
+                    super::tabs_ui::SpawnSlot {
+                        index,
+                        custom_title: None,
+                    },
+                );
+            }
             Ok(ScmReply::StashFiles { index, files }) => {
                 self.sidebar.scm.stash_files.insert(*index, files.clone());
             }
@@ -1755,6 +1906,48 @@ impl App {
                 cancel: 1,
                 dont_ask: None,
                 purpose: ScmConfirm::ForceDelete { name: name.clone() },
+            }));
+            self.schedule_redraw();
+            return;
+        }
+        if let Err(err @ (ScmError::GhMissing | ScmError::GhSignedOut)) = &result {
+            let missing = *err == ScmError::GhMissing;
+            self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                title: if missing {
+                    "Publishing needs the GitHub CLI".to_owned()
+                } else {
+                    "Sign in to GitHub first".to_owned()
+                },
+                message: Some(if missing {
+                    "Publish Repository creates the GitHub repository with the GitHub CLI \
+                     (gh). Install it from cli.github.com, sign in with \u{201c}gh auth \
+                     login\u{201d} and publish again, or add a remote of any host by hand."
+                        .to_owned()
+                } else {
+                    "The GitHub CLI (gh) is installed but not signed in. Sign in in a \
+                     terminal, then publish again, or add a remote by hand."
+                        .to_owned()
+                }),
+                warning: None,
+                buttons: vec![
+                    DialogButton::new(
+                        if missing {
+                            "Open cli.github.com"
+                        } else {
+                            "Sign in with gh"
+                        },
+                        ButtonKind::Primary,
+                    ),
+                    DialogButton::new("Add Remote\u{2026}", ButtonKind::Secondary),
+                    DialogButton::new("Cancel", ButtonKind::Secondary),
+                ],
+                cancel: 2,
+                dont_ask: None,
+                purpose: if missing {
+                    ScmConfirm::GhMissing
+                } else {
+                    ScmConfirm::GhSignedOut
+                },
             }));
             self.schedule_redraw();
             return;

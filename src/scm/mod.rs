@@ -8,6 +8,7 @@
 
 pub mod autofetch;
 pub mod exec;
+pub mod gh;
 pub mod graph;
 pub mod ops;
 pub mod output;

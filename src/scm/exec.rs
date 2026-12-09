@@ -73,7 +73,6 @@ impl GitCmd {
     }
 
     /// Runs another program (`gh`) with the same environment and logging.
-    #[allow(dead_code)] // `gh` (SPEC 17, step 20)
     pub fn program(mut self, program: impl AsRef<OsStr>) -> Self {
         self.program = program.as_ref().to_owned();
         self

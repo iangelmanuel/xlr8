@@ -142,6 +142,22 @@ pub enum ScmOp {
     StashFiles {
         index: u32,
     },
+    /// `git init` in `dir` (the request's repo is that folder too).
+    Init {
+        dir: PathBuf,
+    },
+    /// `git clone <url>` into a new folder of `dest` (answers
+    /// [`ScmReply::Cloned`]).
+    Clone {
+        url: String,
+        dest: PathBuf,
+    },
+    /// `gh repo create` of the repo, with `origin` and a push.
+    Publish {
+        name: String,
+        description: Option<String>,
+        private: bool,
+    },
     /// One page of the commit graph: `count` commits after `skip`, lanes
     /// going on from `lanes` (answers [`ScmReply::Graph`]).
     GraphPage {
@@ -238,6 +254,10 @@ pub enum ScmReply {
         hash: String,
         files: Vec<super::graph::CommitFile>,
     },
+    /// The folder a clone created.
+    Cloned {
+        path: PathBuf,
+    },
     /// A page of the graph and the lanes open after it.
     Graph {
         page: super::graph::GraphPage,
@@ -268,6 +288,10 @@ pub enum ScmError {
     },
     Timeout,
     Cancelled,
+    /// Publish needs the GitHub CLI (`gh`), which is not installed.
+    GhMissing,
+    /// `gh` is installed but not signed in.
+    GhSignedOut,
     /// The hunk is not in git's diff any more: the view refreshes.
     HunkMismatch,
     /// A checkout would overwrite local changes: the dialog asks.
@@ -298,6 +322,8 @@ impl fmt::Display for ScmError {
             Self::Timeout => f.write_str("git took too long and was stopped"),
             Self::Cancelled => f.write_str("Cancelled"),
             Self::HunkMismatch => f.write_str("Hunk changed, refreshing"),
+            Self::GhMissing => f.write_str("The GitHub CLI (gh) is not installed"),
+            Self::GhSignedOut => f.write_str("The GitHub CLI (gh) is not signed in"),
             Self::WouldOverwrite => {
                 f.write_str("Your local changes would be overwritten by checkout")
             }
@@ -351,6 +377,17 @@ pub fn run_with(repo: &Path, op: &ScmOp, cancel: &Arc<AtomicBool>) -> Result<Scm
         ScmOp::PushTags => remote::push_tags(repo, cancel).map(|()| ScmReply::Done),
         ScmOp::UndoLastCommit { confirmed } => undo_last_commit(repo, *confirmed),
         ScmOp::StashFiles { index } => stash_files(repo, *index),
+        // The request's repo is the folder to initialize.
+        ScmOp::Init { .. } => super::gh::init(repo).map(|()| ScmReply::Done),
+        ScmOp::Clone { url, dest } => {
+            super::gh::clone(url, dest, cancel).map(|path| ScmReply::Cloned { path })
+        }
+        ScmOp::Publish {
+            name,
+            description,
+            private,
+        } => super::gh::publish(repo, name, description.as_deref(), *private, cancel)
+            .map(|()| ScmReply::Done),
         ScmOp::CommitFiles { hash, merge } => {
             let files = super::graph::commit_files(repo, hash, *merge)?;
             Ok(ScmReply::CommitFiles {
@@ -632,7 +669,12 @@ fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
             stop_on_conflicts(repo, git(repo, &["stash", verb, &stash]))
         }
         ScmOp::StashDrop { index } => git(repo, &["stash", "drop", &format!("stash@{{{index}}}")]),
-        ScmOp::StashFiles { .. } | ScmOp::GraphPage { .. } | ScmOp::CommitFiles { .. } => Ok(()),
+        ScmOp::StashFiles { .. }
+        | ScmOp::GraphPage { .. }
+        | ScmOp::CommitFiles { .. }
+        | ScmOp::Init { .. }
+        | ScmOp::Clone { .. }
+        | ScmOp::Publish { .. } => Ok(()),
         ScmOp::Merge { branch } => {
             stop_on_conflicts(repo, git(repo, &["merge", "--no-edit", branch]))
         }
