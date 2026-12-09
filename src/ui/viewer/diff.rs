@@ -13,6 +13,7 @@ use winit::window::CursorIcon;
 
 use crate::files::diff::{DiffMode, DiffModel, DiffRow, DiffRowKind, line_text, unfold};
 use crate::files::document::{self, OpenError};
+use crate::scm::patch::HunkAction;
 
 use super::super::design::{SPACE, WEIGHT_REGULAR};
 use super::super::layout::{Rect, rgba};
@@ -599,6 +600,17 @@ pub(super) fn render_diff_body(
         }
     }
     super::push_text_hit(hits, body);
+    // Hunk buttons on top of the text (SPEC 17): Unstaged and Staged only.
+    if matches!(view.mode, DiffMode::Unstaged | DiffMode::Staged) {
+        let rows = view.hunk_rows();
+        for (k, row) in rows.into_iter().enumerate() {
+            if row < first || row >= first + count {
+                continue;
+            }
+            let y = body.y + (row - first) as f32 * line_h - dy;
+            hunk_buttons(p, ui, hits, view.mode, k, y, line_h, body);
+        }
+    }
     view.model = Some(model);
     view.search = search;
 }
@@ -745,6 +757,76 @@ fn paint_cell(
         let color = rgba(resolve_color(&t.syntax, run.color, p.theme.foreground), 1.0);
         let x = cell.text_x - shift + (run.col - col0) as f32 * char_w;
         p.emit_centered_y(&shaped, x, y, line_h, color, cell.text_clip);
+    }
+}
+
+/// The buttons of hunk `k` on its first changed row (at `y`), right
+/// aligned: `Stage` and `Discard` in the Unstaged view, `Unstage` in the
+/// Staged one.
+#[allow(clippy::too_many_arguments)]
+fn hunk_buttons(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    mode: DiffMode,
+    k: usize,
+    y: f32,
+    line_h: f32,
+    body: Rect,
+) {
+    let t = *p.tokens();
+    let actions: &[(HunkAction, &str)] = match mode {
+        DiffMode::Unstaged => &[
+            (HunkAction::Stage, "Stage"),
+            (HunkAction::Discard, "Discard"),
+        ],
+        DiffMode::Staged => &[(HunkAction::Unstage, "Unstage")],
+        DiffMode::All => return,
+    };
+    let style = super::super::design::CAPTION;
+    let pad = p.s(SPACE[2]);
+    let gap = p.s(SPACE[1]);
+    let mut right = body.right() - p.s(super::super::design::SCROLLBAR_W) - p.s(SPACE[3]);
+    let h = (line_h - 2.0).max(1.0);
+    let radius = p.s(super::super::design::RADIUS_SM);
+    for &(action, label) in actions.iter().rev() {
+        let shaped = p.styled(label, style, None);
+        let w = (shaped.width + pad * 2.0).ceil();
+        right -= w;
+        let rect = Rect::new(right, y + 1.0, w, h);
+        right -= gap;
+        let id = WidgetId::DiffHunk(u16::try_from(k).unwrap_or(u16::MAX), action);
+        let hovered = ui.hovered == Some(id);
+        let fill = if hovered {
+            rgba(t.accent, 1.0)
+        } else {
+            rgba(t.surface_elevated, 1.0)
+        };
+        p.rect(rect, fill, Some(rgba(t.border, 1.0)), radius, body);
+        let color = if hovered {
+            rgba(t.on_accent, 1.0)
+        } else {
+            p.fg(0.9)
+        };
+        p.emit_centered_y(
+            &shaped,
+            rect.x + ((rect.w - shaped.width) * 0.5).floor(),
+            rect.y,
+            rect.h,
+            color,
+            body,
+        );
+        hits.push(HitRegion {
+            id,
+            rect: rect.intersect(body),
+            cursor: CursorIcon::Pointer,
+            tooltip: Some(match action {
+                HunkAction::Stage => "Stage this hunk".to_owned(),
+                HunkAction::Unstage => "Unstage this hunk".to_owned(),
+                HunkAction::Discard => "Discard this hunk".to_owned(),
+            }),
+            enabled: true,
+        });
     }
 }
 

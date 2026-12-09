@@ -177,6 +177,8 @@ pub enum WidgetId {
     DiffModeSelect(crate::files::diff::DiffMode),
     /// A folded row of the diff view (its display row).
     DiffFold(u32),
+    /// A hunk button of the diff view (SPEC 17): hunk index and action.
+    DiffHunk(u16, crate::scm::patch::HunkAction),
 }
 
 /// Hit-testable rectangle registered during UI layout.

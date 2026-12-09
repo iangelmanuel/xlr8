@@ -9,6 +9,7 @@
 pub mod exec;
 pub mod ops;
 pub mod output;
+pub mod patch;
 #[cfg(test)]
 pub mod testutil;
 

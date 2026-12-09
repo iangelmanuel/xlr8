@@ -21,6 +21,7 @@ use crate::git::ChangeKind;
 use crate::input::Mods;
 use crate::scm::ops::{ScmError, ScmOp, ScmReply};
 use crate::scm::output;
+use crate::scm::patch::{HunkAction, HunkRange};
 use crate::ui::anim::AnimKey;
 use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
@@ -78,7 +79,7 @@ pub(super) enum ScmFollow {
 /// What answering a Source Control question does.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum ScmConfirm {
-    /// Discard these working tree changes (`DiscardAll` for all).
+    /// Discard these working tree changes (`DiscardAll` for all, a hunk).
     Discard { op: ScmOp, target: ScmTarget },
     /// «No staged changes. Stage all and commit?» (`smart_commit: "ask"`).
     SmartCommit { message: String },
@@ -179,6 +180,20 @@ impl App {
         let Some(repo) = self.changes.as_ref().map(|c| c.repo_root.clone()) else {
             return;
         };
+        self.scm_submit_in(repo, op, label, verb, target, follow);
+    }
+
+    /// [`Self::scm_submit_then`] on the repo at `repo` (a diff window's,
+    /// which may not be the panel's).
+    fn scm_submit_in(
+        &mut self,
+        repo: PathBuf,
+        op: ScmOp,
+        label: &'static str,
+        verb: &'static str,
+        target: ScmTarget,
+        follow: ScmFollow,
+    ) {
         let id = self.scm_worker.submit(repo, op);
         self.scm_pending.push(PendingScm {
             id,
@@ -431,6 +446,60 @@ impl App {
         self.schedule_redraw();
     }
 
+    /// A hunk button of the active diff view: stage, unstage or discard
+    /// that hunk (discard asks first, like any discard).
+    pub(super) fn scm_hunk_action(&mut self, hunk: u16, action: HunkAction) {
+        let Some(view) = self.active_tab().and_then(|t| t.view.diff()) else {
+            return;
+        };
+        let Some(h) = view
+            .model
+            .as_ref()
+            .and_then(|m| m.hunks.get(usize::from(hunk)))
+        else {
+            return;
+        };
+        let range = HunkRange {
+            old_start: h.old_start,
+            old_len: h.old_len,
+            new_start: h.new_start,
+            new_len: h.new_len,
+        };
+        let repo = view.repo_root.clone();
+        let op = ScmOp::Hunk {
+            path: PathBuf::from(&view.rel),
+            hunk: range,
+            action,
+        };
+        let (label, verb) = match action {
+            HunkAction::Stage => ("Staging hunk\u{2026}", "Stage Hunk"),
+            HunkAction::Unstage => ("Unstaging hunk\u{2026}", "Unstage Hunk"),
+            HunkAction::Discard => ("Discarding hunk\u{2026}", "Discard Hunk"),
+        };
+        if action == HunkAction::Discard && self.settings.config.source_control.confirm_discard {
+            self.prompt = Prompt::ScmConfirm(Box::new(ConfirmDialog {
+                title: "Discard this hunk?".to_owned(),
+                message: Some(
+                    "Its lines go back to the staged version. This can't be undone.".to_owned(),
+                ),
+                warning: None,
+                buttons: vec![
+                    DialogButton::new("Discard", ButtonKind::Danger),
+                    DialogButton::new("Cancel", ButtonKind::Secondary),
+                ],
+                cancel: 1,
+                dont_ask: Some(false),
+                purpose: ScmConfirm::Discard {
+                    op,
+                    target: ScmTarget::Panel,
+                },
+            }));
+            self.schedule_redraw();
+            return;
+        }
+        self.scm_submit_in(repo, op, label, verb, ScmTarget::Panel, ScmFollow::None);
+    }
+
     /// Writes `value` at `path` of `config.json` (through `settings-worker`).
     fn set_config_value(&mut self, path: &str, value: serde_json::Value) {
         let patch = crate::config::patch::ConfigPatch::Set {
@@ -458,8 +527,19 @@ impl App {
         let Prompt::ScmConfirm(dialog) = std::mem::replace(&mut self.prompt, Prompt::None) else {
             return;
         };
-        // The list gets the keyboard back.
-        self.prompt = Prompt::ScmList;
+        // The list gets the keyboard back (not after a diff window's hunk).
+        let from_diff = matches!(
+            dialog.purpose,
+            ScmConfirm::Discard {
+                target: ScmTarget::Panel,
+                ..
+            }
+        );
+        self.prompt = if from_diff {
+            Prompt::None
+        } else {
+            Prompt::ScmList
+        };
         self.schedule_redraw();
         // «Always» of the smart commit question: stage and commit from
         // now on without asking.
@@ -577,6 +657,14 @@ impl App {
                 }));
             }
             Err(_) => {}
+        }
+        if let Err(ScmError::HunkMismatch) = &result {
+            // The diff was out of date: compute it again.
+            self.push_toast(ToastKind::Info, "Hunk changed, refreshing".to_owned());
+            self.refresh_diffs();
+            self.refresh_all_git_statuses();
+            self.schedule_redraw();
+            return;
         }
         if let Err(err) = &result {
             log::debug!("scm operation {id} in {} failed: {err:?}", repo.display());

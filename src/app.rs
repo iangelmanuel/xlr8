@@ -4250,6 +4250,7 @@ impl App {
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
                             WidgetId::DiffModeSelect(mode) => self.set_diff_mode(mode),
                             WidgetId::DiffFold(row) => self.expand_diff_fold(row),
+                            WidgetId::DiffHunk(hunk, action) => self.scm_hunk_action(hunk, action),
                             WidgetId::TopbarAction(TopbarAction::Settings) => {
                                 self.perform(Action::OpenSettings, event_loop);
                             }

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::exec::{GitCmd, GitOutput};
 use super::output::RunEnd;
+use super::patch::{HunkAction, HunkRange, apply_hunk};
 
 /// Time limit of a local operation.
 pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,6 +27,12 @@ pub enum ScmOp {
     /// Paths relative to the repo root.
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
+    /// Stage, unstage or discard one hunk of `path` (see [`super::patch`]).
+    Hunk {
+        path: PathBuf,
+        hunk: HunkRange,
+        action: HunkAction,
+    },
     /// Reverts the working tree changes of these paths to the index;
     /// untracked ones are deleted for good.
     Discard(Vec<PathBuf>),
@@ -81,6 +88,8 @@ pub enum ScmError {
     },
     Timeout,
     Cancelled,
+    /// The hunk is not in git's diff any more: the view refreshes.
+    HunkMismatch,
 }
 
 impl fmt::Display for ScmError {
@@ -97,6 +106,7 @@ impl fmt::Display for ScmError {
             }
             Self::Timeout => f.write_str("git took too long and was stopped"),
             Self::Cancelled => f.write_str("Cancelled"),
+            Self::HunkMismatch => f.write_str("Hunk changed, refreshing"),
         }
     }
 }
@@ -170,6 +180,7 @@ fn undo_last_commit(repo: &Path, confirmed: bool) -> Result<ScmReply, ScmError> 
 fn run_simple(repo: &Path, op: &ScmOp) -> Result<(), ScmError> {
     match op {
         ScmOp::Commit { .. } | ScmOp::UndoLastCommit { .. } => Ok(()),
+        ScmOp::Hunk { path, hunk, action } => apply_hunk(repo, path, *hunk, *action),
         ScmOp::Stage(paths) => git_paths(repo, &["add", "-A"], paths),
         ScmOp::Unstage(paths) => {
             if has_head(repo) {
@@ -372,7 +383,7 @@ fn git_paths(repo: &Path, args: &[&str], paths: &[PathBuf]) -> Result<(), ScmErr
 }
 
 /// A repo-relative path with `/` separators, as git expects.
-fn path_bytes(path: &Path) -> String {
+pub(super) fn path_bytes(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")
@@ -383,7 +394,7 @@ fn path_bytes(path: &Path) -> String {
 
 /// Runs `cmd`, retrying once after [`INDEX_LOCK_RETRY`] when another git
 /// holds `index.lock`.
-fn run_cmd(cmd: &GitCmd) -> Result<(), ScmError> {
+pub(super) fn run_cmd(cmd: &GitCmd) -> Result<(), ScmError> {
     let out = cmd.clone().run();
     if is_index_locked(&out) {
         thread::sleep(INDEX_LOCK_RETRY);
@@ -410,7 +421,7 @@ fn exit_code(end: &RunEnd) -> i32 {
     }
 }
 
-fn result_of(out: GitOutput) -> Result<(), ScmError> {
+pub(super) fn result_of(out: GitOutput) -> Result<(), ScmError> {
     match out.end {
         RunEnd::Exited(0) => Ok(()),
         RunEnd::Exited(code) => Err(ScmError::Git {
