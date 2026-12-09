@@ -3344,7 +3344,17 @@ impl App {
                 DockSide::Left => start_w + delta,
                 DockSide::Right => start_w - delta,
             };
-            let clamped = sidebar::clamp_width_logical(desired, surface_w as f32, eff_scale);
+            // The tools panel only keeps the terminals' room (v0.18.0);
+            // Sessions keeps its 160–480 px and 45 % range.
+            let clamped = if section == SidebarSection::Files {
+                let window_w = surface_w as f32 / eff_scale;
+                let max = self
+                    .dock
+                    .max_drag_width(section, window_w, |s| self.dock_shown(s));
+                desired.min(max)
+            } else {
+                sidebar::clamp_width_logical(desired, surface_w as f32, eff_scale)
+            };
             self.dock.set_width(section, clamped);
             for (key, side) in [
                 (AnimKey::SidebarWidth, DockSide::Left),
@@ -4329,7 +4339,7 @@ impl App {
                             WidgetId::ScmCommit => self.scm_commit(false),
                             WidgetId::ScmBranchChip => self.open_branch_picker(),
                             WidgetId::ScmAiGenerate => self.ai_generate(),
-                            WidgetId::ScmSync => self.scm_sync_click(),
+                            WidgetId::ScmSync | WidgetId::ScmSyncChanges => self.scm_sync_click(),
                             WidgetId::ScmPublishRepo => self.scm_publish_repo(),
                             WidgetId::ScmInit => self.scm_init(),
                             WidgetId::ScmClone => self.scm_clone(),
@@ -6776,7 +6786,6 @@ impl ApplicationHandler<UserEvent> for App {
             } => self.on_dir_listed(generation, node, entries, truncated),
             UserEvent::ScmDone { id, repo, result } => self.on_scm_done(id, &repo, result),
             UserEvent::ScmCloneFolder { url, dir } => self.scm_clone_into(url, dir),
-            // The Settings page and the generator use it (SPEC 17, steps 23–24).
             UserEvent::Ai(reply) => self.on_ai_reply(reply),
             UserEvent::RepoInfoUpdated {
                 generation,

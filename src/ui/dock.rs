@@ -55,8 +55,12 @@ impl Default for DockPanel {
 pub const DEFAULT_WIDTH: f32 = 260.0;
 /// Width of the tools panel that was never resized (room for a page).
 pub const TOOLS_WIDTH: f32 = 380.0;
-/// The tools panel may be wider than the others (a page needs room).
-const TOOLS_MAX_WIDTH: f32 = 960.0;
+/// The tools panel has no width limit of its own (a page or a diff needs
+/// room): only the window bounds it, keeping [`MIN_CONTENT_WIDTH`] for the
+/// terminals.
+const TOOLS_MAX_WIDTH: f32 = 16_384.0;
+/// Logical width the terminals always keep beside the side panels.
+pub const MIN_CONTENT_WIDTH: f32 = 200.0;
 
 /// Width range of `section`'s panel, logical pixels.
 fn width_range(section: SidebarSection) -> (f32, f32) {
@@ -66,9 +70,6 @@ fn width_range(section: SidebarSection) -> (f32, f32) {
         _ => (min, max),
     }
 }
-/// The panels together take at most this fraction of the window width
-/// (80 % since v0.17.0: the mosaic keeps the rest).
-const MAX_TOTAL_FRACTION: f32 = 0.8;
 
 /// The side panels, in order from the window edge inward on each side.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,6 +189,25 @@ impl DockLayout {
         }
     }
 
+    /// The widest `section` may be dragged in a `window_w` (logical) window:
+    /// its own range, and room for the other shown panels and
+    /// [`MIN_CONTENT_WIDTH`].
+    pub fn max_drag_width(
+        &self,
+        section: SidebarSection,
+        window_w: f32,
+        shown: impl Fn(SidebarSection) -> bool,
+    ) -> f32 {
+        let (min, max) = width_range(section);
+        let others: f32 = self
+            .panels
+            .iter()
+            .filter(|p| p.section != section && p.open && shown(p.section))
+            .map(|p| p.width)
+            .sum();
+        (window_w - MIN_CONTENT_WIDTH - others).min(max).max(min)
+    }
+
     pub fn width(&self, section: SidebarSection) -> f32 {
         self.get(section).map_or(DEFAULT_WIDTH, |p| p.width)
     }
@@ -195,8 +215,8 @@ impl DockLayout {
     /// The panels shown on `side`, from the window edge inward, with their
     /// widths in logical pixels. `shown` says which sections may show
     /// (Sessions hides in `layout.mode: "tabs"`, Files and Changes while
-    /// they float). The widths shrink together when the panels would take
-    /// more than 70 % of `window_w` (logical).
+    /// they float). The widths shrink together when the panels would leave
+    /// the terminals less than [`MIN_CONTENT_WIDTH`] of `window_w` (logical).
     pub fn visible(
         &self,
         side: DockSide,
@@ -209,7 +229,7 @@ impl DockLayout {
             .filter(|p| p.open && shown(p.section))
             .collect();
         let total: f32 = open.iter().map(|p| p.width).sum();
-        let cap = (window_w * MAX_TOTAL_FRACTION).max(0.0);
+        let cap = (window_w - MIN_CONTENT_WIDTH).max(0.0);
         let factor = if total > cap && total > 0.0 {
             cap / total
         } else {
@@ -294,7 +314,27 @@ mod tests {
         d.set_open(SidebarSection::Files, true);
         d.move_to_other_side(SidebarSection::Files);
         let total = d.side_width(DockSide::Left, 800.0, |_| true);
-        assert!(total <= 640.0, "{total}");
+        assert!(total <= 800.0 - MIN_CONTENT_WIDTH, "{total}");
+    }
+
+    #[test]
+    fn the_tools_panel_may_take_all_but_the_terminals_room() {
+        let mut d = DockLayout::default();
+        d.set_open(SidebarSection::Files, true);
+        d.set_width(SidebarSection::Files, 5000.0);
+        assert_eq!(d.width(SidebarSection::Files), 5000.0);
+        let sessions = d.width(SidebarSection::Sessions);
+        let max = d.max_drag_width(SidebarSection::Files, 3000.0, |_| true);
+        assert_eq!(max, 3000.0 - MIN_CONTENT_WIDTH - sessions);
+        // Without Sessions shown it gets that room too.
+        let max = d.max_drag_width(SidebarSection::Files, 3000.0, |s| {
+            s != SidebarSection::Sessions
+        });
+        assert_eq!(max, 3000.0 - MIN_CONTENT_WIDTH);
+        // Shown, the panels never cover the terminals' room.
+        let total = d.side_width(DockSide::Left, 3000.0, |_| true)
+            + d.side_width(DockSide::Right, 3000.0, |_| true);
+        assert!(total <= 3000.0 - MIN_CONTENT_WIDTH + 1.0, "{total}");
     }
 
     #[test]
@@ -303,7 +343,7 @@ mod tests {
             panels: vec![
                 DockPanel {
                     section: SidebarSection::Files,
-                    width: 9999.0,
+                    width: 99_999.0,
                     ..DockPanel::default()
                 },
                 DockPanel {

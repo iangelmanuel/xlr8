@@ -1,28 +1,36 @@
 //! The commit message box of the Source Control panel (SPEC 17): the
 //! multiline [`InputEditor`] of SPEC 08/10 (undo, selection, word moves)
-//! drawn in a field, monospaced, growing from one to [`MAX_LINES`] lines
-//! and scrolling after that. `Ctrl+Enter` (`Cmd+Enter`) commits; it does
-//! nothing anywhere else.
+//! drawn in a field in the interface's sans font, the text wrapped to the
+//! box's width (no horizontal scroll), [`MIN_LINES`] to [`MAX_LINES`] lines
+//! high and scrolling after that. `Ctrl+Enter` (`Cmd+Enter`) commits; it
+//! does nothing anywhere else.
 
 use winit::keyboard::{Key, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::editor::InputEditor;
 use crate::input::Mods;
-use crate::ui::design::{CAPTION, SPACE};
+use crate::ui::design::{BODY, SPACE};
 use crate::ui::layout::{Rect, rgba};
 use crate::ui::state::{HitRegion, WidgetId};
 use crate::ui::text::UiFont;
 use crate::ui::widgets::{self, Painter};
 
-/// Lines shown before the box scrolls.
-pub const MAX_LINES: usize = 8;
+/// Lines the box shows at least, and before it scrolls.
+pub const MIN_LINES: usize = 3;
+pub const MAX_LINES: usize = 10;
+/// Inner padding, logical pixels.
+const PAD_X: f32 = SPACE[3];
+const PAD_Y: f32 = SPACE[2];
 
 /// One repo's message draft and its view state (in memory only).
 #[derive(Debug, Default, Clone)]
 pub struct MessageBox {
     pub editor: InputEditor,
-    pub scroll_x: f32,
+    /// First visual row shown.
+    pub scroll_row: usize,
+    /// The wrapped rows of the last frame (hit testing, `↑`/`↓`).
+    pub rows: Vec<VisualRow>,
     /// The view follows the cursor on the next frame.
     pub follow: bool,
     /// «Message required»: a commit was asked with an empty message.
@@ -30,7 +38,6 @@ pub struct MessageBox {
     /// Geometry of the last frame (hit testing).
     pub text_rect: Rect,
     pub line_h: f32,
-    pub cell_w: f32,
 }
 
 /// What a key in the box asks for besides a redraw.
@@ -79,7 +86,7 @@ impl MessageBox {
     /// Empties the box after a commit (not undoable: a new message starts).
     pub fn clear(&mut self) {
         self.editor = InputEditor::new();
-        self.scroll_x = 0.0;
+        self.scroll_row = 0;
         self.required = false;
     }
 
@@ -91,16 +98,46 @@ impl MessageBox {
 
     /// A click (`extend`: with `Shift`) at `(x, y)` places the cursor.
     pub fn pointer(&mut self, x: f32, y: f32, extend: bool) {
-        if self.line_h <= 0.0 || self.cell_w <= 0.0 {
+        if self.line_h <= 0.0 || self.rows.is_empty() {
             return;
         }
         let row = ((y - self.text_rect.y) / self.line_h).floor().max(0.0) as usize;
-        let col = ((x - self.text_rect.x + self.scroll_x) / self.cell_w)
-            .round()
-            .max(0.0) as usize;
-        let line = self.editor.scroll_line() + row;
-        self.editor.set_cursor_at_line_col(line, col, extend);
+        let row = (self.scroll_row + row).min(self.rows.len() - 1);
+        let byte = self.rows[row].byte_at_x(x - self.text_rect.x);
+        self.set_cursor_byte(byte, extend);
         self.follow = true;
+    }
+
+    fn set_cursor_byte(&mut self, byte: usize, extend: bool) {
+        let (line, col) = self.editor.byte_to_line_col(byte);
+        self.editor.set_cursor_at_line_col(line, col, extend);
+    }
+
+    /// `↑`/`↓` move one visual row, keeping the caret's x. Past the first
+    /// (last) row the caret goes to the start (end).
+    fn move_row(&mut self, down: bool, extend: bool) {
+        if self.rows.is_empty() {
+            if down {
+                self.editor.move_down(extend);
+            } else {
+                self.editor.move_up(extend);
+            }
+            return;
+        }
+        let cursor = self.editor.cursor();
+        let row = row_of(&self.rows, cursor);
+        let x = self.rows[row].x_of(cursor);
+        let target = if down {
+            match self.rows.get(row + 1) {
+                Some(next) => next.byte_at_x(x),
+                None => self.editor.text().len(),
+            }
+        } else if row == 0 {
+            0
+        } else {
+            self.rows[row - 1].byte_at_x(x)
+        };
+        self.set_cursor_byte(target, extend);
     }
 
     /// A key while the box has the keyboard.
@@ -171,10 +208,12 @@ impl MessageBox {
             Key::Named(NamedKey::ArrowRight) if word => ed.move_word_right(shift),
             Key::Named(NamedKey::ArrowRight) => ed.move_right(shift),
             Key::Named(NamedKey::ArrowUp) => {
-                ed.move_up(shift);
+                self.move_row(false, shift);
+                return BoxKey::Redraw;
             }
             Key::Named(NamedKey::ArrowDown) => {
-                ed.move_down(shift);
+                self.move_row(true, shift);
+                return BoxKey::Redraw;
             }
             Key::Named(NamedKey::Home) if mods.ctrl() || mods.super_key() => {
                 ed.set_cursor_at_line_col(0, 0, shift);
@@ -201,24 +240,152 @@ impl MessageBox {
     }
 }
 
-/// Height the box wants for its text at `line_h` (one to [`MAX_LINES`]
-/// lines plus padding).
-pub fn box_height(p: &Painter, mb: &MessageBox, line_h: f32) -> f32 {
-    let lines = mb.editor.line_count().clamp(1, MAX_LINES) as f32;
-    (lines * line_h + p.s(SPACE[2]) * 2.0).ceil()
+/// One visual row of the wrapped text: bytes `start..end` of the text
+/// (a logical line or part of one) and the x of every char boundary in
+/// it, from the row's left edge (`xs.len()` = chars + 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualRow {
+    pub start: usize,
+    pub end: usize,
+    pub bytes: Vec<usize>,
+    pub xs: Vec<f32>,
 }
 
-/// Line height of the box's monospaced text.
-pub fn line_height(p: &mut Painter) -> (f32, f32) {
-    let shaped = p.text("0", UiFont::Mono, CAPTION.size * p.scale, 400, None);
-    (
-        shaped.width.max(1.0),
-        (CAPTION.line_height * p.scale).round().max(shaped.height),
-    )
+impl VisualRow {
+    fn width(&self) -> f32 {
+        self.xs.last().copied().unwrap_or(0.0)
+    }
+
+    /// The char boundary of this row closest to `x`.
+    fn byte_at_x(&self, x: f32) -> usize {
+        let mut best = (self.start, f32::MAX);
+        for (b, bx) in self.bytes.iter().zip(&self.xs) {
+            let d = (bx - x).abs();
+            if d < best.1 {
+                best = (*b, d);
+            }
+        }
+        best.0
+    }
+
+    fn x_of(&self, byte: usize) -> f32 {
+        self.bytes
+            .iter()
+            .position(|&b| b == byte)
+            .and_then(|i| self.xs.get(i).copied())
+            .unwrap_or_else(|| self.width())
+    }
 }
 
-/// Draws the box in `rect`: field, text (or `placeholder`), selection and
-/// the caret while `focused`. `right_pad` keeps room for a button inside.
+/// Wraps `text` into rows at most `width` wide (`advance` gives a char's
+/// width): each logical line breaks after its last space that fits, or
+/// between chars when a word is wider than the row. Always one row at
+/// least.
+pub fn wrap_rows(text: &str, width: f32, mut advance: impl FnMut(char) -> f32) -> Vec<VisualRow> {
+    let mut rows = Vec::new();
+    let mut line_start = 0;
+    for line in text.split('\n') {
+        let mut row = VisualRow {
+            start: line_start,
+            end: line_start,
+            bytes: vec![line_start],
+            xs: vec![0.0],
+        };
+        // Index in `row.bytes` just after the row's last space.
+        let mut last_break: Option<usize> = None;
+        for (rel, c) in line.char_indices() {
+            let at = line_start + rel;
+            let w = advance(c);
+            let x = row.width();
+            if x + w > width && row.bytes.len() > 1 && c != ' ' {
+                // Break after the last space, or right here.
+                let cut = last_break
+                    .filter(|&i| i < row.bytes.len())
+                    .unwrap_or(row.bytes.len() - 1);
+                let cut_byte = row.bytes[cut];
+                let cut_x = row.xs[cut];
+                let rest_bytes: Vec<usize> = row.bytes[cut..].to_vec();
+                let rest_xs: Vec<f32> = row.xs[cut..].iter().map(|v| v - cut_x).collect();
+                row.bytes.truncate(cut + 1);
+                row.xs.truncate(cut + 1);
+                row.end = cut_byte;
+                rows.push(row);
+                row = VisualRow {
+                    start: cut_byte,
+                    end: at,
+                    bytes: rest_bytes,
+                    xs: rest_xs,
+                };
+                last_break = None;
+            }
+            let next = at + c.len_utf8();
+            let x = row.width();
+            row.bytes.push(next);
+            row.xs.push(x + w);
+            row.end = next;
+            if c == ' ' {
+                last_break = Some(row.bytes.len() - 1);
+            }
+        }
+        row.end = line_start + line.len();
+        rows.push(row);
+        line_start += line.len() + 1;
+    }
+    rows
+}
+
+/// Index of the row the caret at `byte` is drawn on: a boundary shared by
+/// two rows of one line belongs to the second (the wrapped one).
+pub fn row_of(rows: &[VisualRow], byte: usize) -> usize {
+    let mut found = 0;
+    for (i, r) in rows.iter().enumerate() {
+        if r.start <= byte && byte <= r.end {
+            found = i;
+            let wrapped_next = rows
+                .get(i + 1)
+                .is_some_and(|n| n.start == byte && n.start == r.end);
+            if !wrapped_next {
+                return i;
+            }
+        }
+    }
+    found
+}
+
+/// Font size and line height of the box's text (`BODY`, sans).
+fn metrics(p: &Painter) -> (f32, f32) {
+    let font_px = BODY.size * p.scale;
+    (font_px, (BODY.line_height * p.scale).round())
+}
+
+/// Lays the text out for a box `box_w` wide (`right_pad` kept for the
+/// button inside): stores the rows and returns them.
+pub fn layout(p: &mut Painter, mb: &mut MessageBox, box_w: f32, right_pad: f32) {
+    let (font_px, _) = metrics(p);
+    let pad = p.s(PAD_X);
+    let width = (box_w - pad * 2.0 - right_pad).max(1.0);
+    let text = mb.editor.text().to_owned();
+    let mut cache: std::collections::HashMap<char, f32> = std::collections::HashMap::new();
+    mb.rows = wrap_rows(&text, width, |c| {
+        *cache.entry(c).or_insert_with(|| {
+            let mut buf = [0u8; 4];
+            p.text(c.encode_utf8(&mut buf), UiFont::Sans, font_px, 400, None)
+                .width
+        })
+    });
+}
+
+/// Height the box wants for `mb`'s rows (laid out by [`layout`]):
+/// [`MIN_LINES`] to [`MAX_LINES`] lines plus padding.
+pub fn box_height(p: &Painter, mb: &MessageBox) -> f32 {
+    let (_, line_h) = metrics(p);
+    let lines = mb.rows.len().clamp(MIN_LINES, MAX_LINES) as f32;
+    (lines * line_h + p.s(PAD_Y) * 2.0).ceil()
+}
+
+/// Draws the box in `rect` with the rows of [`layout`]: field, text (or
+/// `placeholder`), selection and the caret while `focused`. `right_pad`
+/// keeps room for a button inside.
 pub fn render(
     p: &mut Painter,
     mb: &mut MessageBox,
@@ -230,17 +397,16 @@ pub fn render(
 ) {
     let t = *p.tokens();
     widgets::field_box(p, rect, focused, mb.required, rect);
-    let (cell_w, line_h) = line_height(p);
-    let pad = p.s(SPACE[2]);
+    let (font_px, line_h) = metrics(p);
+    let (pad_x, pad_y) = (p.s(PAD_X), p.s(PAD_Y));
     let text_rect = Rect::new(
-        rect.x + pad,
-        rect.y + pad,
-        (rect.w - pad * 2.0 - right_pad).max(0.0),
-        (rect.h - pad * 2.0).max(0.0),
+        rect.x + pad_x,
+        rect.y + pad_y,
+        (rect.w - pad_x * 2.0 - right_pad).max(0.0),
+        (rect.h - pad_y * 2.0).max(0.0),
     );
     mb.text_rect = text_rect;
     mb.line_h = line_h;
-    mb.cell_w = cell_w;
     hits.push(HitRegion {
         id: WidgetId::ScmMessageBox,
         rect,
@@ -249,27 +415,17 @@ pub fn render(
         enabled: true,
     });
     let visible = ((text_rect.h / line_h).floor() as usize).max(1);
+    let cursor = mb.editor.cursor();
+    let cur_row = row_of(&mb.rows, cursor);
     if mb.follow {
-        mb.editor.ensure_cursor_visible(visible);
-    }
-    let line_count = mb.editor.line_count();
-    let max_first = line_count.saturating_sub(visible);
-    if mb.editor.scroll_line() > max_first {
-        mb.editor.set_scroll_line(max_first);
-    }
-    let first = mb.editor.scroll_line();
-    let (cur_line, cur_col) = mb.editor.cursor_line_col();
-    if mb.follow {
-        let cx = cur_col as f32 * cell_w;
-        if cx < mb.scroll_x {
-            mb.scroll_x = (cx - cell_w * 4.0).max(0.0);
-        } else if cx > mb.scroll_x + text_rect.w - cell_w * 2.0 {
-            mb.scroll_x = cx - text_rect.w + cell_w * 6.0;
+        if cur_row < mb.scroll_row {
+            mb.scroll_row = cur_row;
+        } else if cur_row >= mb.scroll_row + visible {
+            mb.scroll_row = cur_row + 1 - visible;
         }
         mb.follow = false;
     }
-    mb.scroll_x = mb.scroll_x.max(0.0);
-    let font_px = CAPTION.size * p.scale;
+    mb.scroll_row = mb.scroll_row.min(mb.rows.len().saturating_sub(visible));
 
     if mb.editor.is_empty() {
         let shaped = p.text(placeholder, UiFont::Sans, font_px, 400, Some(text_rect.w));
@@ -284,20 +440,25 @@ pub fn render(
     }
     let selection = mb.editor.selection_range();
     let text = mb.editor.text().to_owned();
-    for row in 0..visible.min(line_count.saturating_sub(first)) {
-        let line = first + row;
-        let (start, end) = mb.editor.line_byte_bounds(line);
-        let y = text_rect.y + row as f32 * line_h;
-        let x0 = text_rect.x - mb.scroll_x;
+    let fg = p.fg(0.95);
+    // Every char is placed at its measured x, so the caret, the selection
+    // and the glyphs always agree.
+    let probe = p.text("Ag", UiFont::Sans, font_px, 400, None);
+    let glyph_dy = ((line_h - probe.height) * 0.5).round();
+    let first = mb.scroll_row;
+    let last = (first + visible).min(mb.rows.len());
+    for (row_i, row) in mb.rows[first..last].iter().enumerate() {
+        let y = text_rect.y + row_i as f32 * line_h;
+        let x0 = text_rect.x;
         if let Some((s, e)) = selection {
-            let (from, to) = (s.max(start), e.min(end));
-            let to_eol = e > end;
-            if from < to || (to_eol && s <= end) {
-                let c0 = text[start..from.min(end).max(start)].chars().count() as f32;
-                let c1 = text[start..to.max(start)].chars().count() as f32
-                    + if to_eol { 0.5 } else { 0.0 };
+            let (from, to) = (s.max(row.start), e.min(row.end));
+            // A selection going past this row's end shows a little past it.
+            let past_end = e > row.end && s <= row.end;
+            if from < to || past_end {
+                let a = row.x_of(from.min(row.end));
+                let b = row.x_of(to.max(from)) + if past_end { p.s(4.0) } else { 0.0 };
                 p.rect(
-                    Rect::new(x0 + c0 * cell_w, y, ((c1 - c0) * cell_w).max(1.0), line_h),
+                    Rect::new(x0 + a, y, (b - a).max(1.0), line_h),
                     rgba(p.theme.selection_background, 0.9),
                     None,
                     0.0,
@@ -305,16 +466,20 @@ pub fn render(
                 );
             }
         }
-        let content = &text[start..end];
-        if !content.is_empty() {
-            let shaped = p.text(content, UiFont::Mono, font_px, 400, None);
-            let fg = p.fg(0.95);
-            p.emit_centered_y(&shaped, x0, y, line_h, fg, text_rect);
+        for (i, c) in text[row.start..row.end].char_indices() {
+            if c == ' ' {
+                continue;
+            }
+            let at = row.start + i;
+            let x = row.x_of(at);
+            let mut buf = [0u8; 4];
+            let shaped = p.text(c.encode_utf8(&mut buf), UiFont::Sans, font_px, 400, None);
+            p.emit(&shaped, x0 + x, y + glyph_dy, fg, text_rect);
         }
-        if focused && line == cur_line {
+        if focused && first + row_i == cur_row {
             let caret_w = p.s(1.5).max(1.0);
             p.rect(
-                Rect::new(x0 + cur_col as f32 * cell_w, y, caret_w, line_h),
+                Rect::new(x0 + row.x_of(cursor), y, caret_w, line_h),
                 rgba(t.accent, 1.0),
                 None,
                 0.0,
@@ -344,5 +509,63 @@ mod tests {
         assert_eq!(empty.text(), "fix: x");
         empty.clear();
         assert!(empty.text().is_empty());
+    }
+
+    /// Every char 1 wide.
+    fn unit(_: char) -> f32 {
+        1.0
+    }
+
+    fn texts<'a>(text: &'a str, rows: &[VisualRow]) -> Vec<&'a str> {
+        rows.iter().map(|r| &text[r.start..r.end]).collect()
+    }
+
+    #[test]
+    fn long_lines_wrap_at_spaces_and_keep_every_byte() {
+        let text = "feat(scm): wrap the message box\n\n- one two";
+        let rows = wrap_rows(text, 12.0, unit);
+        assert_eq!(
+            texts(text, &rows),
+            ["feat(scm): ", "wrap the ", "message box", "", "- one two"]
+        );
+        for r in &rows {
+            assert!(r.width() <= 12.0, "{r:?}");
+            assert_eq!(r.bytes.len(), r.xs.len());
+        }
+        // A word wider than the row breaks between chars.
+        let rows = wrap_rows("abcdefghij", 4.0, unit);
+        assert_eq!(texts("abcdefghij", &rows), ["abcd", "efgh", "ij"]);
+        // Empty text is one empty row.
+        assert_eq!(wrap_rows("", 10.0, unit).len(), 1);
+    }
+
+    #[test]
+    fn the_caret_at_a_wrap_is_drawn_on_the_next_row() {
+        let text = "aaaa bbbb\ncc";
+        let rows = wrap_rows(text, 6.0, unit);
+        assert_eq!(texts(text, &rows), ["aaaa ", "bbbb", "cc"]);
+        assert_eq!(row_of(&rows, 0), 0);
+        assert_eq!(row_of(&rows, 5), 1, "the start of the wrapped row");
+        assert_eq!(row_of(&rows, 9), 1, "the end of the logical line");
+        assert_eq!(row_of(&rows, 10), 2);
+    }
+
+    #[test]
+    fn arrows_move_by_visual_rows() {
+        let mut mb = MessageBox::default();
+        mb.editor.insert_str("aaaa bbbb cccc");
+        mb.rows = wrap_rows(mb.text(), 6.0, unit);
+        mb.text_rect = Rect::new(0.0, 0.0, 6.0, 60.0);
+        mb.line_h = 10.0;
+        // Click on the second row, x 2: byte 7 ("bb|bb").
+        mb.pointer(2.0, 15.0, false);
+        assert_eq!(mb.editor.cursor(), 7);
+        mb.move_row(true, false);
+        assert_eq!(mb.editor.cursor(), 12, "same x on the next row");
+        mb.move_row(false, false);
+        mb.move_row(false, false);
+        assert_eq!(mb.editor.cursor(), 2);
+        mb.move_row(false, false);
+        assert_eq!(mb.editor.cursor(), 0, "past the first row: the start");
     }
 }

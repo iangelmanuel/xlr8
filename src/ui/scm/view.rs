@@ -336,19 +336,119 @@ fn text_button(
     });
 }
 
-/// The split Commit button: `Commit` (disabled without a message) and
-/// `▾` with the other commit kinds. A spinner while a commit runs.
+/// What the main part of the split button does (v0.18.0): with nothing to
+/// commit and an empty message, it offers to send the commits instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainButton {
+    /// `Commit`, enabled with a message.
+    Commit { enabled: bool },
+    /// `Sync Changes ↓N ↑M`: the branch is behind or ahead of its upstream.
+    Sync { behind: u32, ahead: u32 },
+    /// The branch has no upstream yet: push it and track it.
+    PublishBranch,
+    /// No remote at all: create the GitHub repository (gh).
+    PublishRepository,
+}
+
+impl MainButton {
+    /// The button for an empty `message` and a clean working tree
+    /// (`clean`): Sync or Publish when there are commits to send,
+    /// otherwise Commit.
+    pub fn choose(message: &str, clean: bool, info: Option<&RepoInfo>) -> Self {
+        let commit = MainButton::Commit {
+            enabled: !message.trim().is_empty(),
+        };
+        if !message.trim().is_empty() || !clean {
+            return commit;
+        }
+        let Some(info) =
+            info.filter(|i| matches!(i.head, HeadState::Branch(_)) && i.operation.is_none())
+        else {
+            return commit;
+        };
+        match &info.upstream {
+            Some(_) if info.ahead + info.behind > 0 => MainButton::Sync {
+                behind: info.behind,
+                ahead: info.ahead,
+            },
+            Some(_) => commit,
+            None if info.remotes.is_empty() => MainButton::PublishRepository,
+            None => MainButton::PublishBranch,
+        }
+    }
+
+    fn id(&self) -> WidgetId {
+        match self {
+            MainButton::Commit { .. } => WidgetId::ScmCommit,
+            MainButton::Sync { .. } | MainButton::PublishBranch => WidgetId::ScmSyncChanges,
+            MainButton::PublishRepository => WidgetId::ScmPublishRepo,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        !matches!(self, MainButton::Commit { enabled: false })
+    }
+
+    fn label(&self) -> String {
+        match self {
+            MainButton::Commit { .. } => "Commit".to_owned(),
+            MainButton::Sync { behind, ahead } => {
+                let mut label = "Sync Changes".to_owned();
+                if *behind > 0 {
+                    label.push_str(&format!(" {behind}\u{2193}"));
+                }
+                if *ahead > 0 {
+                    label.push_str(&format!(" {ahead}\u{2191}"));
+                }
+                label
+            }
+            MainButton::PublishBranch => "Publish Branch".to_owned(),
+            MainButton::PublishRepository => "Publish Repository".to_owned(),
+        }
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        match self {
+            MainButton::Commit { enabled: false } => Some("Message required".to_owned()),
+            MainButton::Commit { enabled: true } => None,
+            MainButton::Sync { behind, ahead } => Some(format!(
+                "Pull {behind} and push {ahead} commit{}",
+                if *ahead == 1 { "" } else { "s" }
+            )),
+            MainButton::PublishBranch => {
+                Some("Publish this branch to the remote and track it".to_owned())
+            }
+            MainButton::PublishRepository => {
+                Some("Create a GitHub repository for this one and push it".to_owned())
+            }
+        }
+    }
+
+    fn icon(&self) -> Icon {
+        match self {
+            MainButton::Commit { .. } => Icon::Check,
+            MainButton::Sync { .. } => Icon::RotateCw,
+            MainButton::PublishBranch | MainButton::PublishRepository => Icon::Upload,
+        }
+    }
+}
+
+/// The split button: its main part ([`MainButton`]: `Commit`, disabled
+/// without a message, or Sync / Publish when there is nothing to commit)
+/// and `▾` with the other commit kinds. A spinner while it runs.
 #[allow(clippy::too_many_arguments)]
 fn commit_button(
     p: &mut Painter,
     ui_state: &UiState,
     hits: &mut Vec<HitRegion>,
     rect: Rect,
-    enabled: bool,
+    main_button: &MainButton,
     busy: bool,
     clip: Rect,
     now: Instant,
 ) {
+    let enabled = main_button.enabled();
+    let main_id = main_button.id();
     let t = *p.tokens();
     let radius = p.s(RADIUS_MD);
     let arrow_w = rect.h;
@@ -361,10 +461,7 @@ fn commit_button(
     };
     p.rect(rect, fill, None, radius, clip);
     let on = rgba(t.on_accent, if enabled || busy { 1.0 } else { 0.6 });
-    for (part, id) in [
-        (main, WidgetId::ScmCommit),
-        (arrow, WidgetId::ScmCommitMenu),
-    ] {
+    for (part, id) in [(main, main_id), (arrow, WidgetId::ScmCommitMenu)] {
         let active = id == WidgetId::ScmCommitMenu || enabled;
         if active && ui_state.hovered == Some(id) {
             p.rect(
@@ -390,14 +487,14 @@ fn commit_button(
         clip,
     );
     let icon_px = p.s(ICON_SM);
-    let label = p.styled("Commit", LABEL_STRONG, None);
+    let label = p.styled(&main_button.label(), LABEL_STRONG, None);
     let content_w = icon_px + p.s(SPACE[2]) + label.width;
     let x = main.x + ((main.w - content_w) * 0.5).floor().max(p.s(SPACE[2]));
     let icon_slot = Rect::new(x, main.y, icon_px, main.h);
     if busy {
         widgets::spinner(p, icon_slot, icon_px * 0.8, on, clip, now);
     } else {
-        p.icon(Icon::Check, icon_slot, icon_px, on, clip);
+        p.icon(main_button.icon(), icon_slot, icon_px, on, clip);
     }
     p.emit_centered_y(
         &label,
@@ -415,14 +512,14 @@ fn commit_button(
         clip,
     );
     hits.push(HitRegion {
-        id: WidgetId::ScmCommit,
+        id: main_id,
         rect: main.intersect(clip),
         cursor: if enabled {
             CursorIcon::Pointer
         } else {
             CursorIcon::NotAllowed
         },
-        tooltip: (!enabled).then(|| "Message required".to_owned()),
+        tooltip: main_button.tooltip(),
         enabled: enabled && !busy,
     });
     hits.push(HitRegion {
@@ -768,8 +865,10 @@ pub(crate) fn render_scm(
 
     // The message box and the split Commit button.
     let draft = state.drafts.entry(changes.repo_root.clone()).or_default();
-    let (_, line_h) = message::line_height(p);
-    let box_h = message::box_height(p, draft, line_h);
+    // The AI button inside the box, top right (a spinner while it runs).
+    let ai_btn = p.s(CONTROL_H) - p.s(SPACE[1]) * 2.0;
+    message::layout(p, draft, header.w, ai_btn + p.s(SPACE[1]));
+    let box_h = message::box_height(p, draft);
     let box_rect = Rect::new(header.x, top + p.s(SPACE[2]), header.w, box_h);
     let shortcut = if cfg!(target_os = "macos") {
         "Cmd+Enter"
@@ -780,8 +879,6 @@ pub(crate) fn render_scm(
         Some(branch) => format!("Message ({shortcut} to commit on \u{201c}{branch}\u{201d})"),
         None => format!("Message ({shortcut} to commit)"),
     };
-    // The AI button inside the box, top right (a spinner while it runs).
-    let ai_btn = p.s(CONTROL_H) - p.s(SPACE[1]) * 2.0;
     message::render(
         p,
         draft,
@@ -805,15 +902,19 @@ pub(crate) fn render_scm(
         p.emit(&shaped, header.x, y, rgba(t.error, 1.0), area);
         y += shaped.height;
     }
-    let can_commit = !draft.text().trim().is_empty();
+    let main_button = MainButton::choose(draft.text(), changes.files.is_empty(), info);
+    let main_busy = match main_button {
+        MainButton::Commit { .. } => busy.contains(&ScmTarget::Commit),
+        _ => busy.contains(&ScmTarget::Sync),
+    };
     let commit_rect = Rect::new(header.x, y + p.s(SPACE[2]), header.w, p.s(CONTROL_H));
     commit_button(
         p,
         ui_state,
         hits,
         commit_rect,
-        can_commit,
-        busy.contains(&ScmTarget::Commit),
+        &main_button,
+        main_busy,
         area,
         now,
     );
@@ -1202,5 +1303,80 @@ pub(crate) fn render_scm(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::RemoteInfo;
+
+    fn info(upstream: bool, ahead: u32, behind: u32, remotes: usize) -> RepoInfo {
+        RepoInfo {
+            head: HeadState::Branch("main".to_owned()),
+            upstream: upstream.then(|| "origin/main".to_owned()),
+            ahead,
+            behind,
+            operation: None,
+            branches: Vec::new(),
+            tags: Vec::new(),
+            remotes: (0..remotes)
+                .map(|i| RemoteInfo {
+                    name: format!("r{i}"),
+                    fetch_url: String::new(),
+                })
+                .collect(),
+            stashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn nothing_to_commit_offers_to_send_the_commits() {
+        let ahead = info(true, 2, 1, 1);
+        assert_eq!(
+            MainButton::choose("", true, Some(&ahead)),
+            MainButton::Sync {
+                behind: 1,
+                ahead: 2
+            }
+        );
+        assert_eq!(
+            MainButton::Sync {
+                behind: 0,
+                ahead: 2
+            }
+            .label(),
+            "Sync Changes 2\u{2191}"
+        );
+        // A message or changes keep Commit.
+        assert_eq!(
+            MainButton::choose("fix: x", true, Some(&ahead)),
+            MainButton::Commit { enabled: true }
+        );
+        assert_eq!(
+            MainButton::choose("", false, Some(&ahead)),
+            MainButton::Commit { enabled: false }
+        );
+        // Up to date: Commit, disabled.
+        assert_eq!(
+            MainButton::choose("", true, Some(&info(true, 0, 0, 1))),
+            MainButton::Commit { enabled: false }
+        );
+        // No upstream: publish the branch, or the repository without remotes.
+        assert_eq!(
+            MainButton::choose("", true, Some(&info(false, 0, 0, 1))),
+            MainButton::PublishBranch
+        );
+        assert_eq!(
+            MainButton::choose("", true, Some(&info(false, 0, 0, 0))),
+            MainButton::PublishRepository
+        );
+        // No commits yet (unborn branch): Commit.
+        let mut unborn = info(false, 0, 0, 1);
+        unborn.head = HeadState::Unborn("main".to_owned());
+        assert_eq!(
+            MainButton::choose("", true, Some(&unborn)),
+            MainButton::Commit { enabled: false }
+        );
     }
 }

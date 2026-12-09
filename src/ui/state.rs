@@ -167,6 +167,8 @@ pub enum WidgetId {
     ScmSync,
     /// «Publish Repository» of a repo without remotes.
     ScmPublishRepo,
+    /// The split button's «Sync Changes» / «Publish Branch» (v0.18.0).
+    ScmSyncChanges,
     /// «Initialize Repository» outside a repo.
     ScmInit,
     /// «Clone Repository» outside a repo.
