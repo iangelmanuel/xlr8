@@ -77,7 +77,7 @@
              Title="xlr8 Terminal"
              Description="Core xlr8 executable and Start Menu shortcut."
              Level="1"
-             Absent="disallow">
+             AllowAbsent="no">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentGroupRef Id="StartMenuShortcutComponents" />
       <Feature Id="AddToPath"

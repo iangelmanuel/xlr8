@@ -1301,8 +1301,13 @@ impl CodeBuffer {
         if is_open {
             let max_line = (origin.line + BRACKET_SCAN_LIMIT).min(self.lines.len() - 1);
             let mut depth = 0usize;
-            for l in origin.line..=max_line {
-                let s = &self.lines[l];
+            for (l, s) in self
+                .lines
+                .iter()
+                .enumerate()
+                .take(max_line + 1)
+                .skip(origin.line)
+            {
                 let start_b = if l == origin.line { origin.byte_col } else { 0 };
                 for (off, c) in s[start_b..].char_indices() {
                     if c == ch {

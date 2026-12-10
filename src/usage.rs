@@ -632,8 +632,12 @@ mod platform {
             let mut info: MachTaskBasicInfo = std::mem::zeroed();
             let mut count =
                 (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+            // `libc` deprecates `mach_task_self` in favour of the `mach2`
+            // crate; one call is not worth a new dependency.
+            #[allow(deprecated)]
+            let task = libc::mach_task_self();
             let kr = libc::task_info(
-                libc::mach_task_self(),
+                task,
                 MACH_TASK_BASIC_INFO,
                 (&mut info as *mut MachTaskBasicInfo).cast(),
                 &mut count,
