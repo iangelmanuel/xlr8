@@ -47,19 +47,19 @@ xlr8 --bench session
 
 ## Budgets and Reference Metrics
 
-Measured on a _release_ build (`lto = true`, `codegen-units = 1`, `strip = true`) on the reference machine (AMD Ryzen 7 7435HS, NVIDIA RTX 4050 Laptop, Vulkan, 165 Hz, Windows 11):
+Reference results for v0.21.0 on a _release_ build (`lto = true`, `codegen-units = 1`, `strip = true`). Exact figures vary by machine; reproduce them on yours with `xlr8 --bench perf` and the other `--bench` submodes:
 
 | Metric                                              | Budget / Target                | Measured Result                                                     |
 | --------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------- |
 | Idle CPU (10 s)                                     | 0 ms                           | **0.0 ms**                                                          |
 | Initial config load                                 | `< 5 ms`                       | **0.41 – 0.54 ms**                                                  |
 | `config.json` hot reload (including 25 ms debounce) | `< 100 ms`                     | **31 – 43 ms**                                                      |
-| p99 frame time during 100 MB dump (`--bench`)       | `< 8 ms`                       | **1.74 – 2.44 ms**                                                  |
-| Key → screen latency in editor (`--bench typing`)   | `< 5 ms`                       | **1.99 – 2.27 ms** (mean) / **4.01 – 4.52 ms** (p99)                |
+| p99 frame time during 100 MB dump (`--bench`)       | `< 8 ms`                       | **1.74 ms**                                                         |
+| Key → screen latency in editor (`--bench typing`)   | `< 5 ms`                       | **1.75 ms** (mean) / **3.13 ms** (p99)                              |
 | Shell integration overhead per prompt               | `< 5 ms`                       | **+1.2 to +2.7 ms** (PowerShell / Git Bash)                         |
-| Incremental session snapshot (100 new lines)        | `< 5 ms`                       | **2.53 ms**                                                         |
-| Max `Term` lock duration during snapshot            | `< 2 ms`                       | **1.81 ms**                                                         |
+| Incremental session snapshot (100 new lines)        | `< 5 ms`                       | **1.26 ms**                                                         |
+| Max `Term` lock duration during snapshot            | `< 2 ms`                       | **1.44 ms**                                                         |
 | p99 frame time saving session every 1 s             | `< 8 ms`                       | **2.55 ms**                                                         |
 | Literal search across 10,000 lines of scrollback    | `< 50 ms`                      | **~17 ms**                                                          |
 | Port scanner impact on PTY reads                    | `≥ 97%` of baseline throughput | **Below noise floor** (SIMD `memmem` skips lines without localhost) |
-| Release binary size (Windows, v0.15/v0.16)          | —                              | **~13.8 MB** (includes ~200 `two-face` grammars, logos, and `wry`)  |
+| Release binary size (Windows x64, v0.21.0)          | —                              | **15.5 MiB** (includes ~200 `two-face` grammars, logos, and `wry`)  |

@@ -1,0 +1,451 @@
+import type { JSX } from "preact"
+
+/* Lucide icons used by xlr8's interface (`src/ui/icons.rs`). */
+export type IconName =
+  | "square-terminal"
+  | "terminal"
+  | "list-tree"
+  | "git-compare"
+  | "chart-column"
+  | "globe"
+  | "settings"
+  | "panel-left"
+  | "panel-right"
+  | "pip"
+  | "plus"
+  | "close"
+  | "search"
+  | "git-branch"
+  | "folder"
+  | "chevron-down"
+  | "chevron-right"
+  | "check"
+  | "copy"
+  | "file"
+  | "rotate-ccw"
+  | "rotate-cw"
+  | "arrow-left"
+  | "arrow-right"
+  | "smartphone"
+  | "monitor"
+  | "external-link"
+  | "file-code"
+  | "pencil"
+  | "minus"
+  | "ellipsis"
+  | "upload"
+  | "sparkles"
+
+const PATHS: Record<IconName, JSX.Element> = {
+  "square-terminal": (
+    <>
+      <path d="m7 11 2-2-2-2" />
+      <path d="M11 13h4" />
+      <rect
+        width="18"
+        height="18"
+        x="3"
+        y="3"
+        rx="2"
+      />
+    </>
+  ),
+  terminal: (
+    <>
+      <path d="m4 17 6-6-6-6" />
+      <path d="M12 19h8" />
+    </>
+  ),
+  "list-tree": (
+    <>
+      <path d="M21 12h-8" />
+      <path d="M21 6H8" />
+      <path d="M21 18h-8" />
+      <path d="M3 6v4c0 1.1.9 2 2 2h3" />
+      <path d="M3 10v6c0 1.1.9 2 2 2h3" />
+    </>
+  ),
+  "git-compare": (
+    <>
+      <circle
+        cx="18"
+        cy="18"
+        r="3"
+      />
+      <circle
+        cx="6"
+        cy="6"
+        r="3"
+      />
+      <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+      <path d="M11 18H8a2 2 0 0 1-2-2V9" />
+    </>
+  ),
+  "chart-column": (
+    <>
+      <path d="M3 3v16a2 2 0 0 0 2 2h16" />
+      <path d="M18 17V9" />
+      <path d="M13 17V5" />
+      <path d="M8 17v-3" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle
+        cx="12"
+        cy="12"
+        r="10"
+      />
+      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+      <path d="M2 12h20" />
+    </>
+  ),
+  settings: (
+    <>
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle
+        cx="12"
+        cy="12"
+        r="3"
+      />
+    </>
+  ),
+  "panel-left": (
+    <>
+      <rect
+        width="18"
+        height="18"
+        x="3"
+        y="3"
+        rx="2"
+      />
+      <path d="M9 3v18" />
+    </>
+  ),
+  "panel-right": (
+    <>
+      <rect
+        width="18"
+        height="18"
+        x="3"
+        y="3"
+        rx="2"
+      />
+      <path d="M15 3v18" />
+    </>
+  ),
+  pip: (
+    <>
+      <path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4" />
+      <rect
+        width="10"
+        height="7"
+        x="12"
+        y="13"
+        rx="2"
+      />
+    </>
+  ),
+  plus: (
+    <>
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </>
+  ),
+  close: (
+    <>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </>
+  ),
+  search: (
+    <>
+      <circle
+        cx="11"
+        cy="11"
+        r="8"
+      />
+      <path d="m21 21-4.3-4.3" />
+    </>
+  ),
+  "git-branch": (
+    <>
+      <path d="M6 3v12" />
+      <circle
+        cx="18"
+        cy="6"
+        r="3"
+      />
+      <circle
+        cx="6"
+        cy="18"
+        r="3"
+      />
+      <path d="M18 9a9 9 0 0 1-9 9" />
+    </>
+  ),
+  folder: (
+    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+  ),
+  "chevron-down": <path d="m6 9 6 6 6-6" />,
+  "chevron-right": <path d="m9 18 6-6-6-6" />,
+  check: <path d="M20 6 9 17l-5-5" />,
+  copy: (
+    <>
+      <rect
+        width="14"
+        height="14"
+        x="8"
+        y="8"
+        rx="2"
+      />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </>
+  ),
+  file: (
+    <>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    </>
+  ),
+  "rotate-ccw": (
+    <>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+    </>
+  ),
+  "rotate-cw": (
+    <>
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+    </>
+  ),
+  "arrow-left": (
+    <>
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </>
+  ),
+  "arrow-right": (
+    <>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </>
+  ),
+  smartphone: (
+    <>
+      <rect
+        width="14"
+        height="20"
+        x="5"
+        y="2"
+        rx="2"
+      />
+      <path d="M12 18h.01" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect
+        width="20"
+        height="14"
+        x="2"
+        y="3"
+        rx="2"
+      />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+    </>
+  ),
+  "file-code": (
+    <>
+      <path d="M10 12.5 8 15l2 2.5" />
+      <path d="m14 12.5 2 2.5-2 2.5" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z" />
+      <path d="m15 5 4 4" />
+    </>
+  ),
+  minus: <path d="M5 12h14" />,
+  ellipsis: (
+    <>
+      <circle
+        cx="12"
+        cy="12"
+        r="1"
+      />
+      <circle
+        cx="19"
+        cy="12"
+        r="1"
+      />
+      <circle
+        cx="5"
+        cy="12"
+        r="1"
+      />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="m17 8-5-5-5 5" />
+      <path d="M12 3v12" />
+    </>
+  ),
+  sparkles: (
+    <>
+      <path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z" />
+    </>
+  ),
+  "external-link": (
+    <>
+      <path d="M15 3h6v6" />
+      <path d="M10 14 21 3" />
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </>
+  )
+}
+
+export function LucideIcon({
+  name,
+  size = 18
+}: {
+  name: IconName
+  size?: number
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class="shrink-0"
+    >
+      {PATHS[name]}
+    </svg>
+  )
+}
+
+/* Official tool logos, the same artwork xlr8 packs in `assets/brands/`. */
+export type BrandName = "xlr8" | "claude" | "pnpm" | "codex" | "powershell"
+
+const BRAND_SRC: Record<
+  Exclude<BrandName, "xlr8">,
+  { dark: string; light: string }
+> = {
+  claude: { dark: "/brands/claude.svg", light: "/brands/claude.svg" },
+  pnpm: { dark: "/brands/pnpm-dark.svg", light: "/brands/pnpm-light.svg" },
+  codex: { dark: "/brands/codex-dark.svg", light: "/brands/codex-light.svg" },
+  powershell: {
+    dark: "/brands/powershell.svg",
+    light: "/brands/powershell.svg"
+  }
+}
+
+export function BrandLogo({
+  brand,
+  size,
+  light = false,
+  opacity = 1
+}: {
+  brand: BrandName
+  size: number
+  light?: boolean
+  opacity?: number
+}) {
+  if (brand === "xlr8") return <Xlr8Logo size={size} />
+  const src = BRAND_SRC[brand]
+  return (
+    <img
+      src={light ? src.light : src.dark}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      decoding="async"
+      class="shrink-0 object-contain select-none"
+      style={{ width: size, height: size, opacity }}
+    />
+  )
+}
+
+/** The xlr8 logo: a pixel `>_` prompt on a black rounded tile. */
+export function Xlr8Logo({ size }: { size: number }) {
+  const chevron: Array<[number, number, number]> = [
+    [216.8, 290.6, 98.4],
+    [216.8, 339.8, 147.6],
+    [266, 389, 147.6],
+    [315.2, 438.2, 147.6],
+    [364.4, 487.4, 147.6],
+    [315.2, 536.6, 147.6],
+    [266, 585.8, 147.6],
+    [216.8, 635, 147.6],
+    [216.8, 684.2, 98.4]
+  ]
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 1024 1024"
+      aria-hidden="true"
+      class="shrink-0"
+    >
+      <rect
+        x="20"
+        y="20"
+        width="984"
+        height="984"
+        rx="220"
+        fill="#0a0a0a"
+        stroke="#262626"
+        stroke-width="32"
+      />
+      {chevron.map(([x, y, w]) => (
+        <rect
+          key={`${x}-${y}`}
+          x={x}
+          y={y}
+          width={w}
+          height="49.2"
+          fill="#519AFD"
+        />
+      ))}
+      <rect
+        x="548.9"
+        y="635"
+        width="258.3"
+        height="55.35"
+        fill="#E0E0E3"
+      />
+    </svg>
+  )
+}
+
+/** A colored file or folder icon (`assets/file-icons/`, `XLB1` sources). */
+export function FileIcon({ src, size = 16 }: { src: string; size?: number }) {
+  return (
+    <img
+      src={src}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      decoding="async"
+      class="shrink-0 select-none"
+      style={{ width: size, height: size }}
+    />
+  )
+}

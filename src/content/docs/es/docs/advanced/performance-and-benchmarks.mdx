@@ -48,19 +48,19 @@ xlr8 --bench session
 
 ## Presupuestos y métricas de referencia
 
-Resultados medidos en compilación _release_ (`lto = true`, `codegen-units = 1`, `strip = true`) sobre la máquina de referencia (AMD Ryzen 7 7435HS, NVIDIA RTX 4050 Laptop, Vulkan, 165 Hz, Windows 11):
+Resultados de referencia de v0.21.0 en compilación _release_ (`lto = true`, `codegen-units = 1`, `strip = true`). Las cifras exactas varían según el equipo; puedes reproducirlas en el tuyo con `xlr8 --bench perf` y los demás submodos de `--bench`:
 
 | Métrica                                                    | Presupuesto / Objetivo              | Resultado medido                                                     |
 | ---------------------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------- |
 | CPU en reposo (10 s)                                       | 0 ms                                | **0.0 ms**                                                           |
 | Carga inicial de configuración                             | `< 5 ms`                            | **0.41 – 0.54 ms**                                                   |
 | Hot reload de `config.json` (incluyendo debounce de 25 ms) | `< 100 ms`                          | **31 – 43 ms**                                                       |
-| Frame p99 durante volcado de 100 MB (`--bench`)            | `< 8 ms`                            | **1.74 – 2.44 ms**                                                   |
-| Latencia tecla → pantalla en editor (`--bench typing`)     | `< 5 ms`                            | **1.99 – 2.27 ms** (media) / **4.01 – 4.52 ms** (p99)                |
+| Frame p99 durante volcado de 100 MB (`--bench`)            | `< 8 ms`                            | **1.74 ms**                                                          |
+| Latencia tecla → pantalla en editor (`--bench typing`)     | `< 5 ms`                            | **1.75 ms** (media) / **3.13 ms** (p99)                              |
 | Sobrecarga de integración de shell por prompt              | `< 5 ms`                            | **+1.2 a +2.7 ms** (PowerShell / Git Bash)                           |
-| Snapshot incremental de sesión (100 líneas nuevas)         | `< 5 ms`                            | **2.53 ms**                                                          |
-| Lock máximo sobre `Term` durante snapshot                  | `< 2 ms`                            | **1.81 ms**                                                          |
+| Snapshot incremental de sesión (100 líneas nuevas)         | `< 5 ms`                            | **1.26 ms**                                                          |
+| Lock máximo sobre `Term` durante snapshot                  | `< 2 ms`                            | **1.44 ms**                                                          |
 | Frame p99 guardando sesión cada 1 s                        | `< 8 ms`                            | **2.55 ms**                                                          |
 | Búsqueda literal sobre 10 000 líneas de scrollback         | `< 50 ms`                           | **~17 ms**                                                           |
 | Impacto del escáner de puertos en lectura PTY              | `≥ 97 %` del throughput sin escáner | **Por debajo del ruido** (`memmem` SIMD salta líneas sin host local) |
-| Tamaño del binario release (Windows, v0.15/v0.16)          | —                                   | **~13.8 MB** (incluye ~200 gramáticas `two-face`, logos y `wry`)     |
+| Tamaño del binario release (Windows x64, v0.21.0)          | —                                   | **15.5 MiB** (incluye ~200 gramáticas `two-face`, logos y `wry`)     |

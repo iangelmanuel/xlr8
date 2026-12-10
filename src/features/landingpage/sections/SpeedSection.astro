@@ -15,28 +15,36 @@ const copy =
         body: "Sin Electron ni Chromium. Abre al instante, dibuja en GPU y no consume batería cuando no escribes.",
         metrics: [
           {
-            target: 1.84,
+            target: 1.74,
             decimals: 2,
             suffix: " ms",
-            label: "por frame a 165 Hz"
+            label: "p99 por frame volcando 100 MB"
           },
           {
-            target: 0.0,
-            decimals: 1,
+            target: 1.75,
+            decimals: 2,
             suffix: " ms",
-            label: "de CPU en reposo"
+            label: "de la tecla a la pantalla"
           },
           {
-            target: 13.8,
+            target: 15.5,
             decimals: 1,
-            suffix: " MB",
+            suffix: " MiB",
             label: "binario nativo en Rust"
           }
         ],
+        detailsTitle: "Más medidas de v0.21.0",
+        details: [
+          { label: "Tab en una carpeta de 500 entradas", value: "1.1 ms" },
+          { label: "Abrir un archivo de 10 000 líneas", value: "9.77 ms" },
+          { label: "Árbol de un repo de 50 000 archivos", value: "35.2 ms" },
+          { label: "Guardar la sesión (100 líneas nuevas)", value: "1.26 ms" }
+        ],
+        hardware: "Reproducible con xlr8 --bench perf",
         budgetTitle: "Presupuesto de frame (volcado real de 100 MB)",
         lowerBetter: "Menor es mejor",
-        limit165: "Límite 165 Hz",
-        limit60: "Límite 60 Hz"
+        limit144: "Monitor de 144 Hz",
+        limit60: "Monitor de 60 Hz"
       }
     : {
         sectionId: "speed",
@@ -44,28 +52,36 @@ const copy =
         body: "No Electron, no Chromium. Opens instantly, renders on the GPU, and draws zero CPU when you aren't typing.",
         metrics: [
           {
-            target: 1.84,
+            target: 1.74,
             decimals: 2,
             suffix: " ms",
-            label: "per frame at 165 Hz"
+            label: "p99 per frame dumping 100 MB"
           },
           {
-            target: 0.0,
-            decimals: 1,
+            target: 1.75,
+            decimals: 2,
             suffix: " ms",
-            label: "CPU while idle"
+            label: "from keypress to screen"
           },
           {
-            target: 13.8,
+            target: 15.5,
             decimals: 1,
-            suffix: " MB",
+            suffix: " MiB",
             label: "native Rust binary"
           }
         ],
+        detailsTitle: "More from v0.21.0",
+        details: [
+          { label: "Tab in a 500-entry folder", value: "1.1 ms" },
+          { label: "Open a 10,000-line file", value: "9.77 ms" },
+          { label: "Tree of a 50,000-file repo", value: "35.2 ms" },
+          { label: "Save the session (100 new lines)", value: "1.26 ms" }
+        ],
+        hardware: "Reproducible with xlr8 --bench perf",
         budgetTitle: "Frame budget (real 100 MB dump)",
         lowerBetter: "Lower is better",
-        limit165: "165 Hz limit",
-        limit60: "60 Hz limit"
+        limit144: "144 Hz monitor",
+        limit60: "60 Hz monitor"
       }
 ---
 
@@ -111,7 +127,7 @@ const copy =
       ))}
     </div>
 
-    {/* Clean borderless 165 Hz Frame Budget Scale */}
+    {/* Frame budget against common refresh rates */}
     <div
       data-gsap="reveal"
       class="mt-14 max-w-3xl"
@@ -125,27 +141,27 @@ const copy =
         <div>
           <div class="mb-2 flex items-baseline justify-between">
             <span class="text-white">xlr8 p99</span>
-            <span class="text-xlr8-blue tabular-nums">1.84 ms</span>
+            <span class="text-xlr8-blue tabular-nums">1.74 ms</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#121212]">
             <div
               data-gsap="bar"
               class="h-full rounded-full bg-xlr8-blue"
-              style="width: 11%"
+              style="width: 10.4%"
             />
           </div>
         </div>
 
         <div>
           <div class="mb-2 flex items-baseline justify-between text-xlr8-muted">
-            <span>{copy.limit165}</span>
-            <span class="tabular-nums">6.06 ms</span>
+            <span>{copy.limit144}</span>
+            <span class="tabular-nums">6.94 ms</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#121212]">
             <div
               data-gsap="bar"
               class="h-full rounded-full bg-[#383838]"
-              style="width: 36%"
+              style="width: 41.6%"
             />
           </div>
         </div>
@@ -164,6 +180,25 @@ const copy =
           </div>
         </div>
       </div>
+    </div>
+
+    {/* A few more figures, in two hairline columns */}
+    <div
+      data-gsap="reveal"
+      class="mt-14 max-w-3xl"
+    >
+      <div class="mb-3 flex items-baseline justify-between font-mono text-xs text-xlr8-dim">
+        <span>{copy.detailsTitle}</span>
+        <span>{copy.hardware}</span>
+      </div>
+      <dl class="grid border-t border-xlr8-border/60 sm:grid-cols-2 sm:gap-x-10">
+        {copy.details.map((d) => (
+          <div class="flex items-baseline justify-between gap-4 border-b border-xlr8-border/60 py-3">
+            <dt class="text-sm text-xlr8-muted">{d.label}</dt>
+            <dd class="font-mono text-sm text-white tabular-nums">{d.value}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   </div>
 </section>

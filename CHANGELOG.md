@@ -5,6 +5,25 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- Demo interactiva del hero reconstruida sobre el diseño real de **xlr8 v1.0** (`src/features/landingpage/components/terminal-demo/`): barra superior con semáforos de macOS, panel **Sessions** con grupos, **mosaico** de ventanas (terminales, editor de código con pestañas y ventana de diff), línea de estado y panel de herramientas con **Source Control** (stage, commit con mensaje generado, sync y gráfico de commits), **Files** (árbol con iconos a color) y **Browser** conectado al servidor de `pnpm dev`.
+- Sesiones simuladas de **Claude Code** (cabecera compacta con Clawd, herramientas `●`/`⎿`, diffs, `∴ Thought`, spinner e interrupción con `Esc`), **Codex CLI** y **pnpm dev** con salida de Next.js, `Ctrl+C` y peticiones `GET` desde el navegador integrado.
+- Logos oficiales de herramientas (`public/brands/`) e iconos de archivos y carpetas generados con el script de xlr8 (`public/file-icons/`), con sus avisos de licencia.
+- Notas de versión de `v0.17.0`, `v0.18.0`, `v0.19.0`, `v0.20.0`, `v0.20.1`, `v0.21.0`, `v0.22.0` y `v1.0.0` en español e inglés.
+
+### Changed
+
+- `SpeedSection.astro` muestra las métricas de `v1.0` (frame p99, latencia tecla a pantalla, binario y una lista breve de medidas) como datos de referencia reproducibles con `xlr8 --bench perf`, sin nombrar hardware concreto; el presupuesto por frame se compara con monitores de 144 Hz y 60 Hz.
+- La página de documentación de rendimiento (`performance-and-benchmarks.mdx`, en y es) usa las cifras de `v0.21.0` y deja de citar una máquina de referencia.
+- Texto de ayuda bajo la demo actualizado en `HeroSection.astro`.
+
+### Removed
+
+- `PerformanceSection.astro`, `PerformanceBenchmarks.tsx` y los datos `BENCHMARK_SUITES`, `DEMO_FILES`, `DEMO_DIFFS`, `QUICK_COMMANDS` y `KNOWN_COMMANDS` de `landing.ts`, que ya no se usaban.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

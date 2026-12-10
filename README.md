@@ -93,12 +93,15 @@ paralelo, y luego `build`, en cada push y pull request a `main`.
 xlr8-website/
 ├── .github/                  CI, Dependabot, FUNDING y plantillas de Issues/PR
 ├── public/                   Favicons, brand/logo.png y opengraph-image.png
+│   ├── brands/               Logos oficiales de herramientas (Claude, Codex, pnpm, PowerShell)
+│   └── file-icons/           Iconos de archivos y carpetas de xlr8 (variantes clara y oscura)
 ├── src/
 │   ├── components/seo/       BaseHead.astro y JsonLd.astro
 │   ├── config/site.ts        SITE: identidad, enlaces y configuración SEO
 │   ├── features/
 │   │   ├── documentation/    components/ y sections/ de la documentación
 │   │   └── landingpage/      components/ y sections/ de la landing page
+│   │       └── components/terminal-demo/  Demo interactiva de xlr8 (mosaico, Source Control, agentes)
 │   ├── layouts/Layout.astro  Layout raíz, metadatos y JSON-LD
 │   ├── libs/                 dom.ts, clipboard.ts, storage.ts y seo.ts
 │   ├── pages/                Rutas públicas, manifest, robots.txt y sitemap.xml
