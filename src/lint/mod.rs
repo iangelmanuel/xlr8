@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod cli;
+pub mod format;
 pub mod local;
 
 #[cfg(test)]
@@ -35,6 +36,18 @@ pub struct CustomLinterConfig {
     pub format: LinterOutputFormat,
     #[serde(default)]
     pub pattern: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// Custom formatter configuration under `code_editor.formatters` in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
+pub struct CustomFormatterConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
     #[serde(default)]
     pub disabled: bool,
 }
