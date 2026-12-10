@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
+First stable multi-platform release of `xlr8` ([SPEC 21](specs/21-release-1-0-multiplataforma.md)), culminating twenty-one specs from `v0.1.0` to `v1.0.0`.
+
+### Highlights (`0.1.0` → `1.0.0`)
+
+- **High-performance GPU terminal:** custom `wgpu` cell renderer with instanced glyph atlas, SDF UI toolkit, damaged-line redraws, gap-free procedural box/block/mosaic/Braille/Powerline drawing, kitty keyboard protocol, `win32-input-mode`, truecolor, SGR 58 underlines, CJK/wide characters, and zero-CPU idle.
+- **Command blocks, input editor & instant completion:** non-invasive shell integration (`pwsh`, Windows PowerShell 5.1, `bash`/Git Bash, `zsh`, `fish`), navigable command blocks, multiline input editor with syntax highlighting, frecency history, ghost text, single-press `Tab` completion, and fuzzy `Ctrl+R` search.
+- **Workspaces, sessions & detachable windows:** mosaic terminal tiling, groups, pop-out OS windows for terminals/editor/diffs/tools panel, background session persistence (`session.json`) with safe `Ctrl+C` close, and desktop notifications.
+- **Built-in developer tools:** `.gitignore`-aware Files explorer with full CRUD and 53 colored icons, multi-tab code editor with ~200 grammars, local validation (JSON/JSONC/TOML/YAML), external CLI linters, Problems tray, stdin/stdout formatting, local word completion, full Git Source Control panel (with hunk staging, commit graph, and optional OpenRouter AI commit messages), docked/floating localhost browser preview, and local command/AI usage Stats.
+- **Customization & themes:** hot-reloaded `config.json` with JSON Schema, 10 bundled themes (`theme.json`), visual Settings center, theme editor, keybinding editor, and single-file settings export/import.
+
+### Added
+
+- **10-tab idle memory measurement in `xlr8 --bench perf` (`src/bench.rs`, `src/app/bench_perf.rs`, `src/app.rs`):** after the 1-tab idle window, opens 9 additional default-profile tabs, waits for stabilization (2 s), and reports `idle_10_tabs_rss_bytes` and `idle_10_tabs_private_bytes`.
+- **Terminal comparison script (`scripts/bench-compare.ps1`) & `v1.0.0` audit (`docs/PERFORMANCE.md`):** reproducible Windows comparison against Windows Terminal, Alacritty, and WezTerm (marking uninstalled terminals `N/A`), plus full `v1.0.0` no-regression benchmark tables.
+- **Multi-platform release workflow & native packaging (`.github/workflows/release.yml`, `packaging/`, `build.rs`):** automated tag-triggered (`v*.*.*`) and dry-run (`workflow_dispatch`) builds producing:
+  - Windows (`x86_64`): portable `.zip` and WiX `.msi` installer (`packaging/windows/main.wxs`) with Start Menu shortcut, optional `PATH` registration, clean uninstall, and complete PE metadata/icon in `build.rs`.
+  - macOS (universal `aarch64` + `x86_64` via `lipo`): `xlr8.app` (`packaging/macos/Info.plist`, `xlr8.icns`) packaged in `.dmg`.
+  - Linux (`x86_64`, `browser` feature enabled): `.tar.gz`, `.deb` (`Depends: libwebkit2gtk-4.1-0, libgtk-3-0`, `.desktop`, AppStream metainfo, icon), and `.AppImage`.
+  - `SHA256SUMS.txt` and automatic release notes extracted from `CHANGELOG.md`.
+- **Third-party license inventory (`scripts/gen_third_party_licenses.py`, `THIRD_PARTY_LICENSES.md`):** reproducible audit consolidating all bundled asset notices and all 656 resolved crates from `cargo metadata`.
+- **Community & documentation (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `docs/FAQ.md`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`):** Contributor Covenant v2.1, GitHub Security Advisories policy, spec-driven contribution guide, issue/PR templates, FAQ (including macOS Gatekeeper and Linux WebKitGTK), and updated `v1.0.0` `README.md`.
+
+### Changed
+
+- **Pre-1.0 code & logging cleanup (`src/`):** eliminated remaining fallible `.unwrap()`/`.expect()` calls on production paths and demoted routine startup/lifecycle `info!` logs to `debug!` so `RUST_LOG=info` stays quiet during normal runs.
+- **Dependencies (`Cargo.lock`):** updated 40 crates to their latest Rust `1.85` (MSRV) compatible versions while preserving all documented version pins in `Cargo.toml`.
+
+### Performance
+
+- Full `release` audit (`--bench`, `typing`, `files`, `session`, `perf`) confirmed zero regressions against `v0.21.0`/`v0.22.0`: `first_frame_ms` `1,269–1,526 ms`, `frame_p99_ms` `1.77 ms` on 100 MB dump, `startup_pty_resizes = 1`, `idle_10_tabs_rss` `+3.2–4.0 MiB` over 1 tab (~2.2 MiB private per extra tab), and faster startup than Windows Terminal (`1,394.8 ms` vs `1,524.4 ms`).
+
 ## [0.22.0] - 2026-12-10
 
 Built-in editor diagnostics, external CLI linters, collapsible Problems tray, stdin/stdout document formatting, and local word completion ([SPEC 19](specs/19-linter-diagnosticos-y-apoyo-editor.md)).
@@ -641,7 +674,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/iangelmanuel/xlr8/compare/v0.22.0...v1.0.0
 [0.22.0]: https://github.com/iangelmanuel/xlr8/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/iangelmanuel/xlr8/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/iangelmanuel/xlr8/compare/v0.19.0...v0.20.0

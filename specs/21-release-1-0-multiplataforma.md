@@ -1,6 +1,6 @@
 # SPEC 21 — Release 1.0 multiplataforma
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 01–20 (todas las specs anteriores, incluida SPEC 19 implementada en `v0.22.0`)
 > **Fecha:** 2026-12-10
 > **Versión:** v1.0.0
@@ -128,18 +128,18 @@ No se introducen formatos persistentes de usuario. Los artefactos de empaquetado
 
 ## Criterios de aceptación
 
-- [ ] `xlr8 --bench perf` reporta memoria en reposo con 1 pestaña y con 10 pestañas (`idle_10_tabs_rss_bytes`, `idle_10_tabs_private_bytes`), además de `first_frame_ms`, CPU en reposo y latencia de `Tab`.
-- [ ] Ningún benchmark (`--bench`, `typing`, `files`, `session`, `perf`) empeora respecto a la línea base de `v0.22.0` (ni respecto a `v0.21.0`).
-- [ ] `docs/PERFORMANCE.md` incluye la tabla final de `v1.0.0` y la comparativa con Windows Terminal, Alacritty y WezTerm (o `N/A` justificado para los no disponibles en la máquina de pruebas).
-- [ ] `.github/workflows/release.yml` se dispara al hacer push de un tag `v*.*.*` y genera los 6 artefactos de los 3 SO (`.zip`, `.msi`, `.dmg` universal, `.tar.gz`, `.deb`, `.AppImage`), `SHA256SUMS.txt` y las notas de release extraídas de `CHANGELOG.md`.
-- [ ] Cada binario/instalador de los 3 SO se instala y arranca correctamente en una máquina limpia (o runner/VM limpia) mostrando el icono y metadatos de `xlr8`.
-- [ ] `assets/logo/xlr8.{ico,icns,png}` existen y el ejecutable de Windows embebe icono, nombre, descripción y versión `1.0.0`.
-- [ ] `README.md` está actualizado para `v1.0.0` con capturas/GIF, funcionalidades, instalación por SO (incluyendo nota de Gatekeeper en macOS y dependencias Linux) y atajos principales.
-- [ ] Existen y están actualizados `docs/configuration.md`, `docs/themes.md`, `docs/design.md`, `docs/shortcuts.md`, `docs/shell-integration.md`, `docs/PERFORMANCE.md` y `docs/FAQ.md`.
-- [ ] Existen `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,config.yml}` y `.github/PULL_REQUEST_TEMPLATE.md`.
-- [ ] No quedan `.unwrap()` falibles en rutas de producción de `src/` ni logs `info!`/`warn!` ruidosos en ejecución normal.
-- [ ] `THIRD_PARTY_LICENSES.md` recoge todas las licencias de assets y dependencias Rust, y `Cargo.lock` compila con MSRV `1.85` (`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` en verde).
-- [ ] `Cargo.toml` marca `version = "1.0.0"`, `CHANGELOG.md` contiene `## [1.0.0]` con el resumen desde `0.1.0`, y `README.md` y `docs/ROADMAP.md` reflejan `v1.0.0`.
+- [x] `xlr8 --bench perf` reporta memoria en reposo con 1 pestaña y con 10 pestañas (`idle_10_tabs_rss_bytes`, `idle_10_tabs_private_bytes`), además de `first_frame_ms`, CPU en reposo y latencia de `Tab`.
+- [x] Ningún benchmark (`--bench`, `typing`, `files`, `session`, `perf`) empeora respecto a la línea base de `v0.22.0` (ni respecto a `v0.21.0`).
+- [x] `docs/PERFORMANCE.md` incluye la tabla final de `v1.0.0` y la comparativa con Windows Terminal, Alacritty y WezTerm (o `N/A` justificado para los no disponibles en la máquina de pruebas).
+- [ ] `.github/workflows/release.yml` se dispara al hacer push de un tag `v*.*.*` y genera los 6 artefactos de los 3 SO (`.zip`, `.msi`, `.dmg` universal, `.tar.gz`, `.deb`, `.AppImage`), `SHA256SUMS.txt` y las notas de release extraídas de `CHANGELOG.md`. *(Workflow creado; verificar en GitHub Actions mediante `workflow_dispatch` y al empujar el tag `v1.0.0`.)*
+- [ ] Cada binario/instalador de los 3 SO se instala y arranca correctamente en una máquina limpia (o runner/VM limpia) mostrando el icono y metadatos de `xlr8`. *(Verificación manual tras generar los artefactos en CI.)*
+- [x] `assets/logo/xlr8.{ico,icns,png}` existen y el ejecutable de Windows embebe icono, nombre, descripción y versión `1.0.0`.
+- [ ] `README.md` está actualizado para `v1.0.0` con capturas/GIF, funcionalidades, instalación por SO (incluyendo nota de Gatekeeper en macOS y dependencias Linux) y atajos principales. *(`README.md` actualizado; falta añadir las capturas/GIF manuales en `assets/screenshots/` antes de etiquetar `v1.0.0`.)*
+- [x] Existen y están actualizados `docs/configuration.md`, `docs/themes.md`, `docs/design.md`, `docs/shortcuts.md`, `docs/shell-integration.md`, `docs/PERFORMANCE.md` y `docs/FAQ.md`.
+- [x] Existen `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,config.yml}` y `.github/PULL_REQUEST_TEMPLATE.md`.
+- [x] No quedan `.unwrap()` falibles en rutas de producción de `src/` ni logs `info!`/`warn!` ruidosos en ejecución normal.
+- [x] `THIRD_PARTY_LICENSES.md` recoge todas las licencias de assets y dependencias Rust, y `Cargo.lock` compila con MSRV `1.85` (`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` en verde).
+- [x] `Cargo.toml` marca `version = "1.0.0"`, `CHANGELOG.md` contiene `## [1.0.0]` con el resumen desde `0.1.0`, y `README.md` y `docs/ROADMAP.md` reflejan `v1.0.0`.
 
 ## Decisiones
 

@@ -27,7 +27,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 18 | Editor de código multipestaña con ayudas locales y guardado atómico, tema de sintaxis Vercel Docs en `xlr8 Dark`/`Light`, CRUD y drag & drop en Files e iconos a color por lenguaje y carpeta | v0.20.0 | Implementado |
 | 19 | Validación sintáctica (JSON/TOML/YAML) y linters CLI externos bajo un sistema unificado de diagnósticos | v0.22.0 | Implementado |
 | 20 | Optimización de rendimiento, consumo de RAM/VRAM/CPU, arranque, tamaño del binario y autocompletado `Tab` instantáneo (`--bench perf`) | v0.21.0 | Implementado |
-| 21 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 21 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Implementado |
 
 ## Fixes pendientes (patch)
 
@@ -121,4 +121,6 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Patrones de exclusión del historial configurables | SPEC 09 solo excluye los comandos con espacio inicial. |
 | Sincronizar el historial entre máquinas | Fuera de SPEC 09; hoy se mueve con `--export-settings` / `--import-settings`. |
 | Scroll con la rueda en el popup de `Tab` y popup "cargando" en carpetas aún sin caché | SPEC 09 hace scroll solo con el teclado; el primer `Tab` en una carpeta no listada pide el listado y el siguiente ya completa. |
-| winget / Homebrew / AUR, autoactualización, firma de código | Distribución. |
+| Autoactualización integrada | Comprobación de nuevas versiones y descarga automática desde la app (fuera de SPEC 21). |
+| Firma de código y notarización | Certificado Authenticode en Windows y Apple Developer ID + notarización en macOS (fuera de SPEC 21). |
+| Publicación en gestores de paquetes | `winget`, `Homebrew`, `AUR`, `Flathub` y `crates.io` (fuera de SPEC 21). |

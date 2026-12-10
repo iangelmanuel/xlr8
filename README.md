@@ -1,83 +1,84 @@
-<p align="center"><img src="assets/logo/xlr8-256.png" width="128" height="128" alt="xlr8 logo"></p>
+<div align="center">
 
-<h1 align="center">xlr8</h1>
+<img src="assets/logo/xlr8-256.png" width="112" height="112" alt="xlr8 logo">
 
-<p align="center">
-  <strong>accelerate</strong>, shortened. A blazing fast, GPU-accelerated, all-in-one terminal emulator written in Rust.
+# xlr8
+
+**accelerate**, shortened. A blazing fast, GPU-accelerated terminal emulator written in Rust.
+
+<p>
+  <a href="https://github.com/iangelmanuel/xlr8/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-3b82f6?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/iangelmanuel/xlr8/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/iangelmanuel/xlr8/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Platforms">
+  <a href="https://buymeacoffee.com/iangelmanuel"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-iangelmanuel-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/iangelmanuel/xlr8/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version 1.0.0"></a>
-  <a href="https://github.com/iangelmanuel/xlr8/actions/workflows/ci.yml"><img src="https://github.com/iangelmanuel/xlr8/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey" alt="Platforms">
+<p>
+  <a href="#features">Features</a> •
+  <a href="#installation">Installation</a> •
+  <a href="#configuration">Configuration</a> •
+  <a href="#keyboard-shortcuts">Shortcuts</a> •
+  <a href="#performance">Performance</a> •
+  <a href="#documentation">Docs</a> •
+  <a href="#author--support">Support</a>
 </p>
+
+<br>
+
+<img src="assets/screenshots/hero-workspace.webp" width="880" alt="xlr8 workspace showing Sessions sidebar with tool logos, GPU terminal running pnpm dev, built-in localhost browser preview, and Git Source Control panel">
+
+</div>
 
 ---
 
-`xlr8` combines a high-throughput `wgpu` terminal with command blocks, a
-built-in multiline input editor, mosaic workspaces, a file explorer and code
-editor with diagnostics, Git source control, session persistence, a built-in
-localhost browser, and usage/AI stats — all native, local-first, and
-hot-reloaded from plain JSON.
-
-## Showcase
-
-<!-- Capture and place hero-mosaic.png, editor-diagnostics.png, source-control-browser.png, and demo.gif in assets/screenshots/ before tagging v1.0.0 -->
-
-| TUI drawing & sharp text | Modern pure-black UI |
-| --- | --- |
-| ![TUIs with built-in drawing characters](docs/images/spec-11/tuis-after.png) | ![xlr8 workspace](docs/images/spec-12/after/window-dark-100.png) |
-
-| Settings & Theme Gallery | Keybindings & `config.json` |
-| --- | --- |
-| ![Settings](docs/screenshots/settings.png) | ![Keybindings](docs/screenshots/keybindings.png) |
-
-See [`assets/screenshots/`](assets/screenshots/README.md) for the `v1.0.0`
-release capture checklist.
+**xlr8** is a cross-platform, GPU-accelerated terminal emulator built in Rust with `wgpu`. It pairs a low-latency VT terminal engine with modern developer ergonomics — command blocks, a multiline input editor, mosaic workspaces, a file explorer and code editor with diagnostics, Git source control, session persistence, and a built-in localhost browser — configured from plain, hot-reloaded JSON.
 
 ## Features
 
-### Fast GPU Terminal & Rendering
-- **`wgpu` GPU renderer:** instanced glyph atlas and SDF UI primitives, damaged-line redraws only, `p99 < 2 ms` under 100 MB PTY load, and zero redraws / ~0 % CPU at rest ([`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)).
-- **Complete VT & keyboard support:** truecolor, 256/16 colors, 5 underline styles (`SGR 58`), CJK/wide characters, combining marks, font fallback, kitty keyboard protocol, `win32-input-mode` on Windows, clickable URLs (`OSC 8`), and mouse support for TUIs (`vim`, `htop`, Claude Code, Codex CLI).
-- **Gap-free TUI art:** box drawing, block, sextant, smooth mosaic, octant, Braille, and Powerline glyphs drawn procedurally at exact cell dimensions (`font.builtin_box_drawing`).
+### Terminal & GPU Rendering
+- **Custom `wgpu` engine:** instanced glyph atlas and SDF UI toolkit, damaged-line redraws only, `frame p99 < 2 ms` under heavy PTY load, and zero redraws at rest.
+- **Full VT & keyboard protocol support:** truecolor, 256/16 colors, 5 underline styles (`SGR 58`), wide/CJK characters, combining marks, font fallback, kitty keyboard protocol, `win32-input-mode` on Windows, clickable URLs (`OSC 8`), and TUI mouse reporting (`vim`, `htop`, Claude Code, Codex CLI).
+- **Procedural drawing glyphs:** gap-free box drawing, blocks, sextants, smooth mosaics, octants, Braille, and Powerline glyphs rendered at exact cell dimensions (`font.builtin_box_drawing`).
 
-### Command Blocks, Input Editor & Smart Completion
-- **Command blocks:** non-invasive shell integration (`pwsh`, Windows PowerShell 5.1, `bash`/Git Bash, `zsh`, `fish`) without touching your dotfiles — each command becomes a navigable block with `cwd`, git branch, duration, exit badge, sticky header, and quick actions ([`docs/shell-integration.md`](docs/shell-integration.md)).
-- **Multiline input editor:** fixed bottom card with lexical syntax highlighting, undo/redo, selection, and automatic hand-off to running commands and full-screen TUIs.
-- **Instant local completion & history:** frecency-ranked persistent history (exit code `0` only; leading space stays private), ghost text (`→`/`End`, `Ctrl+→`), single-press `Tab` completion (executables, directories, git branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets, `cargo` subcommands), and fuzzy `Ctrl+R` search.
+### Shell Integration & Productivity
+- **Command blocks:** non-invasive shell integration for `pwsh`, Windows PowerShell 5.1, `bash` (including Git Bash), `zsh`, and `fish` without modifying your dotfiles — each command becomes a navigable block with `cwd`, git branch, duration, exit badge, sticky header, and quick actions.
+- **Built-in multiline input editor:** syntax-highlighted input card with undo/redo, selection, and automatic hand-off to running commands and full-screen TUIs.
+- **Local history & instant completion:** frecency-ranked persistent history (exit code `0` only; leading space stays private), ghost text (`→`/`End`, `Ctrl+→`), single-press `Tab` completion (executables, directories, git branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets, `cargo` subcommands), and fuzzy `Ctrl+R` search.
 
-### Workspaces, Sessions & Built-in Tools
-- **Mosaic, groups & detachable windows:** tile terminals side by side in rounded windows, organize them into groups (`Ctrl+Shift+G`), pop any terminal, editor, diff, or tools panel out into its own OS window (multi-monitor friendly), and drag it back to dock.
-- **Session persistence & safe close:** automatically restores windows, tabs, groups, open files/diffs, and colored scrollback snapshots off the UI thread; closes running processes gracefully with `Ctrl+C` ([`docs/sessions.md`](docs/sessions.md)).
-- **Files explorer & multi-tab code editor:** lazy `.gitignore`-aware file tree with fuzzy 50k-file search, full CRUD (create, rename, duplicate, trash/delete, drag & drop), 53 colored file/folder icons, multi-tab editing with ~200 syntax grammars, Find & Replace, atomic save, instant local validation (JSON/JSONC/TOML/YAML), external CLI linters (`biome`, `eslint`, `tsc`, `ruff`, `cargo check`), collapsible Problems tray (`F8` / `Ctrl+Shift+M`), stdin/stdout formatting (`Shift+Alt+F`), and local word completion (`Ctrl+Space`) ([`docs/editor.md`](docs/editor.md)).
-- **Source Control (`Ctrl+Shift+X`):** stage/unstage/discard by file or hunk, commit/amend/undo, branch picker, sync/pull/push/fetch, stashes, merge/rebase conflict view, tags, remotes, visual commit graph, GitHub publish via `gh`, and optional AI commit messages via OpenRouter with OS keyring storage ([`docs/source-control.md`](docs/source-control.md)).
-- **Built-in localhost browser (`Ctrl+Shift+B`):** docked or floating webview (`WebView2` / `WKWebView` / `WebKitGTK`) that auto-detects local dev servers in your tabs, reloads on restart, and includes DevTools (`F12`), console error badge, and responsive viewports.
-- **Stats & AI usage:** local command analytics plus token/cost/task tracking from local Claude Code, Codex CLI, Gemini CLI, and OpenCode logs — nothing leaves your machine.
-- **Settings center & themes (`Ctrl+,`):** GUI for every `config.json` option, 10 bundled themes (including Vercel Docs Geist syntax in `xlr8 Dark`/`Light`), live theme editor, keybinding editor, `config.json` editor with schema validation, and single-file `--export-settings` / `--import-settings` ([`docs/configuration.md`](docs/configuration.md), [`docs/themes.md`](docs/themes.md)).
+### Workspaces & Built-in Dev Tools
+- **Mosaic, groups & detachable windows:** tile terminals in rounded windows, organize them into groups, pop any terminal, editor, diff, or tools panel out into its own OS window, and drag it back to dock.
+- **Session persistence & safe close:** automatically restores windows, tabs, groups, open files/diffs, and colored scrollback snapshots off the UI thread; stops running commands gracefully with `Ctrl+C`.
+- **Files explorer & code editor:** `.gitignore`-aware file tree with fuzzy 50k-file search, full CRUD + drag & drop, 53 colored file/folder icons, multi-tab code editor (~200 grammars), Find & Replace, atomic save, instant local validation (JSON/JSONC/TOML/YAML), external CLI linters (`biome`, `eslint`, `tsc`, `ruff`, `cargo check`), Problems tray (`F8` / `Ctrl+Shift+M`), stdin/stdout formatting (`Shift+Alt+F`), and local word completion (`Ctrl+Space`).
+- **Source Control (`Ctrl+Shift+X`):** file/hunk staging and discard, commit/amend/undo, branch picker, pull/push/fetch/sync, stashes, conflict handling, tags, remotes, commit graph, GitHub publish via `gh`, and optional AI commit messages via OpenRouter (key stored in OS keyring).
+- **Built-in localhost browser (`Ctrl+Shift+B`):** docked or floating webview that auto-detects local dev servers in your tabs, reloads on restart, and includes DevTools (`F12`), console error badge, and responsive viewports.
+- **Local Stats:** command analytics plus token/cost/task tracking from local Claude Code, Codex CLI, Gemini CLI, and OpenCode logs — nothing leaves your machine.
+
+### Customization
+- **Hot-reloaded JSON:** `config.json` and `themes/*.json` apply immediately on save with JSON Schema validation.
+- **Visual Settings center (`Ctrl+,`):** GUI for every option, 10 bundled themes (`xlr8 Dark`, `xlr8 Light`, `xlr8 Mono`, `Catppuccin`, `Dracula`, `Nord`, `Gruvbox Dark`, `Tokyo Night`), live theme editor, keybinding editor, and single-file `--export-settings` / `--import-settings`.
 
 ## Installation
 
-Download the latest release from [**GitHub Releases**](https://github.com/iangelmanuel/xlr8/releases/latest) and verify checksums against `SHA256SUMS.txt`.
+Download prebuilt binaries and installers from [**GitHub Releases**](https://github.com/iangelmanuel/xlr8/releases/latest) and verify checksums against `SHA256SUMS.txt`.
 
 ### Windows (`x86_64`)
 
-- **Installer (recommended):** download `xlr8-v1.0.0-windows-x86_64.msi` and run it. Installs to `Program Files\xlr8`, adds a Start Menu shortcut, optionally adds `xlr8` to `PATH`, and provides a clean uninstaller.
-- **Portable:** download `xlr8-v1.0.0-windows-x86_64.zip`, extract anywhere, and run `xlr8.exe`.
+- **MSI Installer (recommended):** download `xlr8-v1.0.0-windows-x86_64.msi` — installs to `Program Files\xlr8`, adds a Start Menu shortcut, optionally adds `xlr8` to `PATH`, and includes a clean uninstaller.
+- **Portable ZIP:** download `xlr8-v1.0.0-windows-x86_64.zip`, extract, and run `xlr8.exe`.
 
 ### macOS (Apple Silicon & Intel — Universal)
 
-1. Download `xlr8-v1.0.0-macos-universal.dmg`, open it, and drag **xlr8.app** into **Applications**.
-2. **Unsigned app (Gatekeeper):** `v1.0.0` is not yet notarized with an Apple Developer ID. Before opening the first time, run:
+1. Download `xlr8-v1.0.0-macos-universal.dmg` and drag **xlr8.app** into **Applications**.
+2. Because `v1.0.0` is not yet notarized with an Apple Developer ID, clear the Gatekeeper quarantine flag before opening the first time:
    ```bash
    xattr -cr /Applications/xlr8.app
    ```
-   Alternatively, right-click **xlr8.app** in `/Applications` → **Open** → **Open**. See [`docs/FAQ.md`](docs/FAQ.md) for details.
+   Or right-click **xlr8.app** in `/Applications` → **Open** → **Open**. See [docs/FAQ.md](docs/FAQ.md) for details.
 
 ### Linux (`x86_64`)
 
-Linux release binaries include the built-in browser panel, which requires `libwebkit2gtk-4.1-0` and `libgtk-3-0` at runtime.
+Prebuilt Linux releases include the built-in browser panel and require `libwebkit2gtk-4.1-0` and `libgtk-3-0` at runtime.
 
 - **Debian / Ubuntu (`.deb`):**
   ```bash
@@ -98,7 +99,7 @@ Linux release binaries include the built-in browser panel, which requires `libwe
 
 Requires **Rust 1.85+** (MSRV `1.85`, edition `2024`).
 
-On Debian/Ubuntu, install windowing and WebKitGTK dev headers first:
+On Debian/Ubuntu, install the windowing and WebKitGTK development packages first:
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
@@ -106,15 +107,41 @@ sudo apt-get install -y \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
 ```
 
-Then build and run:
+Build and run:
 ```bash
+git clone https://github.com/iangelmanuel/xlr8.git
+cd xlr8
 cargo build --release
 ./target/release/xlr8
 ```
 
-To build on Linux without WebKitGTK/GTK3 (the Browser button falls back to your system browser):
+To build on Linux without WebKitGTK/GTK3 (the Browser button opens your system browser instead):
 ```bash
 cargo build --release --no-default-features
+```
+
+## Configuration
+
+`xlr8` creates its configuration directory on first launch and hot-reloads `config.json` and `themes/*.json` on save:
+
+| OS | Config directory |
+| --- | --- |
+| Windows | `%APPDATA%\xlr8\` |
+| macOS | `~/Library/Application Support/xlr8/` |
+| Linux | `~/.config/xlr8/` (`$XDG_CONFIG_HOME/xlr8/`) |
+
+You can edit settings visually with `Ctrl+,` (`Cmd+,` on macOS) or directly in `config.json`:
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "theme": "xlr8 Dark",
+  "font": {
+    "family": "Cascadia Mono",
+    "size": 14
+  }
+}
 ```
 
 Useful CLI flags:
@@ -126,9 +153,9 @@ xlr8 --import-settings s.json     # Import settings (backs up existing files)
 xlr8 --bench perf                 # Run built-in performance profile
 ```
 
-## Key Shortcuts
+## Keyboard Shortcuts
 
-All shortcuts can be customized in **Settings › Keybindings** or `config.json`. See [`docs/shortcuts.md`](docs/shortcuts.md) for the complete reference.
+Every shortcut can be customized in **Settings › Keybindings** or `config.json`. See [docs/shortcuts.md](docs/shortcuts.md) for the full reference.
 
 | Action | Windows / Linux | macOS |
 | --- | --- | --- |
@@ -149,27 +176,69 @@ All shortcuts can be customized in **Settings › Keybindings** or `config.json`
 | Open in external editor | `Ctrl+Shift+O` | `Cmd+Shift+O` |
 | Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `Cmd+=` / `Cmd+-` / `Cmd+0` |
 
+## Performance
+
+Performance is verified continuously with built-in benchmarks (`--bench`, `typing`, `files`, `session`, `perf`). On the Windows 11 reference machine (`v1.0.0` release build, RTX 4050 Vulkan):
+
+- **100 MB PTY dump:** `frame p99 = 1.77 ms` (well inside a 165 Hz frame)
+- **Typing latency (input editor):** `1.76 ms` mean / `3.05 ms` p99
+- **Multi-tab scaling:** `~2.2 MiB` private memory per additional tab (1 → 10 tabs)
+- **10k-line code editor scroll:** `2.21 ms` p99
+- **Startup:** `1.27–1.39 s` to first frame (faster than Windows Terminal on the same machine)
+
+Full methodology, historical baselines, and terminal comparisons live in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
 ## Documentation
 
-- [Configuration (`config.json` & Settings)](docs/configuration.md)
-- [Themes (`theme.json` & Sharing)](docs/themes.md)
-- [Keyboard Shortcuts](docs/shortcuts.md)
-- [Shell Integration & Command Blocks](docs/shell-integration.md)
-- [Built-in Code Editor & Files Explorer](docs/editor.md)
-- [Source Control (Git & AI Commits)](docs/source-control.md)
-- [Sessions, Safe Close & Built-in Browser](docs/sessions.md)
-- [Design System](docs/design.md)
-- [Performance & Benchmarks](docs/PERFORMANCE.md)
-- [FAQ & Troubleshooting](docs/FAQ.md)
-- [Roadmap](docs/ROADMAP.md) & [Changelog](CHANGELOG.md)
+| Guide | Description |
+| --- | --- |
+| [Configuration](docs/configuration.md) | All `config.json` keys, profiles, hot reload, export/import |
+| [Themes](docs/themes.md) | Bundled themes, `theme.json` schema, creating & sharing themes |
+| [Shortcuts](docs/shortcuts.md) | Complete default keymaps and customization rules |
+| [Shell Integration](docs/shell-integration.md) | Command blocks and shell hooks (`pwsh`, `bash`, `zsh`, `fish`) |
+| [Code Editor & Files](docs/editor.md) | Multi-tab editing, diagnostics, linters, formatting, Files CRUD |
+| [Source Control](docs/source-control.md) | Git panel, hunk staging, commit graph, OpenRouter AI commits |
+| [Sessions & Browser](docs/sessions.md) | Session restore, safe close, notifications, localhost browser |
+| [Design System](docs/design.md) | Visual tokens, typography, spacing, motion, and UI primitives |
+| [Performance](docs/PERFORMANCE.md) | Benchmarks, methodology, and terminal comparisons |
+| [FAQ](docs/FAQ.md) | Gatekeeper, WebKitGTK, troubleshooting, and common questions |
+| [Roadmap](docs/ROADMAP.md) & [Changelog](CHANGELOG.md) | Release history and post-1.0 plans |
 
-## Contributing & Community
+## Contributing
+
+Contributions, bug reports, themes, and pull requests are welcome. Please read:
 
 - [Contributing Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
-- [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
+
+## Author & Support
+
+**Angel De La Torre**
+
+- GitHub: [@iangelmanuel](https://github.com/iangelmanuel)
+- LinkedIn: [@iangelmanuel](https://www.linkedin.com/in/iangelmanuel)
+- X: [@iangelmanuel](https://x.com/iangelmanuel)
+- Website: [angeldm.dev](https://angeldm.dev)
+
+If `xlr8` is useful in your daily workflow and you'd like to support its development:
+
+<p>
+  <a href="https://buymeacoffee.com/iangelmanuel">
+    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20xlr8-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee">
+  </a>
+</p>
 
 ## License
 
-[MIT](LICENSE)
+`xlr8` is released under the [MIT License](LICENSE). Third-party asset and crate notices are consolidated in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+---
+
+<div align="center">
+
+If you find `xlr8` useful, consider leaving a star ⭐
+
+Made by [Angel DM](https://angeldm.dev)
+
+</div>
