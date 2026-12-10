@@ -227,6 +227,8 @@ pub enum ViewerAction {
     ReplaceOne,
     /// Replaces all search matches in one undo step (SPEC 18).
     ReplaceAll,
+    /// Opens or closes the Problems tray from the editor status bar (SPEC 19).
+    ToggleProblems,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -673,6 +675,24 @@ pub struct FileView {
     /// The Git Output window (SPEC 17): an in-memory text, no file behind
     /// it. Holds the newest log entry shown.
     pub git_output: Option<u64>,
+    /// In-process syntax diagnostics (`json`, `toml`, `yaml`, `brackets`) (SPEC 19).
+    pub local_diagnostics: Vec<crate::lint::Diagnostic>,
+    /// External CLI linter diagnostics (`biome`, `eslint`, `tsc`, `ruff`, `cargo`, custom) (SPEC 19).
+    pub cli_diagnostics: Vec<crate::lint::Diagnostic>,
+    /// True once the buffer is edited after the last CLI linter run (renders CLI diagnostics muted).
+    pub cli_diagnostics_stale: bool,
+    /// Latest CLI linter request id for this tab.
+    pub cli_lint_request: u64,
+    /// True while a CLI linter is running for this tab.
+    pub cli_linting: bool,
+    /// Latest document format request id for this tab.
+    pub format_request: u64,
+    /// True while a document formatter is running for this tab.
+    pub formatting: bool,
+    /// When true, completing the in-flight format writes the buffer to disk (`format_on_save`).
+    pub format_then_save: bool,
+    /// Pending debounced local validation deadline (~200 ms after last edit).
+    pub local_lint_due: Option<Instant>,
 }
 
 impl FileView {
@@ -698,7 +718,50 @@ impl FileView {
             layout: ViewerLayout::default(),
             highlight: HighlightCache::default(),
             git_output: None,
+            local_diagnostics: Vec::new(),
+            cli_diagnostics: Vec::new(),
+            cli_diagnostics_stale: false,
+            cli_lint_request: 0,
+            cli_linting: false,
+            format_request: 0,
+            formatting: false,
+            format_then_save: false,
+            local_lint_due: None,
         }
+    }
+
+    /// Iterates over all diagnostics (local + CLI) paired with their `is_stale` flag.
+    pub fn all_diagnostics(&self) -> impl Iterator<Item = (&crate::lint::Diagnostic, bool)> {
+        self.local_diagnostics.iter().map(|d| (d, false)).chain(
+            self.cli_diagnostics
+                .iter()
+                .map(|d| (d, self.cli_diagnostics_stale)),
+        )
+    }
+
+    /// Counts `(errors, warnings)` across local and CLI diagnostics.
+    pub fn diagnostic_counts(&self) -> (usize, usize) {
+        let mut errors = 0usize;
+        let mut warnings = 0usize;
+        for (diag, _) in self.all_diagnostics() {
+            match diag.severity {
+                crate::lint::Severity::Error => errors += 1,
+                crate::lint::Severity::Warning => warnings += 1,
+                crate::lint::Severity::Info => {}
+            }
+        }
+        (errors, warnings)
+    }
+
+    /// Returns all diagnostics sorted by `(severity, start_line, start_col)`.
+    #[allow(dead_code)]
+    pub fn sorted_diagnostics(&self) -> Vec<(crate::lint::Diagnostic, bool)> {
+        let mut out: Vec<_> = self
+            .all_diagnostics()
+            .map(|(d, s)| (d.clone(), s))
+            .collect();
+        out.sort_by_key(|(d, _)| (d.severity, d.start_line, d.start_col));
+        out
     }
 
     /// Whether this tab has unsaved edits.
@@ -1166,7 +1229,7 @@ pub fn render_viewer(
                 code::render_code(&mut p, view, params, hits, body);
             }
             if let Some(footer_rect) = footer {
-                render_editor_footer(&mut p, view, params, footer_rect);
+                render_editor_footer(&mut p, view, ui, hits, params, footer_rect);
             }
         }
         TabView::Diff(view) => {
@@ -2034,9 +2097,16 @@ fn render_external_banner(
     }
 }
 
-/// Draws the thin bottom status strip of a file editor tab (Ln/Col,
-/// indentation, line ending, UTF-8 encoding, and language).
-fn render_editor_footer(p: &mut Painter, view: &FileView, params: &ViewerParams, footer: Rect) {
+/// Draws the thin bottom status strip of a file editor tab (Problems counter,
+/// worker activity badge, Ln/Col, indentation, line ending, UTF-8 encoding, and language).
+fn render_editor_footer(
+    p: &mut Painter,
+    view: &FileView,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    params: &ViewerParams,
+    footer: Rect,
+) {
     if footer.h <= 1.0 || footer.w <= 1.0 {
         return;
     }
@@ -2055,6 +2125,83 @@ fn render_editor_footer(p: &mut Painter, view: &FileView, params: &ViewerParams,
     let gap = p.s(SPACE[4]);
     let muted = rgba(t.text_muted, 1.0);
     let tab_size = usize::from(params.tab_size.clamp(1, 8));
+
+    // Left: clickable diagnostic counter `✕ N  ⚠ M` + optional activity indicator.
+    let (errors, warnings) = view.diagnostic_counts();
+    let err_label = format!("\u{2715} {errors}");
+    let warn_label = format!("\u{26a0} {warnings}");
+    let err_shaped = p.styled(&err_label, CAPTION, None);
+    let warn_shaped = p.styled(&warn_label, CAPTION, None);
+    let inner_gap = p.s(SPACE[2]);
+    let btn_pad_x = p.s(SPACE[2]);
+    let diag_w = btn_pad_x * 2.0 + err_shaped.width + inner_gap + warn_shaped.width;
+    let diag_rect = Rect::new(
+        footer.x + p.s(SPACE[1]),
+        footer.y + hl,
+        diag_w,
+        footer.h - hl,
+    );
+    let diag_id = WidgetId::ViewerAction(ViewerAction::ToggleProblems);
+    if ui.hovered == Some(diag_id) {
+        p.rect(
+            diag_rect,
+            rgba(t.accent_soft, 0.7),
+            None,
+            p.s(RADIUS_SM),
+            footer,
+        );
+    }
+    let err_color = if errors > 0 {
+        rgba(t.error, 1.0)
+    } else {
+        muted
+    };
+    let warn_color = if warnings > 0 {
+        rgba(t.warning, 1.0)
+    } else {
+        muted
+    };
+    let ex = diag_rect.x + btn_pad_x;
+    p.emit_centered_y(&err_shaped, ex, footer.y, footer.h, err_color, footer);
+    p.emit_centered_y(
+        &warn_shaped,
+        ex + err_shaped.width + inner_gap,
+        footer.y,
+        footer.h,
+        warn_color,
+        footer,
+    );
+    hits.push(HitRegion {
+        rect: diag_rect,
+        id: diag_id,
+        cursor: CursorIcon::Pointer,
+        tooltip: Some(if cfg!(target_os = "macos") {
+            "Toggle Problems (\u{2318}\u{21e7}M)".to_string()
+        } else {
+            "Toggle Problems (Ctrl+Shift+M)".to_string()
+        }),
+        enabled: true,
+    });
+
+    let mut left_x = diag_rect.right() + gap;
+
+    if view.formatting || view.cli_linting {
+        let activity = if view.formatting {
+            "Formatting\u{2026}"
+        } else {
+            "Linting\u{2026}"
+        };
+        let act_shaped = p.styled(activity, CAPTION, None);
+        p.emit_centered_y(
+            &act_shaped,
+            left_x,
+            footer.y,
+            footer.h,
+            rgba(t.accent, 0.95),
+            footer,
+        );
+        left_x += act_shaped.width + gap;
+    }
 
     let (ln, col, sel_chars) = if let Some(buf) = &view.buffer {
         let ln = buf.cursor.line + 1;
@@ -2076,7 +2223,6 @@ fn render_editor_footer(p: &mut Painter, view: &FileView, params: &ViewerParams,
         _ => format!("Ln {ln}, Col {col}"),
     };
     let left_shaped = p.styled(&left_text, CAPTION, None);
-    let left_x = footer.x + pad;
     let left_end = left_x + left_shaped.width;
     p.emit_centered_y(&left_shaped, left_x, footer.y, footer.h, muted, footer);
 

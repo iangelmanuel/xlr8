@@ -3,16 +3,19 @@
 //! visible lines are shaped and painted; columns come from the font's
 //! advance, so a line is cut to the visible columns before shaping.
 
+use winit::window::CursorIcon;
+
 use crate::config::theme::{ResolvedSyntax, Rgb};
 use crate::files::document::{MAX_PAINTED_CHARS, TAB_WIDTH};
 use crate::files::highlight::{StyledSpan, SyntaxColor};
+use crate::lint::{Diagnostic, Severity};
 
 use super::super::design::{SPACE, WEIGHT_REGULAR};
 
 /// Weight of `markup.heading`.
 const WEIGHT_BOLD: u16 = 700;
 use super::super::layout::{Rect, rgba};
-use super::super::state::HitRegion;
+use super::super::state::{HitRegion, WidgetId};
 use super::super::text::UiFont;
 use super::super::widgets::Painter;
 use super::{FileView, ViewerParams, push_text_hit};
@@ -62,6 +65,60 @@ pub fn column_of_byte_tab(line: &str, byte: usize, tab_size: usize) -> usize {
 /// Display width of `line` in columns, expanding tabs to `tab_size` stops.
 pub fn display_columns_tab(line: &str, tab_size: usize) -> usize {
     column_of_byte_tab(line, line.len(), tab_size)
+}
+
+/// Display column of 0-based character column `char_col` in `line`, expanding
+/// tabs to `tab_size` stops.
+pub fn char_col_to_display_col(line: &str, char_col: usize, tab_size: usize) -> usize {
+    let tab = tab_size.max(1);
+    let mut col = 0usize;
+    for (idx, c) in line.chars().enumerate() {
+        if idx >= char_col {
+            break;
+        }
+        if c == '\t' {
+            col = (col / tab + 1) * tab;
+        } else {
+            col += 1;
+        }
+    }
+    col
+}
+
+/// Formats a diagnostic into a hover tooltip showing severity, rule code,
+/// source tool, and full message.
+pub fn format_diagnostic_tooltip(diag: &Diagnostic, stale: bool) -> String {
+    let sev = match diag.severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Info => "Info",
+    };
+    let source = diag.source.label();
+    let stale_tag = if stale { " [stale]" } else { "" };
+    match diag.code.as_deref() {
+        Some(code) if !code.is_empty() => {
+            format!("{sev} [{code}] ({source}{stale_tag}): {}", diag.message)
+        }
+        _ => format!("{sev} ({source}{stale_tag}): {}", diag.message),
+    }
+}
+
+/// Draws a segmented wavy underline from `x0` to `x0 + w` at vertical baseline `uy`
+/// using the existing rect pipeline (no extra shaders).
+fn draw_wavy_underline(p: &mut Painter, x0: f32, uy: f32, w: f32, color: [f32; 4], clip: Rect) {
+    let seg_w = p.s(3.0).round().max(2.0);
+    let seg_h = p.s(1.5).round().max(1.0);
+    let amp = p.s(1.0).round().max(1.0);
+    let mut x = x0;
+    let end = x0 + w;
+    let mut step = 0usize;
+    while x < end {
+        let sw = (end - x).min(seg_w);
+        let y_off = if step.is_multiple_of(2) { 0.0 } else { -amp };
+        p.rect(Rect::new(x, uy + y_off, sw, seg_h), color, None, 0.0, clip);
+        x += seg_w;
+        step += 1;
+    }
 }
 
 /// The painted text of `line` in display columns `[first, first + count)`
@@ -269,9 +326,13 @@ pub(super) fn render_code(
     let doc_ref = &view.doc;
     let highlight = &mut view.highlight;
     let search_ref = &view.search;
+    let local_diags = &view.local_diagnostics;
+    let cli_diags = &view.cli_diagnostics;
+    let cli_stale = view.cli_diagnostics_stale;
     let max_columns = &mut view.max_columns;
     let mut runs_scratch: Vec<Run> = Vec::new();
     let mut num_buf = [0u8; 20];
+    let has_diags = !local_diags.is_empty() || !cli_diags.is_empty();
 
     for row in 0..rows {
         let i = first + row;
@@ -356,6 +417,69 @@ pub(super) fn render_code(
         let color = if current == Some(i) { fg } else { muted };
         p.emit_centered_y(&shaped, nx, y, line_h, color, gutter);
 
+        if has_diags {
+            let line_u32 = i as u32;
+            let mut worst: Option<(Severity, bool)> = None;
+            let mut gutter_tips: Vec<String> = Vec::new();
+            for (diag, stale) in local_diags
+                .iter()
+                .map(|d| (d, false))
+                .chain(cli_diags.iter().map(|d| (d, cli_stale)))
+            {
+                if line_u32 < diag.start_line || line_u32 > diag.end_line {
+                    continue;
+                }
+                worst = match worst {
+                    None => Some((diag.severity, stale)),
+                    Some((prev_sev, prev_stale)) => {
+                        if diag.severity < prev_sev {
+                            Some((diag.severity, stale))
+                        } else if diag.severity == prev_sev {
+                            Some((prev_sev, prev_stale && stale))
+                        } else {
+                            Some((prev_sev, prev_stale))
+                        }
+                    }
+                };
+                if gutter_tips.len() < 4 {
+                    gutter_tips.push(format_diagnostic_tooltip(diag, stale));
+                }
+            }
+            if let Some((sev, stale)) = worst {
+                let rgb = match sev {
+                    Severity::Error => t.error,
+                    Severity::Warning => t.warning,
+                    Severity::Info => t.accent,
+                };
+                let alpha = if stale { 0.45 } else { 0.95 };
+                let dot = p.s(5.0).round().max(4.0);
+                let dot_x = body.x + p.s(4.0);
+                let dot_y = y + ((line_h - dot) * 0.5).floor();
+                p.rect(
+                    Rect::new(dot_x, dot_y, dot, dot),
+                    rgba(rgb, alpha),
+                    None,
+                    dot * 0.5,
+                    gutter,
+                );
+                let g_rect = Rect::new(body.x, y, gutter_w, line_h);
+                if g_rect.bottom() > body.y && g_rect.y < body.bottom() {
+                    hits.push(HitRegion {
+                        rect: Rect::new(
+                            g_rect.x,
+                            g_rect.y.max(body.y),
+                            g_rect.w,
+                            (g_rect.bottom().min(body.bottom()) - g_rect.y.max(body.y)).max(0.0),
+                        ),
+                        id: WidgetId::ViewerText,
+                        cursor: CursorIcon::Default,
+                        tooltip: Some(gutter_tips.join("\n")),
+                        enabled: true,
+                    });
+                }
+            }
+        }
+
         let spans = highlight.get(i as u32).unwrap_or(&[]);
         painted_runs_into(line, spans, col0, cols, tab_size, &mut runs_scratch);
         for run in &runs_scratch {
@@ -371,6 +495,56 @@ pub(super) fn render_code(
             let color = rgba(resolve_color(&t.syntax, run.color, p.theme.foreground), 1.0);
             let x = text.x - shift + (run.col - col0) as f32 * char_w;
             p.emit_centered_y(&shaped, x, y, line_h, color, text);
+        }
+
+        if has_diags {
+            let line_u32 = i as u32;
+            let uy = (y + line_h - p.s(2.0)).floor();
+            for (diag, stale) in local_diags
+                .iter()
+                .map(|d| (d, false))
+                .chain(cli_diags.iter().map(|d| (d, cli_stale)))
+            {
+                if line_u32 < diag.start_line || line_u32 > diag.end_line {
+                    continue;
+                }
+                let from = if diag.start_line == line_u32 {
+                    char_col_to_display_col(line, diag.start_col as usize, tab_size)
+                } else {
+                    0
+                };
+                let to = if diag.end_line == line_u32 {
+                    char_col_to_display_col(line, diag.end_col as usize, tab_size).max(from + 1)
+                } else {
+                    line_cols.max(from + 1)
+                };
+                let x0 = text.x + from as f32 * char_w - scroll_x;
+                let w = ((to - from).max(1) as f32 * char_w).max(char_w);
+                if x0 + w < text.x || x0 > text.right() {
+                    continue;
+                }
+                let rgb = match diag.severity {
+                    Severity::Error => t.error,
+                    Severity::Warning => t.warning,
+                    Severity::Info => t.accent,
+                };
+                let alpha = if stale { 0.45 } else { 0.95 };
+                draw_wavy_underline(p, x0, uy, w, rgba(rgb, alpha), text);
+
+                let hx0 = x0.max(text.x);
+                let hx1 = (x0 + w).min(text.right());
+                let hy0 = y.max(text.y);
+                let hy1 = (y + line_h).min(text.bottom());
+                if hx1 > hx0 && hy1 > hy0 {
+                    hits.push(HitRegion {
+                        rect: Rect::new(hx0, hy0, hx1 - hx0, hy1 - hy0),
+                        id: WidgetId::ViewerText,
+                        cursor: CursorIcon::Text,
+                        tooltip: Some(format_diagnostic_tooltip(diag, stale)),
+                        enabled: true,
+                    });
+                }
+            }
         }
 
         if let Some((cl, cb)) = cursor
@@ -452,5 +626,31 @@ mod tests {
         assert_eq!(gutter_digits(0), 3);
         assert_eq!(gutter_digits(99), 3);
         assert_eq!(gutter_digits(10_000), 5);
+    }
+
+    #[test]
+    fn diagnostic_col_and_tooltip_format() {
+        assert_eq!(char_col_to_display_col("\tab", 0, 4), 0);
+        assert_eq!(char_col_to_display_col("\tab", 1, 4), 4);
+        assert_eq!(char_col_to_display_col("\tab", 2, 4), 5);
+
+        let diag = Diagnostic {
+            severity: Severity::Error,
+            start_line: 0,
+            start_col: 1,
+            end_line: 0,
+            end_col: 4,
+            message: "mismatched types".to_string(),
+            code: Some("E0308".to_string()),
+            source: crate::lint::DiagnosticSource::Cli("cargo".to_string()),
+        };
+        assert_eq!(
+            format_diagnostic_tooltip(&diag, false),
+            "Error [E0308] (cargo): mismatched types"
+        );
+        assert_eq!(
+            format_diagnostic_tooltip(&diag, true),
+            "Error [E0308] (cargo [stale]): mismatched types"
+        );
     }
 }

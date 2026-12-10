@@ -828,6 +828,7 @@ impl App {
             }
             ViewerAction::ReplaceOne => self.editor_replace_one(),
             ViewerAction::ReplaceAll => self.editor_replace_all(),
+            ViewerAction::ToggleProblems => {}
         }
         self.schedule_redraw();
     }
