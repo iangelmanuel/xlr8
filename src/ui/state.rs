@@ -75,6 +75,8 @@ pub enum WidgetId {
     /// «Open with» next to the status line's folder (v0.17.0).
     StatusOpenWith,
     StatusGit,
+    /// App resource usage (CPU, GPU, RAM) in the status line.
+    StatusUsage,
     /// «Cancel» of a running network operation in the status line.
     StatusScmCancel,
     ToastBody(u64),

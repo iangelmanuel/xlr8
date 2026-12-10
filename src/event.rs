@@ -229,6 +229,8 @@ pub enum UserEvent {
         kind: crate::files::ops::FsOpKind,
         result: Result<crate::files::ops::FsOpOutcome, String>,
     },
+    /// The `app-usage` sampler thread produced a new CPU / GPU / RAM snapshot.
+    AppUsageUpdated(crate::usage::AppUsage),
 }
 
 impl fmt::Debug for UserEvent {
@@ -493,6 +495,7 @@ impl fmt::Debug for UserEvent {
                 .field("kind", kind)
                 .field("result", result)
                 .finish(),
+            Self::AppUsageUpdated(usage) => f.debug_tuple("AppUsageUpdated").field(usage).finish(),
         }
     }
 }

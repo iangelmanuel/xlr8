@@ -607,37 +607,60 @@ pub(crate) fn render_scm(
                 "Not a git repository",
                 "Start one in this folder, or clone one",
             );
-            // «Initialize Repository» and «Clone Repository», centered.
-            let gap = p.s(SPACE[3]);
-            let label_w = |p: &mut Painter, s: &str| {
-                (p.styled(s, LABEL, None).width + p.s(SPACE[4]) * 2.0).ceil()
+            // «Initialize Repository» and «Clone Repository», side by side and
+            // adaptive to the panel width.
+            let pad_x = p.s(SPACE[3]);
+            let avail = (area.w - pad_x * 2.0).max(0.0);
+            let gap = p.s(SPACE[2]).min((avail * 0.08).floor().max(0.0));
+            let btn_pad = p.s(SPACE[4]);
+            let label_w =
+                |p: &mut Painter, s: &str| (p.styled(s, LABEL, None).width + btn_pad * 2.0).ceil();
+            let full_w1 = label_w(p, "Initialize Repository");
+            let full_w2 = label_w(p, "Clone Repository");
+            let short_w1 = label_w(p, "Initialize");
+            let short_w2 = label_w(p, "Clone");
+            let (l1, l2, w1, w2) = if full_w1 + gap + full_w2 <= avail {
+                (
+                    "Initialize Repository",
+                    "Clone Repository",
+                    full_w1,
+                    full_w2,
+                )
+            } else if short_w1 + gap + short_w2 <= avail {
+                ("Initialize", "Clone", short_w1, short_w2)
+            } else {
+                let total = (avail - gap).max(0.0);
+                let ratio = short_w1 / (short_w1 + short_w2).max(1.0);
+                let bw1 = (total * ratio).floor();
+                let bw2 = (total - bw1).max(0.0);
+                ("Initialize", "Clone", bw1, bw2)
             };
-            let w1 = label_w(p, "Initialize Repository");
-            let w2 = label_w(p, "Clone Repository");
-            let x = area.x + ((area.w - w1 - gap - w2) * 0.5).floor().max(p.s(SPACE[2]));
+            let total_w = w1 + gap + w2;
+            let x = area.x + ((area.w - total_w) * 0.5).floor().max(pad_x);
             let y = bottom + p.s(SPACE[5]);
-            let r = widgets::button(
+            let h = p.s(CONTROL_H);
+            let r1 = Rect::new(x, y, w1, h);
+            let r2 = Rect::new(r1.right() + gap, y, w2, h);
+            widgets::button_in_rect(
                 p,
                 ui_state,
                 hits,
-                x,
-                y,
-                "Initialize Repository",
-                None,
+                r1,
+                l1,
                 widgets::ButtonKind::Primary,
                 WidgetId::ScmInit,
+                Some("Initialize Repository"),
                 area,
             );
-            widgets::button(
+            widgets::button_in_rect(
                 p,
                 ui_state,
                 hits,
-                r.right() + gap,
-                y,
-                "Clone Repository",
-                None,
+                r2,
+                l2,
                 widgets::ButtonKind::Secondary,
                 WidgetId::ScmClone,
+                Some("Clone Repository"),
                 area,
             );
             return;

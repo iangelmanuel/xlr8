@@ -57,7 +57,8 @@
       "default": {
         "animations": "on",
         "smooth_scroll": true,
-        "smooth_cursor": false
+        "smooth_cursor": false,
+        "show_app_usage": false
       },
       "description": "Interface motion.",
       "allOf": [
@@ -404,6 +405,11 @@
         "smooth_cursor": {
           "type": "boolean",
           "description": "Slide the cursor to its new cell in the input editor and in classic mode.",
+          "default": false
+        },
+        "show_app_usage": {
+          "type": "boolean",
+          "description": "Show live CPU, GPU and RAM usage of the app in the status bar.",
           "default": false
         }
       },

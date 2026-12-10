@@ -44,6 +44,7 @@ mod shutdown;
 mod suggest;
 mod tabs;
 mod ui;
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

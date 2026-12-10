@@ -381,6 +381,66 @@ pub fn button(
     rect
 }
 
+/// Text button fitted into `rect`: centers its label (ellipsizing if it does
+/// not fit) and clips both drawing and hit-testing to `clip`.
+#[allow(clippy::too_many_arguments)]
+pub fn button_in_rect(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    rect: Rect,
+    label: &str,
+    kind: ButtonKind,
+    id: WidgetId,
+    tooltip: Option<&str>,
+    clip: Rect,
+) -> Rect {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return rect;
+    }
+    let t = *p.tokens();
+    let state = Interaction::of(ui, id);
+    let (fill, text, border) = match kind {
+        ButtonKind::Primary => (rgba(t.accent, 1.0), t.on_accent, None),
+        ButtonKind::Danger => (rgba(t.error, 1.0), text_on(t.error), None),
+        ButtonKind::Secondary => (
+            rgba(t.surface_elevated, 1.0),
+            p.theme.foreground,
+            Some(rgba(t.border, 1.0)),
+        ),
+        ButtonKind::Ghost => ([0.0; 4], p.theme.foreground, None),
+    };
+    let radius = p.s(RADIUS_MD);
+    p.rect(rect, fill, border, radius, clip);
+    let overlay = state.overlay();
+    if overlay > 0.0 {
+        let tint = match kind {
+            ButtonKind::Primary | ButtonKind::Danger => rgba(text, overlay * 2.0),
+            ButtonKind::Secondary | ButtonKind::Ghost => p.fg(overlay),
+        };
+        p.rect(rect, tint, None, radius, clip);
+    }
+    let pad = p.s(SPACE[2]).min((rect.w * 0.15).floor());
+    let text_w = (rect.w - pad * 2.0).max(0.0);
+    if text_w > 0.0 {
+        let label_t = p.styled(label, LABEL, Some(text_w));
+        let tx = rect.x + ((rect.w - label_t.width) * 0.5).floor().max(pad);
+        let text_clip = rect.intersect(clip);
+        p.emit_centered_y(&label_t, tx, rect.y, rect.h, rgba(text, 1.0), text_clip);
+    }
+    let hit = rect.intersect(clip);
+    if hit.w > 0.0 && hit.h > 0.0 {
+        hits.push(HitRegion {
+            id,
+            rect: hit,
+            cursor: CursorIcon::Pointer,
+            tooltip: tooltip.map(str::to_owned),
+            enabled: true,
+        });
+    }
+    rect
+}
+
 /// Square ghost button with an [`ICON_MD`] icon centered in `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(

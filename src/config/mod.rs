@@ -337,6 +337,8 @@ pub struct UiConfig {
     pub smooth_scroll: bool,
     /// Slide the cursor to its new cell in the input editor and in classic mode.
     pub smooth_cursor: bool,
+    /// Show live CPU, GPU and RAM usage of the app in the status bar.
+    pub show_app_usage: bool,
 }
 
 impl Default for UiConfig {
@@ -345,6 +347,7 @@ impl Default for UiConfig {
             animations: Animations::On,
             smooth_scroll: true,
             smooth_cursor: false,
+            show_app_usage: false,
         }
     }
 }
@@ -1115,7 +1118,16 @@ pub fn parse_config(
     let ui = match r.section(root, "ui", "") {
         Some(obj) => {
             let p = "ui";
-            r.unknown_keys(obj, p, &["animations", "smooth_scroll", "smooth_cursor"]);
+            r.unknown_keys(
+                obj,
+                p,
+                &[
+                    "animations",
+                    "smooth_scroll",
+                    "smooth_cursor",
+                    "show_app_usage",
+                ],
+            );
             UiConfig {
                 animations: r.choice(
                     obj,
@@ -1130,6 +1142,7 @@ pub fn parse_config(
                 ),
                 smooth_scroll: r.boolean(obj, "smooth_scroll", p, d.ui.smooth_scroll),
                 smooth_cursor: r.boolean(obj, "smooth_cursor", p, d.ui.smooth_cursor),
+                show_app_usage: r.boolean(obj, "show_app_usage", p, d.ui.show_app_usage),
             }
         }
         None => d.ui,

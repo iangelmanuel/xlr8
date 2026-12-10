@@ -61,6 +61,9 @@
 | Dock to the right | `panel-right` | `U+E431` |
 | Float panel | `picture-in-picture-2` | `U+E3AF` |
 | Start page | `house` | `U+E0F5` |
+| CPU usage | `cpu` | `U+E0A9` |
+| GPU usage | `gpu` | `U+E66A` |
+| RAM usage | `memory-stick` | `U+E445` |
 
 ## Regenerating the subset
 

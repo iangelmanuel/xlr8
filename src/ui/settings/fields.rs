@@ -223,6 +223,13 @@ pub static FIELDS: &[FieldDesc] = &[
         kind: Bool,
     },
     FieldDesc {
+        path: "ui.show_app_usage",
+        page: Appearance,
+        label: "App usage",
+        help: "Show live CPU, GPU and RAM usage of the app in the status bar.",
+        kind: Bool,
+    },
+    FieldDesc {
         path: "window.decorations",
         page: Appearance,
         label: "Title bar",

@@ -434,6 +434,10 @@ pub struct App {
     render_gen: u64,
     /// The generation the main window's renderer has.
     main_render_gen: u64,
+    /// Optional background thread sampling CPU / GPU / RAM for the status bar.
+    usage_monitor: crate::usage::UsageMonitor,
+    /// Latest resource usage snapshot (`None` when disabled or before first sample).
+    app_usage: Option<crate::usage::AppUsage>,
 }
 
 /// Horizontal drag-to-reorder state for the top bar tab strip.
@@ -674,6 +678,8 @@ impl App {
         ui_state
             .anims
             .set_immediate(AnimKey::DockRightWidth, 0.0, now);
+        let mut usage_monitor = crate::usage::UsageMonitor::new();
+        usage_monitor.set_enabled(settings.config.ui.show_app_usage, &proxy);
         Self {
             window: None,
             renderer: None,
@@ -824,6 +830,8 @@ impl App {
             pending_detach: Vec::new(),
             render_gen: 0,
             main_render_gen: 0,
+            usage_monitor,
+            app_usage: None,
             notify_worker: None,
             notify_limit: crate::notifications::RateLimit::default(),
             ports_enabled: Arc::new(std::sync::atomic::AtomicBool::new(detect_ports)),
@@ -2343,6 +2351,11 @@ impl App {
             .anims
             .set_mode(self.settings.config.ui.animations);
         self.toasts.set_mode(self.settings.config.ui.animations);
+        self.usage_monitor
+            .set_enabled(self.settings.config.ui.show_app_usage, &self.proxy);
+        if !self.settings.config.ui.show_app_usage && self.app_usage.take().is_some() {
+            self.schedule_redraw();
+        }
         self.apply_history_config(&old_history);
         let active_mode = self.active_input_mode();
         let active_editor_lines = self.tabs.active().map_or(1, |t| t.editor.line_count());
@@ -6655,7 +6668,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.in_detached(index, |app| app.user_event(event_loop, event));
             return;
         }
-        if self.solo.is_none() && !matches!(event, UserEvent::PtyOutput(_)) {
+        if self.solo.is_none()
+            && !matches!(
+                event,
+                UserEvent::PtyOutput(_) | UserEvent::AppUsageUpdated(_)
+            )
+        {
             // Titles, git, highlights…: what a detached window shows may
             // change too.
             self.redraw_detached();
@@ -7098,6 +7116,14 @@ impl ApplicationHandler<UserEvent> for App {
                 kind,
                 result,
             } => self.on_fs_op_done(request, kind, result),
+            UserEvent::AppUsageUpdated(usage) => {
+                if self.settings.config.ui.show_app_usage {
+                    self.app_usage = Some(usage);
+                    if self.settings_ui.is_none() {
+                        self.schedule_redraw();
+                    }
+                }
+            }
             UserEvent::Toast { kind, message } => self.push_toast(kind, message),
             UserEvent::EditorsDetected(editors) => self.on_editors_detected(editors),
             UserEvent::FileLoaded { request, result } => self.on_file_loaded(request, result),
@@ -8946,6 +8972,12 @@ impl App {
                                     self.scm_pending.iter().any(|p| p.network.is_some()),
                                 )
                             }),
+                        self.settings
+                            .config
+                            .ui
+                            .show_app_usage
+                            .then_some(self.app_usage)
+                            .flatten(),
                         &self.settings.theme,
                         status_rect,
                         ui_scale,

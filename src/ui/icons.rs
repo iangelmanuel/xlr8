@@ -72,6 +72,10 @@ pub enum Icon {
     PanelRight,
     PictureInPicture,
     House,
+    /// App resource usage in the status bar (CPU, GPU, RAM).
+    Cpu,
+    Gpu,
+    MemoryStick,
 }
 
 impl Icon {
@@ -134,6 +138,9 @@ impl Icon {
             Self::PanelRight => '\u{E431}',
             Self::PictureInPicture => '\u{E3AF}',
             Self::House => '\u{E0F5}',
+            Self::Cpu => '\u{E0A9}',
+            Self::Gpu => '\u{E66A}',
+            Self::MemoryStick => '\u{E445}',
         }
     }
 
@@ -212,6 +219,9 @@ impl Icon {
             "panel-right" => Some(Self::PanelRight),
             "picture-in-picture" | "picture-in-picture-2" => Some(Self::PictureInPicture),
             "house" | "home" => Some(Self::House),
+            "cpu" => Some(Self::Cpu),
+            "gpu" => Some(Self::Gpu),
+            "memory-stick" | "ram" => Some(Self::MemoryStick),
             _ => None,
         }
     }

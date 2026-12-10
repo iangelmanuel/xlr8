@@ -13,6 +13,7 @@ use crate::config::theme::Theme;
 use crate::git::GitStatus;
 use crate::renderer::Renderer;
 use crate::shell::profiles::{Profile, ShellKind};
+use crate::usage::AppUsage;
 
 use super::design::{ACTIVITY_DOT, CAPTION, ICON_SM, SPACE, STATUSBAR_H, TypeStyle, WEIGHT_MEDIUM};
 use super::icons::Icon;
@@ -153,6 +154,7 @@ pub fn render_statusbar(
     home: Option<&Path>,
     git: Option<&GitStatus>,
     activity: Option<(&str, bool)>,
+    usage: Option<AppUsage>,
     theme: &Theme,
     bar: Rect,
     scale: f32,
@@ -293,6 +295,63 @@ pub fn render_statusbar(
             std::time::Instant::now(),
         );
         right -= group_gap;
+    }
+
+    // Live app resource usage (CPU, GPU, RAM) when enabled in settings.
+    if let Some(usage) = usage {
+        let item_gap = p.s(SPACE[3]);
+        let icon_gap = p.s(SPACE[1]);
+        let cpu_str = usage.cpu_text();
+        let gpu_str = usage.gpu_text();
+        let ram_str = usage.ram_text();
+        let cpu_t = p.styled(&cpu_str, mono, None);
+        let gpu_t = p.styled(&gpu_str, mono, None);
+        let ram_t = p.styled(&ram_str, mono, None);
+        let total_w = icon_px * 3.0
+            + icon_gap * 3.0
+            + cpu_t.width.ceil()
+            + gpu_t.width.ceil()
+            + ram_t.width.ceil()
+            + item_gap * 2.0;
+        if right - total_w > x {
+            let usage_right = right;
+            let value_color = p.fg(0.85);
+            for (i, (icon, shaped)) in [
+                (Icon::MemoryStick, &ram_t),
+                (Icon::Gpu, &gpu_t),
+                (Icon::Cpu, &cpu_t),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if i > 0 {
+                    right -= item_gap;
+                }
+                right -= shaped.width.ceil();
+                p.emit_centered_y(shaped, right, inner.y, inner.h, value_color, bar);
+                right -= icon_gap + icon_px;
+                p.icon(
+                    icon,
+                    Rect::new(right, inner.y, icon_px, inner.h),
+                    icon_px,
+                    muted,
+                    bar,
+                );
+            }
+            hits.push(HitRegion {
+                id: WidgetId::StatusUsage,
+                rect: Rect::new(
+                    right - gap * 0.5,
+                    bar.y,
+                    (usage_right - right + gap).max(0.0),
+                    bar.h,
+                ),
+                cursor: CursorIcon::Default,
+                tooltip: Some(usage.tooltip()),
+                enabled: false,
+            });
+            right -= group_gap;
+        }
     }
 
     // Middle: a folder icon and the abbreviated cwd.
