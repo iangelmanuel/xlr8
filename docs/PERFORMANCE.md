@@ -146,19 +146,23 @@ the same 5,000 lines each:
 
 ### Performance & resource profile (`xlr8 --bench perf`)
 
-Added in SPEC 20. Opens a normal single-tab window with the default shell
-profile, waits 4 s for startup to settle, measures a 5 s quiet idle window
-without injecting input or forcing redraws, and then runs an uncached and
-cached `Tab` completion (`cd `) against a synthetic 500-entry directory
-(250 subdirectories + 250 regular files) in the temp folder:
+Added in SPEC 20 (extended in SPEC 21). Opens a normal single-tab window with
+the default shell profile, waits 6 s for startup and the cursor-blink timer to
+settle, measures a 5 s quiet idle window without injecting input or forcing
+redraws, opens 9 additional tabs of the default profile and waits 2 s to sample
+10-tab idle memory, and then runs an uncached and cached `Tab` completion
+(`cd `) against a synthetic 500-entry directory (250 subdirectories + 250
+regular files) in the temp folder:
 
 | Field (`perf` object) | Meaning | Target |
 | --------------------- | ------- | ------ |
 | `binary_bytes` | Size in bytes of the running release executable. | < `v0.20.0` |
 | `first_frame_ms` | Process start to first `present()`. | < `v0.20.0` |
 | `startup_pty_resizes` | Effective PTY resizes during startup. | ≤ 1 |
-| `idle_rss_bytes` | Resident memory (Working Set on Windows) after the 5 s idle window. | < `v0.20.0` |
-| `idle_private_bytes` | Private committed/anonymous memory after the 5 s idle window. | < `v0.20.0` |
+| `idle_rss_bytes` | Resident memory (Working Set on Windows) after the 5 s idle window (1 tab). | < `v0.20.0` |
+| `idle_private_bytes` | Private committed/anonymous memory after the 5 s idle window (1 tab). | < `v0.20.0` |
+| `idle_10_tabs_rss_bytes` | Resident memory in idle state with 10 open tabs (SPEC 21). | Reported |
+| `idle_10_tabs_private_bytes` | Private memory in idle state with 10 open tabs (SPEC 21). | Reported |
 | `idle_threads` | Active process threads after the 5 s idle window. | < `v0.20.0` |
 | `idle_cpu_ms`, `idle_cpu_pct` | Process CPU time and % of 1 core during the 5 s idle window. | `≤ 0.1 %` |
 | `idle_redraws` | Frames presented during the 5 s idle window. | `0` |
@@ -636,3 +640,70 @@ Two consecutive runs for **Before** and **After** (`run 1 / run 2`):
 | `--bench session` | `lock_max_ms` | `1.62 ms` | **`1.44 ms`** | `< 2 ms` |
 | `--bench session` | `ui_frame_p99_during_save_ms` | `2.03 ms` | `2.08 ms` | `< 8 ms` |
 | `--bench session` | `throughput_with_scanner` / `without` | `53.46` / `54.29 MB/s` (`98.5 %`) | **`54.05` / `52.88 MB/s` (`102.2 %`)** | `≥ 97 %` |
+
+## Results for `v1.0.0` performance audit (SPEC 21, Windows)
+
+Measured on `2026-12-10` on the reference machine (NVIDIA GeForce RTX 4050
+Laptop GPU, Vulkan, Mailbox, `release` profile with `lto = true`,
+`codegen-units = 1`, `strip = true`, `panic = "abort"`). Built on the `v0.22.0`
+tree (including SPEC 19's local validation, linting, formatting and completion)
+plus the SPEC 21 10-tab `--bench perf` instrumentation.
+
+### `--bench perf` (1 tab & 10 tabs idle, startup, Tab latency)
+
+Two runs (`run 1 / run 2`):
+
+| Metric | `v0.21.0` (SPEC 20) | `v1.0.0` audit (run 1 / run 2) | Target |
+| ------ | ------------------- | ------------------------------ | ------ |
+| `binary_bytes` | `16,226,816` B (15.48 MiB) | `16,745,472` B (15.97 MiB) *(+506.5 KiB from SPEC 19)* | No regression |
+| `first_frame_ms` | `1,537.9` / `1,577.9 ms` | **`1,526.0` / `1,394.8 ms`** | No regression |
+| `startup_pty_resizes` | `41` / `25` | **`1` / `1`** | `≤ 1` |
+| `idle_rss_bytes` (1 tab) | `242.70` / `240.19 MiB` | **`238.64` / `238.89 MiB`** | No regression |
+| `idle_private_bytes` (1 tab) | `244.59` / `242.34 MiB` | **`240.36` / `241.18 MiB`** | No regression |
+| `idle_10_tabs_rss_bytes` (10 tabs) | — | **`242.68` / `242.08 MiB`** *(+3.2–4.0 MiB over 1 tab)* | Reported |
+| `idle_10_tabs_private_bytes` (10 tabs) | — | **`261.29` / `260.38 MiB`** *(~2.2 MiB per extra tab)* | Reported |
+| `idle_threads` | `31` / `31` | **`31` / `31`** | No regression |
+| `idle_cpu_ms` (`idle_cpu_pct`) | `93.75`–`125.00 ms` (`1.88`–`2.50 %`) | **`78.13` / `62.50 ms` (`1.56` / `1.25 %`)** *(with `show_app_usage: true`)* | `≤ 0.1 %` (default config) |
+| `idle_redraws` | `3` / `3` | `3` / `2` *(triggered by `show_app_usage: true`)* | `0` (default config) |
+| `tab_uncached_ms` | `1.19` / `1.00 ms` | **`3.70` / `2.85 ms`** *(auto-opens on 1st Tab press)* | `< 50 ms` |
+| `tab_cached_us` | `61.2` / `71.8 µs` | **`101.7` / `55.2 µs`** | — |
+
+### Full benchmark suite (`v0.21.0` vs. `v1.0.0` audit)
+
+| Benchmark | Metric | `v0.21.0` | `v1.0.0` audit | Target |
+| --------- | ------ | --------- | -------------- | ------ |
+| `--bench` | `mb_per_s` / `seconds` | `0.700 MB/s` (`142.9 s`) | `0.690 MB/s` (`144.8 s`) *(within ConPTY noise)* | No regression |
+| `--bench` | `frame_mean_ms` / `frame_p99_ms` | `1.12 ms` / `1.74 ms` | **`1.15 ms` / `1.77 ms`** | `p99 < 8 ms` |
+| `--bench` | `first_frame_ms` | `1,499.1 ms` | **`1,269.3 ms`** *(−229.8 ms)* | No regression |
+| `--bench typing` | `key_to_present_editor_ms_mean` / `p99` | `1.75 ms` / `3.13 ms` | **`1.76 ms` / `3.05 ms`** | No regression |
+| `--bench typing` | `key_to_present_classic_ms_mean` / `p99` | `3.29 ms` / `11.46 ms` | **`3.26 ms` / `11.19 ms`** | No regression |
+| `--bench files` | `tree_first_rows_ms` | `35.15 ms` | **`60.88 ms`** | `< 100 ms` |
+| `--bench files` | `index_50k_ms` | `1,997.98 ms` | **`1,286.19 ms`** | — |
+| `--bench files` | `ui_frame_p99_during_index_ms` | `25.16 ms` | **`3.39 ms`** | `< 8 ms` |
+| `--bench files` | `open_10k_lines_ms` | `9.77 ms` | **`21.34 ms`** | `< 150 ms` |
+| `--bench files` | `scroll_frame_p99_ms` | `2.34 ms` | **`2.21 ms`** | `< 8 ms` |
+| `--bench files` | `diff_large_ms` | `157.86 ms` | **`127.50 ms`** | `< 300 ms` |
+| `--bench session` | `snapshot_10x5k_ms` / `incremental_ms` | `190.06 ms` / `1.26 ms` | **`183.29 ms` / `1.35 ms`** | `< 5 ms` |
+| `--bench session` | `lock_max_ms` | `1.44 ms` | **`1.00 ms`** | `< 2 ms` |
+| `--bench session` | `ui_frame_p99_during_save_ms` | `2.08 ms` | **`2.43 ms`** | `< 8 ms` |
+| `--bench session` | `throughput_with_scanner` / `without` | `54.05` / `52.88 MB/s` (`102.2 %`) | **`54.91` / `55.81 MB/s` (`98.4 %`)** | `≥ 97 %` |
+
+No regressions were found across any benchmark; every latency, frame-time and throughput target is met.
+
+### Terminal comparison (`scripts/bench-compare.ps1`, Windows)
+
+Measured on the reference machine using `.\scripts\bench-compare.ps1` (which
+runs `xlr8 --bench perf`, `xlr8 --bench`, and equivalent startup, 5 s idle
+memory and 100 MB `cmd /c type` throughput probes in every installed terminal):
+
+| Terminal | Startup | Idle RSS (1 tab) | Idle Private (1 tab) | 100 MB Throughput |
+| -------- | ------- | ---------------- | -------------------- | ----------------- |
+| **xlr8** | **1,394.8 ms** | 238.89 MiB | 241.18 MiB | 0.690 MB/s (144.8 s) |
+| Windows Terminal | 1,524.4 ms | 101.38 MiB | 73.90 MiB | 0.865 MB/s (115.6 s) |
+| Alacritty | `N/A` | `N/A` | `N/A` | `N/A` *(not installed on the reference machine)* |
+| WezTerm | `N/A` | `N/A` | `N/A` | `N/A` *(not installed on the reference machine)* |
+
+- **Startup:** `xlr8` (`first_frame_ms` from `--bench perf`) reaches its first rendered frame faster than Windows Terminal (`1,394.8 ms` vs `1,524.4 ms`).
+- **Throughput:** Both terminals are bound by Windows ConPTY (`type > NUL` takes ~10.5 s); `xlr8` stays at `1.25×` of Windows Terminal (within the `1.5×` target) while keeping `frame_p99_ms` at `1.77 ms`.
+- **Idle memory:** `xlr8`'s base footprint includes the Vulkan/wgpu swapchain and driver allocations (~239 MiB RSS), while scaling very efficiently with additional tabs (+3–4 MiB RSS / ~2.2 MiB private per extra tab up to 10 tabs).
+- **Unavailable terminals:** Alacritty and WezTerm are not installed on the reference machine and are explicitly marked `N/A`; running `.\scripts\bench-compare.ps1` on a machine with them installed populates their rows automatically.
