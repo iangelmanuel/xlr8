@@ -972,9 +972,13 @@ mod tests {
         let local_biome = create_fake_bin(&root.join("node_modules").join(".bin"), "biome");
         let _global_biome = create_fake_bin(&global_bin, "biome");
 
-        let resolved =
-            detect_linter_with_path(&file, Some(&root), &BTreeMap::new(), &[global_bin.clone()])
-                .expect("biome should be detected");
+        let resolved = detect_linter_with_path(
+            &file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&global_bin),
+        )
+        .expect("biome should be detected");
         assert_eq!(resolved.tool, "biome");
         assert_eq!(resolved.program, local_biome);
         assert_eq!(resolved.format, LinterOutputFormat::Biome);
@@ -1008,13 +1012,17 @@ mod tests {
         );
 
         let resolved =
-            detect_linter_with_path(&file, Some(&root), &overrides, &[bin.clone()]).unwrap();
+            detect_linter_with_path(&file, Some(&root), &overrides, std::slice::from_ref(&bin))
+                .unwrap();
         assert_eq!(resolved.program, clippy);
         assert_eq!(resolved.args[0], "clippy");
         assert_eq!(resolved.args[2], file.to_string_lossy());
 
         overrides.get_mut("rs").unwrap().disabled = true;
-        assert!(detect_linter_with_path(&file, Some(&root), &overrides, &[bin.clone()]).is_none());
+        assert!(
+            detect_linter_with_path(&file, Some(&root), &overrides, std::slice::from_ref(&bin))
+                .is_none()
+        );
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&bin);

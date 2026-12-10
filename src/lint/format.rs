@@ -243,9 +243,13 @@ mod tests {
         fs::write(&file, "fn main() {}\n").unwrap();
         let rustfmt = create_fake_bin(&bin, "rustfmt");
 
-        let resolved =
-            detect_formatter_with_path(&file, Some(&root), &BTreeMap::new(), &[bin.clone()])
-                .expect("rustfmt should resolve");
+        let resolved = detect_formatter_with_path(
+            &file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&bin),
+        )
+        .expect("rustfmt should resolve");
         assert_eq!(resolved.tool, "rustfmt");
         assert_eq!(resolved.program, rustfmt);
         assert_eq!(resolved.args, vec!["--edition", "2024"]);
@@ -264,9 +268,13 @@ mod tests {
         let local_biome = create_fake_bin(&root.join("node_modules").join(".bin"), "biome");
         let _prettier = create_fake_bin(&bin, "prettier");
 
-        let resolved =
-            detect_formatter_with_path(&file, Some(&root), &BTreeMap::new(), &[bin.clone()])
-                .expect("biome format should resolve");
+        let resolved = detect_formatter_with_path(
+            &file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&bin),
+        )
+        .expect("biome format should resolve");
         assert_eq!(resolved.tool, "biome");
         assert_eq!(resolved.program, local_biome);
         assert_eq!(
@@ -292,22 +300,34 @@ mod tests {
         let go_file = root.join("main.go");
         let sh_file = root.join("deploy.sh");
 
-        let ts =
-            detect_formatter_with_path(&ts_file, Some(&root), &BTreeMap::new(), &[bin.clone()])
-                .unwrap();
+        let ts = detect_formatter_with_path(
+            &ts_file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&bin),
+        )
+        .unwrap();
         assert_eq!(ts.tool, "prettier");
         assert_eq!(ts.args[0], "--stdin-filepath");
 
-        let py =
-            detect_formatter_with_path(&py_file, Some(&root), &BTreeMap::new(), &[bin.clone()])
-                .unwrap();
+        let py = detect_formatter_with_path(
+            &py_file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&bin),
+        )
+        .unwrap();
         assert_eq!(py.tool, "ruff");
         assert_eq!(py.args[0], "format");
         assert_eq!(py.args[1], "--stdin-filename");
 
-        let go =
-            detect_formatter_with_path(&go_file, Some(&root), &BTreeMap::new(), &[bin.clone()])
-                .unwrap();
+        let go = detect_formatter_with_path(
+            &go_file,
+            Some(&root),
+            &BTreeMap::new(),
+            std::slice::from_ref(&bin),
+        )
+        .unwrap();
         assert_eq!(go.tool, "gofmt");
         assert!(go.args.is_empty());
 
@@ -320,15 +340,26 @@ mod tests {
                 disabled: false,
             },
         );
-        let sh =
-            detect_formatter_with_path(&sh_file, Some(&root), &overrides, &[bin.clone()]).unwrap();
+        let sh = detect_formatter_with_path(
+            &sh_file,
+            Some(&root),
+            &overrides,
+            std::slice::from_ref(&bin),
+        )
+        .unwrap();
         assert_eq!(sh.tool, "shfmt");
         assert_eq!(sh.program, custom_bin);
         assert_eq!(sh.args[1], sh_file.to_string_lossy());
 
         overrides.get_mut("sh").unwrap().disabled = true;
         assert!(
-            detect_formatter_with_path(&sh_file, Some(&root), &overrides, &[bin.clone()]).is_none()
+            detect_formatter_with_path(
+                &sh_file,
+                Some(&root),
+                &overrides,
+                std::slice::from_ref(&bin)
+            )
+            .is_none()
         );
 
         let _ = fs::remove_dir_all(&root);

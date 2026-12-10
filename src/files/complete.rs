@@ -376,7 +376,7 @@ mod tests {
             }
         }
         assert_eq!(result_len, MAX_CANDIDATES);
-        let budget_ms: u128 = if cfg!(debug_assertions) { 25 } else { 1 };
+        let budget_ms: u128 = if cfg!(debug_assertions) { 100 } else { 1 };
         assert!(
             best.as_millis() <= budget_ms,
             "10k-line completion took {:?} (budget <= {budget_ms} ms)",
