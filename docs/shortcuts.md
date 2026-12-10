@@ -91,32 +91,49 @@ Inside the panel (fixed keys):
 | --- | --- | --- | --- |
 | `open_settings` | `Ctrl+,` | `Cmd+,` | Open the settings screen (also in the palette and the top bar) |
 
-### Files, viewer & diff
+### Files, code editor & diff
 
 | Action (`config.json`) | Windows / Linux | macOS | Description |
 | --- | --- | --- | --- |
 | `toggle_files` | `Ctrl+Shift+E` | `Cmd+Shift+E` | Show the tools panel on its Files tab and focus the tree; closes it when it already shows Files |
 | `open_changes` | `Ctrl+Shift+X` | `Cmd+Shift+X` | Show the tools panel on its Source Control tab; closes it when it already shows Source Control |
 | `open_in_editor` | `Ctrl+Shift+O` | `Cmd+Shift+O` | With a file view open, open that file in the external editor at the top visible line (or the selection's); otherwise open the active tab's folder |
+| `editor_save` | — | — | Save the active editor tab (also `Ctrl+S` / `Cmd+S` inside the editor) |
+| `editor_save_all` | — | — | Save all modified editor tabs (also `Ctrl+Shift+S` / `Cmd+Shift+S` inside the editor) |
+| `editor_close_tab` | — | — | Close the active editor tab (also `Ctrl+W` / `Cmd+W` inside the editor) |
+| `editor_find_replace` | — | — | Open Find and Replace in the editor (also `Ctrl+H` / `Cmd+Option+F` inside the editor) |
+| `editor_toggle_comment` | — | — | Toggle line/block comment (also `Ctrl+/` / `Cmd+/` inside the editor) |
+| `files_new_file` | — | — | Start creating a new file in the Files panel (palette / configurable) |
+| `files_new_folder` | — | — | Start creating a new folder in the Files panel (palette / configurable) |
 
-Inside the file and diff view these keys are fixed (not in `keybindings`, like the
-palette's navigation keys):
+Inside the code editor and diff view these keys work directly when focused:
 
 | Key (Windows / Linux) | macOS | What it does |
 | --- | --- | --- |
+| `Ctrl+S` / `Ctrl+Shift+S` | `Cmd+S` / `Cmd+Shift+S` | Save active file / save all modified files |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | same | Next / previous internal editor tab |
+| `Ctrl+W` | `Cmd+W` | Close active editor tab (asks if unsaved) |
 | `Ctrl+F` | `Cmd+F` | Find in the file or diff |
-| `F3` / `Shift+F3`, `Enter` / `Shift+Enter` in the find field | same | Next / previous match |
+| `Ctrl+H` | `Cmd+Option+F` | Find and Replace in an editable file (`Tab` switches fields, `Enter` replaces one, `Ctrl+Alt+Enter` / `Cmd+Option+Enter` replaces all) |
+| `F3` / `Shift+F3`, `Enter` / `Shift+Enter` in Find | same | Next / previous match |
 | `Ctrl+G` | `Cmd+L` | Go to line (`Cmd+G` is "find next" on macOS) |
+| `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | `Cmd+Z`, `Cmd+Shift+Z` | Undo / redo |
+| `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A` | `Cmd+C`, `Cmd+X`, `Cmd+V`, `Cmd+A` | Copy, cut, paste, select all |
+| `Ctrl+/` | `Cmd+/` | Toggle line or block comment |
+| `Tab` / `Shift+Tab` | same | Indent / unindent line or selection |
+| `Alt+↑` / `Alt+↓`, `Shift+Alt+↓` | `Option+↑` / `Option+↓`, `Shift+Option+↓` | Move line(s) up/down; duplicate line(s) |
+| `Ctrl+←/→`, `Home`/`End`, `Ctrl+Home`/`Ctrl+End` | `Option+←/→`, `Home`/`End`, `Cmd+Home`/`Cmd+End` | Move by word, smart line start/end, document start/end (`Shift` selects) |
 | `F7` / `Shift+F7`, `]` / `[` | same | Next / previous hunk (diff) |
 | `Alt+V` | `Option+V` | Switch the diff between inline and side by side |
-| `Ctrl+C`, `Ctrl+A` | `Cmd+C`, `Cmd+A` | Copy the selection, select all |
-| `Esc` | `Esc` | Close the find field, then the view (back to the terminal) |
+| `Esc` | `Esc` | Close Find/Replace or Go to line; clear selection in the editor; close read-only/diff view |
 
 In the file tree: `↑`/`↓` move, `→` expands, `←` collapses or goes to the parent,
-`Enter` opens, `Shift+F10` or the Menu key opens the context menu.
+`Enter` opens, `F2` renames inline, `Delete` moves to trash, `Shift+Delete` deletes
+permanently (with confirmation), `Shift+F10` or the Menu key opens the context menu,
+and dragging a row moves files or folders into another folder or the root.
 
-The command palette also has `Open Folder in Editor`, `Reveal Current Folder` and
-`Diff: Toggle Inline/Side by Side`.
+The command palette also has `Open Folder in Editor`, `Reveal Current Folder`,
+`Diff: Toggle Inline/Side by Side`, `Editor: …`, and `Files: New File` / `Files: New Folder`.
 
 ### Session
 

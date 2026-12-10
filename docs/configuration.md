@@ -19,10 +19,11 @@ its default removes the key) and applies at once through hot reload. If
 - **Profiles:** detected and custom profiles; create, duplicate, hide, make
   default, delete, and a form for every profile key (see [Profiles](#profiles)).
   Editing a detected profile saves a profile with its name.
-- **Files:** the external editor (`Auto`, each detected editor, or `Custom`, edited
-  in the config.json page), hidden files, `.gitignore` and the diff view. Below, the
-  editors found on this machine with their path, and `Rescan` to look again (after
-  installing one). See [external editor](#external-editor).
+- **Files:** the **Code Editor** section (tab size, spaces vs tabs, auto-close
+  brackets, optional auto-save, trim trailing whitespace, trash confirmation),
+  **Files & Diff** (hidden files, `.gitignore`, diff view) and **External Editor**
+  (`Auto`, each detected editor, or `Custom`, plus detected editor paths and
+  `Rescan`). See [code editor](editor.md) and [external editor](#external-editor).
 - **Session:** four sections (Restore, Closing, Browser, Notifications)
   with the `session`, `browser` and `notifications` keys, and `Clear saved session`
   (two clicks) under Restore. See [sessions](sessions.md).
@@ -125,6 +126,13 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `external_editor.custom` | object or `null` | `null` | see below | Your own editor: `program` and argument lists, run without a shell. |
 | `files.show_hidden` | boolean | `true` | | Show files and folders whose name starts with a dot in the file tree. |
 | `files.respect_gitignore` | boolean | `true` | | Hide what `.gitignore`, `.ignore`, `.git/info/exclude` and the global git excludes list. `.git/` is always hidden. |
+| `code_editor.tab_size` | integer | `4` | 1–8 | Tab stop width in spaces. |
+| `code_editor.insert_spaces` | boolean | `true` | | Insert spaces when pressing Tab; `false` inserts a literal tab character. |
+| `code_editor.auto_close_brackets` | boolean | `true` | | Automatically insert matching closing brackets and quotes while typing. |
+| `code_editor.auto_save` | boolean | `false` | | Automatically save modified files after typing pauses. |
+| `code_editor.auto_save_delay_ms` | integer | `1000` | 300–10000 | Milliseconds to wait after the last edit before auto-saving. |
+| `code_editor.trim_trailing_whitespace` | boolean | `false` | | Remove trailing spaces and tabs from every line when saving. |
+| `code_editor.confirm_trash` | boolean | `true` | | Ask for confirmation before moving files or folders to the system trash. |
 | `diff.default_view` | string | `"auto"` | `"auto"`, `"inline"`, `"side_by_side"` | Starting layout of the diff view. `"auto"`: side by side when the view is at least 160 columns wide, inline otherwise. `Alt+V` switches it for the rest of the session. |
 | `session.restore` | boolean | `true` | | Reopen the saved tabs (profile, folder, title, open file or diff), their output and blocks, the window and the sidebar at startup. `false` starts with one new tab, but the session is still saved, so turning it on again restores the last one. |
 | `session.max_lines_per_tab` | integer | `5000` | 0–50000 | Output lines saved per tab (the last ones of the main screen, with colors and links). `0` saves the tabs, folders and blocks without their output. |

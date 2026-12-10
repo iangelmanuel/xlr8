@@ -31,7 +31,7 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | Tema | Decisión |
 | ---- | -------- |
 | Línea de comandos | **Editor de entrada propio** (estilo Warp): multilínea, selección y autocompletado. Mientras un comando corre, o dentro de una TUI, la entrada va directa al PTY. |
-| Panel de código | **Visor de solo lectura + diff de git** con resaltado de sintaxis. Para editar: «Abrir en VS Code / editor detectado». |
+| Panel de código | **Editor ligero multipestaña + diff de git** con resaltado incremental, ayudas locales y guardado atómico (desde SPEC 18; en SPEC 13 era solo lectura). Para flujos pesados o LSP: «Abrir en VS Code / editor detectado». |
 | Navegador | Botón y atajo que abren el navegador del sistema en el `localhost:PUERTO` detectado. Sin webview embebido, sin MCP. |
 | Versionado | SPEC 01 = `v0.2.0`. Cada spec suma una minor (`v0.3.0`, `v0.4.0`…); los fixes suben el patch; la última spec publica `v1.0.0`. |
 | Archivos | `config.json` = preferencias (fuentes, tamaños, atajos, comportamiento). `themes/<nombre>.json` = solo colores y estilo del tema. |
@@ -57,7 +57,9 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | 15 | Rediseño visual, paneles laterales y vista de Stats | v0.16.0 | 09, 12, 13, 14 |
 | 16 | Mosaico de terminales, grupos y panel de herramientas | v0.17.0 | 13, 14, 15 |
 | 17 | Control de versiones integrado | v0.18.0 | 06, 10, 13, 16 |
-| 18 | Release 1.0 multiplataforma | v1.0.0 | todas |
+| 18 | Editor de código, explorador completo, tema Vercel Docs e iconos | v0.20.0 | 04, 10, 13, 14, 16 |
+| 19 | Validación sintáctica y linters CLI (diagnósticos en el editor) | v0.21.0 | 18 |
+| 20 | Release 1.0 multiplataforma | v1.0.0 | todas |
 
 ## Cómo usar este archivo
 
@@ -524,7 +526,24 @@ Debe funcionar en Windows, Linux y macOS. Al cerrar: versión 0.15.0, CHANGELOG,
 
 ---
 
-## SPEC 18 — Release 1.0 multiplataforma
+## SPEC 18 — Editor de código, explorador completo, tema Vercel Docs e iconos
+
+- **Versión:** v0.20.0 · **Depende de:** 04, 10, 13, 14, 16
+- **Por qué:** permitir editar código directamente en xlr8 y gestionar archivos/carpetas desde Files sin salir de la terminal al trabajar con agentes de IA, con iconos a color y sintaxis de alto contraste.
+- **Resumen:** editor multipestaña con `CodeBuffer` por líneas, ayudas locales (auto-cierre, auto-indent, `Tab`/`Shift+Tab`, comentar, mover/duplicar líneas, corchetes coincidentes, buscar y reemplazar), resaltado incremental y guardado atómico (`LF`/`CRLF`/BOM), paleta Vercel Docs Geist en `xlr8 Dark`/`Light` (+ tokens `tag`/`property`/`operator`), CRUD completo y drag & drop en Files, iconos `XLB1` a color por lenguaje y carpeta semántica, `code_editor` en `config.json` y Settings › Files › Code Editor.
+- **Spec:** `specs/18-editor-de-codigo-explorador-e-iconos.md` (Implementado).
+
+---
+
+## SPEC 19 — Validación sintáctica y linters CLI (diagnósticos en el editor)
+
+- **Versión:** v0.21.0 · **Depende de:** 18
+- **Por qué:** aportar errores y avisos en línea (subrayados, gutter y panel de problemas) sin integrar un cliente LSP completo.
+- **Resumen:** validación sintáctica local (JSON/TOML/YAML) e integración con linters CLI externos (`eslint`, `biome`, `ruff`, `cargo check`, `tsc`, etc.) ejecutados fuera del hilo de UI bajo un único modelo de diagnósticos.
+
+---
+
+## SPEC 20 — Release 1.0 multiplataforma
 
 - **Versión:** v1.0.0 · **Depende de:** todas
 - **Por qué:** publicar el proyecto como open source presentable, con binarios para los 3 SO, documentación completa y sin regresiones de rendimiento.

@@ -24,7 +24,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 16 | Mosaico de terminales, grupos, ventanas de archivo y diff, panel de herramientas, gestión de sesiones | v0.17.0 | Implementado |
 | 17 | Control de versiones integrado: stage por archivo y hunk, commit, ramas, sync, stash, merge/rebase, tags, remotos, grafo, publicar en GitHub, mensaje con IA (OpenRouter) | v0.18.0 | Implementado |
 | — | Sin spec ([registro](../specs/registro-sin-spec.md)): ventanas propias (terminales, archivos, diff y panel de herramientas), Configuración en el sitio de los terminales, zoom por defecto, fixes de UI | v0.19.0 | Implementado |
-| 18 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 18 | Editor de código multipestaña con ayudas locales y guardado atómico, tema de sintaxis Vercel Docs en `xlr8 Dark`/`Light`, CRUD y drag & drop en Files e iconos a color por lenguaje y carpeta | v0.20.0 | Implementado |
+| 19 | Validación sintáctica (JSON/TOML/YAML) y linters CLI externos bajo un sistema unificado de diagnósticos | v0.21.0 | Pendiente |
+| 20 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 
@@ -54,8 +56,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Renombrar grupos y mover sesiones entre grupos | v0.17.0 nombra los grupos «Group A», «Group B»…; no se renombran ni se arrastra una sesión a otro grupo. |
 | Guardar los pesos del mosaico y las ventanas de archivo | v0.17.0 no guarda el tamaño de columnas y filas ni las ventanas de archivo/diff en `session.json`. |
 | Splits manuales dentro del mosaico | v0.17.0 hace mosaico automático; dividir a mano (horizontal/vertical) queda fuera. |
-| Editar archivos en el visor | SPEC 13 es de solo lectura (decisión cerrada); se edita en el editor externo. |
-| Crear, renombrar, mover y borrar archivos desde el árbol; arrastrar archivos a la terminal | Fuera de SPEC 13. |
+| Arrastrar archivos del árbol a la terminal | Fuera de SPEC 13 y SPEC 18 (SPEC 18 añade drag & drop interno dentro del árbol Files). |
 | Blame y anotaciones por línea | Fuera de SPEC 17 (el historial y el diff de cada commit sí están). |
 | Rebase interactivo (reordenar, squash, editar commits) | Fuera de SPEC 17. |
 | Stage por línea suelta | SPEC 17 hace stage por hunk; los parches parciales por línea quedan para otra spec. |
@@ -71,8 +72,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | Iconos propios de commit, IA, stash, tags y `…` | El subset de Lucide no los tiene; SPEC 17 usa iconos cercanos y los caracteres `✦` y `…`. Hay que ampliar `assets/icons/lucide-subset.ttf`. |
 | Vista de imágenes y vista previa de Markdown | No hay primitiva de imágenes RGBA (SPEC 13). |
 | Búsqueda de texto en todo el proyecto (grep global) | Fuera de SPEC 13. |
-| Plegado de código y minimapa en el visor | Fuera de SPEC 13. |
-| Logos de marca por lenguaje en el árbol | SPEC 13 usa iconos Lucide genéricos coloreados. |
+| Plegado de código y minimapa en el visor | Fuera de SPEC 13 y SPEC 18. |
 | Resultados de `--bench files` | Pendientes de ejecutar en la máquina de referencia (SPEC 13, `docs/PERFORMANCE.md`). |
 | Restaurar el estado de los procesos o relanzar comandos | Fuera de SPEC 14: los shells se relanzan y `Rerun` solo pone el comando en el editor. |
 | MCP o skills para el navegador | Fuera de SPEC 14. |

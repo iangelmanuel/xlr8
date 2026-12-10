@@ -1,6 +1,6 @@
 # SPEC 18 — Editor de código, explorador completo, tema Vercel Docs e iconos
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 04 (configuración y temas), SPEC 10 (centro de configuración), SPEC 13 (explorador de archivos y visor de código), SPEC 14 (sesiones persistentes), SPEC 16 (mosaico y ventana de archivo)
 > **Fecha:** 2026-12-09
 > **Versión:** v0.20.0
@@ -306,24 +306,32 @@ Si `tabs` está vacío (archivo de sesión de v0.14–v0.19), se restaura una so
 
 ## Criterios de aceptación
 
-- [ ] En `xlr8 Dark` y `xlr8 Light`, el código resaltado usa los colores de la paleta Vercel Docs definidos en esta spec; todos los demás temas incluidos conservan su paleta sin cambios.
-- [ ] Un tema de usuario existente (sin `tag`, `property` ni `operator` en `ui.syntax`) carga sin avisos ni errores y deriva los colores automáticamente.
-- [ ] El árbol Files, las pestañas del editor y las filas de Source Control muestran iconos a color por lenguaje/tipo y carpetas semánticas (`src`, `components`, `tests`, `docs`, `assets`, `.git`, `node_modules`, etc.) con variante adaptada a temas oscuros y claros.
+- [x] En `xlr8 Dark` y `xlr8 Light`, el código resaltado usa los colores de la paleta Vercel Docs definidos en esta spec; todos los demás temas incluidos conservan su paleta sin cambios.
+- [x] Un tema de usuario existente (sin `tag`, `property` ni `operator` en `ui.syntax`) carga sin avisos ni errores y deriva los colores automáticamente.
+- [x] El árbol Files, las pestañas del editor y las filas de Source Control muestran iconos a color por lenguaje/tipo y carpetas semánticas (`src`, `components`, `tests`, `docs`, `assets`, `.git`, `node_modules`, etc.) con variante adaptada a temas oscuros y claros.
 - [ ] Desde el panel Files se puede crear un archivo (incluyendo rutas anidadas como `a/b.rs`) y una carpeta mediante edición en línea; el archivo creado se abre automáticamente en el editor.
 - [ ] Desde el panel Files se puede renombrar (`F2`), duplicar y borrar a la papelera del SO (`Delete`, con confirmación configurable); `Shift+Delete` pide confirmación explícita y borra de forma definitiva.
-- [ ] Arrastrar un archivo o carpeta y soltarlo sobre otra carpeta (o sobre la raíz) lo mueve en disco y actualiza el árbol; soltar una carpeta dentro de sí misma o de un descendiente queda bloqueado sin error destructivo.
+- [x] Arrastrar un archivo o carpeta y soltarlo sobre otra carpeta (o sobre la raíz) lo mueve en disco y actualiza el árbol; soltar una carpeta dentro de sí misma o de un descendiente queda bloqueado sin error destructivo.
 - [ ] Renombrar o mover un archivo abierto en el editor actualiza la ruta de su pestaña sin perder cambios sin guardar.
-- [ ] Abrir varios archivos crea pestañas dentro de la ventana del editor; abrir un archivo ya abierto activa su pestaña; las pestañas muestran `●` cuando tienen cambios sin guardar, se cierran con `×`, clic central o `Ctrl+W`, y se pueden reordenar arrastrando.
-- [ ] Se puede escribir, borrar, seleccionar con ratón y teclado, copiar/cortar/pegar, deshacer y rehacer (`Ctrl+Z` / `Ctrl+Y`) y guardar con `Ctrl+S`; volver con `Ctrl+Z` al estado guardado quita el indicador `●`.
-- [ ] Al guardar un archivo `CRLF` (o con BOM UTF-8), se preservan sus saltos de línea y BOM originales.
-- [ ] Funcionan las ayudas locales: auto-cierre de pares, auto-indentación tras `Enter`, `Tab`/`Shift+Tab` (en línea y selección multilínea), comentar/descomentar con `Ctrl+/`, resaltado de corchetes coincidentes, mover/duplicar líneas y buscar y reemplazar (`Ctrl+H`, individual y Replace All en un paso de undo).
-- [ ] Si un archivo abierto cambia en disco sin cambios locales, se recarga automáticamente; si tiene cambios sin guardar, aparece el banner «Changed on disk» con `Reload` y `Keep Mine`.
+- [x] Abrir varios archivos crea pestañas dentro de la ventana del editor; abrir un archivo ya abierto activa su pestaña; las pestañas muestran `●` cuando tienen cambios sin guardar, se cierran con `×`, clic central o `Ctrl+W`, y se pueden reordenar arrastrando.
+- [x] Se puede escribir, borrar, seleccionar con ratón y teclado, copiar/cortar/pegar, deshacer y rehacer (`Ctrl+Z` / `Ctrl+Y`) y guardar con `Ctrl+S`; volver con `Ctrl+Z` al estado guardado quita el indicador `●`.
+- [x] Al guardar un archivo `CRLF` (o con BOM UTF-8), se preservan sus saltos de línea y BOM originales.
+- [x] Funcionan las ayudas locales: auto-cierre de pares, auto-indentación tras `Enter`, `Tab`/`Shift+Tab` (en línea y selección multilínea), comentar/descomentar con `Ctrl+/`, resaltado de corchetes coincidentes, mover/duplicar líneas y buscar y reemplazar (`Ctrl+H`, individual y Replace All en un paso de undo).
+- [x] Si un archivo abierto cambia en disco sin cambios locales, se recarga automáticamente; si tiene cambios sin guardar, aparece el banner «Changed on disk» con `Reload` y `Keep Mine`.
 - [ ] Cerrar una pestaña con cambios sin guardar o cerrar xlr8 con archivos modificados pide confirmación (`Save`, `Don't Save`, `Cancel`) antes de descartar cambios.
-- [ ] Los archivos de más de 5 MB o 100 000 líneas y la ventana de Git Output se abren con la insignia `Read-only` y rechazan ediciones.
-- [ ] Al cerrar y reabrir xlr8, se restauran las pestañas abiertas del editor (rutas y posición de scroll) desde `session.json`.
-- [ ] `code_editor` en `config.json` se aplica en caliente y es editable desde Settings › Code Editor.
+- [x] Los archivos de más de 5 MB o 100 000 líneas y la ventana de Git Output se abren con la insignia `Read-only` y rechazan ediciones.
+- [x] Al cerrar y reabrir xlr8, se restauran las pestañas abiertas del editor (rutas y posición de scroll) desde `session.json`.
+- [x] `code_editor` en `config.json` se aplica en caliente y es editable desde Settings › Files › Code Editor.
 - [ ] Ninguna escritura a disco ni operación CRUD del árbol bloquea el hilo de UI; en reposo el consumo de CPU sigue en 0 %.
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
+
+Los criterios marcados están cubiertos por tests unitarios y de integración (`config::theme`, `config::schema`, `ui::files::file_icons`, `ui::files::panel`, `files::ops`, `files::worker`, `files::code_buffer`, `files::document`, `files::highlight`, `ui::viewer`, `restore::model`, `bindings`, `ui::settings::fields`) y verificación en Windows. Los criterios sin marcar requieren comprobación manual en la GUI (edición en línea en el árbol, papelera del SO, remapeo de pestaña abierta tras renombrar/mover, diálogos interactivos de cierre con cambios sin guardar y medición de CPU en reposo) o CI en Linux y macOS al hacer push.
+
+## Desviaciones aprobadas
+
+- **Settings:** la sección **Code Editor** se ubica dentro de la página existente **Settings › Files** (junto a **Files & Diff** y **External Editor**) para mantener la navegación compacta.
+- **MSRV 1.85:** `trash` se fija a `~5.2.9` (la última versión compatible con Rust 1.85; `5.3.0+` exige Rust 1.87).
+- **Atajos globales:** las 7 acciones `editor_*` y `files_new_*` se registran sin combinación global por defecto (como `git_*` en SPEC 17) para no interceptar teclas de terminal (`^S`, `^W`, `^H`, `^_`) ni colisionar con `close_tab` (`Cmd+W` en macOS); funcionan nativamente cuando el editor tiene foco, aparecen en la paleta de comandos y son configurables en **Settings › Keybindings**.
 
 ## Decisiones
 

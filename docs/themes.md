@@ -8,8 +8,8 @@ A theme is a JSON file in the `themes/` folder of the
 
 | Name | Variant | Notes |
 | --- | --- | --- |
-| xlr8 Dark | dark | Default. |
-| xlr8 Light | light | |
+| xlr8 Dark | dark | Default. Uses the Vercel Docs Geist syntax palette in the code editor. |
+| xlr8 Light | light | Uses the Vercel Docs Geist light syntax palette in the code editor. |
 | xlr8 Mono | dark | Black, gray and white; color only in the 16 ANSI colors (slightly desaturated) and in success/error/warning/git. |
 | xlr8 Mono Light | light | Light version of xlr8 Mono. |
 | Catppuccin Mocha | dark | MIT, © Catppuccin. |
@@ -115,9 +115,10 @@ from the theme's own colors (never from the base theme), mixing linearly in sRGB
 
 ### Diff and syntax tokens
 
-Added in xlr8 0.14 for the diff view and the code viewer, also optional and also
-without a `version` change. The four `diff_*` tokens are plain `ui` colors; `syntax`
-is an object inside `ui` whose nine colors are each optional:
+Added in xlr8 0.14 for the diff view and the code viewer (extended with `tag`,
+`property` and `operator` in xlr8 0.20), also optional and without a `version`
+change. The four `diff_*` tokens are plain `ui` colors; `syntax` is an object
+inside `ui` whose twelve colors are each optional:
 
 ```json
 {
@@ -142,7 +143,10 @@ is an object inside `ui` whose nine colors are each optional:
 | `ui.syntax.function` | `ansi.blue` (function names) |
 | `ui.syntax.type` | `ansi.cyan` (types, classes) |
 | `ui.syntax.parameter` | `ansi.bright_red` (parameters, attribute names) |
-| `ui.syntax.punctuation` | `foreground` at 80 % over `background` (punctuation, operators) |
+| `ui.syntax.tag` | `ui.syntax.string` (HTML/JSX/XML tag names) |
+| `ui.syntax.property` | `ui.syntax.parameter` (object properties, JSON/TOML/YAML keys) |
+| `ui.syntax.operator` | `ui.syntax.punctuation` (operators such as `+`, `=`, `=>`, `&&`) |
+| `ui.syntax.punctuation` | `foreground` at 80 % over `background` (delimiters, brackets, commas) |
 | `ui.syntax.heading` | `ansi.blue` (Markdown and markup headings, drawn bold) |
 
 Code is drawn in `foreground` on the diff backgrounds; every bundled theme keeps it at

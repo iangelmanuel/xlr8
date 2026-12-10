@@ -4,42 +4,64 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.19.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.20.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
 - **Speed first.** GPU rendering (`wgpu`), minimal keypress-to-pixel latency, zero CPU at rest. When a feature and performance conflict, performance wins.
 - **Everything a terminal should do**, with a modern UI: command blocks, its own input editor, tabs and a sidebar, a search bar.
-- **Built for daily dev and AI work.** Runs Claude Code, Codex CLI and any TUI natively. Shows git status, has a file explorer, a code and diff viewer, and a built-in browser for your localhost, docked or floating.
+- **Built for daily dev and AI work.** Runs Claude Code, Codex CLI and any TUI natively. Shows git status, has a full Files explorer with colored language icons, a built-in multi-tab code editor and diff viewer, and a built-in browser for your localhost, docked or floating.
 - **Fully customizable.** `config.json` for preferences, `theme.json` files for themes, both hot-reloaded and easy to share.
 - **Cross-platform:** Windows (ConPTY), Linux and macOS.
 
 ## Status
 
-`v0.19.0`: terminals, files, diffs and the tools panel in windows of
-their own (another monitor too, docked back by dragging them onto xlr8),
-Settings in the terminals' place, a closer default zoom and a round of fixes;
-a full Source Control panel (stage by file or hunk, commit,
-branches, sync, stashes, merges and rebases, tags, remotes, a commit graph,
-publishing to GitHub and AI commit messages through OpenRouter); terminals
-side by side in a mosaic of rounded windows, organized
-in groups, files and diffs in their own window, one tools panel
-with Source Control, Files and the browser as tabs, reopening closed terminals with
-their output, and session menus; a pure black, neutral grey interface with side panels you place
+`v0.20.0`: a built-in multi-tab code editor with local coding aids, atomic save,
+the Vercel Docs Geist syntax palette in `xlr8 Dark` and `xlr8 Light`, and a full
+Files explorer (create, rename, duplicate, trash/permanent delete, drag & drop)
+with colored file and semantic-folder icons; terminals, files, diffs and the
+tools panel in windows of their own (another monitor too, docked back by
+dragging them onto xlr8), Settings in the terminals' place, a closer default
+zoom and a round of fixes; a full Source Control panel (stage by file or hunk,
+commit, branches, sync, stashes, merges and rebases, tags, remotes, a commit
+graph, publishing to GitHub and AI commit messages through OpenRouter);
+terminals side by side in a mosaic of rounded windows, organized in groups,
+files and diffs in their own window, one tools panel with Source Control, Files
+and the browser as tabs, reopening closed terminals with their output, and
+session menus; a pure black, neutral grey interface with side panels you place
 at the left or the right, the tools' real logos and a Stats view; a terminal
-that remembers its tabs and their output, closes
-safely with `Ctrl+C`, previews your local servers in its own browser panel
-(docked or floating) and notifies you, with a floating-capable file explorer, a code viewer, git diffs and «Open in editor»,
-its own design system and window decorations, a
-multi-session terminal with navigable command blocks, a built-in
-multiline input editor (that steps aside for running commands and TUIs) with
-history-based suggestions, `Tab` completion and usage statistics, a settings
-center (every option, a theme gallery and editor, a keybinding editor, a live
-`config.json` editor and export/import), horizontal tabs, a resizable
-collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's
-own GPU UI toolkit, live git status, shell integration, automatic/custom
-shell profiles and its own box drawing, block, mosaic, Braille and Powerline
+that remembers its tabs and their output, closes safely with `Ctrl+C`, previews
+your local servers in its own browser panel (docked or floating) and notifies
+you, with a file explorer, git diffs and «Open in editor», its own design system
+and window decorations, a multi-session terminal with navigable command blocks,
+a built-in multiline input editor (that steps aside for running commands and
+TUIs) with history-based suggestions, `Tab` completion and usage statistics, a
+settings center (every option, a theme gallery and editor, a keybinding editor,
+a live `config.json` editor and export/import), horizontal tabs, a resizable
+collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's own
+GPU UI toolkit, live git status, shell integration, automatic/custom shell
+profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
+
+- **Code editor, Files CRUD, Vercel Docs syntax & colored icons (v0.20):**
+  opening files creates internal tabs inside the group's editor window
+  (`Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+W`, middle-click, drag to reorder, `●`
+  unsaved dot, restored in `session.json`). Full editing on a line-based buffer
+  with auto-close pairs, auto-indent, `Tab`/`Shift+Tab`, `Ctrl+/` comments,
+  matching brackets, `Alt+↑/↓` move & `Shift+Alt+↓` duplicate lines, Find &
+  Replace (`Ctrl+H` / `Cmd+Option+F`, single and one-undo Replace All),
+  incremental syntax re-highlighting, atomic `Ctrl+S` / `Ctrl+Shift+S` save
+  preserving `LF`/`CRLF` and UTF-8 BOM, optional auto-save, non-blocking
+  «Changed on disk» / «Deleted on disk» banners, dirty-close confirmation, and
+  `Read-only` mode for files over 5 MB / 100,000 lines and Git Output. `xlr8
+  Dark` and `xlr8 Light` use the Vercel Docs Geist syntax palette with three new
+  optional `ui.syntax` tokens (`tag`, `property`, `operator`). The **Files**
+  panel gains New File (including nested paths), New Folder, inline Rename
+  (`F2`), Duplicate, Move to Trash (`Delete`), permanent delete
+  (`Shift+Delete`), drag & drop moving with 500 ms hover auto-expand, and 53
+  bundled colored `XLB1` file and semantic-folder icons with dark/light
+  variants. Configured under `code_editor` in `config.json` and **Settings ›
+  Files › Code Editor**. See [`docs/editor.md`](docs/editor.md).
 
 - **Windows of their own (v0.19):** the picture-in-picture button in the
   header of a terminal, a file or diff window or the tools panel moves it to a
