@@ -21,7 +21,20 @@ xlr8 includes a lightweight, GPU-rendered multi-tab code editor and a full-featu
 - **Line editing:** `Alt+↑` / `Alt+↓` move lines up or down; `Shift+Alt+↓` duplicates the active line or selected lines.
 - **Matching brackets:** highlights matching `()`, `[]`, and `{}` pairs adjacent to the cursor.
 - **Find & Replace:** `Ctrl+F` (`Cmd+F`) opens Find; `Ctrl+H` (`Cmd+Option+F`) or the chevron next to Find expands the Replace bar (`Enter` replaces the current match, `Ctrl+Alt+Enter` or `Replace All` replaces every match as a single undo step).
-- **Status footer:** shows `Ln / Col` (plus selection count), indentation (`Spaces: N` / `Tabs: N`), line ending (`LF` / `CRLF`), encoding (`UTF-8` / `UTF-8 BOM`), and detected language.
+- **Status footer:** shows the clickable diagnostic counter (`✕ N  ⚠ M`, plus `"Linting…"` / `"Formatting…"` while `lint-worker` is active), `Ln / Col` (plus selection count), indentation (`Spaces: N` / `Tabs: N`), line ending (`LF` / `CRLF`), encoding (`UTF-8` / `UTF-8 BOM`), and detected language.
+
+## Diagnostics, linters, formatting & word completion
+
+All validation, external CLI linting, and formatting run off the UI thread on a lazily spawned `lint-worker` thread (0 % CPU at rest, `CREATE_NO_WINDOW` on Windows, automatic cancellation of superseded runs per document).
+
+- **In-process syntax validation (`code_editor.local_validation`, default `true`):** runs with a ~200 ms debounce while typing and on file open without spawning external processes. Validates strict JSON, JSONC (comments and trailing commas in `.jsonc`, `tsconfig*.json`, `jsconfig*.json`, and `.vscode/*.json`), TOML, YAML, and unclosed/unmatched delimiters (`()`, `[]`, `{}`) in code files while ignoring strings, comments, and Rust lifetimes.
+- **External CLI linters (`code_editor.lint_on_save`, default `true`):** automatically runs on save (`Ctrl+S`) or on demand (**Editor: Run Linter** / Refresh button in the Problems tray). Resolves local `node_modules/.bin/` and `.venv` executables before `PATH` and silently skips missing tools:
+  - **Biome** (`biome.json` / `biome.jsonc`), **ESLint** (`eslint.config.*` / `.eslintrc*`), **TypeScript (`tsc`)** (`tsconfig.json`), **Ruff** (`.py` / `.pyi`), and **Rust (`cargo check`)** (`Cargo.toml`).
+  - Custom overrides and `regex` output parsers (named groups `line`, `col`, `severity`, `message`, `code`) can be configured under `code_editor.linters`.
+  - Hard 30 s timeout killing the process tree; previously reported CLI diagnostics stay muted (`[stale]`) after edits until the next save.
+- **Underlines, gutter, tooltips & Problems tray:** colored wavy underlines (`ui.error`, `ui.warning`, `ui.accent`), per-line gutter severity markers, hover tooltips with severity, rule code, source tool, and message, `F8` / `Shift+F8` cyclic diagnostic navigation, and a collapsible, resizable **Problems** tray (`Ctrl+Shift+M` / `Cmd+Shift+M` or click `✕ N  ⚠ M`) with `All` / `Errors` / `Warnings` filters and click-to-jump rows.
+- **Document formatting (`Shift+Alt+F` / `Shift+Option+F`):** formats via `stdin` → `stdout` without touching disk behind the buffer (`rustfmt` with `Cargo.toml` edition detection, `biome format`, `prettier`, `ruff format`, `gofmt`, or `code_editor.formatters`), applied as a single undo step (`Ctrl+Z`). Discards stale results if edited while formatting (15 s timeout). Optional `code_editor.format_on_save` (default `false`) formats before saving.
+- **Local word completion (`code_editor.word_completions`, default `true`):** 100 % in-memory identifier completion from the open file (auto-triggers after ≥ 2 identifier characters, or manually with `Ctrl+Space`), ranking by exact case, proximity, and frequency (< 1 ms on 10,000 lines). Floating 8-row popup: `↑`/`↓` navigates, `Tab`/`Enter`/click inserts in one undo step, `Esc` dismisses.
 
 ## Saving, external changes & read-only files
 

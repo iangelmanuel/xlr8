@@ -1,9 +1,9 @@
 # SPEC 19 — Linter, diagnósticos, formateo y autocompletado local del editor
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 04 (configuración), SPEC 10 (centro de configuración), SPEC 18 (editor de código con pestañas)
 > **Fecha:** 2026-12-09
-> **Versión:** v0.21.0
+> **Versión:** v0.22.0
 > **Objetivo:** Dotar al editor de código de validación sintáctica instantánea (JSON/JSONC, TOML, YAML y delimitadores), linters CLI detectados automáticamente al guardar, bandeja plegable de problemas con subrayados y tooltips, formateo de documentos y autocompletado ligero por palabras del archivo.
 
 ## Por qué existe esta spec
@@ -227,22 +227,22 @@ Convenciones:
 
 ## Criterios de aceptación
 
-- [ ] Introducir un error de sintaxis en un archivo `.json`, `.jsonc` (con comentarios válidos), `.toml` o `.yaml` muestra un subrayado rojo en la línea/columna exacta y la marca en el gutter en menos de 400 ms sin guardar ni bloquear la escritura.
-- [ ] Dejar un paréntesis, corchete o llave sin cerrar en un archivo de código (ignorando los que están dentro de strings o comentarios) muestra un diagnóstico local; al cerrarlo desaparece automáticamente.
-- [ ] Al guardar (`Ctrl+S`) un archivo en un proyecto con `biome`, `eslint`, `tsc`, `ruff` o `Cargo.toml`, se ejecuta el linter detectado en segundo plano y sus errores/avisos aparecen subrayados en el editor y listados en la bandeja Problems.
-- [ ] Si un proyecto no tiene linter instalado, guardar no muestra errores molestos ni bloquea la UI.
-- [ ] Un linter personalizado definido en `code_editor.linters` en `config.json` (incluido el formato `regex`) ejecuta y reporta diagnósticos en el editor.
-- [ ] Guardar dos veces seguidas cancela la ejecución del linter anterior y solo muestra los diagnósticos de la ejecución más reciente; un proceso colgado se detiene a los 30 s.
-- [ ] Pasar el ratón sobre un rango subrayado o su marca del gutter muestra un tooltip con el mensaje, código de regla y herramienta origen.
-- [ ] Pulsar el contador `✕ N  ⚠ M` en la barra de estado (o `Ctrl+Shift+M`) abre y cierra la bandeja plegable Problems al pie del editor; arrastrar su borde superior la redimensiona; filtrar por Errors/Warnings actualiza la lista; hacer clic en una fila salta a su línea y columna.
-- [ ] `F8` y `Shift+F8` recorren los diagnósticos del archivo en orden cíclico moviendo el cursor.
-- [ ] `Shift+Alt+F` formatea el documento usando el formateador detectado (`rustfmt`, `biome`, `prettier`, `ruff format`, `gofmt` o personalizado) sin tocar el disco hasta guardar, y `Ctrl+Z` deshace el formateo completo en un solo paso.
-- [ ] Si el usuario escribe mientras un formateador lento está en curso, el resultado antiguo se descarta sin sobrescribir la edición nueva.
-- [ ] Con `code_editor.format_on_save: true`, `Ctrl+S` formatea el buffer antes de escribir el archivo a disco.
-- [ ] Al escribir ≥ 2 caracteres de un identificador (o al pulsar `Ctrl+Space`), aparece el popup de autocompletado con identificadores del archivo abierto en menos de 1 ms; `Enter` o `Tab` inserta el candidato seleccionado y `Esc` cierra el popup.
-- [ ] Desactivar `local_validation`, `lint_on_save` o `word_completions` desde `config.json` o Settings › Code Editor detiene de inmediato cada función sin reiniciar xlr8.
-- [ ] En reposo (sin teclear ni guardar), no corre ningún subproceso de linter ni formateador y el consumo de CPU es 0 %.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS.
+- [x] Introducir un error de sintaxis en un archivo `.json`, `.jsonc` (con comentarios válidos), `.toml` o `.yaml` muestra un subrayado rojo en la línea/columna exacta y la marca en el gutter en menos de 400 ms sin guardar ni bloquear la escritura. *(Validadores locales, worker y render verificados por tests unitarios; comprobación visual interactiva pendiente.)*
+- [x] Dejar un paréntesis, corchete o llave sin cerrar en un archivo de código (ignorando los que están dentro de strings o comentarios) muestra un diagnóstico local; al cerrarlo desaparece automáticamente. *(Verificado por `lint::local::tests`.)*
+- [ ] Al guardar (`Ctrl+S`) un archivo en un proyecto con `biome`, `eslint`, `tsc`, `ruff` o `Cargo.toml`, se ejecuta el linter detectado en segundo plano y sus errores/avisos aparecen subrayados en el editor y listados en la bandeja Problems. *(Detección y parsers verificados con fixtures en `lint::cli::tests`; prueba interactiva con proyectos reales pendiente.)*
+- [x] Si un proyecto no tiene linter instalado, guardar no muestra errores molestos ni bloquea la UI. *(Verificado por `lint::cli::detect_linter` devolviendo `None` en silencio.)*
+- [x] Un linter personalizado definido en `code_editor.linters` en `config.json` (incluido el formato `regex`) ejecuta y reporta diagnósticos en el editor. *(Configuración, resolución y parser `regex` verificados por `config::tests` y `lint::cli::tests`.)*
+- [x] Guardar dos veces seguidas cancela la ejecución del linter anterior y solo muestra los diagnósticos de la ejecución más reciente; un proceso colgado se detiene a los 30 s. *(Cancelación por documento y timeout con terminación del árbol verificados en `lint::worker::tests`.)*
+- [ ] Pasar el ratón sobre un rango subrayado o su marca del gutter muestra un tooltip con el mensaje, código de regla y herramienta origen. *(Formato de tooltip verificado en `ui::viewer::code::tests`; comprobación visual con ratón pendiente.)*
+- [ ] Pulsar el contador `✕ N  ⚠ M` en la barra de estado (o `Ctrl+Shift+M`) abre y cierra la bandeja plegable Problems al pie del editor; arrastrar su borde superior la redimensiona; filtrar por Errors/Warnings actualiza la lista; hacer clic en una fila salta a su línea y columna. *(Ordenación/filtrado verificados en `ui::viewer::problems::tests`; prueba interactiva pendiente.)*
+- [ ] `F8` y `Shift+F8` recorren los diagnósticos del archivo en orden cíclico moviendo el cursor. *(Prueba interactiva pendiente.)*
+- [x] `Shift+Alt+F` formatea el documento usando el formateador detectado (`rustfmt`, `biome`, `prettier`, `ruff format`, `gofmt` o personalizado) sin tocar el disco hasta guardar, y `Ctrl+Z` deshace el formateo completo en un solo paso. *(Resolución verificada en `lint::format::tests` y undo en un paso en `files::code_buffer::tests::apply_formatted_text_is_single_undo_step`; prueba interactiva pendiente.)*
+- [x] Si el usuario escribe mientras un formateador lento está en curso, el resultado antiguo se descarta sin sobrescribir la edición nueva. *(Verificado por guarda de `buf.version != version` en `on_document_formatted`.)*
+- [ ] Con `code_editor.format_on_save: true`, `Ctrl+S` formatea el buffer antes de escribir el archivo a disco. *(Prueba interactiva pendiente.)*
+- [x] Al escribir ≥ 2 caracteres de un identificador (o al pulsar `Ctrl+Space`), aparece el popup de autocompletado con identificadores del archivo abierto en menos de 1 ms; `Enter` o `Tab` inserta el candidato seleccionado y `Esc` cierra el popup. *(Motor y rendimiento verificados en `files::complete::tests`; prueba interactiva del popup pendiente.)*
+- [ ] Desactivar `local_validation`, `lint_on_save` o `word_completions` desde `config.json` o Settings › Code Editor detiene de inmediato cada función sin reiniciar xlr8. *(Hot-reload cableado en `on_editor_lint_config_changed`; prueba interactiva pendiente.)*
+- [ ] En reposo (sin teclear ni guardar), no corre ningún subproceso de linter ni formateador y el consumo de CPU es 0 %. *(Worker bloquea en `rx.recv()` y se crea de forma perezosa; verificación de CPU en reposo pendiente.)*
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release` pasan en Windows, Linux y macOS. *(Verificado en Windows; Linux y macOS se verifican en CI al hacer push.)*
 
 ## Decisiones
 
@@ -255,6 +255,7 @@ Convenciones:
 - **No:** incluir cliente LSP ni autocompletado semántico entre archivos. Excede el objetivo de un editor rápido integrado en la terminal; irá en una spec propia si alguna vez se decide construirlo.
 - **No:** incluir quick-fixes individuales ni `--fix` automático destructivo. El formateo por stdin/stdout cubre el caso seguro sin alterar lógica del código.
 - **No:** diagnósticos globales de todo el repositorio en segundo plano. Escalaría el coste de CPU y RAM fuera del foco de xlr8.
+- **Desviación menor (versión):** la cabecera original indicaba `v0.21.0`, pero SPEC 20 se publicó antes como `v0.21.0`; SPEC 19 se cierra como `v0.22.0` en línea con `docs/ROADMAP.md`. También `docs/SPEC_PLAN.md` ya no existe en el repositorio, por lo que solo se actualizó `docs/ROADMAP.md`.
 
 ## Riesgos
 

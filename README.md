@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.21.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.22.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,7 +16,7 @@
 
 ## Status
 
-`v0.21.0`: performance, memory/VRAM and startup optimization pass plus instant
+`v0.22.0`: built-in editor diagnostics, external CLI linters, collapsible Problems tray, stdin/stdout document formatting and local word completion (`lint-worker`, JSON/JSONC/TOML/YAML + unclosed delimiters, Biome/ESLint/`tsc`/Ruff/`cargo check`, `rustfmt`/`biome`/`prettier`/`ruff format`/`gofmt`, `F8`, `Shift+Alt+F`, `Ctrl+Space`); performance, memory/VRAM and startup optimization pass plus instant
 single-press `Tab` directory completion (`--bench perf`, lazy background
 workers, zero-alloc `TextCache`, 2× faster editor scrolling, smaller release
 binary); a built-in multi-tab code editor with local coding aids, atomic save,
@@ -45,6 +45,21 @@ collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's own
 GPU UI toolkit, live git status, shell integration, automatic/custom shell
 profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
+
+- **Editor diagnostics, CLI linters, formatting & word completion (v0.22):**
+  instant in-process syntax validation (~200 ms debounce on a lazily spawned
+  `lint-worker`) for JSON, JSONC, TOML, YAML and unclosed delimiters;
+  auto-detected external CLI linters on save (`biome`, `eslint`, `tsc`, `ruff`,
+  `cargo check`, preferring local `node_modules/.bin/` and `.venv`, plus custom
+  `code_editor.linters` with `regex` parsing, 30 s timeout and automatic
+  cancellation); wavy underlines, gutter severity markers, hover tooltips,
+  clickable `✕ N  ⚠ M` status counter, `F8` / `Shift+F8` cyclic navigation, and
+  a collapsible, resizable **Problems** tray (`Ctrl+Shift+M` / `Cmd+Shift+M`)
+  with `All`/`Errors`/`Warnings` filters; stdin/stdout document formatting
+  (`Shift+Alt+F` / `Shift+Option+F`, optional `code_editor.format_on_save`,
+  single-step `Ctrl+Z` undo); and in-memory word completion (< 1 ms on 10,000
+  lines, auto-triggered after ≥ 2 chars or `Ctrl+Space`, floating 8-row popup).
+  See [`docs/editor.md`](docs/editor.md).
 
 - **Performance, resource efficiency & instant `Tab` completion (v0.21):**
   single-press `cd <Tab>` on uncached directories (auto-resolves when

@@ -201,7 +201,13 @@
         "auto_save": false,
         "auto_save_delay_ms": 1000,
         "trim_trailing_whitespace": false,
-        "confirm_trash": true
+        "confirm_trash": true,
+        "local_validation": true,
+        "lint_on_save": true,
+        "format_on_save": false,
+        "word_completions": true,
+        "linters": {},
+        "formatters": {}
       },
       "description": "Built-in code editor and Files panel preferences (SPEC 18).",
       "allOf": [
@@ -790,9 +796,120 @@
           "type": "boolean",
           "description": "Ask for confirmation before moving files or folders to the system trash.",
           "default": true
+        },
+        "local_validation": {
+          "type": "boolean",
+          "description": "Run in-process syntax validation (JSON/JSONC, TOML, YAML, unclosed brackets) while typing.",
+          "default": true
+        },
+        "lint_on_save": {
+          "type": "boolean",
+          "description": "Run the detected external CLI linter automatically when saving a file.",
+          "default": true
+        },
+        "format_on_save": {
+          "type": "boolean",
+          "description": "Format the document automatically before writing it to disk on save.",
+          "default": false
+        },
+        "word_completions": {
+          "type": "boolean",
+          "description": "Suggest identifiers from the current file while typing.",
+          "default": true
+        },
+        "linters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/CustomLinterConfig"
+          },
+          "description": "Custom CLI linter overrides keyed by file extension or language name.",
+          "default": {}
+        },
+        "formatters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/CustomFormatterConfig"
+          },
+          "description": "Custom stdin/stdout formatter overrides keyed by file extension or language name.",
+          "default": {}
         }
       },
       "description": "Built-in code editor and Files panel preferences (SPEC 18)."
+    },
+    "CustomLinterConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "format": {
+          "default": "regex",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LinterOutputFormat"
+            }
+          ]
+        },
+        "pattern": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "description": "Custom linter configuration under `code_editor.linters` in `config.json`."
+    },
+    "LinterOutputFormat": {
+      "type": "string",
+      "enum": [
+        "biome",
+        "eslint",
+        "ruff",
+        "cargo",
+        "tsc",
+        "regex"
+      ],
+      "description": "Output format produced by an external CLI linter."
+    },
+    "CustomFormatterConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "description": "Custom formatter configuration under `code_editor.formatters` in `config.json`."
     },
     "DiffConfig": {
       "type": "object",

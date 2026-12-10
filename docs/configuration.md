@@ -133,6 +133,12 @@ Every key is optional. Numbers outside their range are clamped to it.
 | `code_editor.auto_save_delay_ms` | integer | `1000` | 300–10000 | Milliseconds to wait after the last edit before auto-saving. |
 | `code_editor.trim_trailing_whitespace` | boolean | `false` | | Remove trailing spaces and tabs from every line when saving. |
 | `code_editor.confirm_trash` | boolean | `true` | | Ask for confirmation before moving files or folders to the system trash. |
+| `code_editor.local_validation` | boolean | `true` | | Run in-process syntax validation (JSON/JSONC, TOML, YAML, unclosed brackets) while typing. |
+| `code_editor.lint_on_save` | boolean | `true` | | Run the detected external CLI linter automatically when saving a file. |
+| `code_editor.format_on_save` | boolean | `false` | | Format the document automatically before writing it to disk on save. |
+| `code_editor.word_completions` | boolean | `true` | | Suggest identifiers from the current file while typing. |
+| `code_editor.linters` | object | `{}` | | Custom CLI linter overrides keyed by file extension or language name (`command`, `args` with `{file}`/`{root}`, `format`: `biome`/`eslint`/`ruff`/`cargo`/`tsc`/`regex`, optional `pattern`, `disabled`). |
+| `code_editor.formatters` | object | `{}` | | Custom stdin/stdout formatter overrides keyed by file extension or language name (`command`, `args` with `{file}`/`{root}`, `disabled`). |
 | `diff.default_view` | string | `"auto"` | `"auto"`, `"inline"`, `"side_by_side"` | Starting layout of the diff view. `"auto"`: side by side when the view is at least 160 columns wide, inline otherwise. `Alt+V` switches it for the rest of the session. |
 | `session.restore` | boolean | `true` | | Reopen the saved tabs (profile, folder, title, open file or diff), their output and blocks, the window and the sidebar at startup. `false` starts with one new tab, but the session is still saved, so turning it on again restores the last one. |
 | `session.max_lines_per_tab` | integer | `5000` | 0–50000 | Output lines saved per tab (the last ones of the main screen, with colors and links). `0` saves the tabs, folders and blocks without their output. |

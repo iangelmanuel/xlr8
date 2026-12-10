@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-10
+
+Built-in editor diagnostics, external CLI linters, collapsible Problems tray, stdin/stdout document formatting, and local word completion ([SPEC 19](specs/19-linter-diagnosticos-y-apoyo-editor.md)).
+
+### Added
+
+- **In-process local syntax validation (`src/lint/local.rs`):** runs on a lazily spawned `lint-worker` thread with a ~200 ms edit debounce and on file open without spawning subprocesses. Validates strict JSON, JSONC (comments and trailing commas in `.jsonc`, `tsconfig*.json`, `jsconfig*.json`, and `.vscode/*.json`), TOML (`toml`), YAML (`yaml-rust2`), and unclosed/unmatched delimiters (`()`, `[]`, `{}`) while ignoring strings, comments, and Rust lifetimes.
+- **External CLI linters (`src/lint/cli.rs`, `src/lint/worker.rs`):** auto-detected on save (`code_editor.lint_on_save`, default `true`) and on demand (**Editor: Run Linter** / Problems tray Refresh button), checking local `node_modules/.bin/` and `.venv` before `PATH` and silently skipping missing binaries: Biome, ESLint, TypeScript (`tsc`), Ruff, and Rust (`cargo check`). Supports custom overrides and `regex` parsers under `code_editor.linters`, null stdin, `CREATE_NO_WINDOW` on Windows, 30 s process-tree timeout, automatic cancellation of superseded runs per document, and `[stale]` muting on subsequent edits.
+- **Diagnostic rendering & collapsible Problems tray (`src/ui/viewer/code.rs`, `src/ui/viewer/problems.rs`):** wavy colored underlines (`ui.error`, `ui.warning`, `ui.accent`), gutter severity markers, hover tooltips with severity, rule code, source tool, and message, clickable `✕ N  ⚠ M` status bar counter with `"Linting…"` / `"Formatting…"` activity indicator, `F8` / `Shift+F8` cyclic navigation, and a resizable bottom **Problems** tray (`Ctrl+Shift+M` / `Cmd+Shift+M`) with `All` / `Errors` / `Warnings` filters and click-to-jump rows.
+- **Stdin/stdout document formatting (`src/lint/format.rs`):** **Editor: Format Document** (`Shift+Alt+F` / `Shift+Option+F`) and optional `code_editor.format_on_save` (default `false`) supporting `rustfmt` (reading `Cargo.toml` edition), `biome format`, `prettier`, `ruff format`, `gofmt`, and `code_editor.formatters`. Applies formatted text as a single undoable step (`Ctrl+Z`), preserves approximate cursor line, discards stale results if edited during formatting, and enforces a 15 s timeout.
+- **Local in-memory word completion (`src/files/complete.rs`, `src/ui/viewer/complete.rs`):** zero-allocation identifier scanner ranking up to 12 candidates by exact case, line proximity, and frequency (< 1 ms on 10,000 lines). Floating 8-row popup anchored to the cursor, auto-triggered after ≥ 2 identifier characters (`code_editor.word_completions`, default `true`) or manually with `Ctrl+Space`; `↑`/`↓` navigates, `Tab`/`Enter`/click inserts in one undo step, `Esc` dismisses.
+- **Configuration, Settings & actions:** new `code_editor` keys (`local_validation`, `lint_on_save`, `format_on_save`, `word_completions`, `linters`, `formatters`) with hot-reload support, toggles in **Settings › Files › Code Editor**, six new configurable/palette actions (`editor_next_problem`, `editor_prev_problem`, `editor_toggle_problems`, `editor_format`, `editor_run_linter`, `editor_trigger_completion`), and updated `schemas/config.schema.json`.
+
 ## [0.21.0] - 2026-12-10
 
 Performance, resource efficiency and instant `Tab` directory completion ([SPEC 20](specs/20-optimizacion-rendimiento-y-consumo.md)).
@@ -628,7 +641,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/iangelmanuel/xlr8/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/iangelmanuel/xlr8/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/iangelmanuel/xlr8/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/iangelmanuel/xlr8/compare/v0.18.0...v0.19.0

@@ -105,6 +105,12 @@ Inside the panel (fixed keys):
 | `editor_toggle_comment` | — | — | Toggle line/block comment (also `Ctrl+/` / `Cmd+/` inside the editor) |
 | `files_new_file` | — | — | Start creating a new file in the Files panel (palette / configurable) |
 | `files_new_folder` | — | — | Start creating a new folder in the Files panel (palette / configurable) |
+| `editor_next_problem` | — | — | Jump to the next diagnostic in the active file (also `F8` inside the editor) |
+| `editor_prev_problem` | — | — | Jump to the previous diagnostic in the active file (also `Shift+F8` inside the editor) |
+| `editor_toggle_problems` | — | — | Open or close the Problems tray (also `Ctrl+Shift+M` / `Cmd+Shift+M` inside the editor) |
+| `editor_format` | — | — | Format the active document via stdin/stdout (also `Shift+Alt+F` / `Shift+Option+F` inside the editor) |
+| `editor_run_linter` | — | — | Run the detected CLI linter on the active file (palette / Problems tray Refresh button) |
+| `editor_trigger_completion` | — | — | Open the local word-completion popup (also `Ctrl+Space` inside the editor) |
 
 Inside the code editor and diff view these keys work directly when focused:
 
@@ -113,6 +119,10 @@ Inside the code editor and diff view these keys work directly when focused:
 | `Ctrl+S` / `Ctrl+Shift+S` | `Cmd+S` / `Cmd+Shift+S` | Save active file / save all modified files |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | same | Next / previous internal editor tab |
 | `Ctrl+W` | `Cmd+W` | Close active editor tab (asks if unsaved) |
+| `F8` / `Shift+F8` | same | Next / previous diagnostic in the active file |
+| `Ctrl+Shift+M` | `Cmd+Shift+M` | Toggle the collapsible Problems tray |
+| `Shift+Alt+F` | `Shift+Option+F` | Format active document via stdin/stdout |
+| `Ctrl+Space` | same | Trigger local word completion popup |
 | `Ctrl+F` | `Cmd+F` | Find in the file or diff |
 | `Ctrl+H` | `Cmd+Option+F` | Find and Replace in an editable file (`Tab` switches fields, `Enter` replaces one, `Ctrl+Alt+Enter` / `Cmd+Option+Enter` replaces all) |
 | `F3` / `Shift+F3`, `Enter` / `Shift+Enter` in Find | same | Next / previous match |
