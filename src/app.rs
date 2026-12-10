@@ -1219,7 +1219,13 @@ impl App {
                 | Action::EditorSaveAll
                 | Action::EditorCloseTab
                 | Action::EditorFindReplace
-                | Action::EditorToggleComment => Icon::FileCode,
+                | Action::EditorToggleComment
+                | Action::EditorNextProblem
+                | Action::EditorPrevProblem
+                | Action::EditorToggleProblems
+                | Action::EditorFormat
+                | Action::EditorRunLinter
+                | Action::EditorTriggerCompletion => Icon::FileCode,
                 Action::OpenChanges
                 | Action::GitCommit
                 | Action::GitCheckout
@@ -6136,6 +6142,12 @@ impl App {
                 self.editor_toggle_comment();
                 true
             }
+            Action::EditorNextProblem
+            | Action::EditorPrevProblem
+            | Action::EditorToggleProblems
+            | Action::EditorFormat
+            | Action::EditorRunLinter
+            | Action::EditorTriggerCompletion => true,
             Action::FilesNewFile => {
                 self.files_palette_new_entry(false);
                 true

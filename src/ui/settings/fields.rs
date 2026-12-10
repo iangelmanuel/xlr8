@@ -416,6 +416,48 @@ pub static FIELDS: &[FieldDesc] = &[
         help: "Ask for confirmation before moving files or folders to the system trash.",
         kind: Bool,
     },
+    FieldDesc {
+        path: "code_editor.local_validation",
+        page: Files,
+        label: "Local syntax validation",
+        help: "Run in-process syntax validation (JSON/JSONC, TOML, YAML, unclosed brackets) while typing.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.lint_on_save",
+        page: Files,
+        label: "Lint on save",
+        help: "Run the detected external CLI linter automatically when saving a file.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.format_on_save",
+        page: Files,
+        label: "Format on save",
+        help: "Format the document automatically before writing it to disk on save.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.word_completions",
+        page: Files,
+        label: "Word completions",
+        help: "Suggest identifiers from the current file while typing.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.linters",
+        page: Files,
+        label: "Custom linters",
+        help: "Custom CLI linter overrides keyed by file extension or language name.",
+        kind: Composite,
+    },
+    FieldDesc {
+        path: "code_editor.formatters",
+        page: Files,
+        label: "Custom formatters",
+        help: "Custom stdin/stdout formatter overrides keyed by file extension or language name.",
+        kind: Composite,
+    },
     // Session (SPEC 14)
     FieldDesc {
         path: "session.restore",

@@ -117,11 +117,18 @@ pub enum Action {
     EditorToggleComment,
     FilesNewFile,
     FilesNewFolder,
+    /// Built-in code editor diagnostics, formatting, and completions (SPEC 19).
+    EditorNextProblem,
+    EditorPrevProblem,
+    EditorToggleProblems,
+    EditorFormat,
+    EditorRunLinter,
+    EditorTriggerCompletion,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 60;
+    pub const COUNT: usize = 66;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -185,6 +192,12 @@ impl Action {
         Action::EditorToggleComment,
         Action::FilesNewFile,
         Action::FilesNewFolder,
+        Action::EditorNextProblem,
+        Action::EditorPrevProblem,
+        Action::EditorToggleProblems,
+        Action::EditorFormat,
+        Action::EditorRunLinter,
+        Action::EditorTriggerCompletion,
     ];
 
     /// Name in `config.json`.
@@ -250,6 +263,12 @@ impl Action {
             Action::EditorToggleComment => "editor_toggle_comment",
             Action::FilesNewFile => "files_new_file",
             Action::FilesNewFolder => "files_new_folder",
+            Action::EditorNextProblem => "editor_next_problem",
+            Action::EditorPrevProblem => "editor_prev_problem",
+            Action::EditorToggleProblems => "editor_toggle_problems",
+            Action::EditorFormat => "editor_format",
+            Action::EditorRunLinter => "editor_run_linter",
+            Action::EditorTriggerCompletion => "editor_trigger_completion",
         }
     }
 
@@ -317,6 +336,12 @@ impl Action {
             Action::EditorToggleComment => "Editor: Toggle Comment",
             Action::FilesNewFile => "Files: New File",
             Action::FilesNewFolder => "Files: New Folder",
+            Action::EditorNextProblem => "Editor: Next Problem",
+            Action::EditorPrevProblem => "Editor: Previous Problem",
+            Action::EditorToggleProblems => "Editor: Toggle Problems",
+            Action::EditorFormat => "Editor: Format Document",
+            Action::EditorRunLinter => "Editor: Run Linter",
+            Action::EditorTriggerCompletion => "Editor: Trigger Word Completion",
         }
     }
 
@@ -673,6 +698,14 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         // when the editor is focused; globally configurable without stealing
         // terminal keys).
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        // SPEC 19: editor diagnostics, formatting, and word completion
+        // (native shortcuts when editor is focused; globally configurable).
         None,
         None,
         None,

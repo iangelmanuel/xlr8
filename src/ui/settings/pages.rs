@@ -264,6 +264,10 @@ fn render_files(
                 "code_editor.auto_save_delay_ms",
                 "code_editor.trim_trailing_whitespace",
                 "code_editor.confirm_trash",
+                "code_editor.local_validation",
+                "code_editor.lint_on_save",
+                "code_editor.format_on_save",
+                "code_editor.word_completions",
             ],
         ),
         (

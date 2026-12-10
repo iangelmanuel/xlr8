@@ -28,6 +28,7 @@ use serde_json::{Map, Value};
 use self::paths::Paths;
 use self::theme::{Theme, Variant};
 use crate::bindings::{Keymap, Platform};
+use crate::lint::{CustomFormatterConfig, CustomLinterConfig, LinterOutputFormat};
 
 /// Current `config.json` format version.
 pub const CONFIG_VERSION: u32 = 1;
@@ -566,7 +567,7 @@ impl Default for FilesConfig {
 }
 
 /// Built-in code editor and Files panel preferences (SPEC 18).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
 #[cfg_attr(test, schemars(deny_unknown_fields))]
@@ -587,6 +588,18 @@ pub struct CodeEditorConfig {
     pub trim_trailing_whitespace: bool,
     /// Ask for confirmation before moving files or folders to the system trash.
     pub confirm_trash: bool,
+    /// Run in-process syntax validation (JSON/JSONC, TOML, YAML, unclosed brackets) while typing.
+    pub local_validation: bool,
+    /// Run the detected external CLI linter automatically when saving a file.
+    pub lint_on_save: bool,
+    /// Format the document automatically before writing it to disk on save.
+    pub format_on_save: bool,
+    /// Suggest identifiers from the current file while typing.
+    pub word_completions: bool,
+    /// Custom CLI linter overrides keyed by file extension or language name.
+    pub linters: BTreeMap<String, CustomLinterConfig>,
+    /// Custom stdin/stdout formatter overrides keyed by file extension or language name.
+    pub formatters: BTreeMap<String, CustomFormatterConfig>,
 }
 
 impl Default for CodeEditorConfig {
@@ -599,6 +612,12 @@ impl Default for CodeEditorConfig {
             auto_save_delay_ms: 1000,
             trim_trailing_whitespace: false,
             confirm_trash: true,
+            local_validation: true,
+            lint_on_save: true,
+            format_on_save: false,
+            word_completions: true,
+            linters: BTreeMap::new(),
+            formatters: BTreeMap::new(),
         }
     }
 }
@@ -1286,6 +1305,12 @@ pub fn parse_config(
                     "auto_save_delay_ms",
                     "trim_trailing_whitespace",
                     "confirm_trash",
+                    "local_validation",
+                    "lint_on_save",
+                    "format_on_save",
+                    "word_completions",
+                    "linters",
+                    "formatters",
                 ],
             );
             CodeEditorConfig {
@@ -1318,6 +1343,22 @@ pub fn parse_config(
                     d.code_editor.trim_trailing_whitespace,
                 ),
                 confirm_trash: r.boolean(obj, "confirm_trash", p, d.code_editor.confirm_trash),
+                local_validation: r.boolean(
+                    obj,
+                    "local_validation",
+                    p,
+                    d.code_editor.local_validation,
+                ),
+                lint_on_save: r.boolean(obj, "lint_on_save", p, d.code_editor.lint_on_save),
+                format_on_save: r.boolean(obj, "format_on_save", p, d.code_editor.format_on_save),
+                word_completions: r.boolean(
+                    obj,
+                    "word_completions",
+                    p,
+                    d.code_editor.word_completions,
+                ),
+                linters: parse_custom_linters(&mut r, obj),
+                formatters: parse_custom_formatters(&mut r, obj),
             }
         }
         None => d.code_editor,
@@ -1502,6 +1543,180 @@ pub fn parse_config(
         source_control,
         keybindings,
     })
+}
+
+fn parse_custom_linters(
+    r: &mut Reader<'_>,
+    obj: &Map<String, Value>,
+) -> BTreeMap<String, CustomLinterConfig> {
+    let mut out = BTreeMap::new();
+    let Some(map) = r.section(obj, "linters", "code_editor") else {
+        return out;
+    };
+    for (lang, val) in map {
+        let prefix = format!("code_editor.linters.{lang}");
+        let Some(entry) = val.as_object() else {
+            r.warn(
+                prefix,
+                format!("expected an object, found {}; ignored", kind(val)),
+            );
+            continue;
+        };
+        r.unknown_keys(
+            entry,
+            &prefix,
+            &["command", "args", "format", "pattern", "disabled"],
+        );
+        let disabled = r.boolean(entry, "disabled", &prefix, false);
+        let command = match entry.get("command") {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "command"),
+                    format!("expected a string, found {}; ignored", kind(other)),
+                );
+                continue;
+            }
+            None if disabled => String::new(),
+            None => {
+                r.warn(
+                    join(&prefix, "command"),
+                    "missing required string \"command\"; ignored".to_owned(),
+                );
+                continue;
+            }
+        };
+        let args = match entry.get("args") {
+            None => Vec::new(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect(),
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "args"),
+                    format!(
+                        "expected an array of strings, found {}; using []",
+                        kind(other)
+                    ),
+                );
+                Vec::new()
+            }
+        };
+        let format = match entry.get("format") {
+            None => LinterOutputFormat::default(),
+            Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
+                "biome" => LinterOutputFormat::Biome,
+                "eslint" => LinterOutputFormat::Eslint,
+                "ruff" => LinterOutputFormat::Ruff,
+                "cargo" => LinterOutputFormat::Cargo,
+                "tsc" => LinterOutputFormat::Tsc,
+                "regex" => LinterOutputFormat::Regex,
+                other => {
+                    r.warn(
+                        join(&prefix, "format"),
+                        format!("unknown format {other:?}; using \"regex\""),
+                    );
+                    LinterOutputFormat::Regex
+                }
+            },
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "format"),
+                    format!("expected a string, found {}; using \"regex\"", kind(other)),
+                );
+                LinterOutputFormat::Regex
+            }
+        };
+        let pattern = match entry.get("pattern") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "pattern"),
+                    format!("expected a string, found {}; ignored", kind(other)),
+                );
+                None
+            }
+        };
+        out.insert(
+            lang.clone(),
+            CustomLinterConfig {
+                command,
+                args,
+                format,
+                pattern,
+                disabled,
+            },
+        );
+    }
+    out
+}
+
+fn parse_custom_formatters(
+    r: &mut Reader<'_>,
+    obj: &Map<String, Value>,
+) -> BTreeMap<String, CustomFormatterConfig> {
+    let mut out = BTreeMap::new();
+    let Some(map) = r.section(obj, "formatters", "code_editor") else {
+        return out;
+    };
+    for (lang, val) in map {
+        let prefix = format!("code_editor.formatters.{lang}");
+        let Some(entry) = val.as_object() else {
+            r.warn(
+                prefix,
+                format!("expected an object, found {}; ignored", kind(val)),
+            );
+            continue;
+        };
+        r.unknown_keys(entry, &prefix, &["command", "args", "disabled"]);
+        let disabled = r.boolean(entry, "disabled", &prefix, false);
+        let command = match entry.get("command") {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "command"),
+                    format!("expected a string, found {}; ignored", kind(other)),
+                );
+                continue;
+            }
+            None if disabled => String::new(),
+            None => {
+                r.warn(
+                    join(&prefix, "command"),
+                    "missing required string \"command\"; ignored".to_owned(),
+                );
+                continue;
+            }
+        };
+        let args = match entry.get("args") {
+            None => Vec::new(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect(),
+            Some(other) => {
+                r.warn(
+                    join(&prefix, "args"),
+                    format!(
+                        "expected an array of strings, found {}; using []",
+                        kind(other)
+                    ),
+                );
+                Vec::new()
+            }
+        };
+        out.insert(
+            lang.clone(),
+            CustomFormatterConfig {
+                command,
+                args,
+                disabled,
+            },
+        );
+    }
+    out
 }
 
 /// Migration chain of `config.json` up to [`CONFIG_VERSION`].
@@ -3240,6 +3455,40 @@ mod tests {
         assert_eq!(cfg.code_editor.auto_save_delay_ms, 1000);
         assert!(!cfg.code_editor.trim_trailing_whitespace);
         assert!(cfg.code_editor.confirm_trash);
+        assert!(cfg.code_editor.local_validation);
+        assert!(cfg.code_editor.lint_on_save);
+        assert!(!cfg.code_editor.format_on_save);
+        assert!(cfg.code_editor.word_completions);
+        assert!(cfg.code_editor.linters.is_empty());
+        assert!(cfg.code_editor.formatters.is_empty());
+
+        let (custom, warnings) = parse(
+            r#"{
+                "code_editor": {
+                    "local_validation": false,
+                    "lint_on_save": false,
+                    "format_on_save": true,
+                    "word_completions": false,
+                    "linters": {
+                        "rs": { "command": "cargo", "args": ["clippy", "--message-format=json"], "format": "cargo" }
+                    },
+                    "formatters": {
+                        "sh": { "command": "shfmt", "args": ["-filename", "{file}"] }
+                    }
+                }
+            }"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!custom.code_editor.local_validation);
+        assert!(!custom.code_editor.lint_on_save);
+        assert!(custom.code_editor.format_on_save);
+        assert!(!custom.code_editor.word_completions);
+        assert_eq!(custom.code_editor.linters["rs"].command, "cargo");
+        assert_eq!(
+            custom.code_editor.linters["rs"].format,
+            LinterOutputFormat::Cargo
+        );
+        assert_eq!(custom.code_editor.formatters["sh"].command, "shfmt");
 
         let (clamped, warnings) =
             parse(r#"{"code_editor": {"tab_size": 0, "auto_save_delay_ms": 50, "extra": 1}}"#);
