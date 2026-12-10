@@ -144,6 +144,31 @@ the same 5,000 lines each:
 .\target\release\xlr8.exe --bench session
 ```
 
+### Performance & resource profile (`xlr8 --bench perf`)
+
+Added in SPEC 20. Opens a normal single-tab window with the default shell
+profile, waits 4 s for startup to settle, measures a 5 s quiet idle window
+without injecting input or forcing redraws, and then runs an uncached and
+cached `Tab` completion (`cd `) against a synthetic 500-entry directory
+(250 subdirectories + 250 regular files) in the temp folder:
+
+| Field (`perf` object) | Meaning | Target |
+| --------------------- | ------- | ------ |
+| `binary_bytes` | Size in bytes of the running release executable. | < `v0.20.0` |
+| `first_frame_ms` | Process start to first `present()`. | < `v0.20.0` |
+| `startup_pty_resizes` | Effective PTY resizes during startup. | ≤ 1 |
+| `idle_rss_bytes` | Resident memory (Working Set on Windows) after the 5 s idle window. | < `v0.20.0` |
+| `idle_private_bytes` | Private committed/anonymous memory after the 5 s idle window. | < `v0.20.0` |
+| `idle_threads` | Active process threads after the 5 s idle window. | < `v0.20.0` |
+| `idle_cpu_ms`, `idle_cpu_pct` | Process CPU time and % of 1 core during the 5 s idle window. | `≤ 0.1 %` |
+| `idle_redraws` | Frames presented during the 5 s idle window. | `0` |
+| `tab_uncached_ms` | First `Tab` on an uncached 500-entry directory until completion resolves. | < 50 ms (1 press) |
+| `tab_cached_us` | Mean cached `Tab` query latency over 20 iterations. | — |
+
+```powershell
+.\target\release\xlr8.exe --bench perf
+```
+
 ## How to run it
 
 ```powershell
@@ -563,3 +588,48 @@ What changed while measuring (step 18):
 Idle CPU with a saved session and detected ports was not measured here
 (there is no periodic work: the store and the probes sleep on their
 channels); see the manual checks of SPEC 14.
+
+## Results for SPEC 20 (`v0.20.0` baseline vs. SPEC 20, Windows)
+
+Measured on `2026-12-09` on the reference machine (NVIDIA GeForce RTX 4050
+Laptop GPU, Vulkan, Mailbox, `release` profile with `lto = true`,
+`codegen-units = 1`, `strip = true`, `panic = "abort"`). The **Before**
+column is `v0.20.0` with only the `--bench perf` instrumentation added
+(Step 1 of SPEC 20).
+
+### `--bench perf` (startup, idle 5 s window, Tab latency)
+
+Two consecutive runs for **Before** (`run 1 / run 2`):
+
+| Metric | Before (`v0.20.0`, run 1 / run 2) | After (SPEC 20) | Target |
+| ------ | --------------------------------- | --------------- | ------ |
+| `binary_bytes` | `16,502,784` B (15.74 MiB) | _Pending (Step 10)_ | < Before |
+| `first_frame_ms` | `1,417.8 ms` / `1,351.2 ms` | _Pending (Step 10)_ | < Before |
+| `startup_pty_resizes` | `4` / `4` | _Pending (Step 10)_ | `≤ 1` |
+| `idle_rss_bytes` | `236.19 MiB` / `238.06 MiB` | _Pending (Step 10)_ | < Before |
+| `idle_private_bytes` | `237.73 MiB` / `237.96 MiB` | _Pending (Step 10)_ | < Before |
+| `idle_threads` | `33` / `33` | _Pending (Step 10)_ | < Before |
+| `idle_cpu_ms` | `109.38 ms` / `93.75 ms` | _Pending (Step 10)_ | — |
+| `idle_cpu_pct` | `2.187 %` / `1.875 %` | _Pending (Step 10)_ | `≤ 0.1 %` |
+| `idle_redraws` | `4` / `4` | _Pending (Step 10)_ | `0` |
+| `tab_uncached_ms` | `3.79 ms` / `3.85 ms` *(popup did not auto-open; requires 2nd Tab)* | _Pending (Step 10)_ | `< 50 ms` (1 press) |
+| `tab_cached_us` | `387.5 µs` / `297.0 µs` | _Pending (Step 10)_ | — |
+
+### Existing benchmarks (no-regression baseline)
+
+| Benchmark | Metric | Before (`v0.20.0`) | After (SPEC 20) | Target |
+| --------- | ------ | ------------------ | --------------- | ------ |
+| `--bench` | `mb_per_s` / `seconds` | `0.764 MB/s` (`130.9 s`) | _Pending_ | No regression |
+| `--bench` | `frame_mean_ms` / `frame_p99_ms` | `1.16 ms` / `1.95 ms` | _Pending_ | `p99 < 8 ms` |
+| `--bench typing` | `key_to_present_editor_ms_mean` / `p99` | `1.88 ms` / `3.23 ms` | _Pending_ | No regression |
+| `--bench typing` | `key_to_present_classic_ms_mean` / `p99` | `3.25 ms` / `11.35 ms` | _Pending_ | No regression |
+| `--bench files` | `tree_first_rows_ms` | `31.86 ms` | _Pending_ | `< 100 ms` |
+| `--bench files` | `index_50k_ms` | `1,154.23 ms` | _Pending_ | — |
+| `--bench files` | `ui_frame_p99_during_index_ms` | `3.27 ms` | _Pending_ | `< 8 ms` |
+| `--bench files` | `open_10k_lines_ms` | `10.24 ms` | _Pending_ | `< 150 ms` |
+| `--bench files` | `scroll_frame_p99_ms` | `4.64 ms` | _Pending_ | `< 8 ms` |
+| `--bench files` | `diff_large_ms` | `165.21 ms` | _Pending_ | `< 300 ms` |
+| `--bench session` | `snapshot_10x5k_ms` / `incremental_ms` | `184.16 ms` / `1.35 ms` | _Pending_ | `< 5 ms` |
+| `--bench session` | `lock_max_ms` | `1.62 ms` | _Pending_ | `< 2 ms` |
+| `--bench session` | `ui_frame_p99_during_save_ms` | `2.03 ms` | _Pending_ | `< 8 ms` |
+| `--bench session` | `throughput_with_scanner` / `without` | `53.46` / `54.29 MB/s` (`98.5 %`) | _Pending_ | `≥ 97 %` |

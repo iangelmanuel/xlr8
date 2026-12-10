@@ -87,6 +87,7 @@ use crate::ui::state::{FADE_ANIM_DURATION, TopbarAction, UiState, WidgetId};
 
 mod ai_ui;
 mod bench_files;
+mod bench_perf;
 mod browser_ui;
 mod detach_ui;
 mod diff_ui;
@@ -478,6 +479,8 @@ pub struct BenchRun {
     files: Option<bench_files::FilesRun>,
     /// `Some` in `--bench session`: the synthetic session (SPEC 14).
     session: Option<crate::bench_session::BenchSession>,
+    /// `Some` in `--bench perf` (SPEC 20).
+    perf: Option<bench_perf::PerfRun>,
 }
 
 impl BenchRun {
@@ -489,6 +492,7 @@ impl BenchRun {
             typing: (kind == BenchKind::Typing).then(TypingRun::new),
             files: None,
             session: None,
+            perf: (kind == BenchKind::Perf).then(bench_perf::PerfRun::new),
         }
     }
 
@@ -505,8 +509,12 @@ impl BenchRun {
     }
 
     /// Whether the active tab is forced to classic mode: always in the
-    /// dump benches, in the classic phase of `--bench typing`.
+    /// dump benches, in the classic phase of `--bench typing`, never in
+    /// `--bench perf`.
     fn forces_classic(&self) -> bool {
+        if self.kind == BenchKind::Perf {
+            return false;
+        }
         self.typing
             .as_ref()
             .is_none_or(|t| t.phase == TypingPhase::Classic)
@@ -591,19 +599,22 @@ impl App {
         let max_entries = settings.config.history.max_entries;
         let command_index = CommandIndex::spawn();
         // Listings, project files and project roots for suggestions, off the
-        // UI thread (SPEC 09). Not needed by `--bench`.
-        let suggest_worker = bench.is_none().then(|| {
-            let proxy = proxy.clone();
-            SuggestWorker::spawn(move |event| {
-                let event = match event {
-                    WorkerEvent::CacheUpdated(path) => UserEvent::SuggestCacheUpdated { path },
-                    WorkerEvent::ProjectRoot { cwd, root } => {
-                        UserEvent::ProjectRootResolved { cwd, root }
-                    }
-                };
-                let _ = proxy.send_event(event);
-            })
-        });
+        // UI thread (SPEC 09). Needed in normal runs and `--bench perf`.
+        let suggest_worker = bench
+            .as_ref()
+            .is_none_or(|b| b.kind == BenchKind::Perf)
+            .then(|| {
+                let proxy = proxy.clone();
+                SuggestWorker::spawn(move |event| {
+                    let event = match event {
+                        WorkerEvent::CacheUpdated(path) => UserEvent::SuggestCacheUpdated { path },
+                        WorkerEvent::ProjectRoot { cwd, root } => {
+                            UserEvent::ProjectRootResolved { cwd, root }
+                        }
+                    };
+                    let _ = proxy.send_event(event);
+                })
+            });
         let profiles = spawn_profile_detection();
         let layout_mode = settings.config.layout.mode;
         // The saved session's sidebar wins over the config's (SPEC 14).
@@ -2127,6 +2138,7 @@ impl App {
         }
         let frame = self.last_frame.map(|t| now.saturating_duration_since(t));
         self.bench_files_frame(frame, event_loop);
+        self.bench_perf_frame(now);
         let mode = self.active_input_mode();
         let Some(typing) = self.bench.as_mut().and_then(|r| r.typing.as_mut()) else {
             return;
@@ -2294,6 +2306,7 @@ impl App {
                     crate::bench_session::measure(file, &mut session);
                     session
                 }),
+            perf: run.perf.as_ref().map(bench_perf::PerfRun::finished_report),
         };
         match report.write() {
             Ok(path) => log::info!("bench report written to {}", path.display()),
@@ -7149,10 +7162,11 @@ impl ApplicationHandler<UserEvent> for App {
                 truncated,
             } => self.on_index_progress(generation, paths, done, truncated),
             // Listings arrived: an open popup refilters with them.
-            UserEvent::SuggestCacheUpdated { .. } => {
+            UserEvent::SuggestCacheUpdated { path } => {
                 if self.completion.is_some() {
                     self.refresh_completion();
                 }
+                self.bench_perf_on_cache_updated(&path, event_loop);
             }
             UserEvent::TabSpawned {
                 id,
@@ -7236,6 +7250,12 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         self.bench_typing_tick(now);
         self.bench_files_tick(now, event_loop);
+        self.bench_perf_tick(now, event_loop);
+        let perf_at = self
+            .bench
+            .as_ref()
+            .and_then(|r| r.perf.as_ref())
+            .and_then(bench_perf::PerfRun::deadline);
         let typing_at = self
             .bench
             .as_ref()
@@ -7362,8 +7382,9 @@ impl ApplicationHandler<UserEvent> for App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         };
-        // Detached windows (v0.19.0) wake the loop too.
-        let pump_at = [pump_at, detached_at].into_iter().flatten().min();
+        // Detached windows (v0.19.0) and `--bench perf` wake the loop without
+        // forcing a redraw.
+        let pump_at = [pump_at, detached_at, perf_at].into_iter().flatten().min();
         match next {
             Some(at) if Instant::now() >= at => {
                 self.redraw_at = None;

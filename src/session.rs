@@ -262,6 +262,8 @@ pub struct TermSession {
     /// When the PTY was last resized: the console repaints its screen then
     /// (ConPTY reprints every line), which is not new output.
     resized_at: Option<Instant>,
+    /// Total number of effective PTY resizes performed on this session.
+    resize_count: u32,
     tab_id: TabId,
     /// Saved session (SPEC 14): told about resizes (the reflow invalidates
     /// the converted lines).
@@ -401,6 +403,7 @@ impl TermSession {
             size,
             resized: AtomicBool::new(false),
             resized_at: None,
+            resize_count: 0,
             tab_id,
             save: resize_sink,
         })
@@ -439,6 +442,7 @@ impl TermSession {
             size,
             resized: AtomicBool::new(false),
             resized_at: None,
+            resize_count: 0,
             tab_id,
             save: None,
         }
@@ -500,6 +504,11 @@ impl TermSession {
         self.size
     }
 
+    /// Number of effective PTY resizes performed on this session so far.
+    pub fn resize_count(&self) -> u32 {
+        self.resize_count
+    }
+
     pub fn term(&self) -> &FairMutex<Term<EventProxy>> {
         &self.term
     }
@@ -511,6 +520,7 @@ impl TermSession {
         }
         log::debug!("resize to {}x{}", size.cols, size.rows);
         self.size = size;
+        self.resize_count = self.resize_count.saturating_add(1);
         self.resized.store(true, Ordering::Relaxed);
         self.resized_at = Some(Instant::now());
         self.term.lock().resize(size);

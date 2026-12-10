@@ -39,6 +39,8 @@ pub enum BenchKind {
     /// `--bench session` (SPEC 14): restore, saves, snapshots and the port
     /// scanner's cost.
     Session,
+    /// `--bench perf` (SPEC 20): startup, idle RAM/CPU/threads and Tab latency.
+    Perf,
 }
 
 impl BenchKind {
@@ -49,7 +51,7 @@ impl BenchKind {
             // The session bench dumps the throughput file too.
             Self::Throughput | Self::Session => Some("xlr8-bench-100mb.txt"),
             Self::Drawing => Some("xlr8-bench-drawing-100mb.txt"),
-            Self::Typing | Self::Files => None,
+            Self::Typing | Self::Files | Self::Perf => None,
         }
     }
 }
@@ -192,6 +194,9 @@ pub struct BenchReport {
     /// `--bench session` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<crate::bench_session::SessionBenchReport>,
+    /// `--bench perf` only (SPEC 20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perf: Option<PerfMetrics>,
 }
 
 impl BenchReport {
@@ -333,6 +338,212 @@ pub struct FilesBenchReport {
     pub ui_frame_p99_during_index_ms: f64,
 }
 
+/// `--bench perf` results (SPEC 20): startup, idle RAM/CPU/threads, binary size
+/// and Tab completion latency.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PerfMetrics {
+    pub binary_bytes: u64,
+    pub first_frame_ms: f64,
+    pub startup_pty_resizes: u32,
+    pub idle_rss_bytes: u64,
+    pub idle_private_bytes: u64,
+    pub idle_threads: u32,
+    pub idle_cpu_ms: f64,
+    pub idle_cpu_pct: f64,
+    pub idle_redraws: u32,
+    pub tab_cached_us: f64,
+    pub tab_uncached_ms: f64,
+}
+
+/// Snapshot of the current process's memory, thread count and cumulative CPU
+/// time, collected without external tools.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessMetrics {
+    pub rss_bytes: u64,
+    pub private_bytes: u64,
+    pub threads: u32,
+    pub cpu_ms: f64,
+}
+
+/// Size in bytes of the running executable (`0` if unavailable).
+pub fn current_binary_bytes() -> u64 {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map_or(0, |m| m.len())
+}
+
+/// Samples RSS, private memory, active thread count and cumulative process CPU
+/// time (in milliseconds) for the current process.
+pub fn sample_process_metrics() -> ProcessMetrics {
+    #[cfg(windows)]
+    {
+        sample_process_metrics_windows()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        sample_process_metrics_linux()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        sample_process_metrics_macos()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        ProcessMetrics::default()
+    }
+}
+
+#[cfg(windows)]
+fn sample_process_metrics_windows() -> ProcessMetrics {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes,
+    };
+
+    let mut out = ProcessMetrics::default();
+    // SAFETY: Win32 queries on the current process with properly sized output structs.
+    unsafe {
+        let proc = GetCurrentProcess();
+        let mut mem: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        mem.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if GetProcessMemoryInfo(
+            proc,
+            (&raw mut mem).cast::<PROCESS_MEMORY_COUNTERS>(),
+            mem.cb,
+        ) != 0
+        {
+            out.rss_bytes = mem.WorkingSetSize as u64;
+            out.private_bytes = mem.PrivateUsage as u64;
+        }
+
+        let (mut creation, mut exit, mut kernel, mut user): (
+            FILETIME,
+            FILETIME,
+            FILETIME,
+            FILETIME,
+        ) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(
+            proc,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        ) != 0
+        {
+            let to_u64 =
+                |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+            let ticks_100ns = to_u64(kernel).saturating_add(to_u64(user));
+            out.cpu_ms = ticks_100ns as f64 / 10_000.0;
+        }
+
+        let pid = GetCurrentProcessId();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap != INVALID_HANDLE_VALUE && snap != 0 {
+            let mut te: THREADENTRY32 = zeroed();
+            te.dwSize = size_of::<THREADENTRY32>() as u32;
+            if Thread32First(snap, &raw mut te) != 0 {
+                loop {
+                    if te.th32OwnerProcessID == pid {
+                        out.threads = out.threads.saturating_add(1);
+                    }
+                    if Thread32Next(snap, &raw mut te) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn sample_process_metrics_linux() -> ProcessMetrics {
+    let mut out = ProcessMetrics {
+        cpu_ms: unix_rusage_cpu_ms(),
+        ..ProcessMetrics::default()
+    };
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    out.rss_bytes = kb.saturating_mul(1024);
+                }
+            } else if let Some(rest) = line.strip_prefix("RssAnon:") {
+                if let Some(kb) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    out.private_bytes = kb.saturating_mul(1024);
+                }
+            } else if let Some(rest) = line.strip_prefix("Threads:") {
+                if let Some(n) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    out.threads = n;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn sample_process_metrics_macos() -> ProcessMetrics {
+    let mut out = ProcessMetrics {
+        cpu_ms: unix_rusage_cpu_ms(),
+        ..ProcessMetrics::default()
+    };
+    // SAFETY: proc_pidinfo fills a stack-allocated proc_taskinfo for the current PID.
+    unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        let ret = libc::proc_pidinfo(
+            std::process::id() as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut info).cast::<libc::c_void>(),
+            size,
+        );
+        if ret == size {
+            out.rss_bytes = info.pti_resident_size;
+            out.private_bytes = info.pti_resident_size;
+            out.threads = info.pti_threadnum.max(0) as u32;
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_rusage_cpu_ms() -> f64 {
+    // SAFETY: getrusage writes into a valid zeroed rusage struct.
+    unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &raw mut ru) == 0 {
+            let user_ms =
+                (ru.ru_utime.tv_sec as f64) * 1000.0 + (ru.ru_utime.tv_usec as f64) / 1000.0;
+            let sys_ms =
+                (ru.ru_stime.tv_sec as f64) * 1000.0 + (ru.ru_stime.tv_usec as f64) / 1000.0;
+            return user_ms + sys_ms;
+        }
+    }
+    0.0
+}
+
 /// Milliseconds as `f64`, for the report.
 pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
@@ -355,7 +566,7 @@ pub fn prepare_file(kind: BenchKind) -> io::Result<Option<PathBuf>> {
             match kind {
                 BenchKind::Throughput | BenchKind::Session => generate(&mut out, BENCH_BYTES)?,
                 BenchKind::Drawing => generate_drawing(&mut out, BENCH_BYTES)?,
-                BenchKind::Typing | BenchKind::Files => return Ok(None),
+                BenchKind::Typing | BenchKind::Files | BenchKind::Perf => return Ok(None),
             }
             out.flush()?;
         }
@@ -740,6 +951,19 @@ mod tests {
             serde_json::to_string(&BenchKind::Files).expect("json"),
             "\"files\""
         );
+    }
+
+    #[test]
+    fn perf_bench_kind_and_process_metrics() {
+        assert_eq!(BenchKind::Perf.file_name(), None);
+        assert_eq!(
+            serde_json::to_string(&BenchKind::Perf).expect("json"),
+            "\"perf\""
+        );
+        assert!(current_binary_bytes() > 0);
+        let m = sample_process_metrics();
+        assert!(m.rss_bytes > 0);
+        assert!(m.threads >= 1);
     }
 
     #[test]

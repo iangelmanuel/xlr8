@@ -338,6 +338,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                         args.next();
                         BenchKind::Session
                     }
+                    Some("perf") => {
+                        args.next();
+                        BenchKind::Perf
+                    }
                     _ => BenchKind::Throughput,
                 });
                 continue;
@@ -542,6 +546,10 @@ mod tests {
         assert_eq!(
             parse_args(args(&["--bench", "typing"])),
             run(Some(BenchKind::Typing))
+        );
+        assert_eq!(
+            parse_args(args(&["--bench", "perf"])),
+            run(Some(BenchKind::Perf))
         );
         // Only right after `--bench`.
         assert_eq!(
