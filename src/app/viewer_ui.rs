@@ -1537,7 +1537,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(super) fn editor_options(&self) -> EditOptions {
-        let cfg = self.settings.config.code_editor;
+        let cfg = &self.settings.config.code_editor;
         EditOptions {
             tab_size: cfg.tab_size.clamp(1, 8),
             insert_spaces: cfg.insert_spaces,
@@ -1546,7 +1546,7 @@ impl App {
     }
 
     fn editor_auto_save_delay(&self) -> Option<Duration> {
-        let cfg = self.settings.config.code_editor;
+        let cfg = &self.settings.config.code_editor;
         cfg.auto_save
             .then(|| Duration::from_millis(u64::from(cfg.auto_save_delay_ms.clamp(300, 10_000))))
     }

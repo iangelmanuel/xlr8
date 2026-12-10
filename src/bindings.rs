@@ -1213,8 +1213,9 @@ mod tests {
             // SPEC 09: open_stats, pause_history, clear_history and
             // reset_stats have no default shortcut; nor clear_saved_session
             // (SPEC 14); nor the six git_* actions (SPEC 17); nor the seven
-            // editor_*/files_new_* actions (SPEC 18).
-            let unbound = 18;
+            // editor_*/files_new_* actions (SPEC 18); nor the six editor
+            // diagnostics/formatting/completion actions (SPEC 19).
+            let unbound = 24;
             let expected = match platform {
                 // copy_or_interrupt and paste_or_literal are None on macOS.
                 Platform::Macos => Action::COUNT - unbound - 2,
