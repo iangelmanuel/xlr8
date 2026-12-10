@@ -22,7 +22,10 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 
 use crate::bindings::{self, Action, Platform};
-use crate::blocks::render::{BlocksRenderContext, block_output_x, format_duration, render_blocks};
+use crate::blocks::render::{
+    BlocksRenderContext, block_output_x, format_duration, render_blocks_sticky,
+    render_blocks_surfaces,
+};
 use crate::blocks::{
     BlockId, BlockMetrics, InputMode, abs_line_to_grid_line, compute_input_mode,
     detect_banner_lines, extract_record_output,
@@ -8022,7 +8025,6 @@ impl App {
                     let metrics = BlockMetrics::scaled(cell_metrics.height, ui_scale);
                     if let Some(tab) = self.tabs.active_mut() {
                         let git_branch = tab.git_status.as_ref().map(|g| g.branch.clone());
-                        let mut term = tab.session.term().lock();
                         let log = tab
                             .session
                             .command_log()
@@ -8031,11 +8033,18 @@ impl App {
                         let lines_to_history = log.lines_to_history();
                         let oldest_available = log.oldest_available_line();
                         let running_elapsed = log.running_elapsed();
-                        let cur_abs = AbsLine(
-                            lines_to_history + term.grid().cursor.point.line.0.max(0) as u64,
-                        );
-                        let banner =
-                            detect_banner_lines(&term, log.first_prompt_line(), lines_to_history);
+                        let (cur_abs, banner) = {
+                            let term = tab.session.term().lock();
+                            let cur_abs = AbsLine(
+                                lines_to_history + term.grid().cursor.point.line.0.max(0) as u64,
+                            );
+                            let banner = detect_banner_lines(
+                                &term,
+                                log.first_prompt_line(),
+                                lines_to_history,
+                            );
+                            (cur_abs, banner)
+                        };
                         let restored = log.restored().cloned();
                         tab.blocks.restored_separator = restored.as_ref().map(|r| r.separator);
                         let restored_label = restored.as_ref().map(|r| {
@@ -8066,65 +8075,12 @@ impl App {
                             }
                         }
                         renderer.set_grid_scroll(0.0);
-                        let (matches, current_match) = match self.prompt {
-                            Prompt::Search => {
-                                let vis_range = tab.blocks.visible_range(block_area.h);
-                                let history_size = term.grid().history_size();
-                                let screen_lines = term.screen_lines();
-                                let mut min_g: Option<alacritty_terminal::index::Line> = None;
-                                let mut max_g: Option<alacritty_terminal::index::Line> = None;
-                                for idx in vis_range {
-                                    let entry = &tab.blocks.entries[idx];
-                                    if let Some(first) = entry.first_visible_line
-                                        && entry.visible_line_count > 0
-                                    {
-                                        let last = AbsLine(
-                                            first.0.saturating_add(entry.visible_line_count - 1),
-                                        );
-                                        if let Some(g0) = abs_line_to_grid_line(
-                                            first,
-                                            lines_to_history,
-                                            history_size,
-                                            screen_lines,
-                                        ) {
-                                            min_g = Some(min_g.map_or(g0, |m| m.min(g0)));
-                                        }
-                                        if let Some(g1) = abs_line_to_grid_line(
-                                            last,
-                                            lines_to_history,
-                                            history_size,
-                                            screen_lines,
-                                        ) {
-                                            max_g = Some(max_g.map_or(g1, |m| m.max(g1)));
-                                        }
-                                    }
-                                }
-                                if let (Some(t), Some(b)) = (min_g, max_g) {
-                                    tab.search.update_visible_range(&term, t, b);
-                                } else {
-                                    tab.search.visible.clear();
-                                }
-                                (tab.search.visible.clone(), tab.search.current.clone())
-                            }
-                            _ => (Vec::new(), None),
-                        };
-                        let highlights = Highlights {
-                            selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
-                            matches,
-                            current_match,
-                            hover_link: self.hover_link.as_ref().map(|link| (link.start, link.end)),
-                            restored_before: restored
-                                .as_ref()
-                                .map(|r| session_ui::grid_line(r.separator, lines_to_history)),
-                        };
                         let blocks_ctx = BlocksRenderContext {
                             restored_label: restored_label.as_deref(),
                             area: block_area,
                             records: log.records(),
-                            lines_to_history,
                             running_elapsed,
                             home: self.home_dir.as_deref(),
-                            highlights: &highlights,
                             metrics,
                             scale: ui_scale,
                             theme: &self.settings.theme,
@@ -8133,15 +8089,111 @@ impl App {
                             hovered_block: self.hovered_block,
                             utc_offset_secs: crate::localtime::cached_offset_secs(),
                         };
-                        render_blocks(
+                        // Pass 1 (lock-free): block surfaces, headers & banners.
+                        let projected_rows = render_blocks_surfaces(
                             &tab.blocks,
-                            &term,
                             &blocks_ctx,
                             renderer,
                             &mut self.text_cache,
                             &mut self.ui_draw,
                             &mut hits,
                         );
+                        // Brief `term.lock()` ONLY for search range, selection &
+                        // copying the visible projected cells (no shaping or GPU upload).
+                        let (highlights, snapshot) = {
+                            let mut term = tab.session.term().lock();
+                            let (matches, current_match) = match self.prompt {
+                                Prompt::Search => {
+                                    let vis_range = tab.blocks.visible_range(block_area.h);
+                                    let history_size = term.grid().history_size();
+                                    let screen_lines = term.screen_lines();
+                                    let mut min_g: Option<alacritty_terminal::index::Line> = None;
+                                    let mut max_g: Option<alacritty_terminal::index::Line> = None;
+                                    for idx in vis_range {
+                                        let entry = &tab.blocks.entries[idx];
+                                        if let Some(first) = entry.first_visible_line
+                                            && entry.visible_line_count > 0
+                                        {
+                                            let last = AbsLine(
+                                                first
+                                                    .0
+                                                    .saturating_add(entry.visible_line_count - 1),
+                                            );
+                                            if let Some(g0) = abs_line_to_grid_line(
+                                                first,
+                                                lines_to_history,
+                                                history_size,
+                                                screen_lines,
+                                            ) {
+                                                min_g = Some(min_g.map_or(g0, |m| m.min(g0)));
+                                            }
+                                            if let Some(g1) = abs_line_to_grid_line(
+                                                last,
+                                                lines_to_history,
+                                                history_size,
+                                                screen_lines,
+                                            ) {
+                                                max_g = Some(max_g.map_or(g1, |m| m.max(g1)));
+                                            }
+                                        }
+                                    }
+                                    if let (Some(t), Some(b)) = (min_g, max_g) {
+                                        tab.search.update_visible_range(&term, t, b);
+                                    } else {
+                                        tab.search.visible.clear();
+                                    }
+                                    (tab.search.visible.clone(), tab.search.current.clone())
+                                }
+                                _ => (Vec::new(), None),
+                            };
+                            let highlights = Highlights {
+                                selection: term.selection.as_ref().and_then(|s| s.to_range(&term)),
+                                matches,
+                                current_match,
+                                hover_link: self
+                                    .hover_link
+                                    .as_ref()
+                                    .map(|link| (link.start, link.end)),
+                                restored_before: restored
+                                    .as_ref()
+                                    .map(|r| session_ui::grid_line(r.separator, lines_to_history)),
+                            };
+                            let snapshot = (!projected_rows.is_empty()).then(|| {
+                                crate::renderer::snapshot_projected_rows(
+                                    &term,
+                                    &projected_rows,
+                                    lines_to_history,
+                                )
+                            });
+                            if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
+                                renderer.update_grid(&mut term, &highlights);
+                            } else {
+                                term.reset_damage();
+                            }
+                            (highlights, snapshot)
+                        };
+                        // Pass 2 (lock-free): shape, rasterize & upload projected rows.
+                        if let Some(snap) = snapshot.as_ref().filter(|s| !s.is_empty()) {
+                            self.ui_draw.finish_layer();
+                            renderer.emit_projected_snapshot(snap, &highlights, &mut self.ui_draw);
+                        }
+                        // Pass 3 (lock-free): sticky header.
+                        render_blocks_sticky(
+                            &tab.blocks,
+                            &blocks_ctx,
+                            renderer,
+                            &mut self.text_cache,
+                            &mut self.ui_draw,
+                            &mut hits,
+                        );
+                        let elapsed_str = running_elapsed.map(format_duration);
+                        let last_status = log
+                            .records()
+                            .iter()
+                            .rev()
+                            .find(|r| r.state != CommandState::Running)
+                            .map(|r| (r.state, r.exit_code, r.duration));
+                        drop(log);
                         {
                             let mut p = Painter::new(
                                 renderer,
@@ -8163,21 +8215,6 @@ impl App {
                                 now,
                             );
                         }
-                        // Still call update_grid if search bar is open so bar_slots updates.
-                        if matches!(self.prompt, Prompt::Search | Prompt::PasteConfirm(_)) {
-                            renderer.update_grid(&mut term, &highlights);
-                        } else {
-                            term.reset_damage();
-                        }
-                        let elapsed_str = running_elapsed.map(format_duration);
-                        let last_status = log
-                            .records()
-                            .iter()
-                            .rev()
-                            .find(|r| r.state != CommandState::Running)
-                            .map(|r| (r.state, r.exit_code, r.duration));
-                        drop(log);
-                        drop(term);
 
                         self.ui_draw.finish_layer();
                         let editor_rect = Rect::new(
@@ -8364,13 +8401,8 @@ impl App {
                                 y_px: layout.origin[1] - cell_h + (frac * cell_h).round(),
                                 clip: clip.clip_array(),
                             };
-                            renderer.emit_projected_rows(
-                                &term,
-                                &[row],
-                                lth,
-                                &highlights,
-                                &mut self.ui_draw,
-                            );
+                            let snap = crate::renderer::snapshot_projected_rows(&term, &[row], lth);
+                            renderer.emit_projected_snapshot(&snap, &highlights, &mut self.ui_draw);
                         }
                     }
                     // Smooth cursor (SPEC 12, `ui.smooth_cursor`): it slides
@@ -8548,7 +8580,6 @@ impl App {
                             );
                             let metrics = BlockMetrics::scaled(line_h, ui_scale);
                             let git_branch = tab.git_status.as_ref().map(|g| g.branch.clone());
-                            let term = tab.session.term().lock();
                             let log = tab
                                 .session
                                 .command_log()
@@ -8556,14 +8587,19 @@ impl App {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             let lines_to_history = log.lines_to_history();
                             let running_elapsed = log.running_elapsed();
-                            let cur_abs = AbsLine(
-                                lines_to_history + term.grid().cursor.point.line.0.max(0) as u64,
-                            );
-                            let banner = detect_banner_lines(
-                                &term,
-                                log.first_prompt_line(),
-                                lines_to_history,
-                            );
+                            let (cur_abs, banner) = {
+                                let term = tab.session.term().lock();
+                                let cur_abs = AbsLine(
+                                    lines_to_history
+                                        + term.grid().cursor.point.line.0.max(0) as u64,
+                                );
+                                let banner = detect_banner_lines(
+                                    &term,
+                                    log.first_prompt_line(),
+                                    lines_to_history,
+                                );
+                                (cur_abs, banner)
+                            };
                             let restored = log.restored().cloned();
                             tab.blocks.restored_separator = restored.as_ref().map(|r| r.separator);
                             let restored_label = restored.as_ref().map(|r| {
@@ -8591,10 +8627,8 @@ impl App {
                                 restored_label: restored_label.as_deref(),
                                 area: block_area,
                                 records: log.records(),
-                                lines_to_history,
                                 running_elapsed,
                                 home: self.home_dir.as_deref(),
-                                highlights: &highlights,
                                 metrics,
                                 scale: ui_scale,
                                 theme: &self.settings.theme,
@@ -8603,9 +8637,32 @@ impl App {
                                 hovered_block: None,
                                 utc_offset_secs: crate::localtime::cached_offset_secs(),
                             };
-                            render_blocks(
+                            let projected_rows = render_blocks_surfaces(
                                 &tab.blocks,
-                                &term,
+                                &blocks_ctx,
+                                renderer,
+                                &mut self.text_cache,
+                                &mut self.ui_draw,
+                                &mut hits,
+                            );
+                            let snapshot = (!projected_rows.is_empty()).then(|| {
+                                let term = tab.session.term().lock();
+                                crate::renderer::snapshot_projected_rows(
+                                    &term,
+                                    &projected_rows,
+                                    lines_to_history,
+                                )
+                            });
+                            if let Some(snap) = snapshot.as_ref().filter(|s| !s.is_empty()) {
+                                self.ui_draw.finish_layer();
+                                renderer.emit_projected_snapshot(
+                                    snap,
+                                    &highlights,
+                                    &mut self.ui_draw,
+                                );
+                            }
+                            render_blocks_sticky(
+                                &tab.blocks,
                                 &blocks_ctx,
                                 renderer,
                                 &mut self.text_cache,
@@ -8620,7 +8677,6 @@ impl App {
                                 .find(|r| r.state != CommandState::Running)
                                 .map(|r| (r.state, r.exit_code, r.duration));
                             drop(log);
-                            drop(term);
                             self.ui_draw.finish_layer();
                             if ed_h > 0.0 {
                                 let ed_ctx = EditorRenderContext {
@@ -8686,10 +8742,11 @@ impl App {
                                     })
                                     .filter(|row| row.y_px < content.bottom())
                                     .collect();
-                                renderer.emit_projected_rows(
-                                    &term,
-                                    &rows,
-                                    lth,
+                                let snap =
+                                    crate::renderer::snapshot_projected_rows(&term, &rows, lth);
+                                drop(term);
+                                renderer.emit_projected_snapshot(
+                                    &snap,
                                     &Highlights::default(),
                                     &mut self.ui_draw,
                                 );

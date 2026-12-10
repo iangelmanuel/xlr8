@@ -10,7 +10,10 @@ mod overlay;
 mod palette;
 mod text_gamma;
 
-pub use self::grid::{GridLayout, Highlights, ProjectedRow, ViewportInsets, has_damage};
+pub use self::grid::{
+    GridLayout, Highlights, ProjectedRow, ProjectedRowsSnapshot, ViewportInsets, has_damage,
+    snapshot_projected_rows,
+};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -893,11 +896,11 @@ impl Renderer {
     /// Emits projected terminal rows directly from `term` into `out` (zero-copy
     /// block rendering) using the shared glyph atlas and palette.
     #[allow(dead_code)]
-    pub fn emit_projected_rows<T: EventListener>(
+    /// Projects terminal cells from a pre-captured [`ProjectedRowsSnapshot`]
+    /// into `out` without holding `term.lock()` (SPEC 20).
+    pub fn emit_projected_snapshot(
         &mut self,
-        term: &Term<T>,
-        rows: &[ProjectedRow],
-        lines_to_history: u64,
+        snapshot: &ProjectedRowsSnapshot,
         highlights: &Highlights,
         out: &mut UiDrawList,
     ) {
@@ -907,23 +910,15 @@ impl Renderer {
             device: &self.device,
             queue: &self.queue,
         };
-        grid::emit_projected_rows(
-            term,
-            rows,
-            lines_to_history,
+        grid::emit_projected_snapshot(
+            snapshot,
             highlights,
             self.cell,
             &self.palette,
             &mut glyphs,
             out,
         );
-        let events = self.atlas.take_events();
-        if events.texture_changed {
-            self.pipelines.rebind_atlas(&self.device, &self.atlas);
-        }
-        if events.reset {
-            self.full_damage = true;
-        }
+        self.sync_atlas_events();
     }
 
     /// Rebuilds the cell instances of the lines `term` reports as damaged

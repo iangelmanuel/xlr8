@@ -8,13 +8,11 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
-use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
 use winit::window::CursorIcon;
 
 use crate::config::theme::Theme;
 use crate::localtime::local_time_string;
-use crate::renderer::{Highlights, ProjectedRow, Renderer};
+use crate::renderer::{ProjectedRow, Renderer};
 use crate::shell::record::{CommandRecord, CommandState, RecordOrigin};
 use crate::ui::design::{
     ACTION_BUTTON, CAPTION, Elevation, ICON_SM, LABEL, MONO, RADIUS_MD, RADIUS_SM, SPACE,
@@ -41,10 +39,8 @@ const CARD_PAD_X: f32 = SPACE[5];
 pub struct BlocksRenderContext<'a> {
     pub area: Rect,
     pub records: &'a VecDeque<CommandRecord>,
-    pub lines_to_history: u64,
     pub running_elapsed: Option<Duration>,
     pub home: Option<&'a Path>,
-    pub highlights: &'a Highlights,
     pub metrics: BlockMetrics,
     pub scale: f32,
     pub theme: &'a Theme,
@@ -136,21 +132,20 @@ pub fn block_output_x(area: Rect, scale: f32) -> f32 {
     area.x + (CARD_MARGIN_X * scale).round() + (CARD_PAD_X * scale).round()
 }
 
-/// Renders all visible blocks, their projected terminal rows and the optional
-/// sticky header into `out`, appending hit regions to `hits` (the scrollbar
-/// is the shared one, drawn by the app).
-pub fn render_blocks<T: EventListener>(
+/// Pass 1 of block rendering (lock-free): paints block surfaces, headers and
+/// banners into `out`, appends hit regions to `hits`, and returns the visible
+/// projected terminal rows to snapshot under a brief `term.lock()`.
+pub fn render_blocks_surfaces(
     viewport: &BlockViewport,
-    term: &Term<T>,
     ctx: &BlocksRenderContext<'_>,
     renderer: &mut Renderer,
     text_cache: &mut TextCache,
     out: &mut UiDrawList,
     hits: &mut Vec<HitRegion>,
-) {
+) -> Vec<ProjectedRow> {
     let area = ctx.area;
     if area.is_empty() {
-        return;
+        return Vec::new();
     }
     let margin_x = (CARD_MARGIN_X * ctx.scale).round();
     let card_x = area.x + margin_x;
@@ -163,7 +158,7 @@ pub fn render_blocks<T: EventListener>(
     // Pass 1: block surfaces, headers, banners; collect the projected rows.
     {
         let mut p = Painter::new(renderer, text_cache, out, ctx.theme, ctx.scale);
-        for idx in visible.clone() {
+        for idx in visible {
             let entry = &viewport.entries[idx];
             let card_y = area.y + (entry.y_start - viewport.scroll_y);
             let card = Rect::new(card_x, card_y, card_w, entry.height);
@@ -215,19 +210,26 @@ pub fn render_blocks<T: EventListener>(
         }
     }
 
-    // Pass 2: projected terminal cells on top of the block surfaces.
-    if !projected_rows.is_empty() {
-        out.finish_layer();
-        renderer.emit_projected_rows(
-            term,
-            &projected_rows,
-            ctx.lines_to_history,
-            ctx.highlights,
-            out,
-        );
-    }
+    projected_rows
+}
 
-    // Pass 3: sticky header over the scrolled output of a tall block.
+/// Pass 3 of block rendering (lock-free): paints the optional sticky header
+/// over the scrolled output of a tall block.
+pub fn render_blocks_sticky(
+    viewport: &BlockViewport,
+    ctx: &BlocksRenderContext<'_>,
+    renderer: &mut Renderer,
+    text_cache: &mut TextCache,
+    out: &mut UiDrawList,
+    hits: &mut Vec<HitRegion>,
+) {
+    let area = ctx.area;
+    if area.is_empty() {
+        return;
+    }
+    let margin_x = (CARD_MARGIN_X * ctx.scale).round();
+    let card_x = area.x + margin_x;
+    let card_w = (area.w - 2.0 * margin_x).max(0.0);
     if let Some(sticky_idx) = viewport.sticky_block(area.h) {
         let entry = &viewport.entries[sticky_idx];
         if let Some(rec) = find_record(ctx.records, entry.id.0) {

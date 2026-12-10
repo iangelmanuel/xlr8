@@ -710,27 +710,39 @@ fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
 /// scrollback/screen range (e.g. evicted or hidden `A–C` regions) are skipped.
 #[allow(clippy::too_many_arguments)]
 #[allow(dead_code)]
-pub fn emit_projected_rows<T: EventListener>(
+/// Snapshot of the visible projected terminal rows taken under a brief
+/// `term.lock()`, so shaping, rasterization and GPU atlas uploads run lock-free
+/// (SPEC 20).
+pub struct ProjectedRowsSnapshot {
+    cols: usize,
+    colors: Box<alacritty_terminal::term::color::Colors>,
+    rows: Vec<ProjectedSnapshotRow>,
+}
+
+struct ProjectedSnapshotRow {
+    proj: ProjectedRow,
+    line_index: Line,
+    cells: Vec<Cell>,
+}
+
+impl ProjectedRowsSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+/// Captures only the visible projected rows from `term` under lock (pure memory
+/// copy, no shaping or GPU work).
+pub fn snapshot_projected_rows<T: EventListener>(
     term: &Term<T>,
     rows: &[ProjectedRow],
     lines_to_history: u64,
-    highlights: &Highlights,
-    cell_metrics: CellMetrics,
-    palette: &Palette,
-    glyphs: &mut impl GlyphSource,
-    out: &mut UiDrawList,
-) {
-    if rows.is_empty() {
-        return;
-    }
+) -> ProjectedRowsSnapshot {
     let grid = term.grid();
-    let colors = term.colors();
     let cols = term.columns();
     let history_size = grid.history_size();
     let screen_lines = term.screen_lines();
-    let default_bg = opaque(palette.background);
-    let mut cluster = String::new();
-
+    let mut snapped = Vec::with_capacity(rows.len());
     for proj in rows {
         let Some(line_index) =
             abs_line_to_grid_line(proj.abs_line, lines_to_history, history_size, screen_lines)
@@ -738,11 +750,47 @@ pub fn emit_projected_rows<T: EventListener>(
             continue;
         };
         let line = &grid[line_index];
-        let spans = highlights.row_spans(line_index, cols);
+        let mut cells = Vec::with_capacity(cols);
+        for col in 0..cols {
+            cells.push(line[Column(col)].clone());
+        }
+        snapped.push(ProjectedSnapshotRow {
+            proj: *proj,
+            line_index,
+            cells,
+        });
+    }
+    ProjectedRowsSnapshot {
+        cols,
+        colors: Box::new(*term.colors()),
+        rows: snapped,
+    }
+}
+
+/// Emits UI primitives for a previously captured [`ProjectedRowsSnapshot`]
+/// without holding `term.lock()`.
+pub fn emit_projected_snapshot(
+    snapshot: &ProjectedRowsSnapshot,
+    highlights: &Highlights,
+    cell_metrics: CellMetrics,
+    palette: &Palette,
+    glyphs: &mut impl GlyphSource,
+    out: &mut UiDrawList,
+) {
+    if snapshot.rows.is_empty() {
+        return;
+    }
+    let colors = &*snapshot.colors;
+    let cols = snapshot.cols;
+    let default_bg = opaque(palette.background);
+    let mut cluster = String::new();
+
+    for row in &snapshot.rows {
+        let proj = &row.proj;
+        let spans = highlights.row_spans(row.line_index, cols);
         let baseline = proj.y_px + cell_metrics.baseline;
 
-        for col in 0..cols {
-            let cell = &line[Column(col)];
+        for (col, cell) in row.cells.iter().enumerate() {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -855,6 +903,22 @@ pub fn emit_projected_rows<T: EventListener>(
             });
         }
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn emit_projected_rows<T: EventListener>(
+    term: &Term<T>,
+    rows: &[ProjectedRow],
+    lines_to_history: u64,
+    highlights: &Highlights,
+    cell_metrics: CellMetrics,
+    palette: &Palette,
+    glyphs: &mut impl GlyphSource,
+    out: &mut UiDrawList,
+) {
+    let snap = snapshot_projected_rows(term, rows, lines_to_history);
+    emit_projected_snapshot(&snap, highlights, cell_metrics, palette, glyphs, out);
 }
 
 #[cfg(test)]

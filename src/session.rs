@@ -1018,7 +1018,7 @@ impl Win32ModeScanner {
 #[cfg(any(windows, test))]
 fn last_win32_request(bytes: &[u8]) -> Option<bool> {
     let mut result = None;
-    for (i, _) in bytes.iter().enumerate().filter(|(_, b)| **b == 0x1b) {
+    for i in memchr::memchr_iter(0x1b, bytes) {
         let rest = &bytes[i..];
         if rest.starts_with(WIN32_INPUT_ON) {
             result = Some(true);
