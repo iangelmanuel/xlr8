@@ -43,6 +43,17 @@ jobs:
           # The runner ships group-writable fpath dirs: compinit would stop
           # at its "insecure directories" question and no prompt appears.
           zsh -c 'autoload -U compaudit; compaudit' | { grep '^/' || true; } | xargs -r sudo chmod g-w,o-w
+      # .NET (pwsh's PSReadLine) puts its named mutexes under
+      # $XDG_RUNTIME_DIR; some runner images set it to a /run/user dir that
+      # does not exist, and PSReadLine crashes at the first prompt.
+      - name: Ensure XDG_RUNTIME_DIR exists (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          sudo mkdir -p "$dir"
+          sudo chown "$(id -u):$(id -g)" "$dir"
+          sudo chmod 700 "$dir"
+          echo "XDG_RUNTIME_DIR=$dir" >> "$GITHUB_ENV"
       - name: Install fish (macOS)
         if: runner.os == 'macOS'
         run: brew install fish
