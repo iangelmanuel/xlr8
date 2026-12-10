@@ -372,8 +372,25 @@ impl FilesPanel {
         self.expanded.clear();
         self.expand_order.clear();
         self.drag = None;
+        self.compact_tree();
         self.refresh_rows();
         self.scroll_y = 0.0;
+    }
+
+    /// Compacts orphan nodes out of `self.tree` and remaps every stored
+    /// [`NodeId`] (skipped while an inline edit or drag holds a node id).
+    pub fn compact_tree(&mut self) {
+        if self.inline_edit.is_some() || self.drag.is_some() {
+            return;
+        }
+        let Some(remap) = self.tree.as_mut().and_then(FileTree::compact) else {
+            return;
+        };
+        let map = |id: NodeId| remap.get(id as usize).copied().flatten();
+        self.expanded = self.expanded.drain().filter_map(map).collect();
+        self.expand_order = self.expand_order.drain(..).filter_map(map).collect();
+        self.watched = self.watched.drain().filter_map(map).collect();
+        self.cursor = self.cursor.and_then(map);
     }
 
     /// Whether `source` can be moved into `dest_dir`: blocks moving a folder

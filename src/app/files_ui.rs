@@ -635,6 +635,7 @@ impl App {
             log::warn!("files: cannot list {}: {err}", tree.path(node).display());
         }
         tree.apply_listing(node, entries, truncated);
+        panel.compact_tree();
         panel.refresh_rows();
         self.expand_pending();
         if self.files_visible() {

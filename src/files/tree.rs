@@ -333,6 +333,65 @@ impl FileTree {
         }
     }
 
+    /// Removes unreachable (orphan) nodes dropped by earlier relistings and
+    /// compacts `self.nodes`, returning the old-to-new [`NodeId`] mapping when
+    /// any node was removed (or `None` if all nodes were already reachable).
+    pub fn compact(&mut self) -> Option<Vec<Option<NodeId>>> {
+        let total = self.nodes.len();
+        if total <= 1 {
+            return None;
+        }
+        let mut reachable = vec![false; total];
+        let mut stack = vec![ROOT];
+        reachable[ROOT as usize] = true;
+        let mut live_count = 1usize;
+        while let Some(id) = stack.pop() {
+            if let Some(NodeKind::Dir { children, .. }) =
+                self.nodes.get(id as usize).map(|n| &n.kind)
+            {
+                for &child in children {
+                    let idx = child as usize;
+                    if idx < total && !reachable[idx] {
+                        reachable[idx] = true;
+                        live_count += 1;
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        if live_count == total {
+            return None;
+        }
+        let mut remap = vec![None; total];
+        let mut next_id: NodeId = 0;
+        for (old_idx, &alive) in reachable.iter().enumerate() {
+            if alive {
+                remap[old_idx] = Some(next_id);
+                next_id += 1;
+            }
+        }
+        let old_nodes = std::mem::take(&mut self.nodes);
+        let mut new_nodes = Vec::with_capacity(live_count);
+        for (old_idx, mut node) in old_nodes.into_iter().enumerate() {
+            if !reachable[old_idx] {
+                continue;
+            }
+            node.parent = node
+                .parent
+                .and_then(|p| remap.get(p as usize).copied().flatten());
+            if let NodeKind::Dir { children, .. } = &mut node.kind {
+                for c in children.iter_mut() {
+                    if let Some(mapped) = remap.get(*c as usize).copied().flatten() {
+                        *c = mapped;
+                    }
+                }
+            }
+            new_nodes.push(node);
+        }
+        self.nodes = new_nodes;
+        Some(remap)
+    }
+
     /// The visible rows: the root's children at depth 0, and the children of
     /// every expanded, listed folder below it. Links are never entered.
     pub fn flatten(&self, expanded: &HashSet<NodeId>) -> Vec<FlatRow> {

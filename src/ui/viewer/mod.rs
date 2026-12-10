@@ -386,6 +386,17 @@ impl HighlightCache {
         doc
     }
 
+    /// Evicts cached styled lines to reclaim RAM on inactive editor tabs while
+    /// keeping `doc`/`version`/`plain` intact so lines re-highlight on demand
+    /// when the tab is activated again.
+    pub fn clear_lines(&mut self) {
+        if !self.lines.is_empty() {
+            self.lines.clear();
+            self.lines.shrink_to_fit();
+        }
+        self.pending = false;
+    }
+
     /// Drops cached lines at or after `from_line` and advances `version` so
     /// older worker replies are discarded (SPEC 18).
     pub fn invalidate_from(&mut self, from_line: u32, version: u64) {
@@ -490,8 +501,23 @@ impl EditorWindow {
             return false;
         }
         self.active = index;
+        self.evict_inactive_highlights();
         self.ensure_active_tab_visible();
         true
+    }
+
+    /// Evicts cached highlighted lines on inactive editor tabs when more than 2
+    /// tabs are open; tabs re-highlight on demand when activated again.
+    pub fn evict_inactive_highlights(&mut self) {
+        if self.tabs.len() <= 2 {
+            return;
+        }
+        let active = self.active;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != active {
+                tab.highlight.clear_lines();
+            }
+        }
     }
 
     /// Moves to the next (`delta > 0`) or previous (`delta < 0`) tab, wrapping.
@@ -596,13 +622,28 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
 }
 
 /// A file open in the editor/viewer.
+/// Metadata handed to `highlight-worker` when [`FileView::apply_loaded`]
+/// accepts a new document (even after freeing [`FileView::doc`] for editable
+/// buffers).
+pub struct LoadedHighlight {
+    pub doc: DocId,
+    pub path: PathBuf,
+    pub text: std::sync::Arc<str>,
+    pub line_starts: std::sync::Arc<[u32]>,
+    pub plain: bool,
+}
+
 #[derive(Debug)]
 pub struct FileView {
     pub path: PathBuf,
     /// Shown in the header: relative to the tree's root, else absolute.
     pub relative: String,
-    /// `None` while it loads (or when it failed: see `error`).
+    /// `None` while it loads, when it failed, or when backed by `buffer`
+    /// (editable files free `doc` to avoid holding two copies in RAM).
     pub doc: Option<Document>,
+    /// Identifier of the currently loaded document (retained even when `doc` is
+    /// freed for an editable `CodeBuffer`).
+    pub doc_id: Option<DocId>,
     /// Editable buffer for files within size/line limits (SPEC 18).
     pub buffer: Option<CodeBuffer>,
     /// Whether edits are disallowed (large files, Git Output).
@@ -640,6 +681,7 @@ impl FileView {
             path,
             relative,
             doc: None,
+            doc_id: None,
             buffer: None,
             read_only: false,
             max_columns: 0,
@@ -662,6 +704,11 @@ impl FileView {
     /// Whether this tab has unsaved edits.
     pub fn is_dirty(&self) -> bool {
         self.buffer.as_ref().is_some_and(CodeBuffer::is_dirty)
+    }
+
+    /// Whether this tab has loaded content (either in `buffer` or `doc`).
+    pub fn is_loaded(&self) -> bool {
+        self.buffer.is_some() || self.doc.is_some()
     }
 
     /// Whether this tab accepts direct text edits.
@@ -715,10 +762,18 @@ impl FileView {
     /// when the text did not change, the document and buffer. If the buffer
     /// has unsaved edits and disk changed, preserves the buffer and flags
     /// [`ExternalFileState::ChangedOnDisk`].
-    pub fn apply_loaded(&mut self, result: Result<Document, OpenError>) {
+    ///
+    /// For editable files, frees `self.doc` after loading into `self.buffer`
+    /// so RAM is not doubled, and returns [`LoadedHighlight`] when the text
+    /// changed so `highlight-worker` can open it without re-serializing.
+    pub fn apply_loaded(&mut self, result: Result<Document, OpenError>) -> Option<LoadedHighlight> {
         match result {
             Ok(doc) => {
-                let same = self.doc.as_ref().is_some_and(|old| old.text == doc.text);
+                let same = if let Some(buf) = &self.buffer {
+                    buf.equals_normalized(&doc.text)
+                } else {
+                    self.doc.as_ref().is_some_and(|old| old.text == doc.text)
+                };
                 let editable = self.git_output.is_none() && !doc.plain;
                 if editable && self.is_dirty() {
                     if let Some(buf) = &mut self.buffer {
@@ -731,11 +786,20 @@ impl FileView {
                         }
                     }
                     self.error = None;
-                    return;
+                    return None;
                 }
                 self.read_only = !editable;
                 self.max_columns = doc.max_columns as usize;
+                let mut loaded_hl = None;
                 if !same {
+                    let hl = LoadedHighlight {
+                        doc: doc.id,
+                        path: doc.path.clone(),
+                        text: doc.text.clone(),
+                        line_starts: doc.line_starts.clone(),
+                        plain: doc.plain,
+                    };
+                    self.doc_id = Some(doc.id);
                     if editable {
                         let prev_cursor = self.buffer.as_ref().map(|b| b.cursor);
                         let mut buf = CodeBuffer::from_normalized(
@@ -748,10 +812,13 @@ impl FileView {
                             buf.cursor = buf.clamp_pos(cur);
                         }
                         self.buffer = Some(buf);
+                        // Drop `Document` so editable files do not retain two copies in RAM.
+                        self.doc = None;
                     } else {
                         self.buffer = None;
+                        self.doc = Some(doc);
                     }
-                    self.doc = Some(doc);
+                    loaded_hl = Some(hl);
                     let last =
                         u32::try_from(self.line_count().saturating_sub(1)).unwrap_or(u32::MAX);
                     if let Some(sel) = &mut self.selection {
@@ -775,24 +842,28 @@ impl FileView {
                                 doc.mtime,
                             ));
                         }
+                        self.doc = None;
                     } else {
                         self.buffer = None;
                     }
                 }
                 self.error = None;
                 self.scroll_line = self.scroll_line.clamp(0.0, self.max_scroll_line());
+                loaded_hl
             }
             Err(err) => {
                 if self.is_dirty() {
                     if let Some(buf) = &mut self.buffer {
                         buf.external_state = ExternalFileState::DeletedOnDisk;
                     }
-                    return;
+                    return None;
                 }
                 self.doc = None;
+                self.doc_id = None;
                 self.buffer = None;
                 self.selection = None;
                 self.error = Some(err);
+                None
             }
         }
     }

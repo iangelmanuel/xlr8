@@ -292,6 +292,18 @@ impl CodeBuffer {
         self.lines.get(i).map_or("", String::as_str)
     }
 
+    /// True when the buffer's lines match `normalized` (`\n`-separated text)
+    /// without allocating.
+    pub fn equals_normalized(&self, normalized: &str) -> bool {
+        let mut iter = normalized.split('\n');
+        for line in &self.lines {
+            if iter.next() != Some(line.as_str()) {
+                return false;
+            }
+        }
+        iter.next().is_none()
+    }
+
     /// Serializes the buffer back to bytes, preserving `line_ending` and
     /// `has_utf8_bom`, and optionally trimming trailing spaces/tabs per line.
     pub fn serialize_bytes(&self, trim_trailing_whitespace: bool) -> Vec<u8> {

@@ -7,12 +7,13 @@
 //! loop as [`UserEvent::DirListed`]; the UI drops answers of an old
 //! generation.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::SystemTime;
 
 use winit::event_loop::EventLoopProxy;
 
@@ -128,6 +129,7 @@ impl FsWorker {
             .name("fs-worker".into())
             .spawn(move || {
                 let mut queue: VecDeque<FsRequest> = VecDeque::new();
+                let mut rules_cache = DirRulesCache::default();
                 loop {
                     let request = match queue.pop_front() {
                         Some(request) => request,
@@ -157,7 +159,9 @@ impl FsWorker {
                                         | FsRequest::RenamePath { .. }
                                         | FsRequest::DuplicatePath { .. }
                                         | FsRequest::MovePath { .. }
-                                        | FsRequest::DeletePath { .. }) => handle(list, emit),
+                                        | FsRequest::DeletePath { .. }) => {
+                                            handle(list, &mut rules_cache, emit);
+                                        }
                                         other => queue.push_back(other),
                                     }
                                 }
@@ -173,7 +177,7 @@ impl FsWorker {
                                 &mut emit,
                             );
                         }
-                        other => handle(other, &mut emit),
+                        other => handle(other, &mut rules_cache, &mut emit),
                     }
                 }
             });
@@ -263,7 +267,7 @@ pub fn build_index(
     });
 }
 
-fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
+fn handle(request: FsRequest, rules_cache: &mut DirRulesCache, emit: &mut dyn FnMut(UserEvent)) {
     match request {
         // Run by the worker loop itself (it needs the queue).
         FsRequest::BuildIndex { .. } => {}
@@ -273,7 +277,7 @@ fn handle(request: FsRequest, emit: &mut dyn FnMut(UserEvent)) {
             path,
             opts,
         } => {
-            let (entries, truncated) = match list_dir(&path, opts) {
+            let (entries, truncated) = match list_dir_cached(&path, opts, Some(rules_cache)) {
                 Ok((entries, truncated)) => (Ok(entries), truncated),
                 Err(err) => (Err(err), 0),
             };
@@ -407,10 +411,22 @@ pub fn walker(path: &Path, opts: WalkOpts, depth: Option<usize>) -> ignore::Walk
 /// `.git/info/exclude` and the global excludes). An `ignore` walk one level
 /// deep reads the ignore files of every subfolder too, ~250 µs each on
 /// Windows: half a second for a folder of 2 000 folders.
+#[cfg(test)]
 pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32), String> {
+    list_dir_cached(path, opts, None)
+}
+
+fn list_dir_cached(
+    path: &Path,
+    opts: WalkOpts,
+    cache: Option<&mut DirRulesCache>,
+) -> Result<(Vec<DirEntryInfo>, u32), String> {
     let read = std::fs::read_dir(path).map_err(|err| err.to_string())?;
-    let rules = opts.respect_gitignore.then(|| DirRules::of(path));
-    let mut entries: Vec<(DirEntryInfo, PathBuf)> = Vec::new();
+    let rules = opts.respect_gitignore.then(|| match cache {
+        Some(c) => c.get_or_build(path),
+        None => Arc::new(DirRules::of(path)),
+    });
+    let mut entries: Vec<(DirEntryInfo, std::fs::DirEntry)> = Vec::new();
     for item in read {
         let entry = match item {
             Ok(entry) => entry,
@@ -450,21 +466,80 @@ pub fn list_dir(path: &Path, opts: WalkOpts) -> Result<(Vec<DirEntryInfo>, u32),
         {
             continue;
         }
-        entries.push((DirEntryInfo { name, kind }, entry_path));
+        entries.push((DirEntryInfo { name, kind }, entry));
     }
     entries.sort_by(|a, b| compare_entries(&a.0, &b.0));
     let truncated = entries.len().saturating_sub(MAX_DIR_ENTRIES);
     entries.truncate(MAX_DIR_ENTRIES);
     let entries = entries
         .into_iter()
-        .map(|(mut info, path)| {
+        .map(|(mut info, entry)| {
             if let EntryKind::File { size } = &mut info.kind {
-                *size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                *size = entry.metadata().map_or(0, |m| m.len());
             }
             info
         })
         .collect();
     Ok((entries, u32::try_from(truncated).unwrap_or(u32::MAX)))
+}
+
+type IgnoreStamp = Vec<(PathBuf, Option<SystemTime>)>;
+
+/// Bounded cache of compiled [`DirRules`] keyed by directory path and validated
+/// against the `(path, mtime)` stamp of every applicable ignore file.
+#[derive(Default)]
+struct DirRulesCache {
+    entries: HashMap<PathBuf, (IgnoreStamp, Arc<DirRules>)>,
+}
+
+const MAX_RULES_CACHE: usize = 64;
+
+impl DirRulesCache {
+    fn get_or_build(&mut self, dir: &Path) -> Arc<DirRules> {
+        let stamp = ignore_files_stamp(dir);
+        if let Some((cached_stamp, rules)) = self.entries.get(dir)
+            && *cached_stamp == stamp
+        {
+            return Arc::clone(rules);
+        }
+        let rules = Arc::new(DirRules::of(dir));
+        if self.entries.len() >= MAX_RULES_CACHE {
+            self.entries.clear();
+        }
+        self.entries
+            .insert(dir.to_path_buf(), (stamp, Arc::clone(&rules)));
+        rules
+    }
+}
+
+fn ignore_files_stamp(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let repo = dir.ancestors().find(|a| a.join(".git").exists());
+    let mut stamp = Vec::new();
+    for level in dir.ancestors() {
+        for name in [".ignore", ".gitignore"] {
+            if name == ".gitignore" && repo.is_none() {
+                continue;
+            }
+            let file = level.join(name);
+            if let Ok(meta) = std::fs::metadata(&file)
+                && meta.is_file()
+            {
+                stamp.push((file, meta.modified().ok()));
+            }
+        }
+        if Some(level) == repo {
+            break;
+        }
+    }
+    if let Some(repo) = repo {
+        let exclude = repo.join(".git").join("info").join("exclude");
+        if let Ok(meta) = std::fs::metadata(&exclude)
+            && meta.is_file()
+        {
+            stamp.push((exclude, meta.modified().ok()));
+        }
+    }
+    stamp
 }
 
 /// The ignore rules that apply to the entries of one folder, most

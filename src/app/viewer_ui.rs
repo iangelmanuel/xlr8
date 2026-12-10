@@ -101,6 +101,7 @@ impl App {
         if let Some(editor) = tab.view.editor_mut() {
             editor.tabs.push(new_view);
             editor.active = editor.tabs.len() - 1;
+            editor.evict_inactive_highlights();
             editor.ensure_active_tab_visible();
         } else {
             let old = std::mem::replace(
@@ -161,10 +162,9 @@ impl App {
         let Some(view) = view else {
             return;
         };
-        let before = view.doc.as_ref().map(|d| d.id);
-        view.apply_loaded(result);
-        let after = view.doc.as_ref().map(|d| (d.id, d.plain));
-        let changed = after.map(|(id, _)| id) != before;
+        let before = view.doc_id;
+        let loaded_hl = view.apply_loaded(result);
+        let changed = view.doc_id != before;
         let research = changed && view.search.as_ref().is_some_and(|s| !s.query.is_empty());
         if changed {
             view.highlight_due = None;
@@ -172,14 +172,14 @@ impl App {
             // A new text: the worker highlights it from scratch.
             let close = view.highlight.reset();
             view.highlight.version = view.buffer.as_ref().map_or(0, |b| b.version);
-            let open = match (&view.doc, after) {
-                (Some(doc), Some((_, false))) => {
-                    view.highlight.doc = Some(doc.id);
+            let open = match loaded_hl {
+                Some(hl) if !hl.plain => {
+                    view.highlight.doc = Some(hl.doc);
                     Some(HighlightRequest::Open {
-                        doc: doc.id,
-                        path: doc.path.clone(),
-                        text: doc.text.clone(),
-                        line_starts: doc.line_starts.clone(),
+                        doc: hl.doc,
+                        path: hl.path,
+                        text: hl.text,
+                        line_starts: hl.line_starts,
                     })
                 }
                 _ => {
@@ -252,24 +252,25 @@ impl App {
         let Some(view) = self.active_file_view_mut() else {
             return;
         };
-        let (Some(doc), cache) = (view.doc.as_ref(), &mut view.highlight) else {
+        let Some(doc_id) = view.doc_id else {
             return;
         };
-        if cache.plain || cache.pending || cache.doc != Some(doc.id) {
+        let line_count = view.line_count();
+        let cache = &mut view.highlight;
+        if cache.plain || cache.pending || cache.doc != Some(doc_id) {
             return;
         }
-        let line_count = view
-            .buffer
-            .as_ref()
-            .map_or(doc.line_count(), |b| b.line_count());
         let range = modeled_range(top, view.layout.visible_lines(), line_count);
         let Some((first, last)) = cache.missing(range) else {
             return;
         };
         cache.pending = true;
-        let doc = doc.id;
         if let Some(worker) = &self.highlight_worker {
-            worker.request(HighlightRequest::Range { doc, first, last });
+            worker.request(HighlightRequest::Range {
+                doc: doc_id,
+                first,
+                last,
+            });
         }
     }
 
@@ -439,7 +440,7 @@ impl App {
             return Some(EditorRequest::File(diff.path.clone(), line));
         }
         let view = self.active_file_view().filter(|v| v.git_output.is_none())?;
-        let line = view.doc.as_ref().map(|_| view.editor_line());
+        let line = view.is_loaded().then(|| view.editor_line());
         Some(EditorRequest::File(view.path.clone(), line))
     }
 
@@ -800,6 +801,7 @@ impl App {
                     if let Some(view) = self.active_file_view_mut() {
                         view.buffer = None;
                         view.doc = None;
+                        view.doc_id = None;
                         view.highlight_due = None;
                         view.auto_save_due = None;
                         view.request = req;

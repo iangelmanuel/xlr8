@@ -170,7 +170,7 @@ impl App {
                 let loaded = self
                     .active_tab()
                     .and_then(|t| t.view.file())
-                    .is_some_and(|v| v.doc.is_some() || v.error.is_some());
+                    .is_some_and(|v| v.is_loaded() || v.error.is_some());
                 if !loaded {
                     return;
                 }

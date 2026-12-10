@@ -256,9 +256,18 @@ pub fn find_all(
     if needle.is_empty() || needle.contains('\n') {
         return out;
     }
-    let needle_chars: Vec<char> = needle.chars().collect();
+    let ascii_needle = needle.is_ascii();
+    let needle_bytes = needle.as_bytes();
+    let first_lo = needle_bytes[0].to_ascii_lowercase();
+    let first_hi = needle_bytes[0].to_ascii_uppercase();
+    let needle_chars: Vec<char> = if case_sensitive {
+        Vec::new()
+    } else {
+        needle.chars().collect()
+    };
     let same =
         |a: char, b: char| a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()));
+    let mut chars_scratch: Vec<(usize, char)> = Vec::new();
     for (i, &start) in line_starts.iter().enumerate() {
         let start = start as usize;
         let end = line_starts
@@ -277,16 +286,39 @@ pub fn find_all(
             }
             continue;
         }
-        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        // ASCII fast path: zero per-line allocation when both needle and line
+        // are pure ASCII (no Unicode case-folding edge cases like İ / K).
+        if ascii_needle && line.is_ascii() {
+            let hay = line.as_bytes();
+            let nlen = needle_bytes.len();
+            let mut pos = 0;
+            while pos + nlen <= hay.len() {
+                let b = hay[pos];
+                if (b == first_lo || b == first_hi)
+                    && hay[pos..pos + nlen].eq_ignore_ascii_case(needle_bytes)
+                {
+                    out.push((i as u32, pos as u32, (pos + nlen) as u32));
+                    if out.len() >= cap {
+                        return out;
+                    }
+                    pos += nlen;
+                } else {
+                    pos += 1;
+                }
+            }
+            continue;
+        }
+        chars_scratch.clear();
+        chars_scratch.extend(line.char_indices());
         let mut k = 0;
-        while k + needle_chars.len() <= chars.len() {
+        while k + needle_chars.len() <= chars_scratch.len() {
             let hit = needle_chars
                 .iter()
                 .enumerate()
-                .all(|(j, &n)| same(chars[k + j].1, n));
+                .all(|(j, &n)| same(chars_scratch[k + j].1, n));
             if hit {
-                let a = chars[k].0;
-                let b = chars
+                let a = chars_scratch[k].0;
+                let b = chars_scratch
                     .get(k + needle_chars.len())
                     .map_or(line.len(), |&(byte, _)| byte);
                 out.push((i as u32, a as u32, b as u32));
@@ -501,6 +533,22 @@ mod tests {
         assert_eq!(
             find_all(text, &starts, "foo", true, MAX_MATCHES),
             vec![(2, 0, 3), (2, 4, 7), (2, 7, 10)]
+        );
+        // ASCII case-insensitive fast path matches mixed case, non-overlapping
+        // repeats, and respects `cap`.
+        let ascii = "Foo fOO FOOfoo\naaaa\ncafé FOO";
+        let a_starts = line_starts(ascii);
+        assert_eq!(
+            find_all(ascii, &a_starts, "foo", false, MAX_MATCHES),
+            vec![(0, 0, 3), (0, 4, 7), (0, 8, 11), (0, 11, 14), (2, 6, 9)]
+        );
+        assert_eq!(
+            find_all(ascii, &a_starts, "aa", false, MAX_MATCHES),
+            vec![(1, 0, 2), (1, 2, 4)]
+        );
+        assert_eq!(
+            find_all(ascii, &a_starts, "foo", false, 2),
+            vec![(0, 0, 3), (0, 4, 7)]
         );
         assert!(find_all(text, &starts, "zzz", false, MAX_MATCHES).is_empty());
         assert!(find_all(text, &starts, "", false, MAX_MATCHES).is_empty());
