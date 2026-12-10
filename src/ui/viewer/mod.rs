@@ -8,6 +8,7 @@
 
 pub mod code;
 pub mod diff;
+pub mod problems;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -229,6 +230,8 @@ pub enum ViewerAction {
     ReplaceAll,
     /// Opens or closes the Problems tray from the editor status bar (SPEC 19).
     ToggleProblems,
+    /// Manually runs the detected CLI linter from the Problems tray (SPEC 19).
+    RunLinter,
 }
 
 /// The viewer's search: a literal query over the whole document, run in
@@ -465,6 +468,18 @@ pub struct EditorWindow {
     pub tab_bar_rect: Rect,
     pub tab_rects: Vec<Rect>,
     pub drag_tab: Option<EditorTabDrag>,
+    /// Whether the collapsible Problems tray is expanded (in-memory only, SPEC 19).
+    pub problems_open: bool,
+    /// Active filter in the Problems tray (SPEC 19).
+    pub problems_filter: problems::ProblemsFilter,
+    /// Logical height of the Problems tray in px (clamped on render, SPEC 19).
+    pub problems_height: f32,
+    /// Vertical scroll offset inside the Problems tray list (SPEC 19).
+    pub problems_scroll_y: f32,
+    /// Active vertical resize drag `(start_pointer_y, start_logical_height)` (SPEC 19).
+    pub problems_resizing: Option<(f32, f32)>,
+    /// Last rendered physical rect of the Problems tray (for wheel hit-testing).
+    pub problems_rect: Rect,
 }
 
 impl EditorWindow {
@@ -477,6 +492,12 @@ impl EditorWindow {
             tab_bar_rect: Rect::default(),
             tab_rects: Vec::new(),
             drag_tab: None,
+            problems_open: false,
+            problems_filter: problems::ProblemsFilter::All,
+            problems_height: problems::PROBLEMS_DEFAULT_HEIGHT,
+            problems_scroll_y: 0.0,
+            problems_resizing: None,
+            problems_rect: Rect::default(),
         }
     }
 
@@ -1158,79 +1179,114 @@ pub fn render_viewer(
                 editor.tab_rects.clear();
                 body
             };
-            let Some(view) = editor.active_view_mut() else {
-                return;
-            };
-            let info = HeaderInfo {
-                path: &view.path,
-                title: view.relative.clone(),
-                search: view.search.as_ref(),
-                goto: view.goto.as_deref(),
-                toggle: params.badge.map(|_| false),
-                diff: None,
-                in_memory: view.git_output.is_some(),
-                read_only: view.read_only && view.git_output.is_none(),
-            };
-            render_header(&mut p, &info, params, ui, hits, header);
-            let mut body = body;
-            if view.is_editable()
-                && let Some(search) = view.search.as_ref().filter(|s| s.replace_open)
-            {
-                let bar_h = p.s(CONTROL_H + SPACE[2] * 2.0).min(body.h);
-                let replace_bar = Rect::new(body.x, body.y, body.w, bar_h);
-                render_replace_bar(&mut p, search, ui, hits, replace_bar);
-                body = Rect::new(
-                    body.x,
-                    replace_bar.bottom(),
-                    body.w,
-                    (body.bottom() - replace_bar.bottom()).max(0.0),
-                );
+            let problems_open = editor.problems_open && !editor.is_git_output();
+            let problems_filter = editor.problems_filter;
+            let problems_height = editor.problems_height;
+            let problems_scroll_y = editor.problems_scroll_y;
+            let problems_resizing = editor.problems_resizing.is_some();
+            let mut new_problems_scroll_y = problems_scroll_y;
+            let mut new_problems_rect = Rect::default();
+            if let Some(view) = editor.active_view_mut() {
+                let info = HeaderInfo {
+                    path: &view.path,
+                    title: view.relative.clone(),
+                    search: view.search.as_ref(),
+                    goto: view.goto.as_deref(),
+                    toggle: params.badge.map(|_| false),
+                    diff: None,
+                    in_memory: view.git_output.is_some(),
+                    read_only: view.read_only && view.git_output.is_none(),
+                };
+                render_header(&mut p, &info, params, ui, hits, header);
+                let mut body = body;
+                if view.is_editable()
+                    && let Some(search) = view.search.as_ref().filter(|s| s.replace_open)
+                {
+                    let bar_h = p.s(CONTROL_H + SPACE[2] * 2.0).min(body.h);
+                    let replace_bar = Rect::new(body.x, body.y, body.w, bar_h);
+                    render_replace_bar(&mut p, search, ui, hits, replace_bar);
+                    body = Rect::new(
+                        body.x,
+                        replace_bar.bottom(),
+                        body.w,
+                        (body.bottom() - replace_bar.bottom()).max(0.0),
+                    );
+                }
+                if let Some(ext_state) = view
+                    .buffer
+                    .as_ref()
+                    .map(|b| b.external_state)
+                    .filter(|s| *s != ExternalFileState::Synced)
+                {
+                    let banner_h = p.s(30.0).min(body.h);
+                    let banner = Rect::new(body.x, body.y, body.w, banner_h);
+                    render_external_banner(&mut p, ext_state, ui, hits, banner);
+                    body = Rect::new(
+                        body.x,
+                        banner.bottom(),
+                        body.w,
+                        (body.bottom() - banner.bottom()).max(0.0),
+                    );
+                }
+                let show_footer = view.git_output.is_none()
+                    && view.error.is_none()
+                    && (view.buffer.is_some() || view.doc.is_some())
+                    && body.h >= p.s(64.0);
+                let footer = if show_footer {
+                    let fh = p.s(22.0);
+                    let frect = Rect::new(body.x, body.bottom() - fh, body.w, fh);
+                    body = Rect::new(body.x, body.y, body.w, (body.h - fh).max(0.0));
+                    Some(frect)
+                } else {
+                    None
+                };
+                let problems_tray = if problems_open
+                    && view.error.is_none()
+                    && (view.buffer.is_some() || view.doc.is_some())
+                    && body.h >= p.s(problems::PROBLEMS_MIN_HEIGHT + 40.0)
+                {
+                    let min_h = p.s(problems::PROBLEMS_MIN_HEIGHT);
+                    let max_h = (body.h * problems::PROBLEMS_MAX_RATIO).max(min_h);
+                    let tray_h = p.s(problems_height).clamp(min_h, max_h);
+                    let rect = Rect::new(body.x, body.bottom() - tray_h, body.w, tray_h);
+                    body = Rect::new(body.x, body.y, body.w, (body.h - tray_h).max(0.0));
+                    Some(rect)
+                } else {
+                    None
+                };
+                view.layout = ViewerLayout {
+                    area,
+                    body,
+                    text: body,
+                    line_h: params.line_h.max(1.0),
+                    char_w,
+                };
+                if let Some(err) = view.error.clone() {
+                    render_error(&mut p, ui, hits, body, &err, false);
+                } else {
+                    if view.buffer.is_some() || view.doc.is_some() {
+                        code::render_code(&mut p, view, params, hits, body);
+                    }
+                    if let Some(tray) = problems_tray {
+                        new_problems_rect = tray;
+                        new_problems_scroll_y = problems::render_problems(
+                            &mut p,
+                            view,
+                            problems_filter,
+                            problems_scroll_y,
+                            problems_resizing,
+                            ui,
+                            hits,
+                            tray,
+                        );
+                    }
+                    if let Some(footer_rect) = footer {
+                        render_editor_footer(&mut p, view, ui, hits, params, footer_rect);
+                    }
+                }
             }
-            if let Some(ext_state) = view
-                .buffer
-                .as_ref()
-                .map(|b| b.external_state)
-                .filter(|s| *s != ExternalFileState::Synced)
-            {
-                let banner_h = p.s(30.0).min(body.h);
-                let banner = Rect::new(body.x, body.y, body.w, banner_h);
-                render_external_banner(&mut p, ext_state, ui, hits, banner);
-                body = Rect::new(
-                    body.x,
-                    banner.bottom(),
-                    body.w,
-                    (body.bottom() - banner.bottom()).max(0.0),
-                );
-            }
-            let show_footer = view.git_output.is_none()
-                && view.error.is_none()
-                && (view.buffer.is_some() || view.doc.is_some())
-                && body.h >= p.s(64.0);
-            let footer = if show_footer {
-                let fh = p.s(22.0);
-                let frect = Rect::new(body.x, body.bottom() - fh, body.w, fh);
-                body = Rect::new(body.x, body.y, body.w, (body.h - fh).max(0.0));
-                Some(frect)
-            } else {
-                None
-            };
-            view.layout = ViewerLayout {
-                area,
-                body,
-                text: body,
-                line_h: params.line_h.max(1.0),
-                char_w,
-            };
-            if let Some(err) = view.error.clone() {
-                render_error(&mut p, ui, hits, body, &err, false);
-                return;
-            }
-            if view.buffer.is_some() || view.doc.is_some() {
-                code::render_code(&mut p, view, params, hits, body);
-            }
-            if let Some(footer_rect) = footer {
-                render_editor_footer(&mut p, view, ui, hits, params, footer_rect);
-            }
+            editor.problems_scroll_y = new_problems_scroll_y;
+            editor.problems_rect = new_problems_rect;
         }
         TabView::Diff(view) => {
             let shown =

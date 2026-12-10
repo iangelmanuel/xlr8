@@ -223,6 +223,12 @@ pub enum WidgetId {
     EditorTabClose(TabId, u16),
     /// The horizontal tab strip background of an editor window (SPEC 18).
     EditorTabBar(TabId),
+    /// Top resize edge of the collapsible Problems tray (SPEC 19).
+    ProblemsResize,
+    /// Quick filter pill inside the Problems tray (SPEC 19).
+    ProblemsFilter(super::viewer::problems::ProblemsFilter),
+    /// A clickable diagnostic row inside the Problems tray (SPEC 19).
+    ProblemsRow(u32),
     /// The text of the file viewer (selection, context menu).
     ViewerText,
     /// A mode of the diff view's selector (SPEC 13).

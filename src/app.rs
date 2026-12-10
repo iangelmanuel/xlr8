@@ -3720,6 +3720,9 @@ impl App {
         if self.files_drag_move([position.x as f32, position.y as f32], drag_threshold) {
             return;
         }
+        if self.editor_problems_resize_move(position.y as f32) {
+            return;
+        }
         if self.editor_tab_drag_move(position.x as f32, drag_threshold) {
             return;
         }
@@ -4527,6 +4530,9 @@ impl App {
                         Some(WidgetId::EditorTab(pane, idx)) => {
                             self.editor_tab_press(pane, usize::from(idx), pos[0]);
                         }
+                        Some(WidgetId::ProblemsResize) => {
+                            self.editor_problems_resize_start(pos[1]);
+                        }
                         Some(WidgetId::ViewerText) => self.viewer_press(pos),
                         Some(WidgetId::InputEditor) => {
                             if let Some(tab) = self.tabs.active_mut() {
@@ -4613,7 +4619,8 @@ impl App {
                 let was_dragging = self.tab_drag.take().is_some_and(|d| d.active)
                     || self.sidebar_tab_drag.take().is_some_and(|d| d.active)
                     || self.files_drag_finish()
-                    || self.editor_tab_drag_finish();
+                    || self.editor_tab_drag_finish()
+                    || self.editor_problems_resize_finish();
                 if self.ui_state.pressed.is_some() || was_dragging {
                     if let Some(clicked) = self.ui_state.on_mouse_up(pos)
                         && !was_dragging
@@ -4724,6 +4731,12 @@ impl App {
                             WidgetId::FilesHeaderAction(action) => self.files_header_action(action),
                             WidgetId::FilesDocsLink => self.open_shell_integration_docs(),
                             WidgetId::ViewerAction(action) => self.viewer_action(action),
+                            WidgetId::ProblemsFilter(filter) => {
+                                self.editor_set_problems_filter(filter);
+                            }
+                            WidgetId::ProblemsRow(idx) => {
+                                self.editor_problems_row_click(idx as usize);
+                            }
                             WidgetId::EditorTabClose(pane, idx) => {
                                 self.editor_tab_close(pane, usize::from(idx));
                             }
@@ -6142,12 +6155,23 @@ impl App {
                 self.editor_toggle_comment();
                 true
             }
-            Action::EditorNextProblem
-            | Action::EditorPrevProblem
-            | Action::EditorToggleProblems
-            | Action::EditorFormat
-            | Action::EditorRunLinter
-            | Action::EditorTriggerCompletion => true,
+            Action::EditorNextProblem => {
+                self.editor_jump_problem(true);
+                true
+            }
+            Action::EditorPrevProblem => {
+                self.editor_jump_problem(false);
+                true
+            }
+            Action::EditorToggleProblems => {
+                self.editor_toggle_problems();
+                true
+            }
+            Action::EditorRunLinter => {
+                self.editor_run_linter();
+                true
+            }
+            Action::EditorFormat | Action::EditorTriggerCompletion => true,
             Action::FilesNewFile => {
                 self.files_palette_new_entry(false);
                 true

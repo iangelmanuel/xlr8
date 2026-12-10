@@ -508,23 +508,32 @@ impl App {
         // Horizontal scroll over an editor window's internal tab bar (even if
         // another pane currently has focus).
         for tab in self.tabs.tabs_mut() {
-            if let Some(ed) = tab.view.editor_mut()
-                && ed.tab_bar_rect.contains(x, y)
-            {
-                let shift_px = match delta {
-                    MouseScrollDelta::LineDelta(dx, dy) => {
-                        let v = if dx.abs() > dy.abs() { -dx } else { -dy };
-                        v * 40.0
-                    }
-                    MouseScrollDelta::PixelDelta(p) => {
-                        let v = if p.x.abs() > p.y.abs() { -p.x } else { -p.y };
-                        v as f32
-                    }
-                };
-                if ed.scroll_tabs_by(shift_px) {
+            if let Some(ed) = tab.view.editor_mut() {
+                if ed.problems_open && ed.problems_rect.contains(x, y) {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, dy) => -dy * 36.0,
+                        MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+                    };
+                    ed.problems_scroll_y = (ed.problems_scroll_y + dy).max(0.0);
                     self.schedule_redraw();
+                    return true;
                 }
-                return true;
+                if ed.tab_bar_rect.contains(x, y) {
+                    let shift_px = match delta {
+                        MouseScrollDelta::LineDelta(dx, dy) => {
+                            let v = if dx.abs() > dy.abs() { -dx } else { -dy };
+                            v * 40.0
+                        }
+                        MouseScrollDelta::PixelDelta(p) => {
+                            let v = if p.x.abs() > p.y.abs() { -p.x } else { -p.y };
+                            v as f32
+                        }
+                    };
+                    if ed.scroll_tabs_by(shift_px) {
+                        self.schedule_redraw();
+                    }
+                    return true;
+                }
             }
         }
         let Some(tab) = self.active_tab().filter(|t| !t.view.is_terminal()) else {
@@ -828,7 +837,8 @@ impl App {
             }
             ViewerAction::ReplaceOne => self.editor_replace_one(),
             ViewerAction::ReplaceAll => self.editor_replace_all(),
-            ViewerAction::ToggleProblems => {}
+            ViewerAction::ToggleProblems => self.editor_toggle_problems(),
+            ViewerAction::RunLinter => self.editor_run_linter(),
         }
         self.schedule_redraw();
     }
@@ -896,6 +906,22 @@ impl App {
                     self.editor_toggle_comment();
                     return true;
                 }
+                crate::bindings::Action::EditorNextProblem => {
+                    self.editor_jump_problem(true);
+                    return true;
+                }
+                crate::bindings::Action::EditorPrevProblem => {
+                    self.editor_jump_problem(false);
+                    return true;
+                }
+                crate::bindings::Action::EditorToggleProblems => {
+                    self.editor_toggle_problems();
+                    return true;
+                }
+                crate::bindings::Action::EditorRunLinter => {
+                    self.editor_run_linter();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -927,6 +953,16 @@ impl App {
                 } else {
                     self.editor_save_active();
                 }
+                return true;
+            }
+            Key::Named(NamedKey::F8) if !mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                self.editor_jump_problem(!mods.shift());
+                return true;
+            }
+            Key::Character(c)
+                if primary && mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("m") =>
+            {
+                self.editor_toggle_problems();
                 return true;
             }
             Key::Character(c)
@@ -2405,6 +2441,200 @@ impl App {
         }
         self.schedule_redraw();
     }
+
+    // -----------------------------------------------------------------------
+    // Problems tray & F8 diagnostic navigation (SPEC 19)
+    // -----------------------------------------------------------------------
+
+    /// Opens or closes the collapsible Problems tray on the active editor window.
+    pub(super) fn editor_toggle_problems(&mut self) {
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(ed) = tab.view.editor_mut()
+            && !ed.is_git_output()
+        {
+            ed.problems_open = !ed.problems_open;
+            ed.problems_scroll_y = 0.0;
+            self.schedule_redraw();
+        }
+    }
+
+    /// Updates the quick filter (`All` / `Errors` / `Warnings`) of the Problems tray.
+    pub(super) fn editor_set_problems_filter(
+        &mut self,
+        filter: crate::ui::viewer::problems::ProblemsFilter,
+    ) {
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(ed) = tab.view.editor_mut()
+        {
+            ed.problems_filter = filter;
+            ed.problems_scroll_y = 0.0;
+            self.schedule_redraw();
+        }
+    }
+
+    /// Starts dragging the top border of the Problems tray to resize it.
+    pub(super) fn editor_problems_resize_start(&mut self, y: f32) {
+        if let Some(tab) = self.active_tab_mut()
+            && let Some(ed) = tab.view.editor_mut()
+            && ed.problems_open
+        {
+            ed.problems_resizing = Some((y, ed.problems_height));
+        }
+    }
+
+    /// Updates the Problems tray height while its top edge is being dragged.
+    pub(super) fn editor_problems_resize_move(&mut self, y: f32) -> bool {
+        let scale = self.effective_ui_scale().max(0.5);
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut()
+                && let Some((start_y, start_h)) = ed.problems_resizing
+            {
+                let delta_logical = (start_y - y) / scale;
+                let max_h = ed
+                    .active_view()
+                    .map_or(400.0, |v| (v.layout.area.h / scale) * 0.5)
+                    .max(crate::ui::viewer::problems::PROBLEMS_MIN_HEIGHT);
+                ed.problems_height = (start_h + delta_logical)
+                    .clamp(crate::ui::viewer::problems::PROBLEMS_MIN_HEIGHT, max_h);
+                self.schedule_redraw();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Ends any active Problems tray resize drag.
+    pub(super) fn editor_problems_resize_finish(&mut self) -> bool {
+        let mut ended = false;
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut()
+                && ed.problems_resizing.take().is_some()
+            {
+                ended = true;
+            }
+        }
+        if ended {
+            self.schedule_redraw();
+        }
+        ended
+    }
+
+    /// Jumps to row `idx` in the active Problems tray list.
+    pub(super) fn editor_problems_row_click(&mut self, idx: usize) {
+        let target = self
+            .active_tab()
+            .and_then(|t| t.view.editor())
+            .and_then(|ed| {
+                let view = ed.active_view()?;
+                let rows = crate::ui::viewer::problems::filtered_rows(view, ed.problems_filter);
+                rows.into_iter().nth(idx)
+            });
+        if let Some(row) = target {
+            self.editor_jump_to_diagnostic(&row.diag, row.stale, false);
+        }
+    }
+
+    /// Navigates cyclically to the next (`forward == true`, `F8`) or previous
+    /// (`forward == false`, `Shift+F8`) diagnostic in the active file.
+    pub(super) fn editor_jump_problem(&mut self, forward: bool) {
+        let (cursor_line, cursor_char_col, mut items) = {
+            let Some(view) = self.active_tab().and_then(|t| t.view.file()) else {
+                return;
+            };
+            let (cl, cc) = if let Some(buf) = &view.buffer {
+                let line = buf.cursor.line as u32;
+                let col = buf.line(buf.cursor.line)
+                    [..buf.cursor.byte_col.min(buf.line(buf.cursor.line).len())]
+                    .chars()
+                    .count() as u32;
+                (line, col)
+            } else {
+                (view.scroll_line.floor().max(0.0) as u32, 0)
+            };
+            let items: Vec<(crate::lint::Diagnostic, bool)> = view
+                .all_diagnostics()
+                .map(|(d, s)| (d.clone(), s))
+                .collect();
+            (cl, cc, items)
+        };
+
+        if items.is_empty() {
+            self.push_toast(
+                crate::ui::toast::ToastKind::Info,
+                "No problems in this file.".to_string(),
+            );
+            return;
+        }
+
+        // Order by document position for intuitive F8 / Shift+F8 stepping.
+        items.sort_by_key(|(d, _)| (d.start_line, d.start_col, d.severity));
+
+        let chosen = if forward {
+            items
+                .iter()
+                .find(|(d, _)| (d.start_line, d.start_col) > (cursor_line, cursor_char_col))
+                .or_else(|| items.first())
+        } else {
+            items
+                .iter()
+                .rev()
+                .find(|(d, _)| (d.start_line, d.start_col) < (cursor_line, cursor_char_col))
+                .or_else(|| items.last())
+        };
+
+        if let Some((diag, stale)) = chosen.cloned() {
+            self.editor_jump_to_diagnostic(&diag, stale, true);
+        }
+    }
+
+    fn editor_jump_to_diagnostic(
+        &mut self,
+        diag: &crate::lint::Diagnostic,
+        stale: bool,
+        show_toast: bool,
+    ) {
+        let mut jumped_tab = None;
+        if let Some(tab) = self.active_tab_mut() {
+            let tab_id = tab.id.0;
+            if let Some(view) = tab.view.file_mut() {
+                let line_idx = (diag.start_line as usize).min(view.line_count().saturating_sub(1));
+                if let Some(buf) = &mut view.buffer {
+                    let line_str = buf.line(line_idx);
+                    let byte_col = line_str
+                        .char_indices()
+                        .nth(diag.start_col as usize)
+                        .map_or(line_str.len(), |(b, _)| b);
+                    buf.set_cursor(
+                        crate::files::code_buffer::CursorPos::new(line_idx, byte_col),
+                        false,
+                    );
+                }
+                let vis = (view.layout.body.h / view.layout.line_h.max(1.0)).max(1.0);
+                let target = (line_idx as f32 - vis * 0.35).clamp(0.0, view.max_scroll_line());
+                view.scroll_line = target;
+                jumped_tab = Some(tab_id);
+            }
+        }
+        if let Some(tab_id) = jumped_tab {
+            self.ui_state.anims.remove(AnimKey::ViewerScroll(tab_id));
+            self.schedule_redraw();
+        }
+        if show_toast {
+            let kind = match diag.severity {
+                crate::lint::Severity::Error => crate::ui::toast::ToastKind::Error,
+                crate::lint::Severity::Warning | crate::lint::Severity::Info => {
+                    crate::ui::toast::ToastKind::Info
+                }
+            };
+            self.push_toast(
+                kind,
+                crate::ui::viewer::code::format_diagnostic_tooltip(diag, stale),
+            );
+        }
+    }
+
+    /// Manually runs the external CLI linter for the active file (wired in Step 8).
+    pub(super) fn editor_run_linter(&mut self) {}
 }
 
 fn dirty_confirm_copy(names: &[String]) -> (String, String) {
