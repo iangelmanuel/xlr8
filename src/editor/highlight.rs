@@ -44,6 +44,7 @@ pub struct CommandIndex {
     /// The same names sorted, for prefix search (SPEC 09 completion).
     sorted: Arc<RwLock<Vec<String>>>,
     ready: Arc<AtomicBool>,
+    started: Arc<AtomicBool>,
 }
 
 #[allow(dead_code)]
@@ -51,12 +52,20 @@ impl CommandIndex {
     /// Spawns a background thread (`path-index`) to index executables in `PATH`.
     /// Until the first scan completes, lookups return `None` without blocking.
     pub fn spawn() -> Self {
-        let executables = Arc::new(RwLock::new(HashSet::new()));
-        let sorted = Arc::new(RwLock::new(Vec::new()));
-        let ready = Arc::new(AtomicBool::new(false));
-        let exec_bg = Arc::clone(&executables);
-        let sorted_bg = Arc::clone(&sorted);
-        let ready_bg = Arc::clone(&ready);
+        let index = Self::unready();
+        index.start_indexing();
+        index
+    }
+
+    /// Starts the `path-index` background thread once (no-op if already
+    /// started). Allows deferring `PATH` scanning past the first frame.
+    pub fn start_indexing(&self) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let exec_bg = Arc::clone(&self.executables);
+        let sorted_bg = Arc::clone(&self.sorted);
+        let ready_bg = Arc::clone(&self.ready);
         let _ = std::thread::Builder::new()
             .name("path-index".to_owned())
             .spawn(move || {
@@ -70,11 +79,6 @@ impl CommandIndex {
                 }
                 ready_bg.store(true, Ordering::Release);
             });
-        Self {
-            executables,
-            sorted,
-            ready,
-        }
     }
 
     /// Creates a pre-populated index immediately ready (for tests).
@@ -87,15 +91,18 @@ impl CommandIndex {
             sorted: Arc::new(RwLock::new(sorted_names(&set))),
             executables: Arc::new(RwLock::new(set)),
             ready: Arc::new(AtomicBool::new(true)),
+            started: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    /// Creates an empty index that is not yet ready (for testing non-blocking fallback).
+    /// Creates an empty index that is not yet ready (for testing non-blocking
+    /// fallback or deferring indexing past the first frame).
     pub fn unready() -> Self {
         Self {
             executables: Arc::new(RwLock::new(HashSet::new())),
             sorted: Arc::new(RwLock::new(Vec::new())),
             ready: Arc::new(AtomicBool::new(false)),
+            started: Arc::new(AtomicBool::new(false)),
         }
     }
 

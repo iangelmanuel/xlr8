@@ -33,35 +33,35 @@ pub fn spawn_with(
     paths: Paths,
     send: impl Fn(UserEvent) -> bool + Send + 'static,
 ) -> Option<JoinHandle<()>> {
-    // The directories may not exist yet (config-init creates them in
-    // parallel); creating them here is idempotent.
-    if let Err(err) = std::fs::create_dir_all(paths.themes_dir()) {
-        log::warn!(
-            "config: cannot create {}: {err}; hot reload is off",
-            paths.themes_dir().display()
-        );
-        return None;
-    }
-    let (tx, rx) = mpsc::channel();
-    let mut watcher = match RecommendedWatcher::new(tx, notify::Config::default()) {
-        Ok(watcher) => watcher,
-        Err(err) => {
-            log::warn!("config: cannot start the file watcher: {err}; hot reload is off");
-            return None;
-        }
-    };
-    for dir in [paths.config_dir.clone(), paths.themes_dir()] {
-        if let Err(err) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            log::warn!(
-                "config: cannot watch {}: {err}; hot reload is off",
-                dir.display()
-            );
-            return None;
-        }
-    }
     std::thread::Builder::new()
         .name("config-watch".to_owned())
         .spawn(move || {
+            // Directory creation and OS watcher setup run off the main thread
+            // so startup never blocks on disk I/O before the first frame.
+            if let Err(err) = std::fs::create_dir_all(paths.themes_dir()) {
+                log::warn!(
+                    "config: cannot create {}: {err}; hot reload is off",
+                    paths.themes_dir().display()
+                );
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            let mut watcher = match RecommendedWatcher::new(tx, notify::Config::default()) {
+                Ok(watcher) => watcher,
+                Err(err) => {
+                    log::warn!("config: cannot start the file watcher: {err}; hot reload is off");
+                    return;
+                }
+            };
+            for dir in [paths.config_dir.clone(), paths.themes_dir()] {
+                if let Err(err) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+                    log::warn!(
+                        "config: cannot watch {}: {err}; hot reload is off",
+                        dir.display()
+                    );
+                    return;
+                }
+            }
             // The watcher lives as long as the thread.
             let _watcher = watcher;
             let mut debounce = Debounce::default();

@@ -93,6 +93,46 @@ impl App {
             .collect()
     }
 
+    /// Exact content insets for the first terminal pane before it is pushed to
+    /// `self.tabs`, so the initial `TermSession::spawn` starts at the final
+    /// grid size without redundant startup PTY resizes (SPEC 20).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn initial_pane_insets(
+        &self,
+        ui_scale: f32,
+        window_scale: f32,
+        surface_w: u32,
+        surface_h: u32,
+        dock: (f32, f32),
+        editor_height_px: f32,
+        dock_right_logical: f32,
+    ) -> ViewportInsets {
+        let work = Self::chrome_insets(
+            ui_scale,
+            window_scale,
+            surface_w,
+            surface_h,
+            dock,
+            0.0,
+            dock_right_logical,
+            self.solo.is_none(),
+        );
+        let eff = ui_scale * window_scale;
+        let area = Self::mosaic_area(work, surface_w, surface_h, eff);
+        let mut state = self.mosaic.clone();
+        let gap = (mosaic::GAP * eff).round();
+        let border = eff.max(1.0).round();
+        let header = (mosaic::HEADER_H * eff).round();
+        let dummy = TabId(0);
+        let Some(pane) = mosaic::layout(&mut state, area, &[dummy], gap, &[header], border)
+            .into_iter()
+            .next()
+        else {
+            return work;
+        };
+        content_insets(pane.content, surface_w, surface_h, editor_height_px)
+    }
+
     /// The renderer's insets: the focused window's content (its input
     /// editor at its bottom). Without windows, the space between the
     /// chrome bars.

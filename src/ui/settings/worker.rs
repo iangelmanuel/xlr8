@@ -12,7 +12,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -77,33 +77,48 @@ fn deliver(sink: &SharedSink, event: UserEvent) -> bool {
     sink.lock().map(|send| send(event)).unwrap_or(false)
 }
 
-/// Handle to the `settings-worker` thread. Dropping it stops the thread
-/// after pending writes are flushed.
+/// Handle to the lazily-started `settings-worker` thread. Dropping it stops
+/// the thread after pending writes are flushed (if it was ever started).
 pub struct SettingsWorker {
-    tx: Sender<SettingsJob>,
-    _thread: JoinHandle<()>,
+    init: Mutex<Option<(Paths, SharedSink)>>,
+    worker: OnceLock<Option<(Sender<SettingsJob>, JoinHandle<()>)>>,
 }
 
 impl SettingsWorker {
-    /// Starts the thread. `sink` delivers events to the UI thread and
-    /// returns `false` once nobody listens. `None` (logged) when the thread
-    /// cannot start.
+    /// Creates a lazy handle; the `settings-worker` thread starts on the first
+    /// [`SettingsWorker::send`] call so startup spawns no unused thread.
     pub fn spawn(paths: Paths, sink: impl Fn(UserEvent) -> bool + Send + 'static) -> Option<Self> {
-        let (tx, rx) = mpsc::channel();
         let shared: SharedSink = Arc::new(Mutex::new(Box::new(sink)));
-        let thread = std::thread::Builder::new()
-            .name("settings-worker".to_owned())
-            .spawn(move || run(&paths, &rx, &shared))
-            .map_err(|err| log::warn!("settings: cannot start the settings-worker thread: {err}"))
-            .ok()?;
         Some(Self {
-            tx,
-            _thread: thread,
+            init: Mutex::new(Some((paths, shared))),
+            worker: OnceLock::new(),
         })
     }
 
+    fn sender(&self) -> Option<&Sender<SettingsJob>> {
+        self.worker
+            .get_or_init(|| {
+                let (paths, shared) = self.init.lock().ok()?.take()?;
+                let (tx, rx) = mpsc::channel();
+                let thread = std::thread::Builder::new()
+                    .name("settings-worker".to_owned())
+                    .spawn(move || run(&paths, &rx, &shared))
+                    .map_err(|err| {
+                        log::warn!("settings: cannot start the settings-worker thread: {err}")
+                    })
+                    .ok()?;
+                Some((tx, thread))
+            })
+            .as_ref()
+            .map(|(tx, _)| tx)
+    }
+
     pub fn send(&self, job: SettingsJob) {
-        if self.tx.send(job).is_err() {
+        let Some(tx) = self.sender() else {
+            log::warn!("settings: the settings-worker thread is unavailable; change dropped");
+            return;
+        };
+        if tx.send(job).is_err() {
             log::warn!("settings: the settings-worker thread is gone; change dropped");
         }
     }

@@ -6,7 +6,7 @@
 //! use). If the clipboard is unavailable the thread logs a warning and the
 //! request does nothing.
 
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 
 use winit::event_loop::EventLoopProxy;
@@ -51,24 +51,39 @@ enum ClipboardRequest {
     Load(ClipboardKind, PasteTarget),
 }
 
-/// Handle to the clipboard thread.
+/// Handle to the lazily-started `clipboard` thread.
 pub struct ClipboardWorker {
-    tx: mpsc::Sender<ClipboardRequest>,
+    proxy: EventLoopProxy<UserEvent>,
+    tx: OnceLock<Option<mpsc::Sender<ClipboardRequest>>>,
 }
 
 impl ClipboardWorker {
-    /// Starts the `clipboard` thread. Text read for a paste comes back as
-    /// [`UserEvent::Paste`]. If the thread cannot start, requests are
-    /// dropped with a warning.
+    /// Creates a lazy handle; the `clipboard` thread spawns on the first
+    /// `store` or `load` request so startup pays zero thread cost.
     pub fn spawn(proxy: EventLoopProxy<UserEvent>) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name("clipboard".into())
-            .spawn(move || run(&rx, &proxy));
-        if let Err(err) = spawned {
-            log::warn!("clipboard thread failed to start: {err}");
+        Self {
+            proxy,
+            tx: OnceLock::new(),
         }
-        Self { tx }
+    }
+
+    fn sender(&self) -> Option<&mpsc::Sender<ClipboardRequest>> {
+        self.tx
+            .get_or_init(|| {
+                let (tx, rx) = mpsc::channel();
+                let proxy = self.proxy.clone();
+                match thread::Builder::new()
+                    .name("clipboard".into())
+                    .spawn(move || run(&rx, &proxy))
+                {
+                    Ok(_) => Some(tx),
+                    Err(err) => {
+                        log::warn!("clipboard thread failed to start: {err}");
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// Copies `text` to `kind`.
@@ -82,7 +97,9 @@ impl ClipboardWorker {
     }
 
     fn send(&self, request: ClipboardRequest) {
-        if self.tx.send(request).is_err() {
+        if let Some(tx) = self.sender()
+            && tx.send(request).is_err()
+        {
             log::warn!("clipboard thread is not running; request dropped");
         }
     }

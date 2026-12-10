@@ -20,7 +20,7 @@ pub mod testutil;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use winit::event_loop::EventLoopProxy;
@@ -28,9 +28,12 @@ use winit::event_loop::EventLoopProxy;
 use self::ops::{ScmError, ScmOp, ScmReply, ScmRequest};
 use crate::event::UserEvent;
 
-/// Handle to the `scm-worker` thread.
+type ScmEmit = Box<dyn FnMut(u64, PathBuf, Result<ScmReply, ScmError>) + Send>;
+
+/// Handle to the lazily-started `scm-worker` thread.
 pub struct ScmWorker {
-    tx: mpsc::Sender<ScmRequest>,
+    init: Mutex<Option<ScmEmit>>,
+    tx: OnceLock<Option<mpsc::Sender<ScmRequest>>>,
     next_id: AtomicU64,
     /// The operation running now and its cancel flag.
     running: Running,
@@ -39,45 +42,56 @@ pub struct ScmWorker {
 type Running = Arc<Mutex<Option<(u64, Arc<AtomicBool>)>>>;
 
 impl ScmWorker {
-    /// Spawns `scm-worker`; results arrive as `UserEvent::ScmDone`.
+    /// Creates a lazy handle; `scm-worker` spawns on the first [`ScmWorker::submit`]
+    /// so startup spawns no unused thread. Results arrive as `UserEvent::ScmDone`.
     pub fn spawn(proxy: EventLoopProxy<UserEvent>) -> Self {
         Self::spawn_with(move |id, repo, result| {
             let _ = proxy.send_event(UserEvent::ScmDone { id, repo, result });
         })
     }
 
-    fn spawn_with<E>(mut emit: E) -> Self
+    fn spawn_with<E>(emit: E) -> Self
     where
         E: FnMut(u64, PathBuf, Result<ScmReply, ScmError>) + Send + 'static,
     {
-        let (tx, rx) = mpsc::channel::<ScmRequest>();
-        let running: Running = Arc::new(Mutex::new(None));
-        let shared = Arc::clone(&running);
-        let running = shared.clone();
-        let spawned = thread::Builder::new()
-            .name("scm-worker".into())
-            .spawn(move || {
-                // FIFO: one operation at a time, in arrival order.
-                while let Ok(req) = rx.recv() {
-                    let flag = Arc::new(AtomicBool::new(false));
-                    if let Ok(mut current) = running.lock() {
-                        *current = Some((req.id, Arc::clone(&flag)));
-                    }
-                    let result = ops::run_with(&req.repo, &req.op, &flag);
-                    if let Ok(mut current) = running.lock() {
-                        *current = None;
-                    }
-                    emit(req.id, req.repo, result);
-                }
-            });
-        if let Err(err) = spawned {
-            log::warn!("scm-worker thread failed to start: {err}");
-        }
         Self {
-            tx,
+            init: Mutex::new(Some(Box::new(emit))),
+            tx: OnceLock::new(),
             next_id: AtomicU64::new(1),
-            running: shared,
+            running: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn sender(&self) -> Option<&mpsc::Sender<ScmRequest>> {
+        self.tx
+            .get_or_init(|| {
+                let mut emit = self.init.lock().ok()?.take()?;
+                let (tx, rx) = mpsc::channel::<ScmRequest>();
+                let running = Arc::clone(&self.running);
+                match thread::Builder::new()
+                    .name("scm-worker".into())
+                    .spawn(move || {
+                        // FIFO: one operation at a time, in arrival order.
+                        while let Ok(req) = rx.recv() {
+                            let flag = Arc::new(AtomicBool::new(false));
+                            if let Ok(mut current) = running.lock() {
+                                *current = Some((req.id, Arc::clone(&flag)));
+                            }
+                            let result = ops::run_with(&req.repo, &req.op, &flag);
+                            if let Ok(mut current) = running.lock() {
+                                *current = None;
+                            }
+                            emit(req.id, req.repo, result);
+                        }
+                    }) {
+                    Ok(_) => Some(tx),
+                    Err(err) => {
+                        log::warn!("scm-worker thread failed to start: {err}");
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// Stops operation `id` if it is the one running (its git process is
@@ -95,7 +109,11 @@ impl ScmWorker {
     /// `ScmDone` carries.
     pub fn submit(&self, repo: PathBuf, op: ScmOp) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if self.tx.send(ScmRequest { id, repo, op }).is_err() {
+        let Some(tx) = self.sender() else {
+            log::warn!("scm-worker is unavailable; operation {id} dropped");
+            return id;
+        };
+        if tx.send(ScmRequest { id, repo, op }).is_err() {
             log::warn!("scm-worker is gone; operation {id} dropped");
         }
         id

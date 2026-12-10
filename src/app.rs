@@ -640,24 +640,10 @@ impl App {
         let detect_ports = settings.config.browser.detect_ports;
         let max_entries = settings.config.history.max_entries;
         let nav_tooltips = NavTooltips::build(&settings.keymap);
-        let command_index = CommandIndex::spawn();
-        // Listings, project files and project roots for suggestions, off the
-        // UI thread (SPEC 09). Needed in normal runs and `--bench perf`.
-        let suggest_worker = bench
-            .as_ref()
-            .is_none_or(|b| b.kind == BenchKind::Perf)
-            .then(|| {
-                let proxy = proxy.clone();
-                SuggestWorker::spawn(move |event| {
-                    let event = match event {
-                        WorkerEvent::CacheUpdated(path) => UserEvent::SuggestCacheUpdated { path },
-                        WorkerEvent::ProjectRoot { cwd, root } => {
-                            UserEvent::ProjectRootResolved { cwd, root }
-                        }
-                    };
-                    let _ = proxy.send_event(event);
-                })
-            });
+        // Deferred past the first frame in `after_present` (SPEC 20) so
+        // `path-index` and `suggest-worker` never compete with GPU init.
+        let command_index = CommandIndex::unready();
+        let suggest_worker = None;
         let profiles = spawn_profile_detection();
         let layout_mode = settings.config.layout.mode;
         // The saved session's sidebar wins over the config's (SPEC 14).
@@ -2178,6 +2164,29 @@ impl App {
             let first = bench::since_process_start();
             log::debug!("first frame after {:.1} ms", bench::ms(first));
             self.first_frame = Some(first);
+            // Deferred background indexing & suggestions start right after the
+            // first frame so they never delay startup (SPEC 20).
+            self.command_index.start_indexing();
+            if self
+                .bench
+                .as_ref()
+                .is_none_or(|b| b.kind == BenchKind::Perf)
+            {
+                let proxy = self.proxy.clone();
+                let worker = SuggestWorker::spawn(move |event| {
+                    let event = match event {
+                        WorkerEvent::CacheUpdated(path) => UserEvent::SuggestCacheUpdated { path },
+                        WorkerEvent::ProjectRoot { cwd, root } => {
+                            UserEvent::ProjectRootResolved { cwd, root }
+                        }
+                    };
+                    let _ = proxy.send_event(event);
+                });
+                self.suggest.set_worker(worker);
+                if let Some(cwd) = self.tabs.active().and_then(|t| t.cwd.clone()) {
+                    self.suggest.preload(&cwd);
+                }
+            }
             for restore in std::mem::take(&mut self.deferred_restore) {
                 self.spawn_restored(restore);
             }
@@ -6626,7 +6635,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.ui_state.anims.set_immediate(key, target, now);
         }
         let sb_w = self.dock_px(px.width, eff_scale, now);
-        let insets = Self::chrome_insets(
+        let insets = self.initial_pane_insets(
             self.settings.config.ui_scale
                 * zoom_factor(self.settings.config.font.size, self.font_zoom),
             renderer.scale(),
@@ -6635,7 +6644,6 @@ impl ApplicationHandler<UserEvent> for App {
             sb_w,
             0.0,
             self.dock_right_logical,
-            self.solo.is_none(),
         );
         renderer.set_insets(insets);
         let size = TermSize::from_pixels(
@@ -6743,8 +6751,6 @@ impl ApplicationHandler<UserEvent> for App {
         window.request_redraw();
         self.window = Some(window);
         self.request_git_refresh();
-        // The installed editors, off the UI thread, for «Open with».
-        self.detect_editors(false);
         // The other restored tabs start right after the first frame: their
         // shells and their saved output never delay it (SPEC 14).
         if let Some((plan, _)) = plan {

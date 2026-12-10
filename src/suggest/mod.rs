@@ -53,6 +53,12 @@ impl SuggestionEngine {
         }
     }
 
+    /// Attaches the background `suggest-worker` once started after the first
+    /// frame (SPEC 20).
+    pub fn set_worker(&mut self, worker: SuggestWorker) {
+        self.worker = Some(worker);
+    }
+
     /// Shared listings and project files (read with `try_read`).
     pub fn cache(&self) -> Option<&SuggestCache> {
         self.worker.as_ref().map(SuggestWorker::cache)
