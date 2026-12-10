@@ -28,6 +28,7 @@ mod git;
 mod history;
 mod input;
 mod links;
+mod lint;
 mod localtime;
 mod notifications;
 mod persist;
