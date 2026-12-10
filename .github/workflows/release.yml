@@ -1,0 +1,390 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without leading v (defaults to Cargo.toml version; dry-run only, does not publish a GitHub Release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Windows (x86_64 zip + msi)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $version = $tag.TrimStart('v')
+          } elseif ("${{ inputs.version }}" -ne "") {
+            $version = "${{ inputs.version }}".TrimStart('v')
+            $tag = "v$version"
+          } else {
+            $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $version = $match.Matches[0].Groups[1].Value
+            $tag = "v$version"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $stage = "dist/xlr8-$tag-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/xlr8.exe $stage/
+          Copy-Item LICENSE $stage/
+          Copy-Item THIRD_PARTY_LICENSES.md $stage/
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/xlr8-$tag-windows-x86_64.zip" -Force
+
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix
+          wix extension add -g WixToolset.UI.wixext
+
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $version = "${{ steps.ver.outputs.version }}"
+          # WiX Package Version uses numeric Major.Minor.Patch (strip any pre-release suffix)
+          $msiVersion = ($version -split '-')[0]
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          wix build packaging/windows/main.wxs `
+            -ext WixToolset.UI.wixext `
+            -arch x64 `
+            -d Version="$msiVersion" `
+            -d BinaryPath="target/release/xlr8.exe" `
+            -d IconPath="assets/logo/xlr8.ico" `
+            -d LicensePath="LICENSE" `
+            -d ThirdPartyLicensesPath="THIRD_PARTY_LICENSES.md" `
+            -d LicenseRtfPath="packaging/windows/LICENSE.rtf" `
+            -o "dist/xlr8-$tag-windows-x86_64.msi"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/xlr8-${{ steps.ver.outputs.tag }}-windows-x86_64.zip
+            dist/xlr8-${{ steps.ver.outputs.tag }}-windows-x86_64.msi
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (universal dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+            version="${tag#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            tag="v${version}"
+          else
+            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+            tag="v${version}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build aarch64-apple-darwin
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Build x86_64-apple-darwin
+        run: cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Create universal app bundle and DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.tag }}"
+          version="${{ steps.ver.outputs.version }}"
+
+          mkdir -p dist/dmg-root/xlr8.app/Contents/MacOS
+          mkdir -p dist/dmg-root/xlr8.app/Contents/Resources
+
+          lipo -create \
+            target/aarch64-apple-darwin/release/xlr8 \
+            target/x86_64-apple-darwin/release/xlr8 \
+            -output dist/dmg-root/xlr8.app/Contents/MacOS/xlr8
+          chmod +x dist/dmg-root/xlr8.app/Contents/MacOS/xlr8
+
+          sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist \
+            > dist/dmg-root/xlr8.app/Contents/Info.plist
+          cp assets/logo/xlr8.icns dist/dmg-root/xlr8.app/Contents/Resources/xlr8.icns
+          cp LICENSE dist/dmg-root/xlr8.app/Contents/Resources/LICENSE
+          cp THIRD_PARTY_LICENSES.md dist/dmg-root/xlr8.app/Contents/Resources/THIRD_PARTY_LICENSES.md
+
+          ln -s /Applications dist/dmg-root/Applications
+
+          hdiutil create \
+            -volname "xlr8 ${tag}" \
+            -srcfolder dist/dmg-root \
+            -ov \
+            -format UDZO \
+            "dist/xlr8-${tag}-macos-universal.dmg"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/xlr8-${{ steps.ver.outputs.tag }}-macos-universal.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x86_64 tar.gz + deb + AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+            version="${tag#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            tag="v${version}"
+          else
+            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+            tag="v${version}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binary (with browser feature)
+        run: cargo build --release --locked
+
+      - name: Package tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.tag }}"
+          stage="dist/xlr8-${tag}-linux-x86_64"
+          mkdir -p "$stage"
+          cp target/release/xlr8 "$stage/xlr8"
+          chmod 755 "$stage/xlr8"
+          cp LICENSE THIRD_PARTY_LICENSES.md "$stage/"
+          cp packaging/linux/io.github.iangelmanuel.xlr8.desktop "$stage/"
+          cp assets/logo/xlr8.png "$stage/io.github.iangelmanuel.xlr8.png"
+          tar -C dist -czf "dist/xlr8-${tag}-linux-x86_64.tar.gz" "xlr8-${tag}-linux-x86_64"
+
+      - name: Package .deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          deb_root="dist/deb"
+          mkdir -p \
+            "$deb_root/DEBIAN" \
+            "$deb_root/usr/bin" \
+            "$deb_root/usr/share/applications" \
+            "$deb_root/usr/share/metainfo" \
+            "$deb_root/usr/share/icons/hicolor/512x512/apps" \
+            "$deb_root/usr/share/doc/xlr8"
+
+          install -m 755 target/release/xlr8 "$deb_root/usr/bin/xlr8"
+          install -m 644 packaging/linux/io.github.iangelmanuel.xlr8.desktop \
+            "$deb_root/usr/share/applications/io.github.iangelmanuel.xlr8.desktop"
+          install -m 644 packaging/linux/io.github.iangelmanuel.xlr8.metainfo.xml \
+            "$deb_root/usr/share/metainfo/io.github.iangelmanuel.xlr8.metainfo.xml"
+          install -m 644 assets/logo/xlr8-512.png \
+            "$deb_root/usr/share/icons/hicolor/512x512/apps/io.github.iangelmanuel.xlr8.png"
+          install -m 644 LICENSE "$deb_root/usr/share/doc/xlr8/LICENSE"
+          install -m 644 THIRD_PARTY_LICENSES.md "$deb_root/usr/share/doc/xlr8/THIRD_PARTY_LICENSES.md"
+
+          cat > "$deb_root/DEBIAN/control" <<EOF
+          Package: xlr8
+          Version: ${version}
+          Architecture: amd64
+          Maintainer: Angel DM <https://github.com/iangelmanuel/xlr8>
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+          Section: utils
+          Priority: optional
+          Homepage: https://github.com/iangelmanuel/xlr8
+          Description: GPU-accelerated terminal emulator
+           xlr8 is a fast, cross-platform, GPU-accelerated terminal emulator built in
+           Rust with wgpu, tabs, command blocks, built-in editor, Git source control,
+           session persistence, and embedded browser preview.
+          EOF
+
+          dpkg-deb --build --root-owner-group "$deb_root" "dist/xlr8_${version}_amd64.deb"
+
+      - name: Package AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.tag }}"
+          appdir="dist/xlr8.AppDir"
+          mkdir -p \
+            "$appdir/usr/bin" \
+            "$appdir/usr/share/applications" \
+            "$appdir/usr/share/metainfo" \
+            "$appdir/usr/share/icons/hicolor/512x512/apps"
+
+          install -m 755 target/release/xlr8 "$appdir/usr/bin/xlr8"
+          install -m 644 packaging/linux/io.github.iangelmanuel.xlr8.desktop \
+            "$appdir/io.github.iangelmanuel.xlr8.desktop"
+          install -m 644 packaging/linux/io.github.iangelmanuel.xlr8.desktop \
+            "$appdir/usr/share/applications/io.github.iangelmanuel.xlr8.desktop"
+          install -m 644 packaging/linux/io.github.iangelmanuel.xlr8.metainfo.xml \
+            "$appdir/usr/share/metainfo/io.github.iangelmanuel.xlr8.metainfo.xml"
+          install -m 644 assets/logo/xlr8-512.png \
+            "$appdir/io.github.iangelmanuel.xlr8.png"
+          install -m 644 assets/logo/xlr8-512.png \
+            "$appdir/usr/share/icons/hicolor/512x512/apps/io.github.iangelmanuel.xlr8.png"
+
+          cat > "$appdir/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/xlr8" "$@"
+          EOF
+          chmod 755 "$appdir/AppRun"
+
+          curl -fSL \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o dist/appimagetool-x86_64.AppImage
+          chmod +x dist/appimagetool-x86_64.AppImage
+
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
+            ./dist/appimagetool-x86_64.AppImage "$appdir" \
+            "dist/xlr8-${tag}-linux-x86_64.AppImage"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/xlr8-${{ steps.ver.outputs.tag }}-linux-x86_64.tar.gz
+            dist/xlr8_${{ steps.ver.outputs.version }}_amd64.deb
+            dist/xlr8-${{ steps.ver.outputs.tag }}-linux-x86_64.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Checksums & GitHub Release
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+            version="${tag#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            tag="v${version}"
+          else
+            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+            tag="v${version}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum xlr8-* xlr8_* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          python3 - "${{ steps.ver.outputs.version }}" <<'PY' > release-notes.md
+          import pathlib, re, sys
+
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(text)
+          if m:
+              body = m.group(1).strip()
+              print(body)
+          else:
+              print(f"Release v{version}.")
+          PY
+          cat release-notes.md
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-notes.md
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            release-assets/* \
+            --title "xlr8 ${{ steps.ver.outputs.tag }}" \
+            --notes-file release-notes.md
