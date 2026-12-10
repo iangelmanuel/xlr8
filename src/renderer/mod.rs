@@ -258,7 +258,7 @@ impl Renderer {
             view_formats: Vec::new(),
         };
         surface.configure(&device, &config);
-        log::info!(
+        log::debug!(
             "renderer ready: {} ({:?}), format {format:?}, present mode {present_mode:?}",
             adapter.get_info().name,
             adapter.get_info().backend
@@ -269,7 +269,7 @@ impl Renderer {
         grid.set_palette(palette.clone());
         let mut fonts = FontSet::new(scale, font);
         let cell = fonts.cell_metrics();
-        log::info!(
+        log::debug!(
             "cell size: {}x{} px, baseline {}",
             cell.width,
             cell.height,
@@ -750,7 +750,7 @@ impl Renderer {
         self.file_icon_layers.clear();
         self.sync_atlas_events();
         self.full_damage = true;
-        log::info!(
+        log::debug!(
             "scale factor {scale}: cell size {}x{} px",
             self.cell.width,
             self.cell.height
@@ -772,7 +772,7 @@ impl Renderer {
             self.file_icon_layers.clear();
             self.sync_atlas_events();
             self.full_damage = true;
-            log::info!(
+            log::debug!(
                 "font {} px: cell size {}x{} px",
                 font.size,
                 self.cell.width,

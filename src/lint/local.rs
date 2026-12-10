@@ -339,7 +339,9 @@ fn strip_jsonc_preserving_layout(input: &str) -> Result<String, Diagnostic> {
                 col += 1;
             }
         } else {
-            let ch = input[i..].chars().next().unwrap();
+            let Some(ch) = input[i..].chars().next() else {
+                break;
+            };
             let ch_len = ch.len_utf8();
             out.extend_from_slice(&bytes[i..i + ch_len]);
             i += ch_len;
@@ -383,7 +385,8 @@ fn strip_jsonc_preserving_layout(input: &str) -> Result<String, Diagnostic> {
     }
 
     // Safe because we only replaced ASCII bytes with ASCII spaces.
-    Ok(String::from_utf8(out).expect("valid UTF-8 preserved"))
+    Ok(String::from_utf8(out)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
 }
 
 // ---------------------------------------------------------------------------

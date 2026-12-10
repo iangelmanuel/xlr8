@@ -329,12 +329,11 @@ impl App {
                     file.scroll_line = line as f32;
                     open_tabs.push(file);
                 }
-                let Some(first) = open_tabs.first() else {
+                let mut iter = open_tabs.into_iter();
+                let Some(first) = iter.next() else {
                     return;
                 };
-                let _ = first;
-                let mut iter = open_tabs.into_iter();
-                let mut ed = EditorWindow::single(iter.next().unwrap());
+                let mut ed = EditorWindow::single(first);
                 ed.tabs.extend(iter);
                 ed.active = restored_active.min(ed.tabs.len().saturating_sub(1));
                 TabView::File(Box::new(ed))

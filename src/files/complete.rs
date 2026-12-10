@@ -177,8 +177,7 @@ pub fn complete_words(
                 }
                 // Handle rare Unicode continuation after ASCII start.
                 if i < len && bytes[i] >= 0x80 {
-                    while i < len {
-                        let ch = line[i..].chars().next().unwrap();
+                    while let Some(ch) = line[i..].chars().next() {
                         if is_ident_char(ch) {
                             i += ch.len_utf8();
                         } else {
@@ -229,7 +228,9 @@ pub fn complete_words(
                     .or_insert((dist, 1, exact));
             } else {
                 // Non-ASCII UTF-8 character.
-                let ch = line[i..].chars().next().unwrap();
+                let Some(ch) = line[i..].chars().next() else {
+                    break;
+                };
                 if !is_ident_start_char(ch) {
                     i += ch.len_utf8();
                     continue;
@@ -237,8 +238,7 @@ pub fn complete_words(
                 let start = i;
                 i += ch.len_utf8();
                 let mut char_count = 1usize;
-                while i < len {
-                    let next_ch = line[i..].chars().next().unwrap();
+                while let Some(next_ch) = line[i..].chars().next() {
                     if is_ident_char(next_ch) {
                         i += next_ch.len_utf8();
                         char_count += 1;

@@ -102,7 +102,7 @@ impl GlyphAtlas {
             self.size = initial;
             self.packer = BucketedAtlasAllocator::new(size2(side(initial), side(initial)));
             self.events.texture_changed = true;
-            log::info!("glyph atlas shrunk back to {initial}x{initial}");
+            log::debug!("glyph atlas shrunk back to {initial}x{initial}");
         } else {
             self.packer.clear();
         }
@@ -292,7 +292,7 @@ impl GlyphAtlas {
             },
         );
         queue.submit(std::iter::once(encoder.finish()));
-        log::info!("glyph atlas grown to {size}x{size}");
+        log::debug!("glyph atlas grown to {size}x{size}");
         self.view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.texture = texture;
         self.size = size;

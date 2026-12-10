@@ -301,7 +301,7 @@ impl FontSet {
             .db_mut()
             .load_font_data(crate::ui::icons::LUCIDE_TTF.to_vec());
         let family = resolve_family(system.db(), params.family.as_deref());
-        log::info!("font: {family}");
+        log::debug!("font: {family}");
         Self {
             system,
             swash: SwashCache::new(),
@@ -429,7 +429,7 @@ impl FontSet {
         let before = self.cell_metrics();
         if params.family != self.params.family {
             self.family = resolve_family(self.system.db(), params.family.as_deref());
-            log::info!("font: {}", self.family);
+            log::debug!("font: {}", self.family);
         }
         self.params = params.clone();
         self.size_px = params.size * self.scale;

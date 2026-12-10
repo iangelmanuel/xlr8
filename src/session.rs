@@ -374,7 +374,7 @@ impl TermSession {
                 .name("pty-waiter".into())
                 .spawn(move || {
                     match child.wait() {
-                        Ok(status) => log::info!("shell exited: {status:?}"),
+                        Ok(status) => log::debug!("shell exited: {status:?}"),
                         Err(err) => log::warn!("waiting for shell failed: {err}"),
                     }
                     exited.store(true, Ordering::Release);
@@ -383,7 +383,7 @@ impl TermSession {
                 })?;
         }
 
-        log::info!(
+        log::debug!(
             "session started (tab {}): {}x{}",
             tab_id.0,
             size.cols,
@@ -953,7 +953,7 @@ fn read_loop(
             return;
         }
     }
-    log::info!("PTY reader reached EOF");
+    log::debug!("PTY reader reached EOF");
     lock(&shared.command_log).shell_exited();
     shared.notifier.notify(UserEvent::PtyExited(shared.tab_id));
 }

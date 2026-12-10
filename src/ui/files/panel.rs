@@ -1053,7 +1053,9 @@ pub(crate) fn render_files(
     let chevron_w = p.s(ICON_SM);
     let gap = p.s(SPACE[2]);
     let row_w = (list.w - pad * 2.0).max(0.0);
-    let tree = state.tree.as_ref().expect("checked above");
+    let Some(tree) = state.tree.as_ref() else {
+        return;
+    };
     for display_idx in first..(first + visible).min(total_rows) {
         let rect = Rect::new(
             list.x + pad,

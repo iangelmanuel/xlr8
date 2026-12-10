@@ -1093,7 +1093,7 @@ impl App {
 
     /// A [`Launch`] of `profile` started in `start_dir`.
     fn launch_in(&self, profile: &Profile, start_dir: Option<PathBuf>) -> Launch {
-        log::info!(
+        log::debug!(
             "profile: {:?} ({}) in {:?}",
             profile.name,
             profile.command_line(),
@@ -1107,7 +1107,7 @@ impl App {
             start_dir.as_deref(),
             self.settings.config.blocks.enabled,
         );
-        log::info!(
+        log::debug!(
             "shell integration: {}",
             if integrated { "on" } else { "off" }
         );
@@ -6799,7 +6799,7 @@ impl ApplicationHandler<UserEvent> for App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz());
         self.frame_interval = refresh_interval(millihertz);
-        log::info!(
+        log::debug!(
             "frame interval: {:.2} ms",
             self.frame_interval.as_secs_f64() * 1000.0
         );

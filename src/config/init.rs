@@ -24,7 +24,7 @@ pub fn spawn(paths: Paths) -> Option<JoinHandle<()>> {
             Ok(written) if written.is_empty() => log::debug!("config: first-run files up to date"),
             Ok(written) => {
                 for path in written {
-                    log::info!("config: wrote {}", path.display());
+                    log::debug!("config: wrote {}", path.display());
                 }
             }
             Err(err) => log::warn!(
