@@ -39,6 +39,8 @@ notify-rust = { version = "4.17.0", default-features = false, features = ["z"] }
 open = "5.4.5"
 pollster = "1.0.3"
 portable-pty = "0.9.0"
+# Custom regex linter output parsing (SPEC 19); already in the dependency tree.
+regex = "1"
 # Native file dialogs (SPEC 10). 0.16 is the last release with the
 # `async-std` executor feature; no GTK at build or run time (Linux uses
 # the xdg desktop portal).

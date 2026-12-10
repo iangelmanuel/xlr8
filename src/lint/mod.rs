@@ -2,7 +2,42 @@
 
 #![allow(dead_code)]
 
+pub mod cli;
 pub mod local;
+
+#[cfg(test)]
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Output format produced by an external CLI linter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum LinterOutputFormat {
+    Biome,
+    Eslint,
+    Ruff,
+    Cargo,
+    Tsc,
+    #[default]
+    Regex,
+}
+
+/// Custom linter configuration under `code_editor.linters` in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
+pub struct CustomLinterConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub format: LinterOutputFormat,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
 
 /// Diagnostic severity ordered from highest (`Error`) to lowest (`Info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
