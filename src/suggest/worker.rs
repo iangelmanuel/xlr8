@@ -162,19 +162,19 @@ impl<E: FnMut(WorkerEvent)> Worker<E> {
     fn run(mut self, rx: &Receiver<Job>) {
         let mut high: Vec<JobKind> = Vec::new();
         let mut low: Vec<JobKind> = Vec::new();
-        let enqueue =
-            |job: Job, high: &mut Vec<JobKind>, low: &mut Vec<JobKind>| match job.priority {
-                Priority::High => {
-                    // Interactive `ListDir` supersedes any older pending `ListDir`
-                    // so fast typing or repeated Tab presses don't waste I/O on
-                    // stale directories.
-                    if matches!(job.kind, JobKind::ListDir(_)) {
-                        high.retain(|k| !matches!(k, JobKind::ListDir(_)));
-                    }
-                    high.push(job.kind);
+        let enqueue = |job: Job, high: &mut Vec<JobKind>, low: &mut Vec<JobKind>| match job.priority
+        {
+            Priority::High => {
+                // Interactive `ListDir` supersedes any older pending `ListDir`
+                // so fast typing or repeated Tab presses don't waste I/O on
+                // stale directories.
+                if matches!(job.kind, JobKind::ListDir(_)) {
+                    high.retain(|k| !matches!(k, JobKind::ListDir(_)));
                 }
-                Priority::Low => low.push(job.kind),
-            };
+                high.push(job.kind);
+            }
+            Priority::Low => low.push(job.kind),
+        };
         while let Ok(first) = rx.recv() {
             enqueue(first, &mut high, &mut low);
             for job in rx.try_iter() {

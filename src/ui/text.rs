@@ -1,7 +1,9 @@
 //! Cached UI text shaping on top of `cosmic-text`, sharing the terminal's
 //! `FontSystem` and `GlyphAtlas`.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use cosmic_text::fontdb::{self, Family, Weight};
 use cosmic_text::{Attrs, Buffer, Metrics, Shaping, Wrap};
@@ -9,8 +11,10 @@ use cosmic_text::{Attrs, Buffer, Metrics, Shaping, Wrap};
 use crate::renderer::FontSet;
 use crate::ui::icons::ICON_FAMILY;
 
-/// Maximum cached shaped strings before the cache clears to bound memory.
-const MAX_CACHE_ENTRIES: usize = 512;
+/// Maximum cached shaped strings before the oldest quarter is evicted.
+const MAX_CACHE_ENTRIES: usize = 2048;
+/// Number of least-recently-used entries evicted when the cache is full.
+const EVICT_BATCH: usize = MAX_CACHE_ENTRIES / 4;
 
 /// Font family category for UI text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,7 +58,7 @@ pub struct ShapedText {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 struct TextKey {
     text: String,
     font: UiFont,
@@ -63,11 +67,90 @@ struct TextKey {
     max_width_bits: Option<u32>,
 }
 
+struct BorrowedTextKey<'a> {
+    text: &'a str,
+    font: UiFont,
+    size_bits: u32,
+    weight: u16,
+    max_width_bits: Option<u32>,
+}
+
+/// Borrowed lookup view so [`TextCache::shape`] never allocates a `String` on
+/// cache hits.
+trait TextKeyRef {
+    fn parts(&self) -> (&str, UiFont, u32, u16, Option<u32>);
+}
+
+impl TextKeyRef for TextKey {
+    fn parts(&self) -> (&str, UiFont, u32, u16, Option<u32>) {
+        (
+            self.text.as_str(),
+            self.font,
+            self.size_bits,
+            self.weight,
+            self.max_width_bits,
+        )
+    }
+}
+
+impl TextKeyRef for BorrowedTextKey<'_> {
+    fn parts(&self) -> (&str, UiFont, u32, u16, Option<u32>) {
+        (
+            self.text,
+            self.font,
+            self.size_bits,
+            self.weight,
+            self.max_width_bits,
+        )
+    }
+}
+
+impl PartialEq for TextKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for TextKey {}
+
+impl Hash for TextKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn TextKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn TextKeyRef + '_ {}
+
+impl Hash for dyn TextKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn TextKeyRef + 'a> for TextKey {
+    fn borrow(&self) -> &(dyn TextKeyRef + 'a) {
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    shaped: ShapedText,
+    last_used: u64,
+}
+
 /// Cache of shaped single-line UI strings, invalidated on scale/DPI or font
 /// changes.
 #[derive(Debug, Default)]
 pub struct TextCache {
-    entries: HashMap<TextKey, ShapedText>,
+    entries: HashMap<TextKey, CacheEntry>,
+    clock: u64,
     scale_bits: u32,
     #[cfg(test)]
     shape_calls: usize,
@@ -102,6 +185,17 @@ impl TextCache {
         self.entries.clear();
     }
 
+    /// Evicts the least-recently-used quarter of entries instead of clearing
+    /// the entire cache.
+    fn evict_lru(&mut self) {
+        if self.entries.len() < EVICT_BATCH {
+            return;
+        }
+        let mut stamps: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
+        let (_, &mut cutoff, _) = stamps.select_nth_unstable(EVICT_BATCH);
+        self.entries.retain(|_, e| e.last_used >= cutoff);
+    }
+
     /// Shapes `text` (or returns the cached [`ShapedText`]). When `max_width`
     /// is `Some(w)` and the text overflows `w`, truncates at character
     /// boundaries with an ellipsis (`…`).
@@ -115,25 +209,48 @@ impl TextCache {
         weight: u16,
         max_width: Option<f32>,
     ) -> &ShapedText {
-        let key = TextKey {
-            text: text.to_owned(),
+        let size_bits = size_px.to_bits();
+        let max_width_bits = max_width.map(f32::to_bits);
+        let probe = BorrowedTextKey {
+            text,
             font,
-            size_bits: size_px.to_bits(),
+            size_bits,
             weight,
-            max_width_bits: max_width.map(f32::to_bits),
+            max_width_bits,
         };
-        if !self.entries.contains_key(&key) {
+        let probe_ref: &dyn TextKeyRef = &probe;
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        if !self.entries.contains_key(probe_ref) {
             if self.entries.len() >= MAX_CACHE_ENTRIES {
-                self.entries.clear();
+                self.evict_lru();
             }
             #[cfg(test)]
             {
                 self.shape_calls += 1;
             }
             let shaped = shape_line(fonts, text, font, size_px, weight, max_width);
-            self.entries.insert(key.clone(), shaped);
+            let key = TextKey {
+                text: text.to_owned(),
+                font,
+                size_bits,
+                weight,
+                max_width_bits,
+            };
+            self.entries.insert(
+                key,
+                CacheEntry {
+                    shaped,
+                    last_used: tick,
+                },
+            );
         }
-        &self.entries[&key]
+        let entry = self
+            .entries
+            .get_mut(probe_ref)
+            .expect("entry just inserted or confirmed present");
+        entry.last_used = tick;
+        &entry.shaped
     }
 }
 
@@ -348,5 +465,46 @@ mod tests {
         let shaped = cache.shape(&mut fonts, s, UiFont::Icon, 14.0, 400, None);
         assert_eq!(shaped.glyphs.len(), 1);
         assert!(shaped.width > 0.0);
+    }
+
+    #[test]
+    fn lru_eviction_preserves_recent_entries() {
+        let mut fonts = test_fonts();
+        let mut cache = TextCache::new();
+        cache.set_scale(1.0);
+
+        // Fill the cache to capacity.
+        for i in 0..MAX_CACHE_ENTRIES {
+            let label = format!("item-{i}");
+            cache.shape(&mut fonts, &label, UiFont::Sans, 13.0, 400, None);
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES);
+        assert_eq!(cache.shape_calls, MAX_CACHE_ENTRIES);
+
+        // Touch the very first entry so it becomes most-recently-used.
+        cache.shape(&mut fonts, "item-0", UiFont::Sans, 13.0, 400, None);
+        assert_eq!(cache.shape_calls, MAX_CACHE_ENTRIES);
+
+        // One more miss triggers partial LRU eviction (not a full clear).
+        cache.shape(&mut fonts, "overflow", UiFont::Sans, 13.0, 400, None);
+        assert_eq!(cache.shape_calls, MAX_CACHE_ENTRIES + 1);
+        assert!(
+            cache.entries.len() >= MAX_CACHE_ENTRIES - EVICT_BATCH,
+            "expected partial eviction, got {} entries",
+            cache.entries.len()
+        );
+
+        // Both the touched entry (`item-0`) and the latest entries stay cached.
+        let calls_before = cache.shape_calls;
+        cache.shape(&mut fonts, "item-0", UiFont::Sans, 13.0, 400, None);
+        cache.shape(
+            &mut fonts,
+            &format!("item-{}", MAX_CACHE_ENTRIES - 1),
+            UiFont::Sans,
+            13.0,
+            400,
+            None,
+        );
+        assert_eq!(cache.shape_calls, calls_before);
     }
 }
