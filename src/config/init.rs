@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use super::paths::Paths;
-use super::schema::{CONFIG_SCHEMA_FILE, THEME_SCHEMA_FILE, config_schema, theme_schema};
+use super::schema::{CONFIG_SCHEMA_FILE, CONFIG_SCHEMA_JSON, THEME_SCHEMA_FILE, THEME_SCHEMA_JSON};
 
 /// `config.json` written on first run: only the schema link and the version,
 /// so the defaults stay in code and improve with every release.
@@ -42,8 +42,8 @@ pub fn run(paths: &Paths) -> io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(paths.themes_dir())?;
     let mut written = Vec::new();
     for (name, text) in [
-        (CONFIG_SCHEMA_FILE, config_schema()),
-        (THEME_SCHEMA_FILE, theme_schema()),
+        (CONFIG_SCHEMA_FILE, CONFIG_SCHEMA_JSON),
+        (THEME_SCHEMA_FILE, THEME_SCHEMA_JSON),
     ] {
         let path = paths.config_dir.join(name);
         if write_if_changed(&path, text.as_bytes())? {
@@ -115,7 +115,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(paths.config_dir.join(CONFIG_SCHEMA_FILE)).expect("schema"),
-            config_schema()
+            CONFIG_SCHEMA_JSON
         );
         assert!(!paths.config_dir.join("config.json.tmp").exists());
         // The data directory is only defined, never created here.
@@ -143,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&schema).expect("schema"),
-            theme_schema()
+            THEME_SCHEMA_JSON
         );
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().expect("parent"));
     }

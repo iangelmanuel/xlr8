@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -90,20 +91,21 @@ pub const DEFAULT_THEME: &str = "xlr8 Dark";
 
 /// xlr8 preferences (`config.json`). Every key is optional: missing keys use
 /// their default. Changes apply when the file is saved.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields, title = "xlr8 config.json")]
+#[cfg_attr(test, schemars(deny_unknown_fields, title = "xlr8 config.json"))]
 pub struct Config {
     /// Format version of this file.
-    #[schemars(range(min = 1))]
+    #[cfg_attr(test, schemars(range(min = 1)))]
     pub version: u32,
     /// Terminal font.
     pub font: FontConfig,
     /// Interface scale (validated and stored; used from xlr8 0.7).
-    #[schemars(range(min = 0.5, max = 3.0))]
+    #[cfg_attr(test, schemars(range(min = 0.5, max = 3.0)))]
     pub ui_scale: f32,
     /// Space between the window edge and the grid, in logical pixels.
-    #[schemars(range(min = 0.0, max = 64.0))]
+    #[cfg_attr(test, schemars(range(min = 0.0, max = 64.0)))]
     pub padding: f32,
     /// Default cursor style. Applications can still change it (DECSCUSR).
     pub cursor: CursorConfig,
@@ -112,7 +114,7 @@ pub struct Config {
     /// Main window.
     pub window: WindowConfig,
     /// Lines of history kept above the screen.
-    #[schemars(range(min = 0, max = 100_000))]
+    #[cfg_attr(test, schemars(range(min = 0, max = 100_000)))]
     pub scrollback_lines: usize,
     /// Name of the active theme (bundled or in `themes/`), case-insensitive.
     pub theme: String,
@@ -190,24 +192,25 @@ impl Default for Config {
 }
 
 /// Terminal font.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct FontConfig {
     /// Installed font family; `null` uses the platform default (Cascadia
     /// Mono or Consolas on Windows, Menlo on macOS, monospace on Linux).
     pub family: Option<String>,
     /// Size in logical pixels.
-    #[schemars(range(min = 6.0, max = 72.0))]
+    #[cfg_attr(test, schemars(range(min = 6.0, max = 72.0)))]
     pub size: f32,
     /// Line height as a multiple of the font size.
-    #[schemars(range(min = 1.0, max = 2.0))]
+    #[cfg_attr(test, schemars(range(min = 1.0, max = 2.0)))]
     pub line_height: f32,
     /// Weight of regular text.
-    #[schemars(range(min = 100, max = 900))]
+    #[cfg_attr(test, schemars(range(min = 100, max = 900)))]
     pub weight: u16,
     /// Weight of bold text.
-    #[schemars(range(min = 100, max = 900))]
+    #[cfg_attr(test, schemars(range(min = 100, max = 900)))]
     pub bold_weight: u16,
     /// Draw box drawing, block, mosaic, Braille and Powerline characters in
     /// code, sized to the cell; `false` uses the font's glyphs.
@@ -228,12 +231,13 @@ impl Default for FontConfig {
 }
 
 /// A shell profile defined in `config.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct ProfileConfig {
     /// Profile name, unique without regard to case. Equal to a detected
     /// profile's name (`PowerShell`, `Git Bash`…), it replaces that profile.
-    #[schemars(length(min = 1))]
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub name: String,
     /// Executable: a name looked up in `PATH` or a full path. Required,
     /// except to hide a detected profile.
@@ -262,7 +266,8 @@ pub struct ProfileConfig {
 }
 
 /// Shell integration of a profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum IntegrationMode {
     #[default]
@@ -271,9 +276,10 @@ pub enum IntegrationMode {
 }
 
 /// Default cursor style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct CursorConfig {
     /// Cursor shape.
     pub shape: CursorShapeConfig,
@@ -281,7 +287,8 @@ pub struct CursorConfig {
     pub blink: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CursorShapeConfig {
     #[default]
@@ -291,9 +298,10 @@ pub enum CursorShapeConfig {
 }
 
 /// Clipboard, paste and keyboard behavior.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct BehaviorConfig {
     /// Copy the selection to the clipboard when the mouse button is released.
     pub copy_on_select: bool,
@@ -316,7 +324,8 @@ impl Default for BehaviorConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsMeta {
     #[default]
@@ -327,9 +336,10 @@ pub enum OptionAsMeta {
 }
 
 /// Interface motion (SPEC 12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct UiConfig {
     /// Interface animations: "on", "reduced" (only short fades) or "off" (everything instant).
     pub animations: Animations,
@@ -353,7 +363,8 @@ impl Default for UiConfig {
 }
 
 /// How much the interface animates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Animations {
     #[default]
@@ -363,16 +374,18 @@ pub enum Animations {
 }
 
 /// Main window (SPEC 12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct WindowConfig {
     /// Title bar: "custom" (xlr8's own, with the tabs in it) or "native" (the system's). Ignored on macOS.
     pub decorations: Decorations,
 }
 
 /// Who draws the window title bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Decorations {
     #[default]
@@ -381,7 +394,8 @@ pub enum Decorations {
 }
 
 /// Session navigation layout mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutMode {
     Tabs,
@@ -391,14 +405,15 @@ pub enum LayoutMode {
 }
 
 /// Tabs and sidebar layout preferences.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct LayoutConfig {
     /// "both" (default), "tabs", or "sidebar".
     pub mode: LayoutMode,
     /// Initial sidebar width in logical pixels (clamped to 160.0..=480.0).
-    #[schemars(range(min = 160.0, max = 480.0))]
+    #[cfg_attr(test, schemars(range(min = 160.0, max = 480.0)))]
     pub sidebar_width: f32,
     /// Whether the sidebar starts open (used in "both" and "sidebar" modes).
     pub sidebar_open: bool,
@@ -415,9 +430,10 @@ impl Default for LayoutConfig {
 }
 
 /// Command blocks view preferences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct BlocksConfig {
     /// Enable command blocks and the built-in input editor for integrated shells.
     pub enabled: bool,
@@ -430,14 +446,15 @@ impl Default for BlocksConfig {
 }
 
 /// Built-in multiline input editor preferences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct EditorConfig {
     /// When true, Enter submits and Shift+Enter inserts a newline; false inverts both.
     pub submit_on_enter: bool,
     /// Maximum visible lines before the editor scrolls internally (clamped to 2..=32).
-    #[schemars(range(min = 2, max = 32))]
+    #[cfg_attr(test, schemars(range(min = 2, max = 32)))]
     pub max_height_lines: usize,
 }
 
@@ -451,14 +468,15 @@ impl Default for EditorConfig {
 }
 
 /// Command history and usage statistics (SPEC 09).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct HistoryConfig {
     /// Record successful commands and usage statistics.
     pub enabled: bool,
     /// Maximum stored history entries (clamped to 100..=100000).
-    #[schemars(range(min = 100, max = 100000))]
+    #[cfg_attr(test, schemars(range(min = 100, max = 100000)))]
     pub max_entries: usize,
 }
 
@@ -472,9 +490,10 @@ impl Default for HistoryConfig {
 }
 
 /// External editor used by "Open in editor" (SPEC 13).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct ExternalEditorConfig {
     /// "auto" (the first detected editor), an editor id ("vscode", "cursor",
     /// "zed", "sublime", "jetbrains:idea", "nvim", "vim", "helix"…) or
@@ -495,9 +514,10 @@ impl Default for ExternalEditorConfig {
 
 /// A user-defined editor: a program and argument lists, run without a shell.
 /// `{path}` and `{line}` in the arguments are replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct CustomEditor {
     /// Executable: a full path or a name looked up in `PATH`.
     pub program: PathBuf,
@@ -525,9 +545,10 @@ impl Default for CustomEditor {
 }
 
 /// File explorer in the sidebar (SPEC 13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct FilesConfig {
     /// Show files and folders whose name starts with a dot.
     pub show_hidden: bool,
@@ -545,12 +566,13 @@ impl Default for FilesConfig {
 }
 
 /// Built-in code editor and Files panel preferences (SPEC 18).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct CodeEditorConfig {
     /// Tab stop width in spaces (clamped to 1..=8).
-    #[schemars(range(min = 1, max = 8))]
+    #[cfg_attr(test, schemars(range(min = 1, max = 8)))]
     pub tab_size: u8,
     /// Insert spaces when pressing Tab; `false` inserts a literal tab character.
     pub insert_spaces: bool,
@@ -559,7 +581,7 @@ pub struct CodeEditorConfig {
     /// Automatically save modified files after typing pauses.
     pub auto_save: bool,
     /// Milliseconds to wait after the last edit before auto-saving (clamped to 300..=10000).
-    #[schemars(range(min = 300, max = 10_000))]
+    #[cfg_attr(test, schemars(range(min = 300, max = 10_000)))]
     pub auto_save_delay_ms: u32,
     /// Remove trailing spaces and tabs from every line when saving.
     pub trim_trailing_whitespace: bool,
@@ -582,9 +604,10 @@ impl Default for CodeEditorConfig {
 }
 
 /// Diff view (SPEC 13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct DiffConfig {
     /// "auto" (side by side when the view is at least 160 columns wide,
     /// inline otherwise), "inline" or "side_by_side".
@@ -592,7 +615,8 @@ pub struct DiffConfig {
 }
 
 /// Starting layout of the diff view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DiffDefaultView {
     #[default]
@@ -602,27 +626,28 @@ pub enum DiffDefaultView {
 }
 
 /// Saved session (SPEC 14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct SessionConfig {
     /// Reopen the saved tabs, their folders and their output at startup.
     /// The session is saved either way.
     pub restore: bool,
     /// Output lines saved per tab (clamped to 0..=50000); 0 saves the tabs
     /// and folders without their output.
-    #[schemars(range(min = 0, max = 50000))]
+    #[cfg_attr(test, schemars(range(min = 0, max = 50000)))]
     pub max_lines_per_tab: u32,
     /// Longest wait, in seconds, before saving while output keeps coming
     /// (clamped to 2..=60).
-    #[schemars(range(min = 2, max = 60))]
+    #[cfg_attr(test, schemars(range(min = 2, max = 60)))]
     pub max_save_delay_secs: u32,
     /// Ask before closing: "never", "running" (only with running commands)
     /// or "always".
     pub confirm_close: ConfirmClose,
     /// Milliseconds a running command gets after Ctrl+C before it is killed
     /// on close (clamped to 500..=10000).
-    #[schemars(range(min = 500, max = 10000))]
+    #[cfg_attr(test, schemars(range(min = 500, max = 10000)))]
     pub close_timeout_ms: u32,
 }
 
@@ -639,7 +664,8 @@ impl Default for SessionConfig {
 }
 
 /// When closing the window or a tab asks first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmClose {
     #[default]
@@ -652,9 +678,10 @@ pub enum ConfirmClose {
 pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%s";
 
 /// The embedded browser and the local server detection (SPEC 14).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct BrowserConfig {
     /// Detect local server URLs (localhost, 127.0.0.1, 0.0.0.0, [::1]) in
     /// the output for the Browser button.
@@ -688,9 +715,10 @@ impl Default for BrowserConfig {
 }
 
 /// Desktop notifications (SPEC 14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct NotificationsConfig {
     /// Notify about events of tabs that are not visible.
     pub enabled: bool,
@@ -698,7 +726,7 @@ pub struct NotificationsConfig {
     pub osc: bool,
     /// Notify when a command that ran at least this many seconds finishes
     /// (clamped to 0..=3600); 0 turns it off.
-    #[schemars(range(min = 0, max = 3600))]
+    #[cfg_attr(test, schemars(range(min = 0, max = 3600)))]
     pub long_command_secs: u32,
 }
 
@@ -713,13 +741,14 @@ impl Default for NotificationsConfig {
 }
 
 /// Source Control panel (SPEC 17).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct SourceControlConfig {
     /// Minutes between automatic fetches while the window is focused
     /// (clamped to 0..=1440); 0 turns it off.
-    #[schemars(range(min = 0, max = 1440))]
+    #[cfg_attr(test, schemars(range(min = 0, max = 1440)))]
     pub auto_fetch_minutes: u32,
     /// Ask before discarding changes.
     pub confirm_discard: bool,
@@ -727,7 +756,7 @@ pub struct SourceControlConfig {
     /// commit) or "never" (show an error).
     pub smart_commit: SmartCommit,
     /// Commits loaded per page in the Graph section (clamped to 50..=2000).
-    #[schemars(range(min = 50, max = 2000))]
+    #[cfg_attr(test, schemars(range(min = 50, max = 2000)))]
     pub graph_page_size: u32,
     /// AI commit messages through OpenRouter. The API key lives in the OS
     /// keyring (or `OPENROUTER_API_KEY`), never here.
@@ -747,7 +776,8 @@ impl Default for SourceControlConfig {
 }
 
 /// What Commit does when nothing is staged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SmartCommit {
     #[default]
@@ -757,18 +787,19 @@ pub enum SmartCommit {
 }
 
 /// AI commit message generation (SPEC 17).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(deny_unknown_fields)]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct AiConfig {
     /// OpenRouter model id (`"vendor/model"`); empty disables the button.
     pub model: String,
     /// Largest diff sent, in KB (clamped to 4..=512); a longer diff is cut
     /// and the full file list is added.
-    #[schemars(range(min = 4, max = 512))]
+    #[cfg_attr(test, schemars(range(min = 4, max = 512)))]
     pub max_diff_kb: u32,
     /// Recent commit subjects sent as a style guide (clamped to 0..=50).
-    #[schemars(range(min = 0, max = 50))]
+    #[cfg_attr(test, schemars(range(min = 0, max = 50)))]
     pub recent_commits: u32,
     /// System prompt; `null` uses the bundled one.
     pub system_prompt: Option<String>,
@@ -791,10 +822,14 @@ impl Default for AiConfig {
 /// Only overrides of the SPEC 03 defaults are stored. The OS sections win over
 /// the general map on their OS; `null` disables a shortcut. Action names and
 /// combos are validated when the `Keymap` is built.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(default)]
-#[schemars(
-    description = "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it."
+#[cfg_attr(
+    test,
+    schemars(
+        description = "Shortcut overrides: action → combination (\"ctrl+shift+c\"), null disables it."
+    )
 )]
 pub struct KeybindingsConfig {
     #[serde(flatten)]

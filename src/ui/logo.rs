@@ -6,8 +6,8 @@
 //! the coverage of one palette color, scaled down with a box filter to the
 //! drawn size and drawn as a mask in its color, back to front.
 //!
-//! Format: `XLR8`, the side `N` (`u16` LE), the color count `K` (`u8`),
-//! `K` RGB triples, `N * N` indices, `N * N` alphas.
+//! Format: `XLB1` (RLE-compressed layered icon, same format as `ui::brands`
+//! and `ui::files::file_icons`, SPEC 20).
 
 use crate::config::theme::Rgb;
 
@@ -26,33 +26,8 @@ pub fn window_icon() -> Option<winit::window::Icon> {
         .ok()
 }
 
-/// The decoded mark.
-struct Mark<'a> {
-    side: usize,
-    palette: Vec<Rgb>,
-    index: &'a [u8],
-    alpha: &'a [u8],
-}
-
-fn mark() -> Option<Mark<'static>> {
-    let rest = MARK.strip_prefix(b"XLR8")?;
-    let (head, rest) = rest.split_at_checked(3)?;
-    let side = usize::from(u16::from_le_bytes([head[0], head[1]]));
-    let colors = usize::from(head[2]);
-    let (palette, rest) = rest.split_at_checked(colors * 3)?;
-    let (index, alpha) = rest.split_at_checked(side * side)?;
-    if alpha.len() != side * side || index.iter().any(|&i| usize::from(i) >= colors) {
-        return None;
-    }
-    Some(Mark {
-        side,
-        palette: palette
-            .chunks_exact(3)
-            .map(|c| Rgb(c[0], c[1], c[2]))
-            .collect(),
-        index,
-        alpha,
-    })
+fn mark() -> Option<PackedXlb1> {
+    decode_xlb1(MARK, false)
 }
 
 /// One color layer of the mark at a size: its palette slot, color and
@@ -71,7 +46,13 @@ pub fn layers(size: u16) -> Vec<Layer> {
         return Vec::new();
     };
     let size = size.clamp(1, MAX_SIZE);
-    layers_of(mark.side, &mark.palette, mark.index, mark.alpha, size)
+    layers_of(
+        usize::from(mark.side),
+        &mark.palette,
+        &mark.index,
+        &mark.alpha,
+        size,
+    )
 }
 
 /// The non-empty color layers of a paletted image (`side` × `side`, an
@@ -204,7 +185,7 @@ mod tests {
     #[test]
     fn mark_and_icon_decode() {
         let mark = mark().expect("valid mark data");
-        assert_eq!(mark.side, usize::from(MAX_SIZE));
+        assert_eq!(mark.side, MAX_SIZE);
         assert!(mark.palette.len() <= 64);
         assert_eq!(
             WINDOW_ICON.len(),

@@ -6,10 +6,12 @@
 //! Light), so a theme written for an older version keeps working when tokens
 //! are added.
 
+#[cfg(test)]
 use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -109,6 +111,7 @@ impl fmt::Display for Rgb {
     }
 }
 
+#[cfg(test)]
 impl JsonSchema for Rgb {
     fn schema_name() -> Cow<'static, str> {
         "Color".into()
@@ -137,7 +140,8 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 /// Light or dark theme: missing colors come from xlr8 Dark or xlr8 Light.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Variant {
     Dark,
@@ -146,15 +150,16 @@ pub enum Variant {
 
 /// xlr8 theme. Only `name` is required: every missing color comes from the
 /// base theme of its `variant`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields, title = "xlr8 theme")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields, title = "xlr8 theme"))]
 pub struct Theme {
     /// Format version of this file.
-    #[schemars(range(min = 1))]
+    #[cfg_attr(test, schemars(range(min = 1)))]
     pub version: u32,
     /// Theme name, used in `"theme"` of config.json (case-insensitive). A
     /// user theme with the name of a bundled one replaces it.
-    #[schemars(length(min = 1))]
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub name: String,
     /// Author of the theme.
     pub author: String,
@@ -187,8 +192,9 @@ pub struct Theme {
 }
 
 /// The 16 ANSI colors, by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct AnsiColors {
     pub black: Rgb,
     pub red: Rgb,
@@ -274,8 +280,9 @@ impl AnsiColors {
 }
 
 /// Interface colors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct UiTokens {
     /// Panel background.
     pub surface: Rgb,
@@ -347,8 +354,9 @@ pub struct UiTokens {
 /// Syntax highlighting colors (SPEC 13, extended in SPEC 18). A missing color
 /// comes from the theme's ANSI palette or another syntax token (see
 /// [`resolve_ui`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(JsonSchema))]
+#[cfg_attr(test, schemars(deny_unknown_fields))]
 pub struct SyntaxTokens {
     /// Comments.
     #[serde(default, skip_serializing_if = "Option::is_none")]

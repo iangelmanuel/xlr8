@@ -3,14 +3,19 @@
 //!
 //! The repo keeps a copy in `schemas/`; the `schemas_up_to_date` test checks
 //! it matches the types (`UPDATE_SCHEMAS=1 cargo test schemas` regenerates
-//! it). xlr8 writes the same text to the config directory so editors validate
-//! and complete the files offline.
+//! it). Production builds embed those committed files via `include_str!` so
+//! `schemars` stays in `[dev-dependencies]` (SPEC 20).
 
+#[cfg(test)]
 use schemars::generate::SchemaSettings;
+#[cfg(test)]
 use schemars::{JsonSchema, Schema};
+#[cfg(test)]
 use serde_json::{Value, json};
 
+#[cfg(test)]
 use super::Config;
+#[cfg(test)]
 use super::theme::Theme;
 
 /// File name of the config schema, next to `config.json`.
@@ -19,7 +24,13 @@ pub const CONFIG_SCHEMA_FILE: &str = "config.schema.json";
 /// as `../theme.schema.json`).
 pub const THEME_SCHEMA_FILE: &str = "theme.schema.json";
 
+/// Embedded JSON Schema of `config.json`, kept in sync by `schemas_up_to_date`.
+pub const CONFIG_SCHEMA_JSON: &str = include_str!("../../schemas/config.schema.json");
+/// Embedded JSON Schema of theme files, kept in sync by `schemas_up_to_date`.
+pub const THEME_SCHEMA_JSON: &str = include_str!("../../schemas/theme.schema.json");
+
 /// Schema of `config.json`, as stable pretty-printed JSON.
+#[cfg(test)]
 pub fn config_schema() -> String {
     let mut schema = root_schema::<Config>();
     allow_schema_key(&mut schema);
@@ -27,6 +38,7 @@ pub fn config_schema() -> String {
 }
 
 /// Schema of a theme file, as stable pretty-printed JSON.
+#[cfg(test)]
 pub fn theme_schema() -> String {
     let mut schema = root_schema::<Theme>();
     allow_schema_key(&mut schema);
@@ -46,6 +58,7 @@ pub fn theme_schema() -> String {
 }
 
 /// Draft-07: the draft editors (VS Code included) support best.
+#[cfg(test)]
 fn root_schema<T: JsonSchema>() -> Schema {
     SchemaSettings::draft07()
         .into_generator()
@@ -53,6 +66,7 @@ fn root_schema<T: JsonSchema>() -> Schema {
 }
 
 /// Files carry `"$schema"` for their editor; it is not part of the types.
+#[cfg(test)]
 fn allow_schema_key(schema: &mut Schema) {
     if let Some(Value::Object(props)) = schema.get_mut("properties") {
         props.insert(
@@ -67,6 +81,7 @@ fn allow_schema_key(schema: &mut Schema) {
 
 /// Readable output: doc-comment line breaks become spaces and `f32` values
 /// lose their binary noise (`1.2`, not `1.2000000476837158`).
+#[cfg(test)]
 fn tidy(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -90,6 +105,7 @@ fn tidy(value: &mut Value) {
     }
 }
 
+#[cfg(test)]
 fn to_text(schema: &Schema) -> String {
     let mut value = schema.as_value().clone();
     tidy(&mut value);

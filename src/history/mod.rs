@@ -317,13 +317,13 @@ impl History {
         Ok(Self::from_entries(file.entries, max_entries))
     }
 
-    /// Pretty `history.json` text.
+    /// Compact `history.json` text (SPEC 20).
     pub fn to_json(&self) -> String {
         let file = HistoryFileRef {
             version: HISTORY_VERSION,
             entries: &self.entries,
         };
-        serde_json::to_string_pretty(&file).unwrap_or_else(|err| {
+        serde_json::to_string(&file).unwrap_or_else(|err| {
             log::warn!("history: cannot serialize: {err}");
             String::new()
         })
@@ -1073,7 +1073,7 @@ mod tests {
         cmd.project = Some(root("xlr8"));
         h.record(&cmd);
         let text = h.to_json();
-        assert!(text.contains("\"version\": 1"), "{text}");
+        assert!(text.contains("\"version\":1"), "{text}");
         assert!(!text.contains('\\'), "{text}");
         let back = History::from_json(&text, 100).expect("parse");
         assert_eq!(back.entries(), h.entries());

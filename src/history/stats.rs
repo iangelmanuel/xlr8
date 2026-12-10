@@ -105,9 +105,9 @@ impl Stats {
         Ok(stats)
     }
 
-    /// Pretty `stats.json` text (call [`Stats::trim`] first).
+    /// Compact `stats.json` text (call [`Stats::trim`] first, SPEC 20).
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_else(|err| {
+        serde_json::to_string(self).unwrap_or_else(|err| {
             log::warn!("stats: cannot serialize: {err}");
             String::new()
         })
@@ -630,7 +630,7 @@ mod tests {
         s.record_on(&cmd("cargo build", CommandState::Succeeded, 1234), DAY);
         s.add_active_time(DAY, 42);
         let text = s.to_json();
-        assert!(text.contains("\"version\": 1"), "{text}");
+        assert!(text.contains("\"version\":1"), "{text}");
         assert!(!text.contains('\\'), "{text}");
         let back = Stats::from_json(&text).expect("parse");
         assert_eq!(back, s);
