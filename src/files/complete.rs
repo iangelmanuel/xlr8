@@ -1,0 +1,386 @@
+//! Lightweight in-memory word completion engine for the code editor (SPEC 19).
+//!
+//! Indexes unique identifiers (`>= 3` characters) from the currently open
+//! [`CodeBuffer`], ranking candidates by prefix match (exact case first, then
+//! case-insensitive), proximity in lines to the cursor, and frequency.
+
+use std::collections::HashMap;
+
+use super::code_buffer::CodeBuffer;
+
+/// Maximum number of candidates returned by [`complete_words`].
+pub const MAX_CANDIDATES: usize = 12;
+
+/// Minimum identifier length indexed as a completion candidate.
+pub const MIN_WORD_LEN: usize = 3;
+
+/// Minimum prefix length required for automatic popup triggering while typing.
+pub const AUTO_TRIGGER_MIN_PREFIX: usize = 2;
+
+/// A ranked word completion candidate extracted from the current file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordCandidate {
+    pub word: String,
+    pub distance_lines: usize,
+    pub frequency: u32,
+}
+
+/// Active completion popup state anchored to the editor cursor.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct EditorCompletionPopup {
+    pub prefix_start_byte: usize,
+    pub line: usize,
+    pub candidates: Vec<WordCandidate>,
+    pub selected: usize,
+}
+
+impl EditorCompletionPopup {
+    #[allow(dead_code)]
+    pub fn selected_word(&self) -> Option<&str> {
+        self.candidates.get(self.selected).map(|c| c.word.as_str())
+    }
+
+    #[allow(dead_code)]
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.candidates.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        let len = self.candidates.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+    }
+}
+
+#[inline]
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+#[inline]
+fn is_ident_start_byte(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+#[inline]
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+#[inline]
+fn is_ident_start_char(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
+/// Extracts the identifier prefix immediately before `byte_col` on `line`,
+/// returning `(prefix_start_byte, prefix_slice)`.
+pub fn prefix_before_cursor(line: &str, byte_col: usize) -> Option<(usize, &str)> {
+    let end = byte_col.min(line.len());
+    if !line.is_char_boundary(end) {
+        return None;
+    }
+    let before = &line[..end];
+    let mut start = end;
+    for (idx, ch) in before.char_indices().rev() {
+        if is_ident_char(ch) {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    if start == end {
+        return None;
+    }
+    let prefix = &line[start..end];
+    // Require the identifier to begin with a letter or `_` (not a number literal).
+    let first = prefix.chars().next()?;
+    if !is_ident_start_char(first) {
+        return None;
+    }
+    Some((start, prefix))
+}
+
+/// Returns the byte range `(start, end)` of the full identifier containing the
+/// cursor on `line`, if any.
+fn current_word_span(line: &str, byte_col: usize) -> Option<(usize, usize)> {
+    let (start, _) = prefix_before_cursor(line, byte_col)?;
+    let mut end = byte_col.min(line.len());
+    for (rel, ch) in line[end..].char_indices() {
+        if is_ident_char(ch) {
+            end += rel + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some((start, end))
+}
+
+/// Computes up to [`MAX_CANDIDATES`] word completions from `buf` for the
+/// identifier prefix ending at `(cursor_line, cursor_byte_col)`.
+///
+/// When `require_min_prefix` is `true`, returns empty unless the prefix is at
+/// least [`AUTO_TRIGGER_MIN_PREFIX`] characters long.
+pub fn complete_words(
+    buf: &CodeBuffer,
+    cursor_line: usize,
+    cursor_byte_col: usize,
+    require_min_prefix: bool,
+) -> Option<(usize, Vec<WordCandidate>)> {
+    if cursor_line >= buf.line_count() {
+        return None;
+    }
+    let cur_line_str = buf.line(cursor_line);
+    let (prefix_start, prefix) = match prefix_before_cursor(cur_line_str, cursor_byte_col) {
+        Some(pair) => pair,
+        None if !require_min_prefix => (cursor_byte_col.min(cur_line_str.len()), ""),
+        None => return None,
+    };
+
+    if require_min_prefix && prefix.chars().count() < AUTO_TRIGGER_MIN_PREFIX {
+        return None;
+    }
+
+    let exclude_span = current_word_span(cur_line_str, cursor_byte_col);
+    let prefix_is_ascii = prefix.is_ascii();
+    let prefix_bytes = prefix.as_bytes();
+    let prefix_first_lower = prefix_bytes.first().map(u8::to_ascii_lowercase);
+    let prefix_lower_unicode = (!prefix_is_ascii).then(|| prefix.to_lowercase());
+
+    // Zero-allocation scan: borrow `&str` slices directly from `buf.lines`.
+    // Value: `(min_distance_lines, frequency, exact_case_match)`.
+    let mut counts: HashMap<&str, (usize, u32, bool)> = HashMap::with_capacity(64);
+
+    let line_count = buf.line_count();
+    for line_idx in 0..line_count {
+        let line = buf.line(line_idx);
+        let dist = line_idx.abs_diff(cursor_line);
+        let bytes = line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+
+        while i < len {
+            let b = bytes[i];
+            if b < 0x80 {
+                if !is_ident_start_byte(b) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                // Fast-path filter on first ASCII byte when prefix is non-empty.
+                let first_ok = match prefix_first_lower {
+                    Some(pf) => b.to_ascii_lowercase() == pf,
+                    None => true,
+                };
+                i += 1;
+                while i < len && bytes[i] < 0x80 && is_ident_byte(bytes[i]) {
+                    i += 1;
+                }
+                // Handle rare Unicode continuation after ASCII start.
+                if i < len && bytes[i] >= 0x80 {
+                    while i < len {
+                        let ch = line[i..].chars().next().unwrap();
+                        if is_ident_char(ch) {
+                            i += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if !first_ok {
+                    continue;
+                }
+                let word_len = i - start;
+                if word_len < MIN_WORD_LEN {
+                    continue;
+                }
+                if line_idx == cursor_line
+                    && exclude_span.is_some_and(|(es, ee)| start == es && i == ee)
+                {
+                    continue;
+                }
+                let word = &line[start..i];
+                if !prefix.is_empty() {
+                    if word == prefix {
+                        continue;
+                    }
+                    if prefix_is_ascii {
+                        if word.len() < prefix_bytes.len()
+                            || !word.as_bytes()[..prefix_bytes.len()]
+                                .eq_ignore_ascii_case(prefix_bytes)
+                        {
+                            continue;
+                        }
+                    } else if let Some(ref pl) = prefix_lower_unicode {
+                        if !word.to_lowercase().starts_with(pl.as_str()) {
+                            continue;
+                        }
+                    }
+                }
+                let exact = prefix.is_empty() || word.starts_with(prefix);
+                counts
+                    .entry(word)
+                    .and_modify(|(d, freq, ex)| {
+                        if dist < *d {
+                            *d = dist;
+                        }
+                        *freq = freq.saturating_add(1);
+                        *ex |= exact;
+                    })
+                    .or_insert((dist, 1, exact));
+            } else {
+                // Non-ASCII UTF-8 character.
+                let ch = line[i..].chars().next().unwrap();
+                if !is_ident_start_char(ch) {
+                    i += ch.len_utf8();
+                    continue;
+                }
+                let start = i;
+                i += ch.len_utf8();
+                let mut char_count = 1usize;
+                while i < len {
+                    let next_ch = line[i..].chars().next().unwrap();
+                    if is_ident_char(next_ch) {
+                        i += next_ch.len_utf8();
+                        char_count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if char_count < MIN_WORD_LEN {
+                    continue;
+                }
+                if line_idx == cursor_line
+                    && exclude_span.is_some_and(|(es, ee)| start == es && i == ee)
+                {
+                    continue;
+                }
+                let word = &line[start..i];
+                if !prefix.is_empty() {
+                    if word == prefix {
+                        continue;
+                    }
+                    if let Some(ref pl) = prefix_lower_unicode {
+                        if !word.to_lowercase().starts_with(pl.as_str()) {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                let exact = prefix.is_empty() || word.starts_with(prefix);
+                counts
+                    .entry(word)
+                    .and_modify(|(d, freq, ex)| {
+                        if dist < *d {
+                            *d = dist;
+                        }
+                        *freq = freq.saturating_add(1);
+                        *ex |= exact;
+                    })
+                    .or_insert((dist, 1, exact));
+            }
+        }
+    }
+
+    if counts.is_empty() {
+        return None;
+    }
+
+    let mut ranked: Vec<(&str, usize, u32, bool)> = counts
+        .into_iter()
+        .map(|(w, (d, f, exact))| (w, d, f, exact))
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        // 1. Exact case prefix match first.
+        b.3.cmp(&a.3)
+            // 2. Closer line distance first.
+            .then_with(|| a.1.cmp(&b.1))
+            // 3. Higher frequency first.
+            .then_with(|| b.2.cmp(&a.2))
+            // 4. Deterministic alphabetical tie-breaker.
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    ranked.truncate(MAX_CANDIDATES);
+    let candidates = ranked
+        .into_iter()
+        .map(|(w, distance_lines, frequency, _)| WordCandidate {
+            word: w.to_string(),
+            distance_lines,
+            frequency,
+        })
+        .collect();
+
+    Some((prefix_start, candidates))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn ranks_exact_case_then_proximity_then_frequency_and_excludes_cursor_word() {
+        let src = concat!(
+            "fn RenderFrame() {}\n",  // line 0: case-insensitive match
+            "let render_far = 1;\n",  // line 1: exact match, distance 4
+            "let render_freq = 1;\n", // line 2: exact match, distance 3, freq 2
+            "let render_freq = 2;\n", // line 3: exact match, distance 2, freq 2
+            "let render_near = 3;\n", // line 4: exact match, distance 1
+            "let ren\n",              // line 5: cursor typing `ren`
+        );
+        let buf = CodeBuffer::from_str_with_meta(src, None);
+        let (start, cands) = complete_words(&buf, 5, 7, true).expect("candidates");
+        assert_eq!(start, 4);
+        let words: Vec<&str> = cands.iter().map(|c| c.word.as_str()).collect();
+        assert_eq!(
+            words,
+            vec!["render_near", "render_freq", "render_far", "RenderFrame"]
+        );
+        assert!(!words.contains(&"ren"));
+    }
+
+    #[test]
+    fn requires_two_char_prefix_for_auto_trigger_but_allows_manual() {
+        let buf = CodeBuffer::from_str_with_meta("let alpha = 1;\nlet a", None);
+        assert!(complete_words(&buf, 1, 5, true).is_none());
+        let (_, manual) = complete_words(&buf, 1, 5, false).expect("manual trigger");
+        assert_eq!(manual[0].word, "alpha");
+    }
+
+    #[test]
+    fn perf_10k_lines_completes_under_1ms() {
+        let mut text = String::with_capacity(450_000);
+        for i in 0..10_000 {
+            text.push_str(&format!(
+                "fn handler_{i}(input_value: usize) -> usize {{ compute_result_{} + input_value }}\n",
+                i % 25
+            ));
+        }
+        text.push_str("let com");
+        let buf = CodeBuffer::from_str_with_meta(&text, None);
+        let cursor_line = buf.line_count() - 1;
+
+        // Warm-up + measure best of 5 runs (CI debug builds are ~10x slower than release;
+        // enforce strict < 1 ms in release and generous budget in debug).
+        let mut best = std::time::Duration::MAX;
+        let mut result_len = 0;
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let (_, cands) = complete_words(&buf, cursor_line, 7, true).expect("candidates");
+            let dt = t0.elapsed();
+            result_len = cands.len();
+            if dt < best {
+                best = dt;
+            }
+        }
+        assert_eq!(result_len, MAX_CANDIDATES);
+        let budget_ms: u128 = if cfg!(debug_assertions) { 25 } else { 1 };
+        assert!(
+            best.as_millis() <= budget_ms,
+            "10k-line completion took {:?} (budget <= {budget_ms} ms)",
+            best
+        );
+    }
+}

@@ -6,6 +6,7 @@
 //! (`editor-detect`). The UI thread only paints what these workers send back.
 
 pub mod code_buffer;
+pub mod complete;
 pub mod diff;
 pub mod document;
 pub mod editors;
