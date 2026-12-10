@@ -48,6 +48,14 @@ impl AppUsage {
         format_bytes(self.ram_bytes)
     }
 
+    /// True when the formatted status-bar texts (`cpu_text`, `gpu_text`,
+    /// `ram_text`) match `other`, so no redraw is needed.
+    pub fn same_display(&self, other: &Self) -> bool {
+        self.cpu_text() == other.cpu_text()
+            && self.gpu_text() == other.gpu_text()
+            && self.ram_text() == other.ram_text()
+    }
+
     /// Detailed tooltip for hovering the status bar usage cluster.
     pub fn tooltip(&self) -> String {
         let gpu = match self.gpu_pct {
@@ -122,9 +130,9 @@ impl UsageMonitor {
                     .spawn(move || {
                         let mut sampler = platform::Sampler::new();
                         // Emit initial RAM reading right away (CPU/GPU baseline established).
-                        let initial = sampler.sample();
+                        let mut last_sent = sampler.sample();
                         if proxy
-                            .send_event(UserEvent::AppUsageUpdated(initial))
+                            .send_event(UserEvent::AppUsageUpdated(last_sent))
                             .is_err()
                         {
                             return;
@@ -140,8 +148,14 @@ impl UsageMonitor {
                             match rx.recv_timeout(wait) {
                                 Err(RecvTimeoutError::Timeout) => {
                                     let snap = sampler.sample();
-                                    if proxy.send_event(UserEvent::AppUsageUpdated(snap)).is_err() {
-                                        break;
+                                    if !snap.same_display(&last_sent) {
+                                        last_sent = snap;
+                                        if proxy
+                                            .send_event(UserEvent::AppUsageUpdated(snap))
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
                                     }
                                 }
                                 Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
@@ -193,6 +207,7 @@ mod platform {
         query: isize,
         counter: isize,
         primed: bool,
+        buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
     }
 
     impl PdhGpu {
@@ -219,6 +234,7 @@ mod platform {
                 query,
                 counter,
                 primed: false,
+                buf: Vec::new(),
             })
         }
 
@@ -249,21 +265,22 @@ mod platform {
                 }
                 let elem_size = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
                 let alloc_elems = (buf_size as usize).div_ceil(elem_size);
-                let mut buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> =
-                    vec![std::mem::zeroed(); alloc_elems];
+                if self.buf.len() < alloc_elems {
+                    self.buf.resize(alloc_elems, std::mem::zeroed());
+                }
                 let status = PdhGetFormattedCounterArrayW(
                     self.counter,
                     PDH_FMT_DOUBLE,
                     &mut buf_size,
                     &mut item_count,
-                    buf.as_mut_ptr(),
+                    self.buf.as_mut_ptr(),
                 );
                 if status != 0 {
                     return Some(0.0);
                 }
-                let count = (item_count as usize).min(buf.len());
+                let count = (item_count as usize).min(self.buf.len());
                 let mut sum = 0.0_f64;
-                for item in &buf[..count] {
+                for item in &self.buf[..count] {
                     let st = item.FmtValue.CStatus;
                     if st == PDH_CSTATUS_VALID_DATA || st == PDH_CSTATUS_NEW_DATA {
                         let v = item.FmtValue.Anonymous.doubleValue;

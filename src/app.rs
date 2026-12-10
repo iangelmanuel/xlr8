@@ -256,6 +256,9 @@ pub struct App {
     command_index: CommandIndex,
     /// Suggestions (SPEC 09): owns the UI thread's persistent history.
     suggest: SuggestionEngine,
+    /// Cached static tooltips for the top-bar navigation buttons, invalidated
+    /// only when `config.keybindings` changes (SPEC 20).
+    nav_tooltips: NavTooltips,
     /// Open `Tab` completion popup (SPEC 09).
     completion: Option<CompletionPopup>,
     /// A `Tab` press that missed `SuggestCache` and is waiting for `suggest-worker`.
@@ -471,6 +474,31 @@ const COPY_FEEDBACK: Duration = Duration::from_millis(1_200);
 /// being discarded (SPEC 20).
 const PENDING_TAB_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Cached static tooltip labels for the top-bar navigation buttons, rebuilt
+/// only when `config.keybindings` changes.
+struct NavTooltips {
+    sessions: String,
+    tools: String,
+    stats: String,
+    settings: String,
+}
+
+impl NavTooltips {
+    fn build(keymap: &crate::bindings::Keymap) -> Self {
+        let label =
+            |action: Action, name: &str| match keymap.combo_label(action, Platform::current()) {
+                Some(combo) => format!("{name} ({combo})"),
+                None => name.to_owned(),
+            };
+        Self {
+            sessions: label(Action::ToggleSidebar, "Sessions"),
+            tools: label(Action::TogglePanel, "Source Control, Files and Browser"),
+            stats: label(Action::OpenStats, "Stats"),
+            settings: label(Action::OpenSettings, "Settings"),
+        }
+    }
+}
+
 /// A `Tab` press that missed `SuggestCache` and is waiting for `suggest-worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingTab {
@@ -611,6 +639,7 @@ impl App {
         let (restored_session, restore_notice) = startup_session;
         let detect_ports = settings.config.browser.detect_ports;
         let max_entries = settings.config.history.max_entries;
+        let nav_tooltips = NavTooltips::build(&settings.keymap);
         let command_index = CommandIndex::spawn();
         // Listings, project files and project roots for suggestions, off the
         // UI thread (SPEC 09). Needed in normal runs and `--bench perf`.
@@ -788,6 +817,7 @@ impl App {
                 command_index.clone(),
                 suggest_worker,
             ),
+            nav_tooltips,
             completion: None,
             pending_tab: None,
             editor_area: Rect::default(),
@@ -2358,7 +2388,11 @@ impl App {
         let old_history = self.settings.config.history.clone();
         let old_decorations = self.settings.config.window.decorations;
         let old_files = self.settings.config.files;
+        let old_keybindings = self.settings.config.keybindings.clone();
         self.settings = settings;
+        if self.settings.config.keybindings != old_keybindings {
+            self.nav_tooltips = NavTooltips::build(&self.settings.keymap);
+        }
         self.sync_port_detection();
         // `browser.embedded: false` closes the built-in browser (SPEC 14).
         if !self.settings.config.browser.embedded && self.browser.open {
@@ -7187,8 +7221,9 @@ impl ApplicationHandler<UserEvent> for App {
             } => self.on_fs_op_done(request, kind, result),
             UserEvent::AppUsageUpdated(usage) => {
                 if self.settings.config.ui.show_app_usage {
+                    let changed = self.app_usage.is_none_or(|prev| !prev.same_display(&usage));
                     self.app_usage = Some(usage);
-                    if self.settings_ui.is_none() {
+                    if changed && self.settings_ui.is_none() {
                         self.schedule_redraw();
                     }
                 }
@@ -7697,20 +7732,12 @@ impl App {
                 // The top bar's navigation (v0.16.0).
                 let nav_buttons = {
                     use crate::ui::topbar::NavButton;
-                    let label = |action: Action, name: &str| match self
-                        .settings
-                        .keymap
-                        .combo_label(action, Platform::current())
-                    {
-                        Some(combo) => format!("{name} ({combo})"),
-                        None => name.to_owned(),
-                    };
-                    let mut nav = Vec::new();
+                    let mut nav = Vec::with_capacity(4);
                     if self.layout_mode != LayoutMode::Tabs {
                         nav.push(NavButton {
                             action: TopbarAction::Sessions,
                             icon: Icon::SquareTerminal,
-                            tooltip: label(Action::ToggleSidebar, "Sessions"),
+                            tooltip: self.nav_tooltips.sessions.clone(),
                             active: self.panel_visible(SidebarSection::Sessions),
                             badge: 0,
                         });
@@ -7718,21 +7745,21 @@ impl App {
                     nav.push(NavButton {
                         action: TopbarAction::Tools,
                         icon: Icon::PanelRight,
-                        tooltip: label(Action::TogglePanel, "Source Control, Files and Browser"),
+                        tooltip: self.nav_tooltips.tools.clone(),
                         active: self.tools_visible(),
                         badge: 0,
                     });
                     nav.push(NavButton {
                         action: TopbarAction::Stats,
                         icon: Icon::Chart,
-                        tooltip: label(Action::OpenStats, "Stats"),
+                        tooltip: self.nav_tooltips.stats.clone(),
                         active: matches!(self.prompt, Prompt::Stats(_)),
                         badge: 0,
                     });
                     nav.push(NavButton {
                         action: TopbarAction::Settings,
                         icon: Icon::Settings,
-                        tooltip: label(Action::OpenSettings, "Settings"),
+                        tooltip: self.nav_tooltips.settings.clone(),
                         active: self.settings_ui.is_some(),
                         badge: 0,
                     });
@@ -7897,7 +7924,7 @@ impl App {
                     * renderer.scale();
                 let insets = renderer.insets();
                 self.text_cache.set_scale(ui_scale);
-                let mut hits = Vec::new();
+                let mut hits = self.ui_state.take_hits_scratch();
                 let mut overlay_drawn = None;
                 self.scrollbars.begin_frame();
                 let hovered_widget = self.ui_state.hovered;

@@ -79,24 +79,45 @@ pub fn painted_runs_with_tab(
     count: usize,
     tab_size: usize,
 ) -> Vec<Run> {
+    let mut runs = Vec::new();
+    painted_runs_into(line, spans, first, count, tab_size, &mut runs);
+    runs
+}
+
+/// Populates `runs` (clearing any previous contents) with the painted text of
+/// `line` in display columns `[first, first + count)`, tracking the current
+/// run's end column in O(1) to avoid O(N²) char counting.
+pub fn painted_runs_into(
+    line: &str,
+    spans: &[StyledSpan],
+    first: usize,
+    count: usize,
+    tab_size: usize,
+    runs: &mut Vec<Run>,
+) {
+    runs.clear();
     let tab = tab_size.max(1);
     let end = first.saturating_add(count);
-    let mut runs: Vec<Run> = Vec::new();
+    let mut last_end_col = 0usize;
     let mut push = |col: usize, c: char, color: SyntaxColor, bold: bool| {
         if let Some(last) = runs.last_mut()
             && last.color == color
             && last.bold == bold
-            && last.col + last.text.chars().count() == col
+            && last_end_col == col
         {
             last.text.push(c);
+            last_end_col = col + 1;
             return;
         }
+        let mut text = String::with_capacity(16);
+        text.push(c);
         runs.push(Run {
             col,
-            text: c.to_string(),
+            text,
             color,
             bold,
         });
+        last_end_col = col + 1;
     };
     let mut col = 0usize;
     let mut si = 0usize;
@@ -130,7 +151,21 @@ pub fn painted_runs_with_tab(
             col += 1;
         }
     }
-    runs
+}
+
+/// Formats `n` in base-10 into a stack buffer without heap allocation.
+fn format_usize_stack(mut n: usize, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // SAFETY: `buf[i..]` contains only ASCII digits `b'0'..=b'9'`.
+    unsafe { std::str::from_utf8_unchecked(&buf[i..]) }
 }
 
 /// The theme color of `color` (`Plain`: the foreground).
@@ -235,6 +270,8 @@ pub(super) fn render_code(
     let highlight = &mut view.highlight;
     let search_ref = &view.search;
     let max_columns = &mut view.max_columns;
+    let mut runs_scratch: Vec<Run> = Vec::new();
+    let mut num_buf = [0u8; 20];
 
     for row in 0..rows {
         let i = first + row;
@@ -313,14 +350,15 @@ pub(super) fn render_code(
             }
         }
 
-        let number = (i + 1).to_string();
-        let shaped = p.text(&number, UiFont::Mono, size, WEIGHT_REGULAR, None);
+        let number = format_usize_stack(i + 1, &mut num_buf);
+        let shaped = p.text(number, UiFont::Mono, size, WEIGHT_REGULAR, None);
         let nx = body.x + gutter_w - pad - shaped.width;
         let color = if current == Some(i) { fg } else { muted };
         p.emit_centered_y(&shaped, nx, y, line_h, color, gutter);
 
         let spans = highlight.get(i as u32).unwrap_or(&[]);
-        for run in painted_runs_with_tab(line, spans, col0, cols, tab_size) {
+        painted_runs_into(line, spans, col0, cols, tab_size, &mut runs_scratch);
+        for run in &runs_scratch {
             if run.text.trim_end().is_empty() {
                 continue;
             }
