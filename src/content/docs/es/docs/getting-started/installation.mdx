@@ -1,108 +1,97 @@
 ---
-title: Instalación y compilación
-description: Requisitos del sistema, dependencias por plataforma y cómo compilar y ejecutar xlr8 en Windows, Linux y macOS.
+title: Instalación
+description: Descarga e instala xlr8 en Windows, macOS y Linux con los instaladores oficiales, sin compilar nada.
 ---
 
+import { Aside, FileTree, TabItem, Tabs } from "@astrojs/starlight/components"
 import {
-  Aside,
-  FileTree,
-  Steps,
-  TabItem,
-  Tabs
-} from "@astrojs/starlight/components"
+  CHECKSUMS_URL,
+  RELEASE_ASSETS,
+  RELEASE_PAGE_URL,
+  RELEASE_VERSION
+} from "@/config/release"
 
-xlr8 se distribuye actualmente como código fuente en Rust (edición **2024**, MSRV **Rust 1.85+**) y compila en un único binario nativo para **Windows**, **Linux** y **macOS**.
+xlr8 se distribuye como un único binario nativo para **Windows**, **macOS** y **Linux**. Descarga el instalador de tu sistema, ábrelo y listo: no necesitas Rust, Git ni compilar nada.
 
-## Requisitos previos
+Versión actual: **v{RELEASE_VERSION}** · <a href={RELEASE_PAGE_URL}>todas las descargas en GitHub</a>
 
-- **Rust 1.85 o superior** (instalado vía [rustup](https://rustup.rs)).
-- **Git** (opcional para clonar el repositorio y necesario en tiempo de ejecución si quieres ver el estado y diffs de Git dentro de xlr8).
+## Requisitos
+
+- **Windows 10 (actualizado) o Windows 11**, 64 bits (x86_64).
+- **macOS** en Mac con Apple Silicon o Intel (el `.dmg` es universal).
+- **Linux** de 64 bits (x86_64); los paquetes se prueban en Ubuntu/Debian.
 - Una GPU compatible con Vulkan, DirectX 12 o Metal (la mayoría de GPUs integradas y dedicadas modernas).
+- **Git** (opcional): solo si quieres ver el estado y los diffs de Git dentro de xlr8.
 
-### Dependencias por sistema operativo
+## Descargar e instalar
 
-<Tabs>
+<Tabs syncKey="os">
   <TabItem label="Windows">
-    - **Windows 10 (actualizado) o Windows 11** con soporte nativo de **ConPTY**.
-    - **Visual Studio Build Tools** (carga de trabajo *Desarrollo para el escritorio con C++*) para compilar proyectos Rust con el toolchain MSVC.
-    - **WebView2 Runtime** para el navegador integrado (ya viene preinstalado en Windows 11 y en versiones recientes de Windows 10).
-    - No se necesitan librerías externas adicionales: el ejecutable release ya incrusta su icono y metadatos mediante `build.rs` y `winresource`.
-  </TabItem>
-  <TabItem label="Linux">
-    Necesitas los paquetes de desarrollo de ventanas y teclado. Para incluir el navegador integrado (`feature = "browser"`, activo por defecto) también necesitas WebKitGTK 4.1 y GTK 3:
+    1. Descarga el instalador <a href={RELEASE_ASSETS.windows[0].url}><code>{RELEASE_ASSETS.windows[0].file}</code></a>.
+    2. Ábrelo y sigue el asistente. Puedes dejar marcada la opción **Add xlr8 to PATH** para lanzar `xlr8` desde cualquier terminal.
+    3. Abre **xlr8** desde el menú Inicio.
 
-    ```bash
-    # Ubuntu / Debian
-    sudo apt update
-    sudo apt install -y \
-      build-essential pkg-config \
-      libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-      libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
-    ```
-
-    <Aside type="note" title="Navegador integrado en Wayland">
-      En Linux, el panel de navegador embebido requiere **X11** y **WebKitGTK 4.1** (`libwebkit2gtk-4.1`) en tiempo de ejecución. Bajo Wayland, xlr8 te avisará una vez y abrirá los servidores locales directamente en el navegador del sistema.
+    <Aside type="caution" title="Aviso de SmartScreen">
+      El instalador todavía no está firmado digitalmente, así que Windows puede mostrar **"Windows protegió tu PC"**. Pulsa **Más información → Ejecutar de todas formas**.
     </Aside>
 
-    Si quieres compilar **sin** el navegador integrado (y sin depender de GTK/WebKitGTK):
+    **Versión portable:** si prefieres no instalar nada, descarga <a href={RELEASE_ASSETS.windows[1].url}><code>{RELEASE_ASSETS.windows[1].file}</code></a>, descomprímelo donde quieras y ejecuta `xlr8.exe`.
 
-    ```bash
-    cargo build --release --no-default-features
-    ```
+    El navegador integrado usa **WebView2 Runtime**, que ya viene preinstalado en Windows 11 y en versiones recientes de Windows 10.
 
   </TabItem>
   <TabItem label="macOS">
-    - **Xcode Command Line Tools** (`xcode-select --install`).
-    - **WKWebView** viene integrado en el sistema operativo, por lo que el navegador embebido funciona sin dependencias extra.
+    1. Descarga <a href={RELEASE_ASSETS.macos[0].url}><code>{RELEASE_ASSETS.macos[0].file}</code></a> (funciona en Apple Silicon e Intel).
+    2. Abre el `.dmg` y arrastra **xlr8** a la carpeta **Aplicaciones**.
+    3. Abre xlr8 desde Aplicaciones o Spotlight.
+
+    <Aside type="caution" title="Aviso de Gatekeeper">
+      La app todavía no está firmada ni notarizada por Apple, así que macOS bloqueará la primera apertura. Ve a **Ajustes del Sistema → Privacidad y seguridad** y pulsa **Abrir igualmente** junto al aviso de xlr8. También puedes quitar la cuarentena desde la terminal:
+
+      ```bash
+      xattr -dr com.apple.quarantine /Applications/xlr8.app
+      ```
+    </Aside>
+
+  </TabItem>
+  <TabItem label="Linux">
+    **Ubuntu / Debian (recomendado):** descarga <a href={RELEASE_ASSETS.linux[0].url}><code>{RELEASE_ASSETS.linux[0].file}</code></a> e instálalo con `apt`, que resuelve las dependencias automáticamente:
+
+    ```bash
+    sudo apt install ./xlr8_*_amd64.deb
+    ```
+
+    **Cualquier distribución (AppImage):** descarga <a href={RELEASE_ASSETS.linux[1].url}><code>{RELEASE_ASSETS.linux[1].file}</code></a>, dale permisos de ejecución y ábrelo:
+
+    ```bash
+    chmod +x xlr8-*-linux-x86_64.AppImage
+    ./xlr8-*-linux-x86_64.AppImage
+    ```
+
+    **Binario suelto:** <a href={RELEASE_ASSETS.linux[2].url}><code>{RELEASE_ASSETS.linux[2].file}</code></a> contiene el ejecutable `xlr8`; descomprímelo y cópialo a una carpeta de tu `PATH` (por ejemplo `~/.local/bin`).
+
+    <Aside type="note" title="Navegador integrado en Linux">
+      Con el AppImage o el binario suelto, el panel de navegador necesita **WebKitGTK 4.1** y **GTK 3** instalados (`sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0` en Ubuntu/Debian; el `.deb` ya los instala). Además requiere **X11**: bajo Wayland, xlr8 te avisará una vez y abrirá los servidores locales en el navegador del sistema.
+    </Aside>
+
   </TabItem>
 </Tabs>
 
-## Compilar desde el código fuente
+## Verificar la descarga (opcional)
 
-<Steps>
-
-1. Clona el repositorio oficial de xlr8:
-
-   ```bash
-   git clone https://github.com/iangelmanuel/xlr8.git
-   cd xlr8
-   ```
-
-2. Compila en modo optimizado (_release_, con `lto = true`, `codegen-units = 1`, `strip = true` y `panic = "abort"`):
-
-   ```bash
-   cargo build --release
-   ```
-
-3. Ejecuta el binario generado:
-
-   - **Windows:** `.\target\release\xlr8.exe`
-   - **Linux / macOS:** `./target/release/xlr8`
-
-4. (Opcional) Copia el binario a una carpeta incluida en tu `PATH` (por ejemplo `~/.local/bin/xlr8` en Linux/macOS o `%LOCALAPPDATA%\Programs\xlr8\xlr8.exe` en Windows) para poder invocar `xlr8` desde cualquier terminal.
-
-</Steps>
-
-### Compilación para desarrollo o depuración
+Cada versión publica <a href={CHECKSUMS_URL}><code>SHA256SUMS.txt</code></a> con el hash de todos los archivos. Compáralo con el de tu descarga:
 
 ```bash
-# Modo debug con logs en consola
-cargo run
+# Linux / macOS
+sha256sum xlr8-*        # en macOS: shasum -a 256 xlr8-*
 
-# Logs detallados de configuración, render y sesiones
-RUST_LOG=xlr8=debug cargo run
-
-# Verificar formato, linter y pruebas
-cargo fmt --all
-cargo clippy --all-targets -- -D warnings
-cargo test
+# Windows (PowerShell)
+Get-FileHash .\xlr8-*.msi -Algorithm SHA256
 ```
 
-## Features de Cargo
+## Actualizar xlr8
 
-| Feature   | Por defecto                  | Descripción                                                                                                                                                                    |
-| --------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `browser` | Sí (`default = ["browser"]`) | Habilita el panel de navegador embebido (`wry` + `gtk` en Linux). Desactívalo con `--no-default-features` para que el botón **Browser** abra siempre el navegador del sistema. |
+Descarga el instalador de la nueva versión e instálalo encima: tu configuración, temas, historial y sesiones se conservan. En Windows, el `.msi` reemplaza la versión anterior automáticamente.
 
 ## Qué ocurre en el primer arranque
 

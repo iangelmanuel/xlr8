@@ -12,7 +12,7 @@ If something isn't behaving as expected, start by enabling verbose logs to see e
 RUST_LOG=xlr8=debug xlr8
 
 # Windows (PowerShell)
-$env:RUST_LOG="xlr8=debug"; cargo run
+$env:RUST_LOG="xlr8=debug"; xlr8 2>&1 | Out-Default
 ```
 
 ## `config.json` Isn't Applying My Changes
@@ -40,7 +40,7 @@ Check these four common causes:
 
 - **Windows:** verify that **Microsoft Edge WebView2 Runtime** is installed and up to date.
 - **Linux under Wayland:** embedded WebKitGTK via `wry` currently requires **X11** and `libwebkit2gtk-4.1`. Under Wayland, xlr8 automatically falls back to the system browser.
-- **Built without the `browser` feature:** if you compiled with `--no-default-features`, the embedded panel is excluded; rebuild with `cargo build --release`.
+- **Linux with the AppImage or plain binary:** install `libwebkit2gtk-4.1-0` and `libgtk-3-0` (the `.deb` already depends on them).
 - **Configuration:** check that `"browser": { "embedded": true }` is not set to `false`.
 
 ## My Previous Session Isn't Restored on Startup

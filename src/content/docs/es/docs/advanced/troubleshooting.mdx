@@ -12,7 +12,7 @@ Si algo no se comporta como esperas, empieza activando los logs detallados para 
 RUST_LOG=xlr8=debug xlr8
 
 # Windows (PowerShell)
-$env:RUST_LOG="xlr8=debug"; cargo run
+$env:RUST_LOG="xlr8=debug"; xlr8 2>&1 | Out-Default
 ```
 
 ## `config.json` no aplica mis cambios
@@ -40,7 +40,7 @@ Comprueba estas cuatro causas habituales:
 
 - **Windows:** verifica que **Microsoft Edge WebView2 Runtime** esté instalado y actualizado.
 - **Linux bajo Wayland:** WebKitGTK integrado en `wry` requiere actualmente **X11** y `libwebkit2gtk-4.1`. Bajo Wayland, xlr8 recurre automáticamente al navegador del sistema.
-- **Compilación sin feature `browser`:** si compilaste con `--no-default-features`, el panel embebido está excluido; recompila con `cargo build --release`.
+- **Linux con el AppImage o el binario suelto:** instala `libwebkit2gtk-4.1-0` y `libgtk-3-0` (el `.deb` ya depende de ellos).
 - **Configuración:** revisa que `"browser": { "embedded": true }` no esté en `false`.
 
 ## No se restaura mi sesión anterior al abrir xlr8

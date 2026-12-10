@@ -88,8 +88,8 @@ export const STARLIGHT_CONFIG: StarlightUserConfig = {
           slug: "docs"
         },
         {
-          label: "Installation & Building",
-          translations: { es: "Instalación y compilación" },
+          label: "Installation",
+          translations: { es: "Instalación" },
           slug: "docs/getting-started/installation"
         },
         {

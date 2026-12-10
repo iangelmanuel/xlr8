@@ -1,8 +1,12 @@
 ---
-import { SITE } from "@/config/site"
+import {
+  PLATFORM_LABELS,
+  RELEASE_ASSETS,
+  RELEASE_VERSION
+} from "@/config/release"
 import HeroLogoMosaic from "@/features/landingpage/components/HeroLogoMosaic.astro"
 import TerminalDemo from "@/features/landingpage/components/TerminalDemo"
-import type { Locale } from "@/libs/i18n"
+import { localizePath, type Locale } from "@/libs/i18n"
 
 interface Props {
   locale?: Locale
@@ -10,8 +14,17 @@ interface Props {
 
 const { locale = "en" } = Astro.props
 
-const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
-const cloneCmd = "git clone https://github.com/iangelmanuel/xlr8.git"
+const installHref = localizePath("/docs/getting-started/installation", locale)
+/** Recommended installer per platform, picked in the browser. */
+const downloads = Object.fromEntries(
+  Object.entries(RELEASE_ASSETS).map(([platform, assets]) => [
+    platform,
+    {
+      url: assets[0].url,
+      label: PLATFORM_LABELS[platform as keyof typeof PLATFORM_LABELS]
+    }
+  ])
+)
 
 const copy =
   locale === "es"
@@ -19,18 +32,20 @@ const copy =
         headline: "Tu terminal, a toda velocidad.",
         subheadline:
           "Hecha en Rust, rápida por defecto y personalizable a tu espacio. Bloques, archivos, diffs, localhost y agentes de IA en una sola ventana.",
-        downloadCta: "Descargar en GitHub",
-        copyLabel: "Copiar",
-        copiedLabel: "Copiado ✓",
+        downloadCta: "Descargar xlr8",
+        downloadFor: "Descargar para {os}",
+        otherPlatforms: "Otras plataformas",
+        meta: "v{version} · Gratis y open source · Windows, macOS y Linux",
         hint: "Escríbele a Claude Code o Codex, abre localhost:3000 desde pnpm dev o escribe help en PowerShell."
       }
     : {
         headline: "Your terminal, at full speed.",
         subheadline:
           "Built in Rust, fast by default, and tailored to your workspace. Command blocks, files, diffs, localhost, and AI agents in a single window.",
-        downloadCta: "Download on GitHub",
-        copyLabel: "Copy",
-        copiedLabel: "Copied ✓",
+        downloadCta: "Download xlr8",
+        downloadFor: "Download for {os}",
+        otherPlatforms: "Other platforms",
+        meta: "v{version} · Free and open source · Windows, macOS, and Linux",
         hint: "Prompt Claude Code or Codex, open localhost:3000 from pnpm dev, or type help in PowerShell."
       }
 ---
@@ -63,9 +78,10 @@ const copy =
         class="mt-8 flex flex-wrap items-center justify-center gap-3"
       >
         <a
-          href={githubUrl}
-          target="_blank"
-          rel="noopener noreferrer"
+          id="hero-download"
+          href={installHref}
+          data-downloads={JSON.stringify(downloads)}
+          data-label-template={copy.downloadFor}
           class="inline-flex items-center gap-2 rounded-full bg-xlr8-blue px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-xlr8-accent-hover"
         >
           <svg
@@ -79,29 +95,28 @@ const copy =
             stroke-linejoin="round"
             aria-hidden="true"
           >
-            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+            <path d="M12 3v12"></path>
+            <path d="m7 10 5 5 5-5"></path>
+            <path d="M5 21h14"></path>
           </svg>
-          <span>{copy.downloadCta}</span>
+          <span id="hero-download-label">{copy.downloadCta}</span>
         </a>
 
-        <button
-          id="hero-copy-clone"
-          type="button"
-          data-copy={cloneCmd}
-          data-copy-label={copy.copyLabel}
-          data-copied-label={copy.copiedLabel}
-          class="inline-flex items-center gap-2.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-4 py-2.5 font-mono text-xs text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+        <a
+          href={installHref}
+          class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-5 py-2.5 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
         >
-          <span class="text-xlr8-blue">$</span>
-          <span class="max-w-[200px] truncate sm:max-w-none">{cloneCmd}</span>
-          <span
-            id="hero-copy-label"
-            class="text-[11px] text-xlr8-dim"
-          >
-            {copy.copyLabel}
-          </span>
-        </button>
+          <span>{copy.otherPlatforms}</span>
+          <span aria-hidden="true">→</span>
+        </a>
       </div>
+
+      <p
+        data-gsap="hero"
+        class="mt-4 font-mono text-[11px] text-xlr8-dim"
+      >
+        {copy.meta.replace("{version}", RELEASE_VERSION)}
+      </p>
     </div>
 
     {/* Interactive Terminal Showcase */}
@@ -123,25 +138,25 @@ const copy =
 
 <script>
   import { initLandingAnimations } from "@/features/landingpage/scripts/animations"
-  import { copyToClipboard } from "@/libs/clipboard"
-  import { $opt, on } from "@/libs/dom"
+  import { detectPlatform } from "@/features/landingpage/scripts/platform"
+  import { $opt } from "@/libs/dom"
 
   initLandingAnimations()
 
-  const copyBtn = $opt<HTMLButtonElement>("#hero-copy-clone")
-  const copyLabel = $opt<HTMLElement>("#hero-copy-label")
-  if (copyBtn && copyLabel) {
-    on(copyBtn, "click", async () => {
-      const value = copyBtn.dataset.copy ?? ""
-      if (!value) return
-      const ok = await copyToClipboard(value)
-      if (!ok) return
-      const defaultLabel = copyBtn.dataset.copyLabel ?? "Copy"
-      const copiedLabel = copyBtn.dataset.copiedLabel ?? "Copied ✓"
-      copyLabel.textContent = copiedLabel
-      window.setTimeout(() => {
-        copyLabel.textContent = defaultLabel
-      }, 1400)
-    })
+  const download = $opt<HTMLAnchorElement>("#hero-download")
+  const downloadLabel = $opt<HTMLElement>("#hero-download-label")
+  const platform = detectPlatform()
+  if (download && downloadLabel && platform) {
+    const downloads = JSON.parse(download.dataset.downloads ?? "{}") as Record<
+      string,
+      { url: string; label: string } | undefined
+    >
+    const target = downloads[platform]
+    if (target) {
+      download.href = target.url
+      downloadLabel.textContent = (
+        download.dataset.labelTemplate ?? "{os}"
+      ).replace("{os}", target.label)
+    }
   }
 </script>
