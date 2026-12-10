@@ -90,10 +90,22 @@ impl GlyphAtlas {
         }
     }
 
-    /// Forgets every entry and frees all space. The texture keeps its size
-    /// and stale pixels, which nothing references any more.
-    pub fn clear(&mut self) {
-        self.packer.clear();
+    /// Forgets every entry and frees all space. If the atlas grew beyond
+    /// [`INITIAL_SIZE`], shrinks the GPU texture back to `INITIAL_SIZE` to
+    /// release VRAM and marks `texture_changed` so bind groups are rebuilt.
+    pub fn clear(&mut self, device: &wgpu::Device) {
+        let initial = INITIAL_SIZE.min(self.max_size);
+        if self.size > initial {
+            let texture = create_texture(device, initial);
+            self.view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.texture = texture;
+            self.size = initial;
+            self.packer = BucketedAtlasAllocator::new(size2(side(initial), side(initial)));
+            self.events.texture_changed = true;
+            log::info!("glyph atlas shrunk back to {initial}x{initial}");
+        } else {
+            self.packer.clear();
+        }
         self.entries.clear();
         self.clusters.clear();
         self.builtins.clear();
@@ -222,7 +234,7 @@ impl GlyphAtlas {
                 }
                 None => {
                     log::warn!("glyph atlas full at {0}x{0}, clearing it", self.size);
-                    self.clear();
+                    self.clear(device);
                     self.events.reset = true;
                 }
             }

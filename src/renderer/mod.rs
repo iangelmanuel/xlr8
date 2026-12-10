@@ -403,6 +403,7 @@ impl Renderer {
                 }
                 present.push((layer.slot, layer.color));
             }
+            self.sync_atlas_events();
             self.brand_layers.insert(cache_key, present);
         }
         let Some(layers) = self.brand_layers.get(&cache_key) else {
@@ -482,6 +483,7 @@ impl Renderer {
                 }
                 present.push((layer.slot, layer.color));
             }
+            self.sync_atlas_events();
             self.file_icon_layers.insert(cache_key, present);
         }
         let Some(layers) = self.file_icon_layers.get(&cache_key) else {
@@ -546,6 +548,7 @@ impl Renderer {
                 }
                 present.push((layer.slot, layer.color));
             }
+            self.sync_atlas_events();
             self.logo_layers.insert(size, present);
         }
         let Some(layers) = self.logo_layers.get(&size) else {
@@ -715,6 +718,18 @@ impl Renderer {
         }
     }
 
+    /// Consumes pending atlas texture/reset events, rebinding the atlas when
+    /// the texture was replaced and scheduling full grid damage on reset.
+    fn sync_atlas_events(&mut self) {
+        let events = self.atlas.take_events();
+        if events.texture_changed {
+            self.pipelines.rebind_atlas(&self.device, &self.atlas);
+        }
+        if events.reset {
+            self.full_damage = true;
+        }
+    }
+
     /// Applies a new window scale factor (DPI change): font size and cell
     /// metrics follow it, the atlas is emptied and every line is rebuilt on
     /// the next update. The caller resizes the terminal and PTY with the new
@@ -726,7 +741,11 @@ impl Renderer {
         self.scale = scale;
         self.fonts.set_scale(scale);
         self.cell = self.fonts.cell_metrics();
-        self.atlas.clear();
+        self.atlas.clear(&self.device);
+        self.logo_layers.clear();
+        self.brand_layers.clear();
+        self.file_icon_layers.clear();
+        self.sync_atlas_events();
         self.full_damage = true;
         log::info!(
             "scale factor {scale}: cell size {}x{} px",
@@ -744,7 +763,11 @@ impl Renderer {
         if self.fonts.params() != font {
             resized |= self.fonts.set_params(font);
             self.cell = self.fonts.cell_metrics();
-            self.atlas.clear();
+            self.atlas.clear(&self.device);
+            self.logo_layers.clear();
+            self.brand_layers.clear();
+            self.file_icon_layers.clear();
+            self.sync_atlas_events();
             self.full_damage = true;
             log::info!(
                 "font {} px: cell size {}x{} px",
@@ -962,18 +985,15 @@ impl Renderer {
         }
     }
 
-    /// Writes the overlay row to its buffers. Returns the glyph slots to
-    /// draw (the row's slots in a grid-sized buffer), or `None` without a
-    /// row.
+    /// Writes the overlay row to its 1-row buffer (`cols` instances). Returns
+    /// the glyph range `0..cols` to draw, or `None` without a row.
     fn upload_bar(&mut self) -> Option<std::ops::Range<u32>> {
         let bar = self.bar.as_ref()?;
         let cols = bar.glyphs.len();
-        let slots = self.grid.len();
-        let first = bar.row * cols;
-        if cols == 0 || first + cols > slots {
+        if cols == 0 {
             return None;
         }
-        let size = (slots * std::mem::size_of::<GlyphInstance>()) as wgpu::BufferAddress;
+        let size = (cols * std::mem::size_of::<GlyphInstance>()) as wgpu::BufferAddress;
         if self
             .overlay_glyphs
             .as_ref()
@@ -987,14 +1007,12 @@ impl Renderer {
             }));
         }
         let buf = self.overlay_glyphs.as_ref()?;
-        let offset = (first * std::mem::size_of::<GlyphInstance>()) as wgpu::BufferAddress;
         self.queue
-            .write_buffer(buf, offset, bytemuck::cast_slice(&bar.glyphs));
+            .write_buffer(buf, 0, bytemuck::cast_slice(&bar.glyphs));
         self.queue
             .write_buffer(&self.overlay_bg, 0, bytemuck::bytes_of(&bar.bg));
-        let first = u32::try_from(first).ok()?;
-        let end = u32::try_from(first as usize + cols).ok()?;
-        Some(first..end)
+        let end = u32::try_from(cols).ok()?;
+        Some(0..end)
     }
 
     /// Draws one frame, including any UI primitives in `ui` at the end of the
@@ -1107,6 +1125,46 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum PassPipe {
+                Bg,
+                Glyph,
+                Deco,
+                UiRect,
+                UiGlyph,
+            }
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum PassBg {
+                Bg,
+                Glyph,
+            }
+            let mut active_pipe: Option<PassPipe> = None;
+            let mut active_bg: Option<PassBg> = None;
+            let bind_state = |pass: &mut wgpu::RenderPass<'_>,
+                              active_pipe: &mut Option<PassPipe>,
+                              active_bg: &mut Option<PassBg>,
+                              pipe: PassPipe,
+                              bg: PassBg| {
+                if *active_pipe != Some(pipe) {
+                    let p = match pipe {
+                        PassPipe::Bg => &self.pipelines.bg,
+                        PassPipe::Glyph => &self.pipelines.glyph,
+                        PassPipe::Deco => &self.pipelines.deco,
+                        PassPipe::UiRect => &self.pipelines.ui_rect,
+                        PassPipe::UiGlyph => &self.pipelines.ui_glyph,
+                    };
+                    pass.set_pipeline(p);
+                    *active_pipe = Some(pipe);
+                }
+                if *active_bg != Some(bg) {
+                    let b = match bg {
+                        PassBg::Bg => &self.pipelines.bg_bind_group,
+                        PassBg::Glyph => &self.pipelines.glyph_bind_group,
+                    };
+                    pass.set_bind_group(0, b, &[]);
+                    *active_bg = Some(bg);
+                }
+            };
             if !self.suppress_native_grid {
                 // A smooth scroll moves the grid passes by a fraction of a
                 // line: keep them inside the terminal viewport.
@@ -1120,8 +1178,15 @@ impl Renderer {
                     pass.set_scissor_rect(left, top, w - left - right, h - top - bottom);
                 }
                 let instances = u32::try_from(self.grid.len()).unwrap_or(u32::MAX);
-                pass.set_pipeline(&self.pipelines.bg);
-                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                if self.grid.bg_buffer().is_some() || cursor.bg.is_some() {
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::Bg,
+                        PassBg::Bg,
+                    );
+                }
                 if let Some(buf) = self.grid.bg_buffer() {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, 0..instances);
@@ -1131,28 +1196,48 @@ impl Renderer {
                     pass.draw(0..4, 0..1);
                 }
                 if let Some(buf) = self.grid.glyph_buffer() {
-                    pass.set_pipeline(&self.pipelines.glyph);
-                    pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::Glyph,
+                        PassBg::Glyph,
+                    );
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, 0..instances);
                 }
                 if let Some(buf) = self.grid.deco_buffer() {
-                    pass.set_pipeline(&self.pipelines.deco);
-                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::Deco,
+                        PassBg::Bg,
+                    );
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, 0..instances.saturating_mul(2));
                 }
                 if !cursor.deco.is_empty() {
                     let strokes = u32::try_from(cursor.deco.len()).unwrap_or(0);
-                    pass.set_pipeline(&self.pipelines.deco);
-                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::Deco,
+                        PassBg::Bg,
+                    );
                     pass.set_vertex_buffer(0, self.cursor_deco.slice(..));
                     pass.draw(0..4, 0..strokes);
                 }
                 if !overlay_deco.is_empty() {
                     let count = u32::try_from(overlay_deco.len()).unwrap_or(0);
-                    pass.set_pipeline(&self.pipelines.deco);
-                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::Deco,
+                        PassBg::Bg,
+                    );
                     pass.set_vertex_buffer(0, self.overlay_deco.slice(..));
                     pass.draw(0..4, 0..count);
                 }
@@ -1164,27 +1249,47 @@ impl Renderer {
                 if !layer.rects.is_empty()
                     && let Some(buf) = &self.ui_rects
                 {
-                    pass.set_pipeline(&self.pipelines.ui_rect);
-                    pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::UiRect,
+                        PassBg::Bg,
+                    );
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, layer.rects.clone());
                 }
                 if !layer.glyphs.is_empty()
                     && let Some(buf) = &self.ui_glyphs
                 {
-                    pass.set_pipeline(&self.pipelines.ui_glyph);
-                    pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                    bind_state(
+                        &mut pass,
+                        &mut active_pipe,
+                        &mut active_bg,
+                        PassPipe::UiGlyph,
+                        PassBg::Glyph,
+                    );
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, layer.glyphs.clone());
                 }
             }
             if let (Some(slots), Some(buf)) = (&bar_slots, &self.overlay_glyphs) {
-                pass.set_pipeline(&self.pipelines.bg);
-                pass.set_bind_group(0, &self.pipelines.bg_bind_group, &[]);
+                bind_state(
+                    &mut pass,
+                    &mut active_pipe,
+                    &mut active_bg,
+                    PassPipe::Bg,
+                    PassBg::Bg,
+                );
                 pass.set_vertex_buffer(0, self.overlay_bg.slice(..));
                 pass.draw(0..4, 0..1);
-                pass.set_pipeline(&self.pipelines.glyph);
-                pass.set_bind_group(0, &self.pipelines.glyph_bind_group, &[]);
+                bind_state(
+                    &mut pass,
+                    &mut active_pipe,
+                    &mut active_bg,
+                    PassPipe::Glyph,
+                    PassBg::Glyph,
+                );
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..4, slots.clone());
             }
