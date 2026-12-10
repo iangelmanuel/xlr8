@@ -75,6 +75,7 @@ pub(super) struct WinCtx {
     editor_last_click: Option<(Instant, (usize, usize), u8)>,
     viewer_dragging: bool,
     title: String,
+    #[cfg(windows)]
     snap: Option<Arc<crate::ui::chrome::win::SnapState>>,
     panel_rects: Vec<(SidebarSection, Rect)>,
     panel_resizing: Option<(SidebarSection, f32, f32)>,
@@ -106,6 +107,7 @@ impl WinCtx {
             editor_last_click: None,
             viewer_dragging: false,
             title,
+            #[cfg(windows)]
             snap: None,
             panel_rects: Vec::new(),
             panel_resizing: None,
@@ -218,6 +220,7 @@ impl App {
         swap(&mut self.editor_last_click, &mut ctx.editor_last_click);
         swap(&mut self.viewer_dragging, &mut ctx.viewer_dragging);
         swap(&mut self.title, &mut ctx.title);
+        #[cfg(windows)]
         swap(&mut self.snap, &mut ctx.snap);
         swap(&mut self.panel_rects, &mut ctx.panel_rects);
         swap(&mut self.panel_resizing, &mut ctx.panel_resizing);
