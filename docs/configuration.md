@@ -461,7 +461,7 @@ xlr8 --import-settings C:\tmp\xlr8-settings.json
 ```
 
 ```json
-{ "format": 2, "app_version": "0.11.0", "config": { … }, "themes": [ { … } ],
+{ "format": 2, "app_version": "1.0.0", "config": { … }, "themes": [ { … } ],
   "history": { … }, "stats": { … } }
 ```
 
