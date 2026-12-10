@@ -192,6 +192,23 @@
         }
       ]
     },
+    "code_editor": {
+      "default": {
+        "tab_size": 4,
+        "insert_spaces": true,
+        "auto_close_brackets": true,
+        "auto_save": false,
+        "auto_save_delay_ms": 1000,
+        "trim_trailing_whitespace": false,
+        "confirm_trash": true
+      },
+      "description": "Built-in code editor and Files panel preferences (SPEC 18).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/CodeEditorConfig"
+        }
+      ]
+    },
     "diff": {
       "default": {
         "default_view": "auto"
@@ -722,6 +739,54 @@
         }
       },
       "description": "File explorer in the sidebar (SPEC 13)."
+    },
+    "CodeEditorConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tab_size": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Tab stop width in spaces (clamped to 1..=8).",
+          "default": 4
+        },
+        "insert_spaces": {
+          "type": "boolean",
+          "description": "Insert spaces when pressing Tab; `false` inserts a literal tab character.",
+          "default": true
+        },
+        "auto_close_brackets": {
+          "type": "boolean",
+          "description": "Automatically insert matching closing brackets and quotes while typing.",
+          "default": true
+        },
+        "auto_save": {
+          "type": "boolean",
+          "description": "Automatically save modified files after typing pauses.",
+          "default": false
+        },
+        "auto_save_delay_ms": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 300,
+          "description": "Milliseconds to wait after the last edit before auto-saving (clamped to 300..=10000).",
+          "maximum": 10000,
+          "default": 1000
+        },
+        "trim_trailing_whitespace": {
+          "type": "boolean",
+          "description": "Remove trailing spaces and tabs from every line when saving.",
+          "default": false
+        },
+        "confirm_trash": {
+          "type": "boolean",
+          "description": "Ask for confirmation before moving files or folders to the system trash.",
+          "default": true
+        }
+      },
+      "description": "Built-in code editor and Files panel preferences (SPEC 18)."
     },
     "DiffConfig": {
       "type": "object",

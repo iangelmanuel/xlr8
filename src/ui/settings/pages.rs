@@ -37,14 +37,13 @@ pub fn render_page(
         y += render_session(p, ui, hits, state, area.x, y, area.w, clip);
     } else if state.page == SettingsPage::SourceControl {
         y += render_source_control(p, ui, hits, state, area.x, y, area.w, clip);
+    } else if state.page == SettingsPage::Files {
+        y += render_files(p, ui, hits, state, ctx, area.x, y, area.w, clip);
     } else {
         y += render_fields(p, ui, hits, state, state.page, area.x, y, area.w, clip);
     }
     if state.page == SettingsPage::History {
         y += history_buttons(p, ui, hits, state, ctx, area.x, y, clip);
-    }
-    if state.page == SettingsPage::Files {
-        y += detected_editors(p, ui, hits, ctx, area.x, y, area.w, clip);
     }
     if state.page == SettingsPage::ConfigJson {
         y += json_page::render(p, ui, hits, state, area.x, y, area.w, clip);
@@ -233,6 +232,77 @@ fn render_source_control(
     ] {
         field(p, hits, state, path, &mut y);
     }
+    y - y0
+}
+
+/// Settings › Files (SPEC 13 + SPEC 18): Code Editor, Files & Diff, and
+/// External Editor sections with the detected editors list.
+#[allow(clippy::too_many_arguments)]
+fn render_files(
+    p: &mut Painter,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    state: &mut SettingsState,
+    ctx: &PageContext,
+    x: f32,
+    y0: f32,
+    w: f32,
+    clip: Rect,
+) -> f32 {
+    let t = *p.tokens();
+    let gap = p.s(SPACE[5]);
+    let mut y = y0;
+    let sections: [(&str, Icon, &[&str]); 3] = [
+        (
+            "Code Editor",
+            Icon::FileCode,
+            &[
+                "code_editor.tab_size",
+                "code_editor.insert_spaces",
+                "code_editor.auto_close_brackets",
+                "code_editor.auto_save",
+                "code_editor.auto_save_delay_ms",
+                "code_editor.trim_trailing_whitespace",
+                "code_editor.confirm_trash",
+            ],
+        ),
+        (
+            "Files & Diff",
+            Icon::Folder,
+            &[
+                "files.show_hidden",
+                "files.respect_gitignore",
+                "diff.default_view",
+            ],
+        ),
+        (
+            "External Editor",
+            Icon::ExternalLink,
+            &["external_editor.preferred"],
+        ),
+    ];
+    for (n, (title, icon, paths)) in sections.into_iter().enumerate() {
+        if n > 0 {
+            y += p.s(SPACE[4]);
+        }
+        let heading = p.styled(title, TITLE, Some(w));
+        let icon_px = p.s(ICON_MD);
+        p.icon(
+            icon,
+            Rect::new(x, y, icon_px, heading.height),
+            icon_px,
+            rgba(t.text_muted, 1.0),
+            clip,
+        );
+        p.emit(&heading, x + icon_px + p.s(SPACE[2]), y, p.fg(1.0), clip);
+        y += heading.height + p.s(SPACE[4]);
+        for (i, field) in fields_of(SettingsPage::Files) {
+            if paths.contains(&field.path) {
+                y += render_field(p, ui, hits, state, i as u16, field, x, y, w, clip) + gap;
+            }
+        }
+    }
+    y += detected_editors(p, ui, hits, ctx, x, y, w, clip);
     y - y0
 }
 

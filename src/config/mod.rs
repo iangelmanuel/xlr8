@@ -56,6 +56,7 @@ const CONFIG_KEYS: &[&str] = &[
     "history",
     "external_editor",
     "files",
+    "code_editor",
     "diff",
     "session",
     "browser",
@@ -81,6 +82,8 @@ pub const AUTO_FETCH_MINUTES_RANGE: (u64, u64) = (0, 1_440);
 pub const GRAPH_PAGE_SIZE_RANGE: (u64, u64) = (50, 2_000);
 pub const AI_MAX_DIFF_KB_RANGE: (u64, u64) = (4, 512);
 pub const AI_RECENT_COMMITS_RANGE: (u64, u64) = (0, 50);
+pub const CODE_EDITOR_TAB_SIZE_RANGE: (u64, u64) = (1, 8);
+pub const CODE_EDITOR_AUTO_SAVE_DELAY_RANGE: (u64, u64) = (300, 10_000);
 
 /// Name of the theme used when `theme` is missing or does not exist.
 pub const DEFAULT_THEME: &str = "xlr8 Dark";
@@ -134,6 +137,8 @@ pub struct Config {
     pub external_editor: ExternalEditorConfig,
     /// File explorer in the sidebar (SPEC 13).
     pub files: FilesConfig,
+    /// Built-in code editor and Files panel preferences (SPEC 18).
+    pub code_editor: CodeEditorConfig,
     /// Diff view (SPEC 13).
     pub diff: DiffConfig,
     /// Saved session: restore at startup and safe close (SPEC 14).
@@ -173,6 +178,7 @@ impl Default for Config {
             history: HistoryConfig::default(),
             external_editor: ExternalEditorConfig::default(),
             files: FilesConfig::default(),
+            code_editor: CodeEditorConfig::default(),
             diff: DiffConfig::default(),
             session: SessionConfig::default(),
             browser: BrowserConfig::default(),
@@ -531,6 +537,43 @@ impl Default for FilesConfig {
         Self {
             show_hidden: true,
             respect_gitignore: true,
+        }
+    }
+}
+
+/// Built-in code editor and Files panel preferences (SPEC 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct CodeEditorConfig {
+    /// Tab stop width in spaces (clamped to 1..=8).
+    #[schemars(range(min = 1, max = 8))]
+    pub tab_size: u8,
+    /// Insert spaces when pressing Tab; `false` inserts a literal tab character.
+    pub insert_spaces: bool,
+    /// Automatically insert matching closing brackets and quotes while typing.
+    pub auto_close_brackets: bool,
+    /// Automatically save modified files after typing pauses.
+    pub auto_save: bool,
+    /// Milliseconds to wait after the last edit before auto-saving (clamped to 300..=10000).
+    #[schemars(range(min = 300, max = 10_000))]
+    pub auto_save_delay_ms: u32,
+    /// Remove trailing spaces and tabs from every line when saving.
+    pub trim_trailing_whitespace: bool,
+    /// Ask for confirmation before moving files or folders to the system trash.
+    pub confirm_trash: bool,
+}
+
+impl Default for CodeEditorConfig {
+    fn default() -> Self {
+        Self {
+            tab_size: 4,
+            insert_spaces: true,
+            auto_close_brackets: true,
+            auto_save: false,
+            auto_save_delay_ms: 1000,
+            trim_trailing_whitespace: false,
+            confirm_trash: true,
         }
     }
 }
@@ -1181,6 +1224,57 @@ pub fn parse_config(
         None => d.files,
     };
 
+    let code_editor = match r.section(root, "code_editor", "") {
+        Some(obj) => {
+            let p = "code_editor";
+            r.unknown_keys(
+                obj,
+                p,
+                &[
+                    "tab_size",
+                    "insert_spaces",
+                    "auto_close_brackets",
+                    "auto_save",
+                    "auto_save_delay_ms",
+                    "trim_trailing_whitespace",
+                    "confirm_trash",
+                ],
+            );
+            CodeEditorConfig {
+                tab_size: r.int(
+                    obj,
+                    "tab_size",
+                    p,
+                    d.code_editor.tab_size.into(),
+                    CODE_EDITOR_TAB_SIZE_RANGE,
+                ) as u8,
+                insert_spaces: r.boolean(obj, "insert_spaces", p, d.code_editor.insert_spaces),
+                auto_close_brackets: r.boolean(
+                    obj,
+                    "auto_close_brackets",
+                    p,
+                    d.code_editor.auto_close_brackets,
+                ),
+                auto_save: r.boolean(obj, "auto_save", p, d.code_editor.auto_save),
+                auto_save_delay_ms: r.int(
+                    obj,
+                    "auto_save_delay_ms",
+                    p,
+                    d.code_editor.auto_save_delay_ms.into(),
+                    CODE_EDITOR_AUTO_SAVE_DELAY_RANGE,
+                ) as u32,
+                trim_trailing_whitespace: r.boolean(
+                    obj,
+                    "trim_trailing_whitespace",
+                    p,
+                    d.code_editor.trim_trailing_whitespace,
+                ),
+                confirm_trash: r.boolean(obj, "confirm_trash", p, d.code_editor.confirm_trash),
+            }
+        }
+        None => d.code_editor,
+    };
+
     let diff = match r.section(root, "diff", "") {
         Some(obj) => {
             let p = "diff";
@@ -1352,6 +1446,7 @@ pub fn parse_config(
         history,
         external_editor,
         files,
+        code_editor,
         diff,
         session,
         browser,
@@ -3083,5 +3178,31 @@ mod tests {
         let (back, warnings) = parse(&text);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(back.source_control, cfg.source_control);
+    }
+
+    #[test]
+    fn code_editor_defaults_clamp_and_round_trip() {
+        let (cfg, warnings) = parse("{}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.code_editor, CodeEditorConfig::default());
+        assert_eq!(cfg.code_editor.tab_size, 4);
+        assert!(cfg.code_editor.insert_spaces);
+        assert!(cfg.code_editor.auto_close_brackets);
+        assert!(!cfg.code_editor.auto_save);
+        assert_eq!(cfg.code_editor.auto_save_delay_ms, 1000);
+        assert!(!cfg.code_editor.trim_trailing_whitespace);
+        assert!(cfg.code_editor.confirm_trash);
+
+        let (clamped, warnings) =
+            parse(r#"{"code_editor": {"tab_size": 0, "auto_save_delay_ms": 50, "extra": 1}}"#);
+        assert_eq!(clamped.code_editor.tab_size, 1);
+        assert_eq!(clamped.code_editor.auto_save_delay_ms, 300);
+        assert!(warned(&warnings, "code_editor.tab_size"));
+        assert!(warned(&warnings, "code_editor.auto_save_delay_ms"));
+        assert!(warned(&warnings, "code_editor.extra"));
+
+        let (high, _) = parse(r#"{"code_editor": {"tab_size": 99, "auto_save_delay_ms": 999999}}"#);
+        assert_eq!(high.code_editor.tab_size, 8);
+        assert_eq!(high.code_editor.auto_save_delay_ms, 10_000);
     }
 }

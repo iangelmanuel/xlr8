@@ -863,6 +863,40 @@ impl App {
         let char_w = layout.char_w.max(1.0);
         let goto_key = if cfg!(target_os = "macos") { "l" } else { "g" };
 
+        // Honor any user-configured global keybinding override for editor actions.
+        if let Some(action) = self
+            .settings
+            .keymap
+            .lookup(
+                &winit::platform::modifier_supplement::KeyEventExtModifierSupplement::key_without_modifiers(event),
+                mods,
+            )
+        {
+            match action {
+                crate::bindings::Action::EditorSave => {
+                    self.editor_save_active();
+                    return true;
+                }
+                crate::bindings::Action::EditorSaveAll => {
+                    self.editor_save_all();
+                    return true;
+                }
+                crate::bindings::Action::EditorCloseTab => {
+                    self.editor_close_active_tab();
+                    return true;
+                }
+                crate::bindings::Action::EditorFindReplace => {
+                    self.open_viewer_replace();
+                    return true;
+                }
+                crate::bindings::Action::EditorToggleComment => {
+                    self.editor_toggle_comment();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         // Shared editor-window tab & save shortcuts.
         match &event.logical_key {
             Key::Named(NamedKey::Tab) if mods.ctrl() && !mods.alt() && !mods.super_key() => {
@@ -881,14 +915,7 @@ impl App {
             Key::Character(c)
                 if primary && !mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("w") =>
             {
-                if let Some((pane_id, active_idx)) = self
-                    .active_tab()
-                    .and_then(|t| t.view.editor().map(|ed| (t.id, ed.active)))
-                {
-                    self.editor_tab_close(pane_id, active_idx);
-                } else {
-                    self.close_viewer();
-                }
+                self.editor_close_active_tab();
                 return true;
             }
             Key::Character(c) if primary && !mods.alt() && c.eq_ignore_ascii_case("s") => {
@@ -1491,23 +1518,39 @@ impl App {
         }
     }
 
+    /// Closes the active internal editor tab (or the viewer if not an editor).
+    pub(super) fn editor_close_active_tab(&mut self) {
+        if let Some((pane_id, active_idx)) = self
+            .active_tab()
+            .and_then(|t| t.view.editor().map(|ed| (t.id, ed.active)))
+        {
+            self.editor_tab_close(pane_id, active_idx);
+        } else {
+            self.close_viewer();
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Code editor keyboard, clipboard, replace, save, timers & confirm (SPEC 18)
     // -----------------------------------------------------------------------
 
     pub(super) fn editor_options(&self) -> EditOptions {
-        // Connected to `settings.config.code_editor` in Step 12.
-        EditOptions::default()
+        let cfg = self.settings.config.code_editor;
+        EditOptions {
+            tab_size: cfg.tab_size.clamp(1, 8),
+            insert_spaces: cfg.insert_spaces,
+            auto_close_brackets: cfg.auto_close_brackets,
+        }
     }
 
     fn editor_auto_save_delay(&self) -> Option<Duration> {
-        // Connected to `settings.config.code_editor.auto_save` in Step 12.
-        None
+        let cfg = self.settings.config.code_editor;
+        cfg.auto_save
+            .then(|| Duration::from_millis(u64::from(cfg.auto_save_delay_ms.clamp(300, 10_000))))
     }
 
     fn editor_trim_trailing_whitespace(&self) -> bool {
-        // Connected to `settings.config.code_editor.trim_trailing_whitespace` in Step 12.
-        false
+        self.settings.config.code_editor.trim_trailing_whitespace
     }
 
     /// Handles keyboard editing and navigation on the active editable buffer.

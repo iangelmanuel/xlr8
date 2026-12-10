@@ -1499,6 +1499,20 @@ impl App {
     // Files CRUD UI (SPEC 18): header buttons, inline edit, confirm dialogs
     // -----------------------------------------------------------------------
 
+    /// Opens the Files panel if hidden and starts inline New File / New Folder
+    /// creation (Command Palette / keybinding actions, SPEC 18).
+    pub(super) fn files_palette_new_entry(&mut self, is_dir: bool) {
+        if !self.section_on_screen(SidebarSection::Files) {
+            self.toggle_tools(crate::ui::sidebar::ToolsTab::Files);
+        }
+        let action = if is_dir {
+            FilesHeaderAction::NewFolder
+        } else {
+            FilesHeaderAction::NewFile
+        };
+        self.files_header_action(action);
+    }
+
     /// Handles a click on one of the Files header buttons.
     pub(super) fn files_header_action(&mut self, action: FilesHeaderAction) {
         match action {
@@ -1861,9 +1875,8 @@ impl App {
     }
 
     /// Whether moving a file/folder to trash should ask for confirmation.
-    /// Hooked to `code_editor.confirm_trash` in Step 12 (defaults to `true`).
     fn files_confirm_trash(&self) -> bool {
-        true
+        self.settings.config.code_editor.confirm_trash
     }
 
     fn files_duplicate_path(&mut self, source: PathBuf) {

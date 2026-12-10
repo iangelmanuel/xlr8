@@ -109,11 +109,19 @@ pub enum Action {
     GitGenerateMessage,
     /// The Git Output window.
     GitOutput,
+    /// Built-in code editor and Files CRUD actions (SPEC 18).
+    EditorSave,
+    EditorSaveAll,
+    EditorCloseTab,
+    EditorFindReplace,
+    EditorToggleComment,
+    FilesNewFile,
+    FilesNewFolder,
 }
 
 impl Action {
     /// Total number of actions.
-    pub const COUNT: usize = 53;
+    pub const COUNT: usize = 60;
 
     /// Every action, in priority order: on a conflict the first one wins.
     pub const ALL: [Action; Self::COUNT] = [
@@ -170,6 +178,13 @@ impl Action {
         Action::GitFetch,
         Action::GitGenerateMessage,
         Action::GitOutput,
+        Action::EditorSave,
+        Action::EditorSaveAll,
+        Action::EditorCloseTab,
+        Action::EditorFindReplace,
+        Action::EditorToggleComment,
+        Action::FilesNewFile,
+        Action::FilesNewFolder,
     ];
 
     /// Name in `config.json`.
@@ -228,6 +243,13 @@ impl Action {
             Action::GitFetch => "git_fetch",
             Action::GitGenerateMessage => "git_generate_message",
             Action::GitOutput => "git_output",
+            Action::EditorSave => "editor_save",
+            Action::EditorSaveAll => "editor_save_all",
+            Action::EditorCloseTab => "editor_close_tab",
+            Action::EditorFindReplace => "editor_find_replace",
+            Action::EditorToggleComment => "editor_toggle_comment",
+            Action::FilesNewFile => "files_new_file",
+            Action::FilesNewFolder => "files_new_folder",
         }
     }
 
@@ -288,6 +310,13 @@ impl Action {
             Action::GitFetch => "Git: Fetch",
             Action::GitGenerateMessage => "Git: Generate Commit Message",
             Action::GitOutput => "Show Git Output",
+            Action::EditorSave => "Editor: Save",
+            Action::EditorSaveAll => "Editor: Save All",
+            Action::EditorCloseTab => "Editor: Close Tab",
+            Action::EditorFindReplace => "Editor: Find and Replace",
+            Action::EditorToggleComment => "Editor: Toggle Comment",
+            Action::FilesNewFile => "Files: New File",
+            Action::FilesNewFolder => "Files: New Folder",
         }
     }
 
@@ -634,6 +663,16 @@ fn default_combos(platform: Platform) -> [Option<Combo>; Action::COUNT] {
         Some((ch('g'), secondary)),
         // SPEC 17: git_commit, git_checkout, git_sync, git_fetch,
         // git_generate_message, git_output (configurable, none by default).
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        // SPEC 18: editor_* and files_new_* (editor shortcuts work natively
+        // when the editor is focused; globally configurable without stealing
+        // terminal keys).
+        None,
         None,
         None,
         None,
@@ -1140,8 +1179,9 @@ mod tests {
             );
             // SPEC 09: open_stats, pause_history, clear_history and
             // reset_stats have no default shortcut; nor clear_saved_session
-            // (SPEC 14); nor the six git_* actions (SPEC 17).
-            let unbound = 11;
+            // (SPEC 14); nor the six git_* actions (SPEC 17); nor the seven
+            // editor_*/files_new_* actions (SPEC 18).
+            let unbound = 18;
             let expected = match platform {
                 // copy_or_interrupt and paste_or_literal are None on macOS.
                 Platform::Macos => Action::COUNT - unbound - 2,

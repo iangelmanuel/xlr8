@@ -192,7 +192,15 @@ impl TabSnapshot {
     }
 }
 
-/// The file or diff a tab had open.
+/// One open tab inside an editor window snapshot (SPEC 18).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorTabSnapshot {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub top_line: u32,
+}
+
+/// The file(s) or diff a tab had open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewSnapshot {
@@ -200,6 +208,10 @@ pub enum ViewSnapshot {
         path: PathBuf,
         #[serde(default)]
         top_line: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tabs: Vec<EditorTabSnapshot>,
+        #[serde(default)]
+        active_tab: usize,
     },
     Diff {
         path: PathBuf,
@@ -464,6 +476,8 @@ mod tests {
                     view: Some(ViewSnapshot::File {
                         path: PathBuf::from("/home/me/notes.md"),
                         top_line: 40,
+                        tabs: Vec::new(),
+                        active_tab: 0,
                     }),
                     output_lines: 0,
                     group: None,
@@ -628,5 +642,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn view_snapshot_file_supports_v1_and_multitab() {
+        // v1 single-file snapshot deserializes cleanly with empty `tabs`.
+        let v1 = r#"{"kind":"file","path":"/tmp/a.rs","top_line":12}"#;
+        let parsed: ViewSnapshot = serde_json::from_str(v1).expect("parse v1");
+        assert_eq!(
+            parsed,
+            ViewSnapshot::File {
+                path: PathBuf::from("/tmp/a.rs"),
+                top_line: 12,
+                tabs: Vec::new(),
+                active_tab: 0,
+            }
+        );
+
+        // Multi-tab snapshot round-trips every tab and active index.
+        let multi = ViewSnapshot::File {
+            path: PathBuf::from("/tmp/b.rs"),
+            top_line: 5,
+            tabs: vec![
+                EditorTabSnapshot {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    top_line: 12,
+                },
+                EditorTabSnapshot {
+                    path: PathBuf::from("/tmp/b.rs"),
+                    top_line: 5,
+                },
+            ],
+            active_tab: 1,
+        };
+        let json = serde_json::to_string(&multi).expect("serialize");
+        let back: ViewSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, multi);
     }
 }

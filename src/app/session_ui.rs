@@ -292,32 +292,65 @@ impl App {
         self.mark_session_dirty();
     }
 
-    /// Reopens the saved file or diff of tab `id` at its saved line. A file
-    /// that no longer exists leaves the tab on its terminal (logged only).
+    /// Reopens the saved file(s) or diff of tab `id` at their saved lines.
+    /// Files that no longer exist are skipped; if none exist, the tab stays
+    /// on its terminal (logged only).
     pub(super) fn restore_view(&mut self, id: TabId, view: &ViewSnapshot) {
-        let path = match view {
-            ViewSnapshot::File { path, .. } | ViewSnapshot::Diff { path, .. } => path,
-        };
-        if !path.is_file() {
-            log::info!(
-                "session: {} no longer exists; its view was not reopened",
-                path.display()
-            );
-            return;
-        }
         let restored = match view {
-            ViewSnapshot::File { path, top_line } => {
-                let relative = self.viewer_relative(path);
-                let request = self.request_file(path.clone(), false);
-                let mut file = FileView::new(path.clone(), relative, request);
-                file.scroll_line = *top_line as f32;
-                TabView::File(Box::new(EditorWindow::single(file)))
+            ViewSnapshot::File {
+                path,
+                top_line,
+                tabs,
+                active_tab,
+            } => {
+                let entries: Vec<(&std::path::Path, u32)> = if tabs.is_empty() {
+                    vec![(path.as_path(), *top_line)]
+                } else {
+                    tabs.iter()
+                        .map(|t| (t.path.as_path(), t.top_line))
+                        .collect()
+                };
+                let mut open_tabs = Vec::new();
+                let mut restored_active = 0usize;
+                for (i, (p, line)) in entries.into_iter().enumerate() {
+                    if !p.is_file() {
+                        log::info!(
+                            "session: {} no longer exists; its view was not reopened",
+                            p.display()
+                        );
+                        continue;
+                    }
+                    if i == *active_tab {
+                        restored_active = open_tabs.len();
+                    }
+                    let relative = self.viewer_relative(p);
+                    let request = self.request_file(p.to_path_buf(), false);
+                    let mut file = FileView::new(p.to_path_buf(), relative, request);
+                    file.scroll_line = line as f32;
+                    open_tabs.push(file);
+                }
+                let Some(first) = open_tabs.first() else {
+                    return;
+                };
+                let _ = first;
+                let mut iter = open_tabs.into_iter();
+                let mut ed = EditorWindow::single(iter.next().unwrap());
+                ed.tabs.extend(iter);
+                ed.active = restored_active.min(ed.tabs.len().saturating_sub(1));
+                TabView::File(Box::new(ed))
             }
             ViewSnapshot::Diff {
                 path,
                 mode,
                 top_row,
             } => {
+                if !path.is_file() {
+                    log::info!(
+                        "session: {} no longer exists; its view was not reopened",
+                        path.display()
+                    );
+                    return;
+                }
                 let Some(root) = path
                     .ancestors()
                     .skip(1)
@@ -548,9 +581,22 @@ fn tab_meta(
         TabView::Terminal => None,
         // The Git Output window has no file to reopen.
         TabView::File(ed) if ed.is_git_output() => None,
-        TabView::File(ed) => ed.active_view().map(|view| ViewSnapshot::File {
-            path: view.path.clone(),
-            top_line: view.scroll_line.max(0.0) as u32,
+        TabView::File(ed) => ed.active_view().map(|active| {
+            let tabs: Vec<crate::restore::model::EditorTabSnapshot> = ed
+                .tabs
+                .iter()
+                .filter(|v| v.git_output.is_none())
+                .map(|v| crate::restore::model::EditorTabSnapshot {
+                    path: v.path.clone(),
+                    top_line: v.scroll_line.max(0.0) as u32,
+                })
+                .collect();
+            ViewSnapshot::File {
+                path: active.path.clone(),
+                top_line: active.scroll_line.max(0.0) as u32,
+                tabs,
+                active_tab: ed.active,
+            }
         }),
         TabView::Diff(view) => Some(ViewSnapshot::Diff {
             path: view.path.clone(),

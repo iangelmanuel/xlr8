@@ -1159,9 +1159,14 @@ impl App {
                 Action::CloseTab => Icon::Close,
                 Action::OpenSearch => Icon::Search,
                 Action::ToggleSidebar => Icon::PanelLeft,
-                Action::ToggleFiles => Icon::Folder,
+                Action::ToggleFiles | Action::FilesNewFile | Action::FilesNewFolder => Icon::Folder,
                 Action::OpenBrowser => Icon::Globe,
-                Action::OpenInEditor => Icon::FileCode,
+                Action::OpenInEditor
+                | Action::EditorSave
+                | Action::EditorSaveAll
+                | Action::EditorCloseTab
+                | Action::EditorFindReplace
+                | Action::EditorToggleComment => Icon::FileCode,
                 Action::OpenChanges
                 | Action::GitCommit
                 | Action::GitCheckout
@@ -5982,6 +5987,34 @@ impl App {
                 self.git_action(action);
                 true
             }
+            Action::EditorSave => {
+                self.editor_save_active();
+                true
+            }
+            Action::EditorSaveAll => {
+                self.editor_save_all();
+                true
+            }
+            Action::EditorCloseTab => {
+                self.editor_close_active_tab();
+                true
+            }
+            Action::EditorFindReplace => {
+                self.open_viewer_replace();
+                true
+            }
+            Action::EditorToggleComment => {
+                self.editor_toggle_comment();
+                true
+            }
+            Action::FilesNewFile => {
+                self.files_palette_new_entry(false);
+                true
+            }
+            Action::FilesNewFolder => {
+                self.files_palette_new_entry(true);
+                true
+            }
             Action::ClearSavedSession => {
                 self.clear_saved_session();
                 true
@@ -7792,8 +7825,8 @@ impl App {
                                 hunk_label: viewer_hunk.clone(),
                                 window: focused_window,
                                 focused: self.window_focused && matches!(self.prompt, Prompt::None),
-                                tab_size: 4,
-                                insert_spaces: true,
+                                tab_size: self.settings.config.code_editor.tab_size,
+                                insert_spaces: self.settings.config.code_editor.insert_spaces,
                             };
                             crate::ui::viewer::render_viewer(
                                 view,
@@ -8535,8 +8568,8 @@ impl App {
                                         .find(|(t, _)| *t == id)
                                         .map(|(_, w)| *w),
                                     focused: false,
-                                    tab_size: 4,
-                                    insert_spaces: true,
+                                    tab_size: self.settings.config.code_editor.tab_size,
+                                    insert_spaces: self.settings.config.code_editor.insert_spaces,
                                 };
                                 crate::ui::viewer::render_viewer(
                                     &mut tab.view,

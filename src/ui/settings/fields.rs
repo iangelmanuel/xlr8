@@ -5,10 +5,11 @@
 
 use crate::config::{
     AI_MAX_DIFF_KB_RANGE, AI_RECENT_COMMITS_RANGE, AUTO_FETCH_MINUTES_RANGE,
-    EDITOR_MAX_HEIGHT_RANGE, FONT_SIZE_RANGE, GRAPH_PAGE_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE,
-    LINE_HEIGHT_RANGE, LONG_COMMAND_SECS_RANGE, PADDING_RANGE, SCROLLBACK_RANGE,
-    SESSION_CLOSE_TIMEOUT_RANGE, SESSION_MAX_LINES_RANGE, SESSION_MAX_SAVE_DELAY_RANGE,
-    SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE, WEIGHT_RANGE,
+    CODE_EDITOR_AUTO_SAVE_DELAY_RANGE, CODE_EDITOR_TAB_SIZE_RANGE, EDITOR_MAX_HEIGHT_RANGE,
+    FONT_SIZE_RANGE, GRAPH_PAGE_SIZE_RANGE, HISTORY_MAX_ENTRIES_RANGE, LINE_HEIGHT_RANGE,
+    LONG_COMMAND_SECS_RANGE, PADDING_RANGE, SCROLLBACK_RANGE, SESSION_CLOSE_TIMEOUT_RANGE,
+    SESSION_MAX_LINES_RANGE, SESSION_MAX_SAVE_DELAY_RANGE, SIDEBAR_WIDTH_RANGE, UI_SCALE_RANGE,
+    WEIGHT_RANGE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -357,6 +358,56 @@ pub static FIELDS: &[FieldDesc] = &[
         label: "Diff view",
         help: "\"auto\" (side by side when the view is at least 160 columns wide, inline otherwise), \"inline\" or \"side_by_side\".",
         kind: Choice(&["auto", "inline", "side_by_side"]),
+    },
+    // Code Editor (SPEC 18)
+    FieldDesc {
+        path: "code_editor.tab_size",
+        page: Files,
+        label: "Tab size",
+        help: "Tab stop width in spaces (clamped to 1..=8).",
+        kind: int(CODE_EDITOR_TAB_SIZE_RANGE, 1),
+    },
+    FieldDesc {
+        path: "code_editor.insert_spaces",
+        page: Files,
+        label: "Insert spaces",
+        help: "Insert spaces when pressing Tab; `false` inserts a literal tab character.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.auto_close_brackets",
+        page: Files,
+        label: "Auto-close brackets",
+        help: "Automatically insert matching closing brackets and quotes while typing.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.auto_save",
+        page: Files,
+        label: "Auto-save",
+        help: "Automatically save modified files after typing pauses.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.auto_save_delay_ms",
+        page: Files,
+        label: "Auto-save delay (ms)",
+        help: "Milliseconds to wait after the last edit before auto-saving (clamped to 300..=10000).",
+        kind: int(CODE_EDITOR_AUTO_SAVE_DELAY_RANGE, 100),
+    },
+    FieldDesc {
+        path: "code_editor.trim_trailing_whitespace",
+        page: Files,
+        label: "Trim trailing whitespace",
+        help: "Remove trailing spaces and tabs from every line when saving.",
+        kind: Bool,
+    },
+    FieldDesc {
+        path: "code_editor.confirm_trash",
+        page: Files,
+        label: "Confirm move to trash",
+        help: "Ask for confirmation before moving files or folders to the system trash.",
+        kind: Bool,
     },
     // Session (SPEC 14)
     FieldDesc {
