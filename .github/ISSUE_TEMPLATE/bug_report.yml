@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a crash, rendering issue, or unexpected behavior in xlr8
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please check [docs/FAQ.md](https://github.com/iangelmanuel/xlr8/blob/main/docs/FAQ.md) and existing issues before opening a new one.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear and concise summary of what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. Launch xlr8
+        2. Run '...'
+        3. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: xlr8 version
+      placeholder: "e.g. v1.0.0 (or git commit hash)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (X11)
+        - Linux (Wayland)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Shell, GPU & graphics backend
+      description: Shell profile (e.g. PowerShell 7, Git Bash, zsh, fish) and GPU/driver if relevant.
+      placeholder: "e.g. PowerShell 7.5, RTX 4050 (Vulkan)"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or configuration snippet
+      description: Output with `RUST_LOG=xlr8=debug` or relevant lines from `config.json` (redact any secrets).
+      render: text
