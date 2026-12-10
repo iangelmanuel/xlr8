@@ -338,8 +338,8 @@ pub struct FilesBenchReport {
     pub ui_frame_p99_during_index_ms: f64,
 }
 
-/// `--bench perf` results (SPEC 20): startup, idle RAM/CPU/threads, binary size
-/// and Tab completion latency.
+/// `--bench perf` results (SPEC 20, SPEC 21): startup, idle RAM/CPU/threads
+/// (1 tab and 10 tabs), binary size and Tab completion latency.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PerfMetrics {
     pub binary_bytes: u64,
@@ -347,6 +347,8 @@ pub struct PerfMetrics {
     pub startup_pty_resizes: u32,
     pub idle_rss_bytes: u64,
     pub idle_private_bytes: u64,
+    pub idle_10_tabs_rss_bytes: u64,
+    pub idle_10_tabs_private_bytes: u64,
     pub idle_threads: u32,
     pub idle_cpu_ms: f64,
     pub idle_cpu_pct: f64,
@@ -960,6 +962,9 @@ mod tests {
             serde_json::to_string(&BenchKind::Perf).expect("json"),
             "\"perf\""
         );
+        let perf_json = serde_json::to_string(&PerfMetrics::default()).expect("perf json");
+        assert!(perf_json.contains("\"idle_10_tabs_rss_bytes\":0"));
+        assert!(perf_json.contains("\"idle_10_tabs_private_bytes\":0"));
         assert!(current_binary_bytes() > 0);
         let m = sample_process_metrics();
         assert!(m.rss_bytes > 0);

@@ -2306,7 +2306,7 @@ impl App {
     /// Ends `--bench`: writes the report, logs it and exits.
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(run), Some(renderer), Some(tab)) =
-            (&self.bench, &self.renderer, self.tabs.active_mut())
+            (&self.bench, &self.renderer, self.tabs.active())
         else {
             return;
         };
@@ -2384,7 +2384,9 @@ impl App {
             Ok(json) => log::info!("bench: {json}"),
             Err(err) => log::error!("failed to serialize bench report: {err}"),
         }
-        tab.session.kill();
+        for tab in self.tabs.tabs_mut() {
+            tab.session.kill();
+        }
         event_loop.exit();
     }
 
@@ -7375,6 +7377,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.tidy_groups();
                 self.relayout();
+                self.bench_perf_on_tab_spawned(Instant::now());
             }
             UserEvent::SessionSaved => self.on_session_saved(event_loop),
             UserEvent::BrowserOpenFailed(message) => self.push_toast(ToastKind::Error, message),

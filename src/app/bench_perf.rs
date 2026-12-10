@@ -16,6 +16,12 @@ use crate::editor::CompletionProvider;
 const SETTLE: Duration = Duration::from_secs(6);
 /// Length of the quiet idle measurement window.
 const IDLE_WINDOW: Duration = Duration::from_secs(5);
+/// Additional tabs opened after the 1-tab idle sample (1 + 9 = 10 tabs total).
+const EXTRA_TABS: usize = 9;
+/// Safety timeout waiting for the 9 additional tabs to finish spawning.
+const TEN_TABS_SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
+/// Stabilization delay after all 10 tabs are open before sampling memory.
+const TEN_TABS_SETTLE: Duration = Duration::from_secs(2);
 /// Upper bound waiting for `suggest-worker` to answer the uncached Tab query.
 const TAB_TIMEOUT: Duration = Duration::from_secs(5);
 /// Number of directories and regular files in the synthetic Tab directory
@@ -30,6 +36,8 @@ enum Phase {
     WaitFirstFrame,
     Settle,
     Idle,
+    TenTabsSpawning,
+    TenTabsSettle,
     TabUncached,
     Done,
 }
@@ -115,7 +123,11 @@ impl App {
             Phase::Idle => {
                 run.idle_redraws = run.idle_redraws.saturating_add(1);
             }
-            Phase::Settle | Phase::TabUncached | Phase::Done => {}
+            Phase::Settle
+            | Phase::TenTabsSpawning
+            | Phase::TenTabsSettle
+            | Phase::TabUncached
+            | Phase::Done => {}
         }
     }
 
@@ -185,6 +197,30 @@ impl App {
                     idle_cpu_pct,
                     idle_redraws,
                 );
+                self.start_perf_ten_tabs(now);
+            }
+            Phase::TenTabsSpawning => {
+                log::warn!(
+                    "bench perf: timed out waiting for 10 tabs ({} open); settling anyway",
+                    self.tabs.len()
+                );
+                if let Some(run) = self.perf_run() {
+                    run.phase = Phase::TenTabsSettle;
+                    run.deadline = Some(now + TEN_TABS_SETTLE);
+                }
+            }
+            Phase::TenTabsSettle => {
+                let sample = bench::sample_process_metrics();
+                if let Some(run) = self.perf_run() {
+                    run.report.idle_10_tabs_rss_bytes = sample.rss_bytes;
+                    run.report.idle_10_tabs_private_bytes = sample.private_bytes;
+                }
+                log::info!(
+                    "bench perf: 10 tabs idle ({} open) — rss={:.2} MiB, private={:.2} MiB",
+                    self.tabs.len(),
+                    sample.rss_bytes as f64 / (1024.0 * 1024.0),
+                    sample.private_bytes as f64 / (1024.0 * 1024.0),
+                );
                 self.start_perf_tab_bench(event_loop);
             }
             Phase::TabUncached => {
@@ -197,6 +233,34 @@ impl App {
                 self.finish_bench(event_loop);
             }
             Phase::WaitFirstFrame | Phase::Done => {}
+        }
+    }
+
+    fn start_perf_ten_tabs(&mut self, now: Instant) {
+        let profile = self.default_profile();
+        if let Some(run) = self.perf_run() {
+            run.phase = Phase::TenTabsSpawning;
+            run.deadline = Some(now + TEN_TABS_SPAWN_TIMEOUT);
+        }
+        log::info!("bench perf: spawning {EXTRA_TABS} additional tabs…");
+        for _ in 0..EXTRA_TABS {
+            self.spawn_tab(profile.clone());
+        }
+    }
+
+    /// Called from `UserEvent::TabSpawned` once a new tab has been added.
+    pub(super) fn bench_perf_on_tab_spawned(&mut self, now: Instant) {
+        let waiting = self
+            .bench
+            .as_ref()
+            .and_then(|r| r.perf.as_ref())
+            .is_some_and(|p| p.phase == Phase::TenTabsSpawning);
+        if waiting
+            && self.tabs.len() > EXTRA_TABS
+            && let Some(run) = self.perf_run()
+        {
+            run.phase = Phase::TenTabsSettle;
+            run.deadline = Some(now + TEN_TABS_SETTLE);
         }
     }
 
