@@ -17,6 +17,7 @@ use crate::files::document::{Document, OpenError};
 use crate::files::highlight::{HighlightRequest, HighlightWorker, StyledSpan};
 use crate::files::worker::{FsRequest, FsWorker};
 use crate::input::Mods;
+use crate::lint::worker::{LintRequest, LintWorker};
 use crate::ui::anim::{self, AnimKey, Easing, MotionKind};
 use crate::ui::confirm_dialog::{self, ConfirmDialog, DialogButton};
 use crate::ui::context_menu::{ContextMenu, MenuItem};
@@ -33,6 +34,8 @@ use crate::ui::widgets::ButtonKind;
 const WHEEL_LINES: f32 = 3.0;
 /// Debounce window before sending an incremental highlight update after edits.
 const HIGHLIGHT_DEBOUNCE: Duration = Duration::from_millis(30);
+/// Debounce window before running in-process syntax validation after edits (SPEC 19).
+const LOCAL_LINT_DEBOUNCE: Duration = Duration::from_millis(200);
 /// Window after our own atomic save during which watcher reloads for that path
 /// are suppressed so we do not show a false «Changed on disk» banner.
 const SELF_SAVE_SUPPRESS: Duration = Duration::from_millis(1500);
@@ -166,12 +169,34 @@ impl App {
         let loaded_hl = view.apply_loaded(result);
         let changed = view.doc_id != before;
         let research = changed && view.search.as_ref().is_some_and(|s| !s.query.is_empty());
+        let mut initial_local_lint: Option<(u64, u64, PathBuf, std::sync::Arc<str>)> = None;
         if changed {
             view.highlight_due = None;
             view.auto_save_due = None;
+            view.local_lint_due = None;
+            view.local_diagnostics.clear();
+            view.cli_diagnostics.clear();
+            view.cli_diagnostics_stale = false;
+            view.cli_linting = false;
+            view.formatting = false;
+            view.format_then_save = false;
             // A new text: the worker highlights it from scratch.
             let close = view.highlight.reset();
-            view.highlight.version = view.buffer.as_ref().map_or(0, |b| b.version);
+            let version = view.buffer.as_ref().map_or(0, |b| b.version);
+            view.highlight.version = version;
+            if self.settings.config.code_editor.local_validation
+                && view.git_output.is_none()
+                && let Some(doc_id) = view.doc_id
+            {
+                let text = if let Some(buf) = &view.buffer {
+                    buf.to_arc_text_and_line_starts().0
+                } else if let Some(doc) = &view.doc {
+                    doc.text.clone()
+                } else {
+                    std::sync::Arc::from("")
+                };
+                initial_local_lint = Some((doc_id, version, view.path.clone(), text));
+            }
             let open = match loaded_hl {
                 Some(hl) if !hl.plain => {
                     view.highlight.doc = Some(hl.doc);
@@ -193,10 +218,24 @@ impl App {
                 .get_or_insert_with(|| HighlightWorker::spawn(proxy.clone()));
             if let Some(doc) = close {
                 worker.request(HighlightRequest::Close { doc });
+                if let Some(lw) = &self.lint_worker {
+                    lw.send(LintRequest::CancelDoc { doc });
+                }
             }
             if let Some(open) = open {
                 worker.request(open);
             }
+        }
+        if let Some((doc, version, path, text)) = initial_local_lint {
+            let proxy = &self.proxy;
+            self.lint_worker
+                .get_or_insert_with(|| LintWorker::spawn(proxy.clone()))
+                .send(LintRequest::ValidateLocal {
+                    doc,
+                    version,
+                    path,
+                    text,
+                });
         }
         // The matches of a changed text are found again (only the active
         // view searches).
@@ -227,8 +266,13 @@ impl App {
             TabView::Terminal => Vec::new(),
         };
         if let Some(worker) = &self.highlight_worker {
-            for doc in docs {
-                worker.request(HighlightRequest::Close { doc });
+            for doc in &docs {
+                worker.request(HighlightRequest::Close { doc: *doc });
+            }
+        }
+        if let Some(worker) = &self.lint_worker {
+            for doc in &docs {
+                worker.send(LintRequest::CancelDoc { doc: *doc });
             }
         }
     }
@@ -922,6 +966,10 @@ impl App {
                     self.editor_run_linter();
                     return true;
                 }
+                crate::bindings::Action::EditorFormat => {
+                    self.editor_format_active();
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -963,6 +1011,16 @@ impl App {
                 if primary && mods.shift() && !mods.alt() && c.eq_ignore_ascii_case("m") =>
             {
                 self.editor_toggle_problems();
+                return true;
+            }
+            Key::Character(c)
+                if mods.shift()
+                    && mods.alt()
+                    && !mods.ctrl()
+                    && !mods.super_key()
+                    && c.eq_ignore_ascii_case("f") =>
+            {
+                self.editor_format_active();
                 return true;
             }
             Key::Character(c)
@@ -1969,6 +2027,7 @@ impl App {
     fn note_active_buffer_edited(&mut self, edited_from_line: usize) {
         let now = Instant::now();
         let auto_save = self.editor_auto_save_delay();
+        let local_validation = self.settings.config.code_editor.local_validation;
         let mut rerun_search = false;
         if let Some(view) = self.active_file_view_mut()
             && let Some(buf) = &view.buffer
@@ -1981,6 +2040,15 @@ impl App {
                 Some((_, prev_line)) => (hl_deadline, prev_line.min(edited_from_line)),
                 None => (hl_deadline, edited_from_line),
             });
+            if !view.cli_diagnostics.is_empty() {
+                view.cli_diagnostics_stale = true;
+            }
+            if local_validation {
+                view.local_lint_due = Some(now + LOCAL_LINT_DEBOUNCE);
+            } else {
+                view.local_lint_due = None;
+                view.local_diagnostics.clear();
+            }
             if let Some(delay) = auto_save {
                 view.auto_save_due = Some(now + delay);
             }
@@ -2045,7 +2113,9 @@ impl App {
     pub(super) fn editor_timers_tick(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut hl_updates: Vec<HighlightRequest> = Vec::new();
+        let mut local_lints: Vec<LintRequest> = Vec::new();
         let mut to_save: Vec<(TabId, usize)> = Vec::new();
+        let local_validation = self.settings.config.code_editor.local_validation;
 
         for tab in self.tabs.tabs_mut() {
             let pane_id = tab.id;
@@ -2081,6 +2151,26 @@ impl App {
                         next = Some(next.map_or(deadline, |cur| cur.min(deadline)));
                     }
                 }
+                if let Some(deadline) = view.local_lint_due {
+                    if !local_validation {
+                        view.local_lint_due = None;
+                    } else if now >= deadline {
+                        view.local_lint_due = None;
+                        if let (Some(buf), Some(doc_id)) = (&view.buffer, view.doc_id)
+                            && view.git_output.is_none()
+                        {
+                            let (text, _) = buf.to_arc_text_and_line_starts();
+                            local_lints.push(LintRequest::ValidateLocal {
+                                doc: doc_id,
+                                version: buf.version,
+                                path: view.path.clone(),
+                                text,
+                            });
+                        }
+                    } else {
+                        next = Some(next.map_or(deadline, |cur| cur.min(deadline)));
+                    }
+                }
                 if let Some(deadline) = view.auto_save_due {
                     if now >= deadline {
                         view.auto_save_due = None;
@@ -2103,6 +2193,15 @@ impl App {
                 worker.request(req);
             }
         }
+        if !local_lints.is_empty() {
+            let proxy = &self.proxy;
+            let worker = self
+                .lint_worker
+                .get_or_insert_with(|| LintWorker::spawn(proxy.clone()));
+            for req in local_lints {
+                worker.send(req);
+            }
+        }
         for (pane_id, idx) in to_save {
             self.save_editor_tab(pane_id, idx);
         }
@@ -2114,6 +2213,8 @@ impl App {
     }
 
     /// Saves the active editor tab atomically via `fs-worker` (`Ctrl+S`).
+    /// When `code_editor.format_on_save` is enabled, formats the buffer first
+    /// and writes to disk once formatting finishes.
     pub(super) fn editor_save_active(&mut self) {
         let Some((pane_id, idx)) = self
             .active_tab()
@@ -2121,6 +2222,11 @@ impl App {
         else {
             return;
         };
+        if self.settings.config.code_editor.format_on_save
+            && self.start_format_tab(pane_id, idx, true)
+        {
+            return;
+        }
         self.save_editor_tab(pane_id, idx);
     }
 
@@ -2217,6 +2323,9 @@ impl App {
                             }
                         }
                     }
+                }
+                if self.settings.config.code_editor.lint_on_save {
+                    self.trigger_cli_lint_for_path(&path);
                 }
                 if self.editor_saves.is_empty()
                     && let Some(action) = self.editor_close_after_save.take()
@@ -2633,8 +2742,308 @@ impl App {
         }
     }
 
-    /// Manually runs the external CLI linter for the active file (wired in Step 8).
-    pub(super) fn editor_run_linter(&mut self) {}
+    /// Manually runs the external CLI linter for the active file (`Editor: Run Linter`
+    /// or the Refresh button in the Problems tray).
+    pub(super) fn editor_run_linter(&mut self) {
+        let path = self
+            .active_file_view()
+            .filter(|v| v.git_output.is_none() && v.is_loaded())
+            .map(|v| v.path.clone());
+        if let Some(path) = path {
+            self.trigger_cli_lint_for_path(&path);
+        }
+    }
+
+    /// Launches a CLI linter job on `lint-worker` for all open editor views of `path`.
+    fn trigger_cli_lint_for_path(&mut self, path: &std::path::Path) {
+        let project_root = self.sidebar.files.tree.as_ref().map(|t| t.root.clone());
+        let overrides = self.settings.config.code_editor.linters.clone();
+        let mut requests = Vec::new();
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut() {
+                for view in &mut ed.tabs {
+                    if view.path == path
+                        && view.git_output.is_none()
+                        && let Some(doc_id) = view.doc_id
+                    {
+                        self.viewer_request += 1;
+                        let request = self.viewer_request;
+                        view.cli_lint_request = request;
+                        view.cli_linting = true;
+                        requests.push(LintRequest::RunCli {
+                            request,
+                            doc: doc_id,
+                            path: view.path.clone(),
+                            project_root: project_root.clone(),
+                            overrides: overrides.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if !requests.is_empty() {
+            let proxy = &self.proxy;
+            let worker = self
+                .lint_worker
+                .get_or_insert_with(|| LintWorker::spawn(proxy.clone()));
+            for req in requests {
+                worker.send(req);
+            }
+            self.schedule_redraw();
+        }
+    }
+
+    /// Formats the active editable document via stdin/stdout (`Shift+Alt+F`).
+    pub(super) fn editor_format_active(&mut self) {
+        let Some((pane_id, idx)) = self
+            .active_tab()
+            .and_then(|t| t.view.editor().map(|ed| (t.id, ed.active)))
+        else {
+            return;
+        };
+        let _ = self.start_format_tab(pane_id, idx, false);
+    }
+
+    /// Dispatches a `LintRequest::Format` for `(pane_id, index)`.
+    /// Returns `true` if a format job was started.
+    fn start_format_tab(&mut self, pane_id: TabId, index: usize, then_save: bool) -> bool {
+        let project_root = self.sidebar.files.tree.as_ref().map(|t| t.root.clone());
+        let overrides = self.settings.config.code_editor.formatters.clone();
+        self.viewer_request += 1;
+        let request = self.viewer_request;
+
+        let payload = self
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .find(|t| t.id == pane_id)
+            .and_then(|t| t.view.editor_mut())
+            .and_then(|ed| ed.tabs.get_mut(index))
+            .and_then(|view| {
+                if !view.is_editable() || view.git_output.is_some() || view.formatting {
+                    return None;
+                }
+                let doc_id = view.doc_id?;
+                let buf = view.buffer.as_ref()?;
+                if then_save
+                    && !buf.is_dirty()
+                    && buf.external_state != ExternalFileState::DeletedOnDisk
+                {
+                    return None;
+                }
+                let (text_arc, _) = buf.to_arc_text_and_line_starts();
+                view.formatting = true;
+                view.format_request = request;
+                view.format_then_save = then_save;
+                Some((doc_id, buf.version, view.path.clone(), text_arc.to_string()))
+            });
+
+        let Some((doc, version, path, text)) = payload else {
+            return false;
+        };
+        let proxy = &self.proxy;
+        self.lint_worker
+            .get_or_insert_with(|| LintWorker::spawn(proxy.clone()))
+            .send(LintRequest::Format {
+                request,
+                doc,
+                version,
+                path,
+                project_root,
+                text,
+                overrides,
+            });
+        self.schedule_redraw();
+        true
+    }
+
+    /// `UserEvent::LocalDiagnosticsReady`: applies local syntax diagnostics if
+    /// the buffer version still matches.
+    pub(super) fn on_local_diagnostics_ready(
+        &mut self,
+        doc: crate::lint::DocId,
+        version: u64,
+        diagnostics: Vec<crate::lint::Diagnostic>,
+    ) {
+        if !self.settings.config.code_editor.local_validation {
+            return;
+        }
+        let mut updated = false;
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut() {
+                for view in &mut ed.tabs {
+                    if view.doc_id == Some(doc) {
+                        let cur_ver = view.buffer.as_ref().map_or(0, |b| b.version);
+                        if cur_ver == version {
+                            view.local_diagnostics = diagnostics.clone();
+                            updated = true;
+                        }
+                    }
+                }
+            }
+        }
+        if updated {
+            self.schedule_redraw();
+        }
+    }
+
+    /// `UserEvent::CliDiagnosticsReady`: applies external CLI linter diagnostics
+    /// for the latest request of `doc`.
+    pub(super) fn on_cli_diagnostics_ready(
+        &mut self,
+        request: u64,
+        doc: crate::lint::DocId,
+        _tool: Option<String>,
+        diagnostics: Vec<crate::lint::Diagnostic>,
+        error: Option<String>,
+    ) {
+        let mut matched = false;
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut() {
+                for view in &mut ed.tabs {
+                    if view.doc_id == Some(doc) && view.cli_lint_request == request {
+                        view.cli_linting = false;
+                        if error.is_none() {
+                            view.cli_diagnostics = diagnostics.clone();
+                            view.cli_diagnostics_stale = false;
+                        }
+                        matched = true;
+                    }
+                }
+            }
+        }
+        if matched {
+            if let Some(err) = error {
+                self.push_toast(ToastKind::Warning, format!("Linter: {err}"));
+            }
+            self.schedule_redraw();
+        }
+    }
+
+    /// `UserEvent::DocumentFormatted`: applies formatted text as a single undoable
+    /// operation if the buffer version has not changed, and completes any pending
+    /// `format_on_save`.
+    pub(super) fn on_document_formatted(
+        &mut self,
+        request: u64,
+        doc: crate::lint::DocId,
+        version: u64,
+        tool: String,
+        result: Result<String, String>,
+    ) {
+        let mut save_target: Option<(TabId, usize)> = None;
+        let mut toast: Option<(ToastKind, String)> = None;
+        let mut edited_active = false;
+        let active_tab_id = self.active_tab().map(|t| t.id);
+
+        for tab in self.tabs.tabs_mut() {
+            let pane_id = tab.id;
+            let Some(ed) = tab.view.editor_mut() else {
+                continue;
+            };
+            let active_idx = ed.active;
+            for (idx, view) in ed.tabs.iter_mut().enumerate() {
+                if view.doc_id == Some(doc) && view.format_request == request {
+                    view.formatting = false;
+                    let then_save = std::mem::take(&mut view.format_then_save);
+                    if then_save {
+                        save_target = Some((pane_id, idx));
+                    }
+                    let Some(buf) = view.buffer.as_mut() else {
+                        break;
+                    };
+                    if buf.version != version {
+                        toast = Some((
+                            ToastKind::Info,
+                            "Format discarded: document was edited while formatting".to_string(),
+                        ));
+                        break;
+                    }
+                    match &result {
+                        Ok(formatted) => {
+                            if buf.apply_formatted_text(formatted) {
+                                view.highlight.invalidate_from(0, buf.version);
+                                view.highlight_due = Some((Instant::now() + HIGHLIGHT_DEBOUNCE, 0));
+                                if !view.cli_diagnostics.is_empty() {
+                                    view.cli_diagnostics_stale = true;
+                                }
+                                if self.settings.config.code_editor.local_validation {
+                                    view.local_lint_due =
+                                        Some(Instant::now() + LOCAL_LINT_DEBOUNCE);
+                                }
+                                if active_tab_id == Some(pane_id) && idx == active_idx {
+                                    edited_active = true;
+                                }
+                            }
+                            if !then_save && !tool.is_empty() {
+                                toast = Some((ToastKind::Info, format!("Formatted with {tool}")));
+                            }
+                        }
+                        Err(msg) => {
+                            // On format_on_save, don't block saving when no formatter is installed.
+                            if !then_save || !tool.is_empty() {
+                                toast = Some((ToastKind::Warning, msg.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if edited_active {
+            self.ensure_editor_cursor_visible();
+        }
+        if let Some((kind, msg)) = toast {
+            self.push_toast(kind, msg);
+        }
+        if let Some((pane_id, idx)) = save_target {
+            self.save_editor_tab(pane_id, idx);
+        }
+        self.schedule_redraw();
+    }
+
+    /// Immediately applies hot-reloaded `code_editor` lint/validation config changes
+    /// without requiring a restart.
+    pub(super) fn on_editor_lint_config_changed(&mut self) {
+        let local_on = self.settings.config.code_editor.local_validation;
+        let mut to_validate = Vec::new();
+        for tab in self.tabs.tabs_mut() {
+            if let Some(ed) = tab.view.editor_mut() {
+                for view in &mut ed.tabs {
+                    if !local_on {
+                        view.local_lint_due = None;
+                        view.local_diagnostics.clear();
+                    } else if view.git_output.is_none()
+                        && let Some(doc_id) = view.doc_id
+                    {
+                        let (version, text) = if let Some(buf) = &view.buffer {
+                            (buf.version, buf.to_arc_text_and_line_starts().0)
+                        } else if let Some(doc) = &view.doc {
+                            (0, doc.text.clone())
+                        } else {
+                            continue;
+                        };
+                        to_validate.push(LintRequest::ValidateLocal {
+                            doc: doc_id,
+                            version,
+                            path: view.path.clone(),
+                            text,
+                        });
+                    }
+                }
+            }
+        }
+        if !to_validate.is_empty() {
+            let proxy = &self.proxy;
+            let worker = self
+                .lint_worker
+                .get_or_insert_with(|| LintWorker::spawn(proxy.clone()));
+            for req in to_validate {
+                worker.send(req);
+            }
+        }
+        self.schedule_redraw();
+    }
 }
 
 fn dirty_confirm_copy(names: &[String]) -> (String, String) {

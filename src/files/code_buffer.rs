@@ -1402,6 +1402,33 @@ impl CodeBuffer {
         Some(self.replace_span(start, end, replacement, false))
     }
 
+    /// Replaces the entire buffer with `formatted` as a **single undoable step**,
+    /// preserving the approximate cursor line and clamping the column.
+    /// Returns `true` if the buffer content actually changed.
+    pub fn apply_formatted_text(&mut self, formatted: &str) -> bool {
+        let normalized = formatted.replace("\r\n", "\n");
+        let current = self.lines.join("\n");
+        if current == normalized {
+            return false;
+        }
+        let prev_line = self.cursor.line;
+        let prev_byte_col = self.cursor.byte_col;
+        let last_line = self.lines.len().saturating_sub(1);
+        let end = CursorPos::new(last_line, self.lines[last_line].len());
+        self.break_undo_group();
+        self.replace_span(CursorPos::new(0, 0), end, &normalized, false);
+        self.break_undo_group();
+        let new_line = prev_line.min(self.lines.len().saturating_sub(1));
+        let line_str = &self.lines[new_line];
+        let mut new_col = prev_byte_col.min(line_str.len());
+        while new_col > 0 && !line_str.is_char_boundary(new_col) {
+            new_col -= 1;
+        }
+        self.cursor = CursorPos::new(new_line, new_col);
+        self.anchor = None;
+        true
+    }
+
     /// Replaces every non-overlapping occurrence of `needle` with
     /// `replacement` across the entire buffer in a **single undo step**.
     /// Returns `(replaced_count, earliest_edited_line)`.
@@ -2020,6 +2047,29 @@ mod tests {
         // One undo restores all 3 replacements at once.
         buf.undo();
         assert_eq!(buf.lines, vec!["foo Bar", "FOO baz", "foo"]);
+        assert!(!buf.is_dirty());
+    }
+
+    #[test]
+    fn apply_formatted_text_is_single_undo_step() {
+        let mut buf =
+            CodeBuffer::from_str_with_meta("fn main(){let x=1;\nprintln!(\"{x}\");}\n", None);
+        buf.set_cursor(CursorPos::new(1, 3), false);
+        assert!(
+            buf.apply_formatted_text("fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n")
+        );
+        assert_eq!(buf.cursor.line, 1);
+        assert!(buf.is_dirty());
+        // No-op when text is already formatted.
+        assert!(
+            !buf.apply_formatted_text("fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n")
+        );
+        // Single undo restores the unformatted buffer completely.
+        buf.undo();
+        assert_eq!(
+            buf.lines,
+            vec!["fn main(){let x=1;", "println!(\"{x}\");}", ""]
+        );
         assert!(!buf.is_dirty());
     }
 }

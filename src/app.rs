@@ -215,6 +215,8 @@ pub struct App {
     viewer_dragging: bool,
     /// `highlight-worker`, started with the first file opened.
     highlight_worker: Option<crate::files::highlight::HighlightWorker>,
+    /// `lint-worker`, started lazily on the first lint or format request (SPEC 19).
+    lint_worker: Option<crate::lint::worker::LintWorker>,
     /// `diff-worker`, started with the first diff opened.
     diff_worker: Option<crate::files::diff::DiffWorker>,
     /// The diff layout picked with `Alt+V` or the button, for this run of
@@ -785,6 +787,7 @@ impl App {
             viewer_request: 0,
             viewer_dragging: false,
             highlight_worker: None,
+            lint_worker: None,
             diff_worker: None,
             diff_layout_choice: None,
             changes: None,
@@ -6171,7 +6174,11 @@ impl App {
                 self.editor_run_linter();
                 true
             }
-            Action::EditorFormat | Action::EditorTriggerCompletion => true,
+            Action::EditorFormat => {
+                self.editor_format_active();
+                true
+            }
+            Action::EditorTriggerCompletion => true,
             Action::FilesNewFile => {
                 self.files_palette_new_entry(false);
                 true
@@ -7121,6 +7128,7 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     self.push_toast(ToastKind::Warning, text);
                 }
+                self.on_editor_lint_config_changed();
                 if let Some(state) = &mut self.settings_ui {
                     state.set_values(
                         serde_json::to_value(&self.settings.config).unwrap_or_default(),
@@ -7283,9 +7291,25 @@ impl ApplicationHandler<UserEvent> for App {
                 lines,
                 plain,
             } => self.on_highlighted(doc, version, lines, plain),
-            UserEvent::LocalDiagnosticsReady { .. }
-            | UserEvent::CliDiagnosticsReady { .. }
-            | UserEvent::DocumentFormatted { .. } => {}
+            UserEvent::LocalDiagnosticsReady {
+                doc,
+                version,
+                diagnostics,
+            } => self.on_local_diagnostics_ready(doc, version, diagnostics),
+            UserEvent::CliDiagnosticsReady {
+                request,
+                doc,
+                tool,
+                diagnostics,
+                error,
+            } => self.on_cli_diagnostics_ready(request, doc, tool, diagnostics, error),
+            UserEvent::DocumentFormatted {
+                request,
+                doc,
+                version,
+                tool,
+                result,
+            } => self.on_document_formatted(request, doc, version, tool, result),
             UserEvent::FileSaved {
                 request,
                 path,
