@@ -229,6 +229,14 @@ If `xlr8` is useful in your daily workflow and you'd like to support its develop
   </a>
 </p>
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Signed artifacts:** Official Windows release binaries (`xlr8.exe` and `xlr8-v*-windows-x86_64.msi`) built from tagged releases (`v*.*.*`) via GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+- **Team roles (Committers, Reviewers, and Approvers):** [@iangelmanuel](https://github.com/iangelmanuel) (Angel De La Torre).
+- **Privacy policy:** `xlr8` does not collect, store, or transmit any telemetry, analytics, or personal data. All configuration, history, session state, and usage statistics remain local to the user's machine. The only optional outbound network request is to OpenRouter when the user explicitly configures their own API key (stored in the OS credential manager) to generate Git commit messages.
+
 ## License
 
 `xlr8` is released under the [MIT License](LICENSE). Third-party asset and crate notices are consolidated in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
