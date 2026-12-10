@@ -6,6 +6,8 @@
 //! posts [`UserEvent::AppUsageUpdated`] to the event loop without ever
 //! blocking the UI thread.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -112,11 +114,23 @@ fn format_bytes_detailed(bytes: u64) -> String {
 pub struct UsageMonitor {
     /// Dropping this sender wakes the sampler thread immediately so it exits.
     stop_tx: Option<Sender<()>>,
+    /// Monotonic count of frames presented by the UI; when unchanged between
+    /// samples, the app submitted no GPU work so expensive PDH queries can be
+    /// skipped at rest (SPEC 20).
+    frames: Arc<AtomicU64>,
 }
 
 impl UsageMonitor {
     pub fn new() -> Self {
-        Self { stop_tx: None }
+        Self {
+            stop_tx: None,
+            frames: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Records that a GPU frame was presented (lock-free atomic increment).
+    pub fn note_frame(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Starts or stops the background sampler thread to match `enabled`.
@@ -125,12 +139,14 @@ impl UsageMonitor {
             (true, false) => {
                 let (tx, rx) = mpsc::channel::<()>();
                 let proxy = proxy.clone();
+                let frames = Arc::clone(&self.frames);
                 let res = std::thread::Builder::new()
                     .name("app-usage".to_owned())
                     .spawn(move || {
                         let mut sampler = platform::Sampler::new();
+                        let mut last_frames = frames.load(Ordering::Relaxed);
                         // Emit initial RAM reading right away (CPU/GPU baseline established).
-                        let mut last_sent = sampler.sample();
+                        let mut last_sent = sampler.sample(true);
                         if proxy
                             .send_event(UserEvent::AppUsageUpdated(last_sent))
                             .is_err()
@@ -147,7 +163,10 @@ impl UsageMonitor {
                             };
                             match rx.recv_timeout(wait) {
                                 Err(RecvTimeoutError::Timeout) => {
-                                    let snap = sampler.sample();
+                                    let curr_frames = frames.load(Ordering::Relaxed);
+                                    let gpu_active = curr_frames != last_frames;
+                                    last_frames = curr_frames;
+                                    let snap = sampler.sample(gpu_active);
                                     if !snap.same_display(&last_sent) {
                                         last_sent = snap;
                                         if proxy
@@ -320,7 +339,7 @@ mod platform {
             }
         }
 
-        pub fn sample(&mut self) -> AppUsage {
+        pub fn sample(&mut self, gpu_active: bool) -> AppUsage {
             let now = Instant::now();
             let cpu_100ns = read_process_cpu_100ns();
             let cpu_pct = match (self.last_cpu_100ns, self.last_instant, cpu_100ns) {
@@ -339,7 +358,11 @@ mod platform {
             self.last_instant = Some(now);
 
             let ram_bytes = read_working_set_bytes();
-            let gpu_pct = self.gpu.as_mut().and_then(PdhGpu::sample);
+            let gpu_pct = if gpu_active {
+                self.gpu.as_mut().and_then(PdhGpu::sample)
+            } else {
+                self.gpu.as_ref().map(|_| 0.0)
+            };
 
             AppUsage {
                 cpu_pct,
@@ -414,10 +437,14 @@ mod platform {
             }
         }
 
-        pub fn sample(&mut self) -> AppUsage {
+        pub fn sample(&mut self, gpu_active: bool) -> AppUsage {
             let now = Instant::now();
             let cpu_us = read_rusage_cpu_us();
-            let gpu_ns = read_drm_fdinfo_ns();
+            let gpu_ns = if gpu_active {
+                read_drm_fdinfo_ns()
+            } else {
+                self.last_gpu_ns
+            };
             let dt = self
                 .last_instant
                 .map(|prev| now.duration_since(prev).as_secs_f64())
@@ -543,7 +570,7 @@ mod platform {
             }
         }
 
-        pub fn sample(&mut self) -> AppUsage {
+        pub fn sample(&mut self, _gpu_active: bool) -> AppUsage {
             let now = Instant::now();
             let (cpu_us, max_rss) = read_rusage();
             let cpu_pct = match (self.last_cpu_us, self.last_instant, cpu_us) {
@@ -631,7 +658,7 @@ mod platform {
             Self
         }
 
-        pub fn sample(&mut self) -> AppUsage {
+        pub fn sample(&mut self, _gpu_active: bool) -> AppUsage {
             AppUsage::default()
         }
     }
@@ -662,7 +689,7 @@ mod tests {
     #[test]
     fn sampler_reports_nonzero_ram() {
         let mut s = platform::Sampler::new();
-        let snap = s.sample();
+        let snap = s.sample(true);
         assert!(snap.ram_bytes > 0, "expected non-zero process RAM");
         assert!((0.0..=100.0).contains(&snap.cpu_pct));
     }

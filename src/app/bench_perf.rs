@@ -11,9 +11,9 @@ use super::App;
 use crate::bench::{self, PerfMetrics};
 use crate::editor::CompletionProvider;
 
-/// Wait after the first frame so the shell finishes starting up before the
-/// idle window begins (matches the SPEC 20 T+4..9 s baseline).
-const SETTLE: Duration = Duration::from_secs(4);
+/// Wait after the first frame so the shell finishes starting up and the 5 s
+/// cursor-blink idle timer expires before the quiet idle window begins.
+const SETTLE: Duration = Duration::from_secs(6);
 /// Length of the quiet idle measurement window.
 const IDLE_WINDOW: Duration = Duration::from_secs(5);
 /// Upper bound waiting for `suggest-worker` to answer the uncached Tab query.

@@ -2160,6 +2160,7 @@ impl App {
     /// Runs after every `present`: records the first frame and drives
     /// `--bench typing`.
     fn after_present(&mut self, event_loop: &ActiveEventLoop) {
+        self.usage_monitor.note_frame();
         // The browser's native view follows the panel drawn (SPEC 14).
         self.sync_webview();
         let now = Instant::now();
@@ -7639,7 +7640,11 @@ impl App {
                     renderer.resize(size);
                     renderer.set_insets(insets);
                 }
-                self.resize_session(size);
+                // Coalesce transient pre-first-frame OS resize events so ConPTY
+                // isn't spammed before the initial frame settles (SPEC 20).
+                if self.first_frame.is_some() {
+                    self.resize_session(size);
+                }
                 self.schedule_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -7734,7 +7739,9 @@ impl App {
                     self.solo.is_none(),
                 );
                 let insets_changed = self.renderer.as_mut().is_some_and(|r| r.set_insets(insets));
-                if insets_changed && let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                if (insets_changed || self.first_frame.is_none())
+                    && let Some(size) = self.window.as_ref().map(|w| w.inner_size())
+                {
                     self.resize_session(size);
                 }
                 let sidebar_sections = self.sidebar_sections();

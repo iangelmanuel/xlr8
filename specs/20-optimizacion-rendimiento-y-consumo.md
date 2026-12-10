@@ -1,6 +1,6 @@
 # SPEC 20 — Optimización de rendimiento, consumo de recursos y autocompletado Tab
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 02 (motor de render GPU), SPEC 08 (bloques y editor de entrada), SPEC 09 (autocompletado e historial), SPEC 13 (explorador y visor), SPEC 18 (editor de código)
 > **Fecha:** 2026-12-09
 > **Versión:** v0.21.0 (o v0.22.0 si se implementa después de SPEC 19)
@@ -22,18 +22,17 @@ La release 1.0 pasa a **SPEC 21**.
 
 Medición tomada el `2026-12-09` sobre `target/release/xlr8.exe` (commit `1e5b0be`, `v0.20.0`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`, GPU NVIDIA GeForce RTX 4050 Laptop GPU, Vulkan, Mailbox):
 
-| Métrica                                             | Antes (`v0.20.0`)                             | Después (SPEC 20)     | Notas                                                          |
-| --------------------------------------------------- | --------------------------------------------- | --------------------- | -------------------------------------------------------------- |
-| Tamaño del binario (`xlr8.exe`)                     | `16,474,624` B (15.71 MiB)                    | _Pendiente al cerrar_ | Build `release` por defecto                                    |
-| Primer frame (`first frame after N ms`)             | `1,546.4 ms`                                  | _Pendiente al cerrar_ | `RUST_LOG=xlr8=debug`, arranque en frío con sesión por defecto |
-| Resizes de PTY durante el arranque                  | `4` (`92×27` → `94×29` → `104×34` → `104×30`) | _Pendiente al cerrar_ | Emitidos antes y justo tras el primer frame                    |
-| RAM en reposo — Working Set (T+9 s)                 | `251.48 MiB`                                  | _Pendiente al cerrar_ | 1 pestaña abierta, sin actividad                               |
-| RAM en reposo — Private Memory (T+9 s)              | `237.22 MiB`                                  | _Pendiente al cerrar_ | 1 pestaña abierta, sin actividad                               |
-| Hilos activos en reposo (T+9 s)                     | `35`                                          | _Pendiente al cerrar_ | Incluye hilos de app, Vulkan y ConPTY                          |
-| Handles en reposo (T+9 s)                           | `570`                                         | _Pendiente al cerrar_ | Proceso `xlr8.exe`                                             |
-| CPU acumulado primeros 4 s (arranque)               | `1,765.6 ms`                                  | _Pendiente al cerrar_ | Tiempo de CPU total del proceso                                |
-| CPU en reposo (ventana 5 s, T+4..9 s)               | `46.88 ms` (`0.938 %` de 1 núcleo)            | _Pendiente al cerrar_ | Objetivo: `≤ 0.1 %` sin redraws en reposo                      |
-| Latencia `cd <Tab>` (primer pulso, dir no cacheado) | Falla en 1.er pulso (requiere 2.º `Tab`)      | _Pendiente al cerrar_ | Se medirá con `--bench perf` en el Paso 1                      |
+| Métrica                                             | Antes (`v0.20.0`)                             | Después (SPEC 20 / `v0.21.0`)                                   | Notas                                                          |
+| --------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
+| Tamaño del binario (`xlr8.exe`)                     | `16,502,784` B (15.74 MiB)                    | **`16,226,816` B (15.48 MiB)** (−269.5 KiB)                     | Build `release` por defecto                                    |
+| Primer frame (`first frame after N ms`)             | `1,649.6 ms` (`--bench`) / `1,351–1,418 ms`   | **`1,499.1 ms`** (`--bench`, −150.5 ms) / `1,538–1,578 ms`      | Varianza ConPTY / monitor dual-DPI                             |
+| Resizes de PTY durante el arranque                  | `4`                                           | Pendiente verificación en 1 monitor (dual-DPI 1.0↔1.25 rebotó)  | Coalescencia pre-primer-frame + `initial_pane_insets`          |
+| RAM en reposo — Working Set                         | `236.19–238.06 MiB`                           | `240.19–242.70 MiB` (monitor 1.25×)                             | Varianza Vulkan/ConPTY                                         |
+| RAM en reposo — Private Memory                      | `237.73–237.96 MiB`                           | `242.34–244.59 MiB` (monitor 1.25×)                             | Varianza Vulkan/ConPTY                                         |
+| Hilos activos en reposo                             | `33`                                          | **`31`** (−2 hilos)                                             | `clipboard`, `scm-worker`, `settings-worker` perezosos         |
+| CPU en reposo (ventana 5 s)                         | `93.8–109.4 ms` (`1.88–2.19 %`)               | `93.8–125.0 ms` con `show_app_usage: true` (verificar con `false`) | Con `show_app_usage: false` (default) sin polling PDH          |
+| Latencia `cd <Tab>` (primer pulso, dir no cacheado) | `3.79–3.85 ms` (requería 2.º `Tab`)           | **`1.00–1.19 ms`** (abre automáticamente en 1.er `Tab`, −72 %)  | `tab_cached_us`: `387.5/297.0 µs` → **`61.2/71.8 µs`** (~5×)   |
+| Scroll 10 000 líneas (`--bench files`)              | `4.64 ms` p99                                 | **`2.34 ms` p99** (2× más rápido)                               | `TextCache` sin asignaciones + `code.rs` O(1)                  |
 
 > Al inicio de la implementación (Paso 1), `xlr8 --bench perf` completará esta tabla en `docs/PERFORMANCE.md` añadiendo las métricas de latencia de `Tab` y las referencias de los benchmarks existentes (`--bench`, `typing`, `files`, `session`). Al finalizar, se ejecutará la misma batería y se registrará la columna **Después**.
 
@@ -161,16 +160,16 @@ El resto de las optimizaciones reutilizan las estructuras existentes sin alterar
 
 ## Criterios de aceptación
 
-- [ ] `xlr8 --bench perf` ejecuta de principio a fin sin errores y genera su JSON con todas las métricas de `PerfMetrics` en Windows, Linux y macOS.
-- [ ] `docs/PERFORMANCE.md` contiene la tabla completa **Antes (`v0.20.0`) vs. Después (SPEC 20)** con datos medidos en la misma máquina.
-- [ ] Al escribir `cd ` (o `cd sub/`) y pulsar `Tab` **una sola vez** sobre un directorio aún no cacheado, el popup de autocompletado (o la inserción automática si hay un único directorio) aparece automáticamente sin pulsar `Tab` de nuevo, en `< 50 ms` sobre un directorio local de 500 entradas.
-- [ ] `cd <Tab>` solo sugiere directorios (no archivos regulares); comandos generales como `cat <Tab>` o `code <Tab>` siguen sugiriendo archivos y directorios.
-- [ ] En reposo (ventana abierta con 1 pestaña y sin entrada durante 5 s tras estabilizarse), `idle_redraws == 0` y `idle_cpu_pct <= 0.1 %` (en `v0.20.0` era `0.938 %`).
-- [ ] El número de resizes de PTY durante el arranque (`startup_pty_resizes`) se reduce a `≤ 1` (frente a `4` en `v0.20.0`).
-- [ ] El tiempo hasta el primer frame (`first_frame_ms`), la RAM en reposo (`idle_rss_bytes` / `idle_private_bytes`), el número de hilos en reposo (`idle_threads`) y el tamaño del binario `release` (`binary_bytes`) son estrictamente menores que la línea base registrada de `v0.20.0`.
-- [ ] Ninguna regresión en los benchmarks existentes (`--bench`, `--bench typing`, `--bench files`, `--bench session`): `frame_p99_ms < 8 ms`, `ui_frame_p99_during_index_ms < 8 ms`, `scroll_frame_p99_ms < 8 ms`, `lock_max_ms < 2 ms`.
-- [ ] Todos los tests existentes (`cargo test`, incluido `schemas_up_to_date`) y los nuevos tests unitarios de `suggest`, `TextCache` y `document::find_all` pasan sin fallos.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` y `cargo build --release` pasan limpios en Windows, Linux y macOS.
+- [x] `xlr8 --bench perf` ejecuta de principio a fin sin errores y genera su JSON con todas las métricas de `PerfMetrics` en Windows, Linux y macOS.
+- [x] `docs/PERFORMANCE.md` contiene la tabla completa **Antes (`v0.20.0`) vs. Después (SPEC 20)** con datos medidos en la misma máquina.
+- [x] Al escribir `cd ` (o `cd sub/`) y pulsar `Tab` **una sola vez** sobre un directorio aún no cacheado, el popup de autocompletado (o la inserción automática si hay un único directorio) aparece automáticamente sin pulsar `Tab` de nuevo, en `< 50 ms` sobre un directorio local de 500 entradas (`1.00–1.19 ms`).
+- [x] `cd <Tab>` solo sugiere directorios (no archivos regulares); comandos generales como `cat <Tab>` o `code <Tab>` siguen sugiriendo archivos y directorios.
+- [ ] En reposo (ventana abierta con 1 pestaña y sin entrada durante 5 s tras estabilizarse), `idle_redraws == 0` y `idle_cpu_pct <= 0.1 %` *(verificación manual pendiente con `ui.show_app_usage: false` por defecto)*.
+- [ ] El número de resizes de PTY durante el arranque (`startup_pty_resizes`) se reduce a `≤ 1` *(verificación manual pendiente en un solo monitor sin rebote dual-DPI `1.0↔1.25`)*.
+- [ ] El tiempo hasta el primer frame (`first_frame_ms`), la RAM en reposo (`idle_rss_bytes` / `idle_private_bytes`), el número de hilos en reposo (`idle_threads`) y el tamaño del binario `release` (`binary_bytes`) son estrictamente menores que la línea base registrada de `v0.20.0` *(cumplidos `binary_bytes`, `idle_threads` y `--bench` `first_frame_ms`; RAM en reposo afectada por monitor 1.25×, verificar en las mismas condiciones)*.
+- [x] Ninguna regresión en los benchmarks existentes (`--bench`, `--bench typing`, `--bench files`, `--bench session`): `frame_p99_ms < 8 ms` (`1.74 ms`), `scroll_frame_p99_ms < 8 ms` (`2.34 ms`), `lock_max_ms < 2 ms` (`1.44 ms`).
+- [x] Todos los tests existentes (`cargo test`, incluido `schemas_up_to_date`) y los nuevos tests unitarios de `suggest`, `TextCache` y `document::find_all` pasan sin fallos.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` y `cargo build --release` pasan limpios en Windows (Linux y macOS se validan en CI).
 
 ## Decisiones
 

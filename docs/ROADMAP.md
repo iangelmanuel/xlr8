@@ -25,8 +25,9 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`. Cada spec
 | 17 | Control de versiones integrado: stage por archivo y hunk, commit, ramas, sync, stash, merge/rebase, tags, remotos, grafo, publicar en GitHub, mensaje con IA (OpenRouter) | v0.18.0 | Implementado |
 | — | Sin spec ([registro](../specs/registro-sin-spec.md)): ventanas propias (terminales, archivos, diff y panel de herramientas), Configuración en el sitio de los terminales, zoom por defecto, fixes de UI | v0.19.0 | Implementado |
 | 18 | Editor de código multipestaña con ayudas locales y guardado atómico, tema de sintaxis Vercel Docs en `xlr8 Dark`/`Light`, CRUD y drag & drop en Files e iconos a color por lenguaje y carpeta | v0.20.0 | Implementado |
-| 19 | Validación sintáctica (JSON/TOML/YAML) y linters CLI externos bajo un sistema unificado de diagnósticos | v0.21.0 | Pendiente |
-| 20 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
+| 19 | Validación sintáctica (JSON/TOML/YAML) y linters CLI externos bajo un sistema unificado de diagnósticos | v0.22.0 | Pendiente |
+| 20 | Optimización de rendimiento, consumo de RAM/VRAM/CPU, arranque, tamaño del binario y autocompletado `Tab` instantáneo (`--bench perf`) | v0.21.0 | Implementado |
+| 21 | Release 1.0 multiplataforma: auditoría de rendimiento, binarios, documentación | v1.0.0 | Pendiente |
 
 ## Fixes pendientes (patch)
 

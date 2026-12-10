@@ -58,8 +58,9 @@ Una terminal propia, de código abierto, **todo en uno, bonita, personalizable y
 | 16 | Mosaico de terminales, grupos y panel de herramientas | v0.17.0 | 13, 14, 15 |
 | 17 | Control de versiones integrado | v0.18.0 | 06, 10, 13, 16 |
 | 18 | Editor de código, explorador completo, tema Vercel Docs e iconos | v0.20.0 | 04, 10, 13, 14, 16 |
-| 19 | Validación sintáctica y linters CLI (diagnósticos en el editor) | v0.21.0 | 18 |
-| 20 | Release 1.0 multiplataforma | v1.0.0 | todas |
+| 19 | Validación sintáctica y linters CLI (diagnósticos en el editor) | v0.22.0 | 18 |
+| 20 | Optimización de rendimiento, consumo de recursos y autocompletado `Tab` | v0.21.0 | 02, 08, 09, 13, 18 |
+| 21 | Release 1.0 multiplataforma | v1.0.0 | todas |
 
 ## Cómo usar este archivo
 

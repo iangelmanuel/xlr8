@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-10
+
+Performance, resource efficiency and instant `Tab` directory completion ([SPEC 20](specs/20-optimizacion-rendimiento-y-consumo.md)).
+
+### Added
+
+- **Reproducible performance benchmark (`xlr8 --bench perf`):** cross-platform submode (Windows, Linux, macOS) that measures executable size, `first_frame_ms`, `startup_pty_resizes`, idle RSS/private memory, active threads, 5 s idle CPU and redraws, and uncached/cached `Tab` completion latency on a synthetic 500-entry directory, writing `xlr8-bench-<unix_secs>.json`. Full before/after tables documented in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+
+### Fixed
+
+- **Single-press `cd <Tab>` on uncached directories:** added `PendingTab` in `App` so a `Tab` press that misses `SuggestCache` resolves automatically when `UserEvent::SuggestCacheUpdated` arrives (inserting the common prefix, single match or opening `CompletionPopup`) without requiring a second `Tab` press; cancelled on any other key, tab switch, focus loss or 2 s timeout.
+- **Directory-only suggestions for navigation commands:** `cd`, `pushd`, `rmdir` and `Set-Location` (case-insensitive on Windows/PowerShell) now suggest only directories, while general commands (`cat`, `code`, …) keep suggesting both files and directories.
+
+### Performance
+
+- **Faster `Tab` completion & live path prefetch:** typing `/`, `\` or a space in argument position prefetches the target directory in the background; `suggest-worker` prioritizes interactive `ListDir` jobs over background `Preload`/`ProjectFiles`, drops superseded `ListDir` jobs and removes the redundant `entry.file_type()` call (`tab_uncached_ms`: `3.8 ms` → `~1.1 ms`, `tab_cached_us`: `342 µs` → `~66 µs`).
+- **Zero-allocation `TextCache` & faster per-frame UI/editor:** borrowed-key lookup eliminates `String` cloning on every hit, capacity raised from `512` to `2048` with partial 25 % LRU eviction; removed the `O(N²)` char-count loop and per-line `String` allocations in `src/ui/viewer/code.rs` (`scroll_frame_p99_ms`: `4.64 ms` → `2.34 ms`); recycled `Vec<HitRegion>` scratch buffers and cached top-bar navigation tooltips; reused Windows PDH GPU buffers in `UsageMonitor` and skipped redundant `AppUsageUpdated` redraws and idle PDH queries.
+- **Lower RAM & VRAM footprint:** `GlyphAtlas::clear()` shrinks oversized textures back to `1024×1024`, clears icon layer caches on scale/font change and syncs atlas events after icon uploads; `overlay_glyphs` buffer shrunk from `rows × cols` to `cols`; consecutive `set_pipeline`/`set_bind_group` calls deduplicated; editable `FileView`s drop their duplicate `Document` once loaded into `CodeBuffer` and evict `HighlightCache` on inactive tabs (> 2 tabs); `FileTree` compacts orphan nodes; `fs-worker` caches compiled `DirRules` per `(dir, mtime)` and uses `DirEntry::metadata()`; `document::find_all` adds a zero-allocation ASCII case-insensitive fast path.
+- **Faster startup, lazy workers & shorter locks:** `clipboard`, `scm-worker` and `settings-worker` spawn lazily on first use; `path-index`, `suggest-worker` and `detect_editors` defer past the first frame; `config-watch` moves directory creation and watcher setup off the main thread; initial pane insets and pre-first-frame resize coalescing reduce startup PTY resizes; `last_win32_request` uses SIMD `memchr_iter`; `render_blocks` snapshots visible rows under a brief `term.lock()` and runs shaping/GPU uploads lock-free.
+- **Smaller binary & compact disk I/O:** moved `schemars` to `[dev-dependencies]` (embedding `schemas/*.json` via `include_str!` while keeping `schemas_up_to_date` in tests), switched `history.json`, `stats.json` and `ai_usage.json` to compact JSON, and compressed `assets/logo/xlr8-mark.bin` from `XLR8` (`131 KiB`) to RLE `XLB1` (`14.9 KiB`) — release binary reduced by `269.5 KiB` (`16,502,784` → `16,226,816` B).
+
 ## [0.20.0] - 2026-12-09
 
 Built-in multi-tab code editor, full Files explorer CRUD with drag & drop, Vercel Docs Geist syntax palette and colored file/folder icons ([SPEC 18](specs/18-editor-de-codigo-explorador-e-iconos.md)).
@@ -607,7 +628,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/iangelmanuel/xlr8/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/iangelmanuel/xlr8/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/iangelmanuel/xlr8/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/iangelmanuel/xlr8/compare/v0.17.0...v0.18.0

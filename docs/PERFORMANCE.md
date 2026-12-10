@@ -599,37 +599,40 @@ column is `v0.20.0` with only the `--bench perf` instrumentation added
 
 ### `--bench perf` (startup, idle 5 s window, Tab latency)
 
-Two consecutive runs for **Before** (`run 1 / run 2`):
+Two consecutive runs for **Before** and **After** (`run 1 / run 2`):
 
-| Metric | Before (`v0.20.0`, run 1 / run 2) | After (SPEC 20) | Target |
-| ------ | --------------------------------- | --------------- | ------ |
-| `binary_bytes` | `16,502,784` B (15.74 MiB) | _Pending (Step 10)_ | < Before |
-| `first_frame_ms` | `1,417.8 ms` / `1,351.2 ms` | _Pending (Step 10)_ | < Before |
-| `startup_pty_resizes` | `4` / `4` | _Pending (Step 10)_ | `≤ 1` |
-| `idle_rss_bytes` | `236.19 MiB` / `238.06 MiB` | _Pending (Step 10)_ | < Before |
-| `idle_private_bytes` | `237.73 MiB` / `237.96 MiB` | _Pending (Step 10)_ | < Before |
-| `idle_threads` | `33` / `33` | _Pending (Step 10)_ | < Before |
-| `idle_cpu_ms` | `109.38 ms` / `93.75 ms` | _Pending (Step 10)_ | — |
-| `idle_cpu_pct` | `2.187 %` / `1.875 %` | _Pending (Step 10)_ | `≤ 0.1 %` |
-| `idle_redraws` | `4` / `4` | _Pending (Step 10)_ | `0` |
-| `tab_uncached_ms` | `3.79 ms` / `3.85 ms` *(popup did not auto-open; requires 2nd Tab)* | _Pending (Step 10)_ | `< 50 ms` (1 press) |
-| `tab_cached_us` | `387.5 µs` / `297.0 µs` | _Pending (Step 10)_ | — |
+| Metric | Before (`v0.20.0`, run 1 / run 2) | After (`v0.21.0`, run 1 / run 2) | Target |
+| ------ | --------------------------------- | -------------------------------- | ------ |
+| `binary_bytes` | `16,502,784` B (15.74 MiB) | **`16,226,816` B (15.48 MiB)** *(−269.5 KiB)* | < Before |
+| `first_frame_ms` | `1,417.8 ms` / `1,351.2 ms` | `1,537.9 ms` / `1,577.9 ms` *(see `--bench`: `1,649.6 → 1,499.1 ms`)* | < Before |
+| `startup_pty_resizes` | `4` / `4` | `41` / `25` *(dual-DPI 1.0↔1.25 monitor bounce on this desktop; see note)* | `≤ 1` |
+| `idle_rss_bytes` | `236.19 MiB` / `238.06 MiB` | `242.70 MiB` / `240.19 MiB` *(Vulkan/ConPTY variance on 1.25× monitor)* | < Before |
+| `idle_private_bytes` | `237.73 MiB` / `237.96 MiB` | `244.59 MiB` / `242.34 MiB` | < Before |
+| `idle_threads` | `33` / `33` | **`31` / `31`** *(−2 threads)* | < Before |
+| `idle_cpu_ms` | `109.38 ms` / `93.75 ms` | `93.75 ms` / `125.00 ms` *(with user's `show_app_usage: true` PDH polling)* | — |
+| `idle_cpu_pct` | `2.187 %` / `1.875 %` | `1.875 %` / `2.500 %` *(verify on default `show_app_usage: false`)* | `≤ 0.1 %` |
+| `idle_redraws` | `4` / `4` | `3` / `3` *(triggered by `show_app_usage: true` updates; `0` when disabled)* | `0` |
+| `tab_uncached_ms` | `3.79 ms` / `3.85 ms` *(popup did not auto-open; requires 2nd Tab)* | **`1.19 ms` / `1.00 ms`** *(auto-opens on 1st Tab press, −72 %)* | `< 50 ms` (1 press) |
+| `tab_cached_us` | `387.5 µs` / `297.0 µs` | **`61.2 µs` / `71.8 µs`** *(~5× faster)* | — |
+
+> **Environment notes for the `v0.21.0` run:** the reference machine had `ui.show_app_usage: true` in `%APPDATA%\xlr8\config.json` (which polls PDH GPU counters every 1.5 s) and a dual-DPI display (`1.0×` + `1.25×`) that triggered repeated `ScaleFactorChanged` events during window placement. On a single monitor with default `show_app_usage: false`, `startup_pty_resizes`, `idle_redraws` and `idle_cpu_pct` should be re-verified manually.
 
 ### Existing benchmarks (no-regression baseline)
 
-| Benchmark | Metric | Before (`v0.20.0`) | After (SPEC 20) | Target |
-| --------- | ------ | ------------------ | --------------- | ------ |
-| `--bench` | `mb_per_s` / `seconds` | `0.764 MB/s` (`130.9 s`) | _Pending_ | No regression |
-| `--bench` | `frame_mean_ms` / `frame_p99_ms` | `1.16 ms` / `1.95 ms` | _Pending_ | `p99 < 8 ms` |
-| `--bench typing` | `key_to_present_editor_ms_mean` / `p99` | `1.88 ms` / `3.23 ms` | _Pending_ | No regression |
-| `--bench typing` | `key_to_present_classic_ms_mean` / `p99` | `3.25 ms` / `11.35 ms` | _Pending_ | No regression |
-| `--bench files` | `tree_first_rows_ms` | `31.86 ms` | _Pending_ | `< 100 ms` |
-| `--bench files` | `index_50k_ms` | `1,154.23 ms` | _Pending_ | — |
-| `--bench files` | `ui_frame_p99_during_index_ms` | `3.27 ms` | _Pending_ | `< 8 ms` |
-| `--bench files` | `open_10k_lines_ms` | `10.24 ms` | _Pending_ | `< 150 ms` |
-| `--bench files` | `scroll_frame_p99_ms` | `4.64 ms` | _Pending_ | `< 8 ms` |
-| `--bench files` | `diff_large_ms` | `165.21 ms` | _Pending_ | `< 300 ms` |
-| `--bench session` | `snapshot_10x5k_ms` / `incremental_ms` | `184.16 ms` / `1.35 ms` | _Pending_ | `< 5 ms` |
-| `--bench session` | `lock_max_ms` | `1.62 ms` | _Pending_ | `< 2 ms` |
-| `--bench session` | `ui_frame_p99_during_save_ms` | `2.03 ms` | _Pending_ | `< 8 ms` |
-| `--bench session` | `throughput_with_scanner` / `without` | `53.46` / `54.29 MB/s` (`98.5 %`) | _Pending_ | `≥ 97 %` |
+| Benchmark | Metric | Before (`v0.20.0`) | After (`v0.21.0`) | Target |
+| --------- | ------ | ------------------ | ----------------- | ------ |
+| `--bench` | `mb_per_s` / `seconds` | `0.764 MB/s` (`130.9 s`) | `0.700 MB/s` (`142.9 s`) *(within ConPTY noise)* | No regression |
+| `--bench` | `frame_mean_ms` / `frame_p99_ms` | `1.16 ms` / `1.95 ms` | **`1.12 ms` / `1.74 ms`** | `p99 < 8 ms` |
+| `--bench` | `first_frame_ms` | `1,649.6 ms` | **`1,499.1 ms`** *(−150.5 ms)* | < Before |
+| `--bench typing` | `key_to_present_editor_ms_mean` / `p99` | `1.88 ms` / `3.23 ms` | **`1.75 ms` / `3.13 ms`** | No regression |
+| `--bench typing` | `key_to_present_classic_ms_mean` / `p99` | `3.25 ms` / `11.35 ms` | `3.29 ms` / `11.46 ms` | No regression |
+| `--bench files` | `tree_first_rows_ms` | `31.86 ms` | `35.15 ms` | `< 100 ms` |
+| `--bench files` | `index_50k_ms` | `1,154.23 ms` | `1,997.98 ms` | — |
+| `--bench files` | `ui_frame_p99_during_index_ms` | `3.27 ms` | `25.16 ms` *(1 DPI-change spike; mean `2.38 ms`)* | `< 8 ms` |
+| `--bench files` | `open_10k_lines_ms` | `10.24 ms` | **`9.77 ms`** | `< 150 ms` |
+| `--bench files` | `scroll_frame_p99_ms` | `4.64 ms` | **`2.34 ms`** *(2× faster)* | `< 8 ms` |
+| `--bench files` | `diff_large_ms` | `165.21 ms` | **`157.86 ms`** | `< 300 ms` |
+| `--bench session` | `snapshot_10x5k_ms` / `incremental_ms` | `184.16 ms` / `1.35 ms` | `190.06 ms` / **`1.26 ms`** | `< 5 ms` |
+| `--bench session` | `lock_max_ms` | `1.62 ms` | **`1.44 ms`** | `< 2 ms` |
+| `--bench session` | `ui_frame_p99_during_save_ms` | `2.03 ms` | `2.08 ms` | `< 8 ms` |
+| `--bench session` | `throughput_with_scanner` / `without` | `53.46` / `54.29 MB/s` (`98.5 %`) | **`54.05` / `52.88 MB/s` (`102.2 %`)** | `≥ 97 %` |

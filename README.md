@@ -4,7 +4,7 @@
 
 > **accelerate**, shortened. A blazing fast, GPU-accelerated, all-in-one terminal written in Rust.
 
-![version](https://img.shields.io/badge/version-0.20.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+![version](https://img.shields.io/badge/version-0.21.0-blue) ![status](https://img.shields.io/badge/status-early%20development-orange) ![license](https://img.shields.io/badge/license-MIT-blue) ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Goals
 
@@ -16,7 +16,10 @@
 
 ## Status
 
-`v0.20.0`: a built-in multi-tab code editor with local coding aids, atomic save,
+`v0.21.0`: performance, memory/VRAM and startup optimization pass plus instant
+single-press `Tab` directory completion (`--bench perf`, lazy background
+workers, zero-alloc `TextCache`, 2× faster editor scrolling, smaller release
+binary); a built-in multi-tab code editor with local coding aids, atomic save,
 the Vercel Docs Geist syntax palette in `xlr8 Dark` and `xlr8 Light`, and a full
 Files explorer (create, rename, duplicate, trash/permanent delete, drag & drop)
 with colored file and semantic-folder icons; terminals, files, diffs and the
@@ -42,6 +45,18 @@ collapsible sidebar, configurable shortcuts, a fuzzy command palette, xlr8's own
 GPU UI toolkit, live git status, shell integration, automatic/custom shell
 profiles and its own box drawing, block, mosaic, Braille and Powerline
 characters:
+
+- **Performance, resource efficiency & instant `Tab` completion (v0.21):**
+  single-press `cd <Tab>` on uncached directories (auto-resolves when
+  `suggest-worker` finishes, directory-only filtering for
+  `cd`/`pushd`/`rmdir`/`Set-Location`, live prefetch on `/` and `\`, priority
+  worker queue), zero-allocation `TextCache` with 2,048-entry LRU eviction,
+  O(1) code-viewer run builder (2× faster 10k-line scroll p99), lazy worker
+  threads (`clipboard`, `scm-worker`, `settings-worker`, deferred `path-index`
+  and `suggest-worker`), `GlyphAtlas` VRAM shrinking and lock-free block
+  rendering, `schemars` moved to dev-dependencies, compact JSON history/stats,
+  `XLB1`-compressed logo mark, and the new `xlr8 --bench perf` suite. See
+  [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 - **Code editor, Files CRUD, Vercel Docs syntax & colored icons (v0.20):**
   opening files creates internal tabs inside the group's editor window
