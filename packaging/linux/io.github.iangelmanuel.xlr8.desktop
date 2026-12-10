@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=xlr8
+GenericName=Terminal Emulator
+Comment=GPU-accelerated terminal emulator with tabs, blocks, editor, and built-in tools
+Exec=xlr8
+Icon=io.github.iangelmanuel.xlr8
+Terminal=false
+Categories=System;TerminalEmulator;Development;
+Keywords=shell;prompt;command;commandline;cmd;terminal;
+StartupNotify=true
+StartupWMClass=xlr8

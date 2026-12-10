@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.iangelmanuel.xlr8</id>
+  <name>xlr8</name>
+  <summary>GPU-accelerated terminal emulator with tabs, blocks, editor, and built-in tools</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.iangelmanuel">
+    <name>Angel DM</name>
+  </developer>
+  <description>
+    <p>
+      xlr8 is a fast, cross-platform, GPU-accelerated terminal emulator built in Rust with wgpu.
+      It combines a high-throughput VT terminal with command blocks, an input editor, tabs and
+      mosaic workspaces, file explorer, built-in code editor with syntax highlighting and
+      diagnostics, Git source control, session persistence, embedded browser preview, and AI
+      command assistance.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.iangelmanuel.xlr8.desktop</launchable>
+  <url type="homepage">https://github.com/iangelmanuel/xlr8</url>
+  <url type="bugtracker">https://github.com/iangelmanuel/xlr8/issues</url>
+  <url type="vcs-browser">https://github.com/iangelmanuel/xlr8</url>
+  <provides>
+    <binary>xlr8</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+    <category>Development</category>
+  </categories>
+  <releases>
+    <release version="1.0.0" date="2026-12-10" />
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>

@@ -1,0 +1,93 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="xlr8"
+           Manufacturer="Angel DM"
+           Version="$(var.Version)"
+           UpgradeCode="7A3C9E21-4B6D-4F18-9C5E-2D8F1A6E3B40"
+           Scope="perMachine">
+    <SummaryInformation Description="xlr8 — GPU-accelerated terminal emulator"
+                        Manufacturer="Angel DM" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="xlr8.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="xlr8.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/iangelmanuel/xlr8" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/iangelmanuel/xlr8/issues" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="xlr8" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="xlr8" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B4D28A73-91F5-4D12-A3E7-6C8F4B109E22">
+        <File Id="Xlr8Exe" Source="$(var.BinaryPath)" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseFiles" Guid="C8E14F92-3A7B-4C65-8D11-5E2A7F90C418">
+        <File Id="LicenseFile" Source="$(var.LicensePath)" KeyPath="yes" />
+        <File Id="ThirdPartyLicensesFile" Source="$(var.ThirdPartyLicensesPath)" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="StartMenuShortcutComponents" Directory="ApplicationProgramsFolder">
+      <Component Id="ApplicationShortcut" Guid="D1F63C40-8E29-4B71-B5A4-9F3C2E817D05">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="xlr8"
+                  Description="GPU-accelerated terminal emulator"
+                  Target="[INSTALLFOLDER]xlr8.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="xlr8.ico" />
+        <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\xlr8"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="PathEnvironmentComponents" Directory="INSTALLFOLDER">
+      <Component Id="PathEnvVar" Guid="E9A52B17-6C48-4E03-92D6-1B7F8A34E9C1">
+        <Environment Id="Xlr8Path"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\xlr8"
+                       Name="PathAdded"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainApplication"
+             Title="xlr8 Terminal"
+             Description="Core xlr8 executable and Start Menu shortcut."
+             Level="1"
+             Absent="disallow">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="StartMenuShortcutComponents" />
+      <Feature Id="AddToPath"
+               Title="Add xlr8 to PATH"
+               Description="Add the xlr8 installation folder to the system PATH so you can launch xlr8 from any shell."
+               Level="1">
+        <ComponentGroupRef Id="PathEnvironmentComponents" />
+      </Feature>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+  </Package>
+</Wix>
