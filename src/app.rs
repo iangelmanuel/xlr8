@@ -7247,6 +7247,9 @@ impl ApplicationHandler<UserEvent> for App {
                 lines,
                 plain,
             } => self.on_highlighted(doc, version, lines, plain),
+            UserEvent::LocalDiagnosticsReady { .. }
+            | UserEvent::CliDiagnosticsReady { .. }
+            | UserEvent::DocumentFormatted { .. } => {}
             UserEvent::FileSaved {
                 request,
                 path,

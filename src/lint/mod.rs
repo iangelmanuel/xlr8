@@ -5,6 +5,10 @@
 pub mod cli;
 pub mod format;
 pub mod local;
+pub mod worker;
+
+/// Document identifier matching the viewer/editor `doc_id: u64`.
+pub type DocId = u64;
 
 #[cfg(test)]
 use schemars::JsonSchema;

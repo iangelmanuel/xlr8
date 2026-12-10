@@ -213,6 +213,28 @@ pub enum UserEvent {
         mtime: Option<std::time::SystemTime>,
         error: Option<String>,
     },
+    /// `lint-worker` finished in-process syntax validation for `doc` at `version` (SPEC 19).
+    LocalDiagnosticsReady {
+        doc: crate::lint::DocId,
+        version: u64,
+        diagnostics: Vec<crate::lint::Diagnostic>,
+    },
+    /// `lint-worker` finished an external CLI linter run for `doc` (SPEC 19).
+    CliDiagnosticsReady {
+        request: u64,
+        doc: crate::lint::DocId,
+        tool: Option<String>,
+        diagnostics: Vec<crate::lint::Diagnostic>,
+        error: Option<String>,
+    },
+    /// `lint-worker` finished formatting `doc` at `version` via stdin/stdout (SPEC 19).
+    DocumentFormatted {
+        request: u64,
+        doc: crate::lint::DocId,
+        version: u64,
+        tool: String,
+        result: Result<String, String>,
+    },
     /// `editor-detect` found these external editors (SPEC 13).
     EditorsDetected(Vec<crate::files::editors::DetectedEditor>),
     /// A background job has something to tell the user (SPEC 13: reveal,
@@ -451,6 +473,44 @@ impl fmt::Debug for UserEvent {
                 .field("version", version)
                 .field("mtime", mtime)
                 .field("error", error)
+                .finish(),
+            Self::LocalDiagnosticsReady {
+                doc,
+                version,
+                diagnostics,
+            } => f
+                .debug_struct("LocalDiagnosticsReady")
+                .field("doc", doc)
+                .field("version", version)
+                .field("count", &diagnostics.len())
+                .finish(),
+            Self::CliDiagnosticsReady {
+                request,
+                doc,
+                tool,
+                diagnostics,
+                error,
+            } => f
+                .debug_struct("CliDiagnosticsReady")
+                .field("request", request)
+                .field("doc", doc)
+                .field("tool", tool)
+                .field("count", &diagnostics.len())
+                .field("error", error)
+                .finish(),
+            Self::DocumentFormatted {
+                request,
+                doc,
+                version,
+                tool,
+                result,
+            } => f
+                .debug_struct("DocumentFormatted")
+                .field("request", request)
+                .field("doc", doc)
+                .field("version", version)
+                .field("tool", tool)
+                .field("ok", &result.is_ok())
                 .finish(),
             Self::FileLoaded { request, result } => f
                 .debug_struct("FileLoaded")
