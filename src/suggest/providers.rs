@@ -310,6 +310,50 @@ fn scripts(
     }
 }
 
+/// Navigation commands whose path arguments only accept directories.
+fn is_dir_only_command(ctx: &TokenContext, src: &Sources<'_>) -> bool {
+    let Some(program) = ctx.program() else {
+        return false;
+    };
+    let key = program_key(program, src.windows);
+    let fold = src.windows || matches!(src.shell, ShellKind::Pwsh | ShellKind::PowerShell);
+    if fold {
+        key.eq_ignore_ascii_case("cd")
+            || key.eq_ignore_ascii_case("pushd")
+            || key.eq_ignore_ascii_case("rmdir")
+            || key.eq_ignore_ascii_case("set-location")
+    } else {
+        matches!(key.as_str(), "cd" | "pushd" | "rmdir") || key.eq_ignore_ascii_case("set-location")
+    }
+}
+
+/// Resolves the directory referenced by the current argument token (or `cd `
+/// position) so `App` can prefetch it in the background while the user types
+/// path separators before pressing `Tab`.
+pub fn target_dir_for_prefetch(
+    text: &str,
+    cursor: usize,
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let ctx = analyze(text, cursor)?;
+    if ctx.is_command() && !looks_like_path(&ctx.typed, windows) {
+        return None;
+    }
+    let typed = ctx.typed.as_str();
+    let split = if windows {
+        typed.rfind(['/', '\\'])
+    } else {
+        typed.rfind('/')
+    };
+    let dir_part = match split {
+        Some(i) => &typed[..=i],
+        None => "",
+    };
+    resolve_base_dir(dir_part, cwd, home, windows)
+}
+
 /// Files and folders of the directory the token names (relative to the
 /// tab's `cwd`, `~` is home). Hidden entries only when the name typed
 /// starts with `.`. Folders end with a separator; names that need it are
@@ -337,9 +381,13 @@ fn path_items(
         missing.dirs.push(base);
         return;
     };
+    let dirs_only = is_dir_only_command(ctx, src);
     let sep = separator(dir_part, src);
     let show_hidden = name_prefix.starts_with('.');
     for entry in &listing.items {
+        if dirs_only && !entry.is_dir {
+            continue;
+        }
         if entry.name.starts_with('.') && !show_hidden {
             continue;
         }
@@ -364,23 +412,32 @@ fn path_items(
 
 /// Directory a token's `dir_part` refers to.
 fn base_dir(dir_part: &str, src: &Sources<'_>) -> Option<PathBuf> {
+    resolve_base_dir(dir_part, src.cwd, src.home, src.windows)
+}
+
+fn resolve_base_dir(
+    dir_part: &str,
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    windows: bool,
+) -> Option<PathBuf> {
     if dir_part.is_empty() {
-        return src.cwd.map(Path::to_path_buf);
+        return cwd.map(Path::to_path_buf);
     }
     if let Some(rest) = dir_part
         .strip_prefix("~/")
-        .or_else(|| dir_part.strip_prefix("~\\").filter(|_| src.windows))
+        .or_else(|| dir_part.strip_prefix("~\\").filter(|_| windows))
     {
-        return src.home.map(|h| h.join(rest));
+        return home.map(|h| h.join(rest));
     }
     if dir_part == "~" {
-        return src.home.map(Path::to_path_buf);
+        return home.map(Path::to_path_buf);
     }
     let path = Path::new(dir_part);
-    if path.is_absolute() || (!src.windows && dir_part.starts_with('/')) {
+    if path.is_absolute() || (!windows && dir_part.starts_with('/')) {
         return Some(path.to_path_buf());
     }
-    src.cwd.map(|cwd| cwd.join(dir_part))
+    cwd.map(|cwd| cwd.join(dir_part))
 }
 
 /// Separator appended to folders: the one already typed, else `\` for
@@ -666,6 +723,51 @@ mod tests {
         assert_eq!(inserts(&f.complete("cat src/m")), ["src/main.rs"]);
         // Home.
         assert_eq!(inserts(&f.complete("cat ~/n")), ["~/notes.md"]);
+    }
+
+    #[test]
+    fn navigation_commands_suggest_only_directories() {
+        let f = Fixture::new();
+        // `cd`, `pushd`, `rmdir`, `Set-Location` filter out regular files (`Cargo.toml`, `src.txt`).
+        for cmd in ["cd ", "pushd ", "rmdir ", "Set-Location "] {
+            let items = complete(cmd, cmd.len(), &f.src(ShellKind::Pwsh)).0;
+            assert!(!items.is_empty(), "{cmd}");
+            assert!(
+                items.iter().all(|i| i.kind == CompletionKind::Dir),
+                "{cmd}: expected only dirs, got {items:?}"
+            );
+        }
+        // Case-insensitive in PowerShell / Windows.
+        let upper = complete("CD s", 4, &f.src(ShellKind::Pwsh)).0;
+        assert_eq!(upper.len(), 1);
+        assert_eq!(upper[0].kind, CompletionKind::Dir);
+        // General commands still include both files and directories.
+        let cat = f.complete("cat s");
+        assert_eq!(inserts(&cat), ["src/", "src.txt"]);
+        let code = f.complete("code s");
+        assert_eq!(inserts(&code), ["src/", "src.txt"]);
+    }
+
+    #[test]
+    fn prefetch_resolves_target_directory() {
+        let cwd = Path::new("/repo");
+        let home = Path::new("/home/u");
+        assert_eq!(
+            target_dir_for_prefetch("cd ", 3, Some(cwd), Some(home), false),
+            Some(PathBuf::from("/repo"))
+        );
+        assert_eq!(
+            target_dir_for_prefetch("cd src/", 7, Some(cwd), Some(home), false),
+            Some(PathBuf::from("/repo/src/"))
+        );
+        assert_eq!(
+            target_dir_for_prefetch("cat ~/docs/", 11, Some(cwd), Some(home), false),
+            Some(PathBuf::from("/home/u/docs/"))
+        );
+        assert_eq!(
+            target_dir_for_prefetch("git", 3, Some(cwd), Some(home), false),
+            None
+        );
     }
 
     #[test]

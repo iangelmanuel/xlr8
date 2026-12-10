@@ -125,23 +125,11 @@ impl SuggestionEngine {
         let entry = self.history.best_prefix(text, project, now)?;
         Some(entry.command[text.len()..].to_owned())
     }
-}
-
-impl CompletionProvider for SuggestionEngine {
-    fn ghost_text(&self, snapshot: &EditorSnapshot) -> Option<String> {
-        self.ghost_for(
-            &snapshot.text,
-            snapshot.cursor_byte,
-            snapshot.has_selection,
-            snapshot.project.as_deref(),
-            unix_secs(SystemTime::now()),
-        )
-    }
-
-    /// `Tab` candidates for the snapshot, from memory only. Listings or
-    /// project files missing from the cache are requested from the worker;
-    /// `UserEvent::SuggestCacheUpdated` tells when to ask again.
-    fn completions(&self, snapshot: &EditorSnapshot) -> Vec<CompletionItem> {
+    /// Like [`CompletionProvider::completions`], also reporting whether any
+    /// missing directory listing or project file was requested from
+    /// `suggest-worker` (so `App` can remember a `PendingTab` and resolve it
+    /// automatically when `SuggestCacheUpdated` arrives).
+    pub fn completions_status(&self, snapshot: &EditorSnapshot) -> (Vec<CompletionItem>, bool) {
         let guard = self.cache().and_then(|c| c.try_read().ok());
         let home = dirs_home();
         let src = providers::Sources {
@@ -161,13 +149,60 @@ impl CompletionProvider for SuggestionEngine {
         };
         let (items, missing) = providers::complete(&snapshot.text, snapshot.cursor_byte, &src);
         drop(guard);
+        let requested_missing =
+            self.worker.is_some() && (!missing.dirs.is_empty() || missing.project_files.is_some());
         for dir in &missing.dirs {
             self.request_dir(dir);
         }
         if let Some(cwd) = &missing.project_files {
             self.request_project_files(cwd);
         }
-        items
+        (items, requested_missing)
+    }
+
+    /// Warms up the directory targeted by `snapshot` in the background when it
+    /// is not yet cached (called on `/` or `\` or after `cd ` so `Tab` hits
+    /// warm memory).
+    pub fn prefetch_path(&self, snapshot: &EditorSnapshot) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let home = dirs_home();
+        let Some(dir) = providers::target_dir_for_prefetch(
+            &snapshot.text,
+            snapshot.cursor_byte,
+            snapshot.cwd.as_deref(),
+            home.as_deref(),
+            cfg!(windows),
+        ) else {
+            return;
+        };
+        let cached = worker
+            .cache()
+            .try_read()
+            .is_ok_and(|c| c.dirs.contains_key(&dir));
+        if !cached {
+            worker.list_dir(dir);
+        }
+    }
+}
+
+impl CompletionProvider for SuggestionEngine {
+    fn ghost_text(&self, snapshot: &EditorSnapshot) -> Option<String> {
+        self.ghost_for(
+            &snapshot.text,
+            snapshot.cursor_byte,
+            snapshot.has_selection,
+            snapshot.project.as_deref(),
+            unix_secs(SystemTime::now()),
+        )
+    }
+
+    /// `Tab` candidates for the snapshot, from memory only. Listings or
+    /// project files missing from the cache are requested from the worker;
+    /// `UserEvent::SuggestCacheUpdated` tells when to ask again.
+    fn completions(&self, snapshot: &EditorSnapshot) -> Vec<CompletionItem> {
+        self.completions_status(snapshot).0
     }
 }
 

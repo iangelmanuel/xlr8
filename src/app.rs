@@ -258,6 +258,8 @@ pub struct App {
     suggest: SuggestionEngine,
     /// Open `Tab` completion popup (SPEC 09).
     completion: Option<CompletionPopup>,
+    /// A `Tab` press that missed `SuggestCache` and is waiting for `suggest-worker`.
+    pending_tab: Option<PendingTab>,
     /// Input editor area of the last frame (anchor of the `Ctrl+R` search).
     editor_area: Rect,
     /// True while dragging a mouse selection inside the built-in input editor.
@@ -465,6 +467,18 @@ struct SidebarTabDrag {
 
 /// How long a copy button shows its check mark (SPEC 12).
 const COPY_FEEDBACK: Duration = Duration::from_millis(1_200);
+/// Maximum time a pending `Tab` completion waits for `suggest-worker` before
+/// being discarded (SPEC 20).
+const PENDING_TAB_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A `Tab` press that missed `SuggestCache` and is waiting for `suggest-worker`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingTab {
+    tab_id: TabId,
+    text: String,
+    cursor_byte: usize,
+    requested_at: Instant,
+}
 
 /// State of an `xlr8 --bench` run.
 pub struct BenchRun {
@@ -775,6 +789,7 @@ impl App {
                 suggest_worker,
             ),
             completion: None,
+            pending_tab: None,
             editor_area: Rect::default(),
             editor_dragging: false,
             editor_last_click: None,
@@ -1742,6 +1757,7 @@ impl App {
         self.clear_attention();
         self.hover_link = None;
         self.completion = None;
+        self.pending_tab = None;
         if !matches!(self.prompt, Prompt::None) {
             if matches!(self.prompt, Prompt::RenameTab { .. }) {
                 self.commit_rename_tab();
@@ -2794,14 +2810,26 @@ impl App {
 
     /// `Tab` in the editor, zsh style: one candidate is inserted; several
     /// insert their common prefix (when it lengthens the token) and open the
-    /// popup; none does nothing (no tab character either).
+    /// popup; if the cache missed and a background listing was requested,
+    /// remembers a [`PendingTab`] so `UserEvent::SuggestCacheUpdated` finishes
+    /// the completion automatically without a second `Tab` press.
     fn tab_complete(&mut self) {
         let Some(tab) = self.tabs.active() else {
             return;
         };
         let tab_id = tab.id;
         let mut snapshot = Self::editor_snapshot(tab);
-        let mut items = self.suggest.completions(&snapshot);
+        let (mut items, requested_missing) = self.suggest.completions_status(&snapshot);
+        if items.is_empty() && requested_missing {
+            self.pending_tab = Some(PendingTab {
+                tab_id,
+                text: snapshot.text,
+                cursor_byte: snapshot.cursor_byte,
+                requested_at: Instant::now(),
+            });
+            return;
+        }
+        self.pending_tab = None;
         if items.len() > 1
             && let Some((range, prefix)) = common_insertion(&items)
             && let Some(current) = snapshot.text.get(range.clone())
@@ -2811,7 +2839,7 @@ impl App {
                 tab.editor.replace_range(range, &prefix);
                 snapshot = Self::editor_snapshot(tab);
             }
-            items = self.suggest.completions(&snapshot);
+            items = self.suggest.completions_status(&snapshot).0;
         }
         match items.len() {
             0 => {}
@@ -2823,6 +2851,26 @@ impl App {
             }
         }
         self.schedule_redraw();
+    }
+
+    /// Resolves a [`PendingTab`] when `UserEvent::SuggestCacheUpdated` arrives,
+    /// discarding it if the editor, cursor, active tab or timeout changed.
+    fn resolve_pending_tab(&mut self) {
+        let Some(pending) = self.pending_tab.take() else {
+            return;
+        };
+        if pending.requested_at.elapsed() > PENDING_TAB_TIMEOUT {
+            return;
+        }
+        let matches = self.tabs.active().is_some_and(|tab| {
+            tab.id == pending.tab_id
+                && tab.editor.text() == pending.text
+                && tab.editor.cursor() == pending.cursor_byte
+        });
+        if !matches {
+            return;
+        }
+        self.tab_complete();
     }
 
     /// Replaces the candidate's range of the active editor with its text.
@@ -2860,6 +2908,9 @@ impl App {
     }
 
     fn handle_editor_key_inner(&mut self, event: &KeyEvent, mods: Mods) {
+        if !matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+            self.pending_tab = None;
+        }
         let is_mac = cfg!(target_os = "macos");
         let cmd_mod = if is_mac {
             mods.super_key() && !mods.ctrl() && !mods.alt()
@@ -3089,6 +3140,10 @@ impl App {
                     && let Some(tab) = self.tabs.active_mut()
                 {
                     tab.editor.insert_str(text);
+                    if text.contains('/') || text.contains('\\') || text.contains(' ') {
+                        let snapshot = Self::editor_snapshot(tab);
+                        self.suggest.prefetch_path(&snapshot);
+                    }
                     self.schedule_redraw();
                 }
             }
@@ -3100,6 +3155,7 @@ impl App {
     fn submit_editor_command(&mut self) {
         let vh = self.block_viewport_rect().h;
         self.completion = None;
+        self.pending_tab = None;
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
@@ -7161,9 +7217,11 @@ impl ApplicationHandler<UserEvent> for App {
                 done,
                 truncated,
             } => self.on_index_progress(generation, paths, done, truncated),
-            // Listings arrived: an open popup refilters with them.
+            // Listings arrived: resolve a pending Tab press or refilter an open popup.
             UserEvent::SuggestCacheUpdated { path } => {
-                if self.completion.is_some() {
+                if self.pending_tab.is_some() {
+                    self.resolve_pending_tab();
+                } else if self.completion.is_some() {
                     self.refresh_completion();
                 }
                 self.bench_perf_on_cache_updated(&path, event_loop);
@@ -7483,6 +7541,9 @@ impl App {
             }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
+                if !focused {
+                    self.pending_tab = None;
+                }
                 self.clear_attention();
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_focused(focused);

@@ -70,12 +70,26 @@ pub enum WorkerEvent {
     },
 }
 
-#[derive(Debug)]
-enum Job {
-    /// Root, listing and project files of a new `cwd` (`OSC 7`).
+/// Priority of a job sent to `suggest-worker`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Priority {
+    /// Interactive Tab press or live path-separator prefetch.
+    High,
+    /// Background tab `OSC 7` preload and project-file scan.
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum JobKind {
     Preload(PathBuf),
     ListDir(PathBuf),
     ProjectFiles(PathBuf),
+}
+
+#[derive(Debug)]
+struct Job {
+    kind: JobKind,
+    priority: Priority,
 }
 
 /// Handle of the `suggest-worker` thread.
@@ -105,15 +119,25 @@ impl SuggestWorker {
     /// The tab moved to `cwd`: resolve its project root and warm up its
     /// listing and project files.
     pub fn preload(&self, cwd: PathBuf) {
-        let _ = self.tx.send(Job::Preload(cwd));
+        let _ = self.tx.send(Job {
+            kind: JobKind::Preload(cwd),
+            priority: Priority::Low,
+        });
     }
 
+    /// Interactive directory listing (`Tab` or live path-separator prefetch).
     pub fn list_dir(&self, dir: PathBuf) {
-        let _ = self.tx.send(Job::ListDir(dir));
+        let _ = self.tx.send(Job {
+            kind: JobKind::ListDir(dir),
+            priority: Priority::High,
+        });
     }
 
     pub fn project_files(&self, cwd: PathBuf) {
-        let _ = self.tx.send(Job::ProjectFiles(cwd));
+        let _ = self.tx.send(Job {
+            kind: JobKind::ProjectFiles(cwd),
+            priority: Priority::Low,
+        });
     }
 }
 
@@ -136,23 +160,55 @@ impl<E: FnMut(WorkerEvent)> Worker<E> {
     }
 
     fn run(mut self, rx: &Receiver<Job>) {
-        while let Ok(job) = rx.recv() {
-            // Coalesce a burst (several tabs, fast typing).
-            let mut jobs = vec![job];
-            jobs.extend(rx.try_iter());
+        let mut high: Vec<JobKind> = Vec::new();
+        let mut low: Vec<JobKind> = Vec::new();
+        let enqueue =
+            |job: Job, high: &mut Vec<JobKind>, low: &mut Vec<JobKind>| match job.priority {
+                Priority::High => {
+                    // Interactive `ListDir` supersedes any older pending `ListDir`
+                    // so fast typing or repeated Tab presses don't waste I/O on
+                    // stale directories.
+                    if matches!(job.kind, JobKind::ListDir(_)) {
+                        high.retain(|k| !matches!(k, JobKind::ListDir(_)));
+                    }
+                    high.push(job.kind);
+                }
+                Priority::Low => low.push(job.kind),
+            };
+        while let Ok(first) = rx.recv() {
+            enqueue(first, &mut high, &mut low);
+            for job in rx.try_iter() {
+                enqueue(job, &mut high, &mut low);
+            }
             let mut done = HashSet::new();
-            for job in jobs {
-                let key = format!("{job:?}");
-                if done.insert(key) {
-                    self.handle(job);
+            while !high.is_empty() || !low.is_empty() {
+                while !high.is_empty() {
+                    let kind = high.remove(0);
+                    if done.insert(kind.clone()) {
+                        self.handle(kind);
+                    }
+                    // Drain any newer jobs that arrived while working.
+                    for job in rx.try_iter() {
+                        enqueue(job, &mut high, &mut low);
+                    }
+                }
+                if !low.is_empty() {
+                    let kind = low.remove(0);
+                    if done.insert(kind.clone()) {
+                        self.handle(kind);
+                    }
+                    // Let newly arrived High jobs preempt remaining Low jobs.
+                    for job in rx.try_iter() {
+                        enqueue(job, &mut high, &mut low);
+                    }
                 }
             }
         }
     }
 
-    fn handle(&mut self, job: Job) {
+    fn handle(&mut self, job: JobKind) {
         match job {
-            Job::Preload(cwd) => {
+            JobKind::Preload(cwd) => {
                 let root = self.root_of(&cwd);
                 (self.emit)(WorkerEvent::ProjectRoot {
                     cwd: cwd.clone(),
@@ -161,8 +217,8 @@ impl<E: FnMut(WorkerEvent)> Worker<E> {
                 self.refresh_dir(&cwd);
                 self.refresh_project_files(&cwd);
             }
-            Job::ListDir(dir) => self.refresh_dir(&dir),
-            Job::ProjectFiles(cwd) => self.refresh_project_files(&cwd),
+            JobKind::ListDir(dir) => self.refresh_dir(&dir),
+            JobKind::ProjectFiles(cwd) => self.refresh_project_files(&cwd),
         }
     }
 
@@ -264,11 +320,12 @@ pub fn list_dir(dir: &Path) -> DirListing {
             continue;
         };
         // `file_type` does not follow symlinks; `metadata` does (a link to a
-        // directory completes as a directory).
-        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir())
-            || entry
-                .file_type()
-                .is_ok_and(|t| t.is_symlink() && entry.path().is_dir());
+        // directory completes as a directory). Query `file_type()` once.
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+            _ => false,
+        };
         listing.items.push(DirItem { name, is_dir });
     }
     listing.items.sort_by(|a, b| a.name.cmp(&b.name));
@@ -581,6 +638,56 @@ linker = "lld"
         );
         assert_eq!(cache.project_files[&dir].npm_scripts, ["dev"]);
         drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn high_priority_list_dir_preempts_low_and_supersedes_stale() {
+        let dir = temp_dir("suggest-priority");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let c = dir.join("c");
+        std::fs::create_dir_all(&a).expect("a");
+        std::fs::create_dir_all(&b).expect("b");
+        std::fs::create_dir_all(&c).expect("c");
+
+        let cache: SuggestCache = Arc::default();
+        let (tx, rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        // Queue a Low preload followed by two High ListDir requests before the
+        // worker starts draining: `c` must supersede `b` and run before `a`.
+        tx.send(Job {
+            kind: JobKind::Preload(a.clone()),
+            priority: Priority::Low,
+        })
+        .expect("send a");
+        tx.send(Job {
+            kind: JobKind::ListDir(b.clone()),
+            priority: Priority::High,
+        })
+        .expect("send b");
+        tx.send(Job {
+            kind: JobKind::ListDir(c.clone()),
+            priority: Priority::High,
+        })
+        .expect("send c");
+        drop(tx);
+
+        Worker::new(Arc::clone(&cache), move |ev| {
+            let _ = ev_tx.send(ev);
+        })
+        .run(&rx);
+
+        let events: Vec<_> = ev_rx.try_iter().collect();
+        assert_eq!(
+            events.first(),
+            Some(&WorkerEvent::CacheUpdated(c.clone())),
+            "latest High ListDir should run first: {events:?}"
+        );
+        assert!(
+            !events.contains(&WorkerEvent::CacheUpdated(b)),
+            "stale High ListDir should be superseded: {events:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
