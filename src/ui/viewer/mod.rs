@@ -7,6 +7,7 @@
 //! size: closing the view shows the grid with whatever arrived meanwhile.
 
 pub mod code;
+pub mod complete;
 pub mod diff;
 pub mod problems;
 
@@ -714,6 +715,8 @@ pub struct FileView {
     pub format_then_save: bool,
     /// Pending debounced local validation deadline (~200 ms after last edit).
     pub local_lint_due: Option<Instant>,
+    /// Active in-memory word-completion popup anchored to the cursor (SPEC 19).
+    pub completion: Option<crate::files::complete::EditorCompletionPopup>,
 }
 
 impl FileView {
@@ -748,6 +751,7 @@ impl FileView {
             formatting: false,
             format_then_save: false,
             local_lint_due: None,
+            completion: None,
         }
     }
 
@@ -1266,6 +1270,13 @@ pub fn render_viewer(
                 } else {
                     if view.buffer.is_some() || view.doc.is_some() {
                         code::render_code(&mut p, view, params, hits, body);
+                    }
+                    if view.is_editable()
+                        && let Some(popup) = view.completion.as_ref()
+                    {
+                        complete::render_completion_popup(
+                            &mut p, view, popup, params, ui, hits, body,
+                        );
                     }
                     if let Some(tray) = problems_tray {
                         new_problems_rect = tray;

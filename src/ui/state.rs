@@ -229,6 +229,8 @@ pub enum WidgetId {
     ProblemsFilter(super::viewer::problems::ProblemsFilter),
     /// A clickable diagnostic row inside the Problems tray (SPEC 19).
     ProblemsRow(u32),
+    /// A candidate row inside the floating code-editor word completion popup (SPEC 19).
+    EditorCompletionItem(u16),
     /// The text of the file viewer (selection, context menu).
     ViewerText,
     /// A mode of the diff view's selector (SPEC 13).

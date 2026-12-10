@@ -1,0 +1,142 @@
+//! Floating word-completion popup anchored to the code editor cursor (SPEC 19).
+//!
+//! Reuses the same popover elevation, radius, row height, and typography tokens
+//! as `src/ui/completion_popup.rs`.
+
+use winit::window::CursorIcon;
+
+use crate::files::complete::EditorCompletionPopup;
+
+use super::super::design::{CAPTION, Elevation, MONO, RADIUS_LG, RADIUS_SM, ROW_COMPACT_H, SPACE};
+use super::super::layout::{Rect, rgba};
+use super::super::state::{HitRegion, UiState, WidgetId};
+use super::super::widgets::Painter;
+use super::code::column_of_byte_tab;
+use super::{FileView, ViewerParams};
+
+/// Maximum number of candidate rows shown at once in the editor popup.
+pub const EDITOR_COMPLETION_MAX_VISIBLE: usize = 8;
+
+/// Renders the floating editor word-completion popup anchored to the cursor.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_completion_popup(
+    p: &mut Painter,
+    view: &FileView,
+    popup: &EditorCompletionPopup,
+    params: &ViewerParams,
+    ui: &UiState,
+    hits: &mut Vec<HitRegion>,
+    body: Rect,
+) {
+    if popup.candidates.is_empty() || body.w <= 1.0 || body.h <= 1.0 {
+        return;
+    }
+
+    let t = *p.tokens();
+    let tab_size = usize::from(params.tab_size.clamp(1, 8));
+    let line_h = view.layout.line_h.max(1.0);
+    let char_w = view.layout.char_w.max(1.0);
+    let text = view.layout.text;
+
+    // Anchor horizontally at the start of the identifier prefix and vertically at the cursor line.
+    let line_str = view.line_str(popup.line);
+    let start_col = column_of_byte_tab(line_str, popup.prefix_start_byte, tab_size);
+    let anchor_x = text.x + start_col as f32 * char_w - view.scroll_x;
+    let cursor_y = body.y + (popup.line as f32 - params.top.max(0.0)) * line_h;
+
+    let visible_rows = popup.candidates.len().min(EDITOR_COMPLETION_MAX_VISIBLE);
+    let row_h = p.s(ROW_COMPACT_H);
+    let pad_y = p.s(SPACE[1]);
+    let pad_x = p.s(SPACE[3]);
+    let popup_h = visible_rows as f32 * row_h + pad_y * 2.0;
+
+    // Size width to fit the widest candidate plus a muted "abc" tag, bounded reasonably.
+    let max_word_chars = popup
+        .candidates
+        .iter()
+        .map(|c| c.word.chars().count())
+        .max()
+        .unwrap_or(8);
+    let desired_w = (max_word_chars as f32 * char_w + p.s(72.0))
+        .clamp(p.s(180.0), p.s(360.0))
+        .min((body.w - p.s(SPACE[2]) * 2.0).max(p.s(120.0)));
+
+    let gap = p.s(2.0);
+    let y = if cursor_y + line_h + gap + popup_h <= body.bottom() {
+        cursor_y + line_h + gap
+    } else if cursor_y - gap - popup_h >= body.y {
+        cursor_y - gap - popup_h
+    } else {
+        (body.bottom() - popup_h).max(body.y)
+    };
+    let x = anchor_x.clamp(
+        body.x + p.s(SPACE[1]),
+        (body.right() - desired_w - p.s(SPACE[1])).max(body.x),
+    );
+    let rect = Rect::new(x.floor(), y.floor(), desired_w.ceil(), popup_h.ceil());
+
+    let style = p.design.elevation(Elevation::Floating);
+    p.surface(rect, &style, p.s(RADIUS_LG), body);
+
+    // Keep the selected row visible inside the 8-row window.
+    let scroll = if popup.selected >= EDITOR_COMPLETION_MAX_VISIBLE {
+        popup.selected + 1 - EDITOR_COMPLETION_MAX_VISIBLE
+    } else {
+        0
+    };
+    let end = (scroll + visible_rows).min(popup.candidates.len());
+
+    let fg = p.fg(1.0);
+    let muted = rgba(t.text_muted, 0.85);
+    let tag_shaped = p.styled("abc", CAPTION, None);
+
+    for (vis_idx, idx) in (scroll..end).enumerate() {
+        let cand = &popup.candidates[idx];
+        let ry = rect.y + pad_y + vis_idx as f32 * row_h;
+        let row_rect = Rect::new(
+            rect.x + p.s(SPACE[1]),
+            ry,
+            rect.w - p.s(SPACE[1]) * 2.0,
+            row_h,
+        );
+        let id = WidgetId::EditorCompletionItem(idx as u16);
+        let selected = idx == popup.selected;
+        let hovered = ui.hovered == Some(id);
+        if selected {
+            p.rect(
+                row_rect,
+                rgba(t.accent_soft, 0.95),
+                None,
+                p.s(RADIUS_SM),
+                rect,
+            );
+        } else if hovered {
+            p.rect(
+                row_rect,
+                rgba(t.accent_soft, 0.45),
+                None,
+                p.s(RADIUS_SM),
+                rect,
+            );
+        }
+
+        let tag_x = row_rect.right() - pad_x - tag_shaped.width;
+        p.emit_centered_y(&tag_shaped, tag_x, ry, row_h, muted, rect);
+
+        let word_x = row_rect.x + pad_x;
+        let avail_w = (tag_x - p.s(SPACE[2]) - word_x).max(0.0);
+        if avail_w > p.s(12.0) {
+            let clip = Rect::new(word_x, rect.y, avail_w, rect.h);
+            let shaped = p.styled(&cand.word, MONO, None);
+            p.emit_centered_y(&shaped, word_x, ry, row_h, fg, clip);
+        }
+
+        hits.push(HitRegion {
+            rect: row_rect,
+            id,
+            cursor: CursorIcon::Pointer,
+            tooltip: None,
+            enabled: true,
+        });
+    }
+}

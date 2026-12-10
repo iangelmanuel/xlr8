@@ -4740,6 +4740,9 @@ impl App {
                             WidgetId::ProblemsRow(idx) => {
                                 self.editor_problems_row_click(idx as usize);
                             }
+                            WidgetId::EditorCompletionItem(idx) => {
+                                self.editor_accept_completion_at(usize::from(idx));
+                            }
                             WidgetId::EditorTabClose(pane, idx) => {
                                 self.editor_tab_close(pane, usize::from(idx));
                             }
@@ -6178,7 +6181,10 @@ impl App {
                 self.editor_format_active();
                 true
             }
-            Action::EditorTriggerCompletion => true,
+            Action::EditorTriggerCompletion => {
+                self.editor_refresh_completion(false);
+                true
+            }
             Action::FilesNewFile => {
                 self.files_palette_new_entry(false);
                 true

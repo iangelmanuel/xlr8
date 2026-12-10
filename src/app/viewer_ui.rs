@@ -616,6 +616,9 @@ impl App {
     /// A left press on the text: places the caret (Shift extends), double-click
     /// selects word, triple-click selects line.
     pub(super) fn viewer_press(&mut self, pos: [f32; 2]) {
+        if let Some(view) = self.active_file_view_mut() {
+            view.completion = None;
+        }
         let now = Instant::now();
         let top = self.viewer_top(now);
         let extend = Mods::from_winit(&self.modifiers).shift();
@@ -970,6 +973,10 @@ impl App {
                     self.editor_format_active();
                     return true;
                 }
+                crate::bindings::Action::EditorTriggerCompletion => {
+                    self.editor_refresh_completion(false);
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -1021,6 +1028,14 @@ impl App {
                     && c.eq_ignore_ascii_case("f") =>
             {
                 self.editor_format_active();
+                return true;
+            }
+            Key::Named(NamedKey::Space) if mods.ctrl() && !mods.alt() && !mods.super_key() => {
+                self.editor_refresh_completion(false);
+                return true;
+            }
+            Key::Character(c) if mods.ctrl() && !mods.alt() && !mods.super_key() && c == " " => {
+                self.editor_refresh_completion(false);
                 return true;
             }
             Key::Character(c)
@@ -1667,6 +1682,65 @@ impl App {
         };
         let select = mods.shift();
 
+        // Word-completion popup navigation / accept / dismiss (SPEC 19).
+        if self
+            .active_file_view()
+            .is_some_and(|v| v.completion.is_some())
+        {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowDown)
+                    if !mods.ctrl() && !mods.alt() && !mods.super_key() && !mods.shift() =>
+                {
+                    if let Some(popup) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.completion.as_mut())
+                    {
+                        popup.move_selection(1);
+                    }
+                    self.schedule_redraw();
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowUp)
+                    if !mods.ctrl() && !mods.alt() && !mods.super_key() && !mods.shift() =>
+                {
+                    if let Some(popup) = self
+                        .active_file_view_mut()
+                        .and_then(|v| v.completion.as_mut())
+                    {
+                        popup.move_selection(-1);
+                    }
+                    self.schedule_redraw();
+                    return true;
+                }
+                Key::Named(NamedKey::Tab | NamedKey::Enter)
+                    if !mods.ctrl() && !mods.alt() && !mods.super_key() =>
+                {
+                    self.editor_accept_completion();
+                    return true;
+                }
+                Key::Named(NamedKey::Escape) => {
+                    if let Some(view) = self.active_file_view_mut() {
+                        view.completion = None;
+                    }
+                    self.schedule_redraw();
+                    return true;
+                }
+                Key::Named(
+                    NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::Home
+                    | NamedKey::End
+                    | NamedKey::PageUp
+                    | NamedKey::PageDown,
+                ) => {
+                    if let Some(view) = self.active_file_view_mut() {
+                        view.completion = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Comment toggle (`Ctrl+/` / `Cmd+/`, supporting both logical `/` and physical Slash).
         let is_slash = matches!(&event.logical_key, Key::Character(c) if c == "/")
             || matches!(event.physical_key, PhysicalKey::Code(KeyCode::Slash));
@@ -1814,6 +1888,12 @@ impl App {
                     });
                 if let Some(line) = edited {
                     self.note_active_buffer_edited(line);
+                    if self
+                        .active_file_view()
+                        .is_some_and(|v| v.completion.is_some())
+                    {
+                        self.editor_refresh_completion(true);
+                    }
                 }
                 true
             }
@@ -1935,6 +2015,9 @@ impl App {
                 };
                 if let Some(line) = edited {
                     self.note_active_buffer_edited(line);
+                    if self.settings.config.code_editor.word_completions {
+                        self.editor_refresh_completion(true);
+                    }
                 }
                 true
             }
@@ -3006,10 +3089,14 @@ impl App {
     /// without requiring a restart.
     pub(super) fn on_editor_lint_config_changed(&mut self) {
         let local_on = self.settings.config.code_editor.local_validation;
+        let completions_on = self.settings.config.code_editor.word_completions;
         let mut to_validate = Vec::new();
         for tab in self.tabs.tabs_mut() {
             if let Some(ed) = tab.view.editor_mut() {
                 for view in &mut ed.tabs {
+                    if !completions_on {
+                        view.completion = None;
+                    }
                     if !local_on {
                         view.local_lint_due = None;
                         view.local_diagnostics.clear();
@@ -3043,6 +3130,99 @@ impl App {
             }
         }
         self.schedule_redraw();
+    }
+
+    // -----------------------------------------------------------------------
+    // Editor local word-completion popup (SPEC 19)
+    // -----------------------------------------------------------------------
+
+    /// Recomputes and updates (or closes) the floating word-completion popup
+    /// for the active editable buffer.
+    pub(super) fn editor_refresh_completion(&mut self, auto_trigger: bool) {
+        if auto_trigger && !self.settings.config.code_editor.word_completions {
+            if let Some(view) = self.active_file_view_mut() {
+                view.completion = None;
+            }
+            return;
+        }
+        if let Some(view) = self.active_file_view_mut() {
+            if !view.is_editable() {
+                view.completion = None;
+                return;
+            }
+            let Some(buf) = view.buffer.as_ref() else {
+                view.completion = None;
+                return;
+            };
+            if buf.selection().is_some() {
+                view.completion = None;
+                return;
+            }
+            let line = buf.cursor.line;
+            let byte_col = buf.cursor.byte_col;
+            if let Some((prefix_start_byte, candidates)) =
+                crate::files::complete::complete_words(buf, line, byte_col, auto_trigger)
+            {
+                let keep_word = view
+                    .completion
+                    .as_ref()
+                    .and_then(|p| p.selected_word().map(ToOwned::to_owned));
+                let selected = keep_word
+                    .and_then(|w| candidates.iter().position(|c| c.word == w))
+                    .unwrap_or(0);
+                view.completion = Some(crate::files::complete::EditorCompletionPopup {
+                    prefix_start_byte,
+                    line,
+                    candidates,
+                    selected,
+                });
+            } else {
+                view.completion = None;
+            }
+        }
+        self.schedule_redraw();
+    }
+
+    /// Accepts the currently selected candidate in the editor completion popup.
+    pub(super) fn editor_accept_completion(&mut self) {
+        let selected = self
+            .active_file_view()
+            .and_then(|v| v.completion.as_ref())
+            .map(|p| p.selected);
+        if let Some(idx) = selected {
+            self.editor_accept_completion_at(idx);
+        }
+    }
+
+    /// Accepts candidate `index` from the editor completion popup, replacing the
+    /// current identifier prefix in a single undo step.
+    pub(super) fn editor_accept_completion_at(&mut self, index: usize) {
+        let edited = if let Some(view) = self.active_file_view_mut() {
+            let popup = view.completion.take();
+            if let (Some(popup), Some(buf)) = (popup, view.buffer.as_mut())
+                && let Some(cand) = popup.candidates.get(index)
+            {
+                let line = popup.line.min(buf.line_count().saturating_sub(1));
+                let end_byte = if buf.cursor.line == line {
+                    buf.cursor.byte_col.max(popup.prefix_start_byte)
+                } else {
+                    popup.prefix_start_byte
+                };
+                buf.break_undo_group();
+                let res = buf.replace_match(line, popup.prefix_start_byte, end_byte, &cand.word);
+                buf.break_undo_group();
+                res
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(line) = edited {
+            self.note_active_buffer_edited(line);
+        } else {
+            self.schedule_redraw();
+        }
     }
 }
 
