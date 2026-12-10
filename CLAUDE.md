@@ -43,4 +43,4 @@ cargo run
 cargo build --release
 ```
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy, release build and tests on Windows and Ubuntu (macOS joins the matrix in SPEC 02).
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on Windows, Ubuntu and macOS. Release builds run only in `.github/workflows/release.yml` (tag push, or `gh workflow run release.yml` as a dry run).

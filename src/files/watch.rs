@@ -185,7 +185,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("xlr8-watch-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        // FSEvents reports canonical paths: on macOS the temp dir lives
+        // under the `/var` -> `/private/var` symlink.
+        fs::canonicalize(&dir).unwrap_or(dir)
     }
 
     /// Waits for the next `FsChanged` naming `dir`.

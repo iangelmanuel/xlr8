@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to the same branch cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -51,5 +56,7 @@ jobs:
           echo "XLR8_REQUIRE_SHELLS=$shells" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build --release
+      # No release build here: it took ~7 of ~12 minutes per job, and the
+      # Release workflow builds every target in release mode
+      # (`gh workflow run release.yml` for a dry run).
       - run: cargo test

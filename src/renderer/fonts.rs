@@ -57,14 +57,19 @@ impl From<&FontConfig> for FontParams {
 }
 
 /// Primary font families, in order of preference. When none is installed,
-/// fontdb's default monospace family is used (fontconfig's `monospace` on
-/// Linux).
+/// fontdb's default monospace family is used if installed, else the first
+/// installed [`MONOSPACE_FALLBACKS`] entry, else any monospaced face.
 #[cfg(windows)]
 const PREFERRED_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas"];
 #[cfg(target_os = "macos")]
 const PREFERRED_FAMILIES: &[&str] = &["Menlo"];
 #[cfg(not(any(windows, target_os = "macos")))]
 const PREFERRED_FAMILIES: &[&str] = &[];
+
+/// Common monospace families tried when fontdb's default monospace family
+/// is not installed: cosmic-text names "Noto Sans Mono" on Linux whether or
+/// not it exists, and every glyph would then fall back to another family.
+const MONOSPACE_FALLBACKS: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono"];
 
 /// Count and total time of first-use glyph rasterizing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -908,7 +913,21 @@ fn resolve_family(db: &fontdb::Database, requested: Option<&str>) -> String {
         }
         log::warn!("font: family {name:?} is not installed; using the platform default");
     }
-    let fallback = db.family_name(&Family::Monospace).to_owned();
+    let default = db.family_name(&Family::Monospace).to_owned();
+    let fallback = if installed(&default).is_some() {
+        default
+    } else {
+        MONOSPACE_FALLBACKS
+            .iter()
+            .find_map(|name| installed(name))
+            .or_else(|| {
+                db.faces()
+                    .find(|face| face.monospaced)
+                    .and_then(|face| face.families.first())
+                    .map(|(family, _)| family.clone())
+            })
+            .unwrap_or(default)
+    };
     pick_family(
         |name| installed(name).is_some(),
         PREFERRED_FAMILIES,
