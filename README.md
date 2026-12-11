@@ -26,7 +26,7 @@
 
 <br>
 
-<img src="assets/screenshots/hero-workspace.webp" width="880" alt="xlr8 workspace showing Sessions sidebar with tool logos, GPU terminal running pnpm dev, built-in localhost browser preview, and Git Source Control panel">
+<img src="assets/screenshots/hero-workspace.png" width="880" alt="xlr8 workspace showing Sessions sidebar with tool logos, GPU terminal running pnpm dev, built-in localhost browser preview, and Git Source Control panel">
 
 </div>
 
@@ -37,16 +37,19 @@
 ## Features
 
 ### Terminal & GPU Rendering
+
 - **Custom `wgpu` engine:** instanced glyph atlas and SDF UI toolkit, damaged-line redraws only, `frame p99 < 2 ms` under heavy PTY load, and zero redraws at rest.
 - **Full VT & keyboard protocol support:** truecolor, 256/16 colors, 5 underline styles (`SGR 58`), wide/CJK characters, combining marks, font fallback, kitty keyboard protocol, `win32-input-mode` on Windows, clickable URLs (`OSC 8`), and TUI mouse reporting (`vim`, `htop`, Claude Code, Codex CLI).
 - **Procedural drawing glyphs:** gap-free box drawing, blocks, sextants, smooth mosaics, octants, Braille, and Powerline glyphs rendered at exact cell dimensions (`font.builtin_box_drawing`).
 
 ### Shell Integration & Productivity
+
 - **Command blocks:** non-invasive shell integration for `pwsh`, Windows PowerShell 5.1, `bash` (including Git Bash), `zsh`, and `fish` without modifying your dotfiles — each command becomes a navigable block with `cwd`, git branch, duration, exit badge, sticky header, and quick actions.
 - **Built-in multiline input editor:** syntax-highlighted input card with undo/redo, selection, and automatic hand-off to running commands and full-screen TUIs.
 - **Local history & instant completion:** frecency-ranked persistent history (exit code `0` only; leading space stays private), ghost text (`→`/`End`, `Ctrl+→`), single-press `Tab` completion (executables, directories, git branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets, `cargo` subcommands), and fuzzy `Ctrl+R` search.
 
 ### Workspaces & Built-in Dev Tools
+
 - **Mosaic, groups & detachable windows:** tile terminals in rounded windows, organize them into groups, pop any terminal, editor, diff, or tools panel out into its own OS window, and drag it back to dock.
 - **Session persistence & safe close:** automatically restores windows, tabs, groups, open files/diffs, and colored scrollback snapshots off the UI thread; stops running commands gracefully with `Ctrl+C`.
 - **Files explorer & code editor:** `.gitignore`-aware file tree with fuzzy 50k-file search, full CRUD + drag & drop, 53 colored file/folder icons, multi-tab code editor (~200 grammars), Find & Replace, atomic save, instant local validation (JSON/JSONC/TOML/YAML), external CLI linters (`biome`, `eslint`, `tsc`, `ruff`, `cargo check`), Problems tray (`F8` / `Ctrl+Shift+M`), stdin/stdout formatting (`Shift+Alt+F`), and local word completion (`Ctrl+Space`).
@@ -55,6 +58,7 @@
 - **Local Stats:** command analytics plus token/cost/task tracking from local Claude Code, Codex CLI, Gemini CLI, and OpenCode logs — nothing leaves your machine.
 
 ### Customization
+
 - **Hot-reloaded JSON:** `config.json` and `themes/*.json` apply immediately on save with JSON Schema validation.
 - **Visual Settings center (`Ctrl+,`):** GUI for every option, 10 bundled themes (`xlr8 Dark`, `xlr8 Light`, `xlr8 Mono`, `Catppuccin`, `Dracula`, `Nord`, `Gruvbox Dark`, `Tokyo Night`), live theme editor, keybinding editor, and single-file `--export-settings` / `--import-settings`.
 
@@ -100,6 +104,7 @@ Prebuilt Linux releases include the built-in browser panel and require `libwebki
 Requires **Rust 1.85+** (MSRV `1.85`, edition `2024`).
 
 On Debian/Ubuntu, install the windowing and WebKitGTK development packages first:
+
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
@@ -108,6 +113,7 @@ sudo apt-get install -y \
 ```
 
 Build and run:
+
 ```bash
 git clone https://github.com/iangelmanuel/xlr8.git
 cd xlr8
@@ -116,6 +122,7 @@ cargo build --release
 ```
 
 To build on Linux without WebKitGTK/GTK3 (the Browser button opens your system browser instead):
+
 ```bash
 cargo build --release --no-default-features
 ```
@@ -124,11 +131,11 @@ cargo build --release --no-default-features
 
 `xlr8` creates its configuration directory on first launch and hot-reloads `config.json` and `themes/*.json` on save:
 
-| OS | Config directory |
-| --- | --- |
-| Windows | `%APPDATA%\xlr8\` |
-| macOS | `~/Library/Application Support/xlr8/` |
-| Linux | `~/.config/xlr8/` (`$XDG_CONFIG_HOME/xlr8/`) |
+| OS      | Config directory                             |
+| ------- | -------------------------------------------- |
+| Windows | `%APPDATA%\xlr8\`                            |
+| macOS   | `~/Library/Application Support/xlr8/`        |
+| Linux   | `~/.config/xlr8/` (`$XDG_CONFIG_HOME/xlr8/`) |
 
 You can edit settings visually with `Ctrl+,` (`Cmd+,` on macOS) or directly in `config.json`:
 
@@ -145,6 +152,7 @@ You can edit settings visually with `Ctrl+,` (`Cmd+,` on macOS) or directly in `
 ```
 
 Useful CLI flags:
+
 ```bash
 xlr8 --list-profiles              # List detected and custom shell profiles
 xlr8 --profile "Git Bash"         # Launch a specific profile
@@ -157,24 +165,24 @@ xlr8 --bench perf                 # Run built-in performance profile
 
 Every shortcut can be customized in **Settings › Keybindings** or `config.json`. See [docs/shortcuts.md](docs/shortcuts.md) for the full reference.
 
-| Action | Windows / Linux | macOS |
-| --- | --- | --- |
-| New terminal / with profile | `Ctrl+Shift+T` / `Ctrl+Shift+N` | `Cmd+T` / `Cmd+Shift+N` |
-| Close terminal / reopen closed | `Ctrl+Shift+W` / `Ctrl+Alt+T` | `Cmd+W` / `Cmd+Shift+T` |
-| New group | `Ctrl+Shift+G` | `Cmd+Shift+G` |
-| Next / previous tab / tab 1–9 | `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1..9` | `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Cmd+1..9` |
-| Sessions / Tools panel | `Ctrl+B` / `Ctrl+Alt+B` | `Cmd+B` / `Cmd+Option+B` |
-| Source Control / Files / Browser | `Ctrl+Shift+X` / `Ctrl+Shift+E` / `Ctrl+Shift+B` | `Cmd+Shift+X` / `Cmd+Shift+E` / `Cmd+Shift+B` |
-| Command Palette / Settings | `Ctrl+Shift+P` / `Ctrl+,` | `Cmd+Shift+P` / `Cmd+,` |
-| Copy / Paste | `Ctrl+Shift+C` (or `Ctrl+C` w/ sel) / `Ctrl+V` | `Cmd+C` / `Cmd+V` |
-| Terminal search / History search | `Ctrl+Shift+F` / `Ctrl+R` | `Cmd+F` / `Ctrl+R` |
-| Previous / next command block | `Ctrl+↑` / `Ctrl+↓` | `Cmd+↑` / `Cmd+↓` |
-| Editor: Save / Find & Replace / Go to line | `Ctrl+S` / `Ctrl+H` / `Ctrl+G` | `Cmd+S` / `Cmd+Option+F` / `Cmd+L` |
-| Editor: Next problem / Problems tray | `F8` (`Shift+F8`) / `Ctrl+Shift+M` | `F8` (`Shift+F8`) / `Cmd+Shift+M` |
-| Editor: Format / Word completion | `Shift+Alt+F` / `Ctrl+Space` | `Shift+Option+F` / `Ctrl+Space` |
-| Diff: Inline vs side-by-side / Hunks | `Alt+V` / `F7`, `Shift+F7` | `Option+V` / `F7`, `Shift+F7` |
-| Open in external editor | `Ctrl+Shift+O` | `Cmd+Shift+O` |
-| Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `Cmd+=` / `Cmd+-` / `Cmd+0` |
+| Action                                     | Windows / Linux                                  | macOS                                         |
+| ------------------------------------------ | ------------------------------------------------ | --------------------------------------------- |
+| New terminal / with profile                | `Ctrl+Shift+T` / `Ctrl+Shift+N`                  | `Cmd+T` / `Cmd+Shift+N`                       |
+| Close terminal / reopen closed             | `Ctrl+Shift+W` / `Ctrl+Alt+T`                    | `Cmd+W` / `Cmd+Shift+T`                       |
+| New group                                  | `Ctrl+Shift+G`                                   | `Cmd+Shift+G`                                 |
+| Next / previous tab / tab 1–9              | `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1..9`      | `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Cmd+1..9`    |
+| Sessions / Tools panel                     | `Ctrl+B` / `Ctrl+Alt+B`                          | `Cmd+B` / `Cmd+Option+B`                      |
+| Source Control / Files / Browser           | `Ctrl+Shift+X` / `Ctrl+Shift+E` / `Ctrl+Shift+B` | `Cmd+Shift+X` / `Cmd+Shift+E` / `Cmd+Shift+B` |
+| Command Palette / Settings                 | `Ctrl+Shift+P` / `Ctrl+,`                        | `Cmd+Shift+P` / `Cmd+,`                       |
+| Copy / Paste                               | `Ctrl+Shift+C` (or `Ctrl+C` w/ sel) / `Ctrl+V`   | `Cmd+C` / `Cmd+V`                             |
+| Terminal search / History search           | `Ctrl+Shift+F` / `Ctrl+R`                        | `Cmd+F` / `Ctrl+R`                            |
+| Previous / next command block              | `Ctrl+↑` / `Ctrl+↓`                              | `Cmd+↑` / `Cmd+↓`                             |
+| Editor: Save / Find & Replace / Go to line | `Ctrl+S` / `Ctrl+H` / `Ctrl+G`                   | `Cmd+S` / `Cmd+Option+F` / `Cmd+L`            |
+| Editor: Next problem / Problems tray       | `F8` (`Shift+F8`) / `Ctrl+Shift+M`               | `F8` (`Shift+F8`) / `Cmd+Shift+M`             |
+| Editor: Format / Word completion           | `Shift+Alt+F` / `Ctrl+Space`                     | `Shift+Option+F` / `Ctrl+Space`               |
+| Diff: Inline vs side-by-side / Hunks       | `Alt+V` / `F7`, `Shift+F7`                       | `Option+V` / `F7`, `Shift+F7`                 |
+| Open in external editor                    | `Ctrl+Shift+O`                                   | `Cmd+Shift+O`                                 |
+| Zoom in / out / reset                      | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`                   | `Cmd+=` / `Cmd+-` / `Cmd+0`                   |
 
 ## Performance
 
@@ -190,19 +198,19 @@ Full methodology, historical baselines, and terminal comparisons live in [docs/P
 
 ## Documentation
 
-| Guide | Description |
-| --- | --- |
-| [Configuration](docs/configuration.md) | All `config.json` keys, profiles, hot reload, export/import |
-| [Themes](docs/themes.md) | Bundled themes, `theme.json` schema, creating & sharing themes |
-| [Shortcuts](docs/shortcuts.md) | Complete default keymaps and customization rules |
-| [Shell Integration](docs/shell-integration.md) | Command blocks and shell hooks (`pwsh`, `bash`, `zsh`, `fish`) |
-| [Code Editor & Files](docs/editor.md) | Multi-tab editing, diagnostics, linters, formatting, Files CRUD |
-| [Source Control](docs/source-control.md) | Git panel, hunk staging, commit graph, OpenRouter AI commits |
-| [Sessions & Browser](docs/sessions.md) | Session restore, safe close, notifications, localhost browser |
-| [Design System](docs/design.md) | Visual tokens, typography, spacing, motion, and UI primitives |
-| [Performance](docs/PERFORMANCE.md) | Benchmarks, methodology, and terminal comparisons |
-| [FAQ](docs/FAQ.md) | Gatekeeper, WebKitGTK, troubleshooting, and common questions |
-| [Roadmap](docs/ROADMAP.md) & [Changelog](CHANGELOG.md) | Release history and post-1.0 plans |
+| Guide                                                  | Description                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| [Configuration](docs/configuration.md)                 | All `config.json` keys, profiles, hot reload, export/import     |
+| [Themes](docs/themes.md)                               | Bundled themes, `theme.json` schema, creating & sharing themes  |
+| [Shortcuts](docs/shortcuts.md)                         | Complete default keymaps and customization rules                |
+| [Shell Integration](docs/shell-integration.md)         | Command blocks and shell hooks (`pwsh`, `bash`, `zsh`, `fish`)  |
+| [Code Editor & Files](docs/editor.md)                  | Multi-tab editing, diagnostics, linters, formatting, Files CRUD |
+| [Source Control](docs/source-control.md)               | Git panel, hunk staging, commit graph, OpenRouter AI commits    |
+| [Sessions & Browser](docs/sessions.md)                 | Session restore, safe close, notifications, localhost browser   |
+| [Design System](docs/design.md)                        | Visual tokens, typography, spacing, motion, and UI primitives   |
+| [Performance](docs/PERFORMANCE.md)                     | Benchmarks, methodology, and terminal comparisons               |
+| [FAQ](docs/FAQ.md)                                     | Gatekeeper, WebKitGTK, troubleshooting, and common questions    |
+| [Roadmap](docs/ROADMAP.md) & [Changelog](CHANGELOG.md) | Release history and post-1.0 plans                              |
 
 ## Contributing
 

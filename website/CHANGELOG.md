@@ -40,7 +40,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 ### Added
 
 - Componente visual de cabecera para el blog (`src/features/blog/components/BlogHeaderVisual.astro`) y animaciones dedicadas (`src/features/blog/scripts/animations.ts`) integradas en `BlogOverviewSection.astro` y `BlogPostSection.astro`.
-- Imagen de vista previa del sitio (`public/preview.webp`) añadida al `README.md`.
+- Imagen de vista previa del sitio (`public/preview.png`) añadida al `README.md`.
 - Precarga de fuentes locales WOFF2 (`rel="preload"`) en `Layout.astro` y Starlight, junto con cabeceras de caché inmutable para `/fonts/*` en `vercel.json`.
 - Configuración de Starlight extraída a `src/config/starlight.ts` (`STARLIGHT_CONFIG` tipada con `StarlightUserConfig`), incluyendo el script de redirección automática de idioma.
 
