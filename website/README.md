@@ -6,7 +6,7 @@
 
 <img src="public/preview.webp" alt="Vista previa del sitio oficial de xlr8" width="100%" />
 
-[![CI](https://github.com/iangelmanuel/xlr8-website/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iangelmanuel/xlr8-website/actions/workflows/ci.yml)
+[![Website CI](https://github.com/iangelmanuel/xlr8/actions/workflows/website-ci.yml/badge.svg?branch=main)](https://github.com/iangelmanuel/xlr8/actions/workflows/website-ci.yml)
 [![Astro](https://img.shields.io/badge/Astro-7-BC52EE?logo=astro&logoColor=white)](https://astro.build/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-38B2AC?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -64,8 +64,8 @@ Requisitos:
 - **pnpm** ≥ 12.0.0 (el repo fija `pnpm@12.18.0` vía `packageManager`)
 
 ```bash
-git clone https://github.com/iangelmanuel/xlr8-website.git
-cd xlr8-website
+git clone https://github.com/iangelmanuel/xlr8.git
+cd xlr8/website
 cp .env.example .env
 pnpm install
 pnpm dev
@@ -84,14 +84,14 @@ El sitio queda disponible en `http://localhost:4321`.
 | `pnpm prettier`       | Formatea el código                        |
 | `pnpm prettier:check` | Verifica el formateo sin escribir         |
 
-CI (`.github/workflows/ci.yml`) corre `check`, `eslint` y `prettier:check` en
-paralelo, y luego `build`, en cada push y pull request a `main`.
+CI (`../.github/workflows/website-ci.yml`) corre `check`, `eslint` y
+`prettier:check` en paralelo, y luego `build`, en cada push y pull request a
+`main`.
 
 ## Estructura
 
 ```text
-xlr8-website/
-├── .github/                  CI, Dependabot, FUNDING y plantillas de Issues/PR
+website/
 ├── public/                   Favicons, brand/logo.png y opengraph-image.png
 │   ├── brands/               Logos oficiales de herramientas (Claude, Codex, pnpm, PowerShell)
 │   └── file-icons/           Iconos de archivos y carpetas de xlr8 (variantes clara y oscura)
