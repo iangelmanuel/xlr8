@@ -1,0 +1,515 @@
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: fallback;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: fallback;
+}
+
+@font-face {
+  font-family: "Geist Pixel";
+  src: url("/fonts/GeistPixel-Square.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: fallback;
+}
+
+@view-transition {
+  navigation: auto;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 140ms;
+  animation-timing-function: ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
+/* xlr8 Docs — Exclusivamente Dark Mode, fiel a la landing y el blog */
+:root,
+:root[data-theme="dark"],
+:root[data-theme="light"] {
+  color-scheme: dark;
+
+  --sl-font: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --sl-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --xlr8-blue: #519afd;
+  --xlr8-blue-hover: #6aa9fe;
+  --xlr8-border: #262626;
+  --xlr8-border-strong: #383838;
+  --xlr8-surface: #0a0a0a;
+  --xlr8-elevated: #121212;
+  --xlr8-warning: #d29922;
+  --xlr8-error: #f85149;
+
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e5e5e5;
+  --sl-color-gray-2: #ababab;
+  --sl-color-gray-3: #737373;
+  --sl-color-gray-4: #383838;
+  --sl-color-gray-5: #262626;
+  --sl-color-gray-6: #0a0a0a;
+  --sl-color-gray-7: #000000;
+  --sl-color-black: #000000;
+
+  --sl-color-accent-low: rgba(81, 154, 253, 0.12);
+  --sl-color-accent: #519afd;
+  --sl-color-accent-high: #519afd;
+
+  --sl-color-text: #d6d6d6;
+  --sl-color-text-accent: #519afd;
+  --sl-color-text-invert: #ffffff;
+
+  --sl-color-bg: #000000;
+  --sl-color-bg-nav: rgba(0, 0, 0, 0.82);
+  --sl-color-bg-sidebar: #000000;
+  --sl-color-bg-inline-code: #000000;
+  --sl-color-bg-accent: #519afd;
+  --sl-color-hairline-light: rgba(38, 38, 38, 0.65);
+  --sl-color-hairline: #262626;
+  --sl-color-hairline-shade: #262626;
+}
+
+html,
+body {
+  background-color: #000000;
+  color: #d6d6d6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: #3d3d3d;
+  color: #ffffff;
+}
+
+/* Scrollbar idéntico a la landing */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262626;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #519afd;
+}
+
+/* Header con blur estilo Navbar de la landing */
+header.header {
+  background-color: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid rgba(38, 38, 38, 0.75);
+}
+
+/* Botón de búsqueda estilo pill de la landing */
+site-search button[data-open-modal] {
+  border-radius: 999px;
+  border: 1px solid #262626;
+  background-color: #0a0a0a;
+  color: #ababab;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+site-search button[data-open-modal]:hover {
+  border-color: #519afd;
+  color: #ffffff;
+}
+
+site-search button[data-open-modal] kbd {
+  background-color: #000000;
+  border: 1px solid #262626;
+  color: #737373;
+  font-family: var(--sl-font-mono);
+}
+
+/* Sidebar fiel al minimalismo negro + azul xlr8 */
+.sidebar-pane {
+  background-color: #000000;
+  border-inline-end: 1px solid rgba(38, 38, 38, 0.75);
+}
+
+.sidebar-content .top-level > li > details > summary .group-label .large {
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #737373;
+}
+
+.sidebar-content a {
+  border-radius: 8px;
+  color: #ababab;
+  font-size: 0.875rem;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.sidebar-content a:hover {
+  color: #ffffff;
+  background-color: #0a0a0a;
+}
+
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover {
+  background-color: rgba(81, 154, 253, 0.1);
+  color: #519afd;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px rgba(81, 154, 253, 0.32);
+}
+
+/* Tabla de contenidos derecha */
+.right-sidebar {
+  border-inline-start: 1px solid rgba(38, 38, 38, 0.65);
+}
+
+.right-sidebar h2 {
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #737373;
+}
+
+starlight-toc a {
+  color: #8c8c8c;
+  font-size: 0.8125rem;
+}
+
+starlight-toc a:hover {
+  color: #ffffff;
+}
+
+starlight-toc a[aria-current="true"] {
+  color: #519afd;
+  font-weight: 500;
+}
+
+/* Tipografía de contenido: Geist Pixel en azul xlr8 para H1 y H2 */
+.content-panel {
+  border-top-color: rgba(38, 38, 38, 0.75);
+}
+
+.content-panel h1#_top {
+  font-family: "Geist Pixel", "Geist", ui-sans-serif, sans-serif;
+  font-weight: 400;
+  font-synthesis-weight: none;
+  color: #519afd;
+  letter-spacing: -0.02em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+
+.sl-markdown-content {
+  color: #d6d6d6;
+  line-height: 1.78;
+}
+
+.sl-markdown-content h2 {
+  margin-top: 2.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(38, 38, 38, 0.75);
+  font-family: "Geist Pixel", "Geist", ui-sans-serif, sans-serif;
+  font-weight: 400;
+  font-synthesis-weight: none;
+  font-size: 1.45rem;
+  color: #519afd;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.sl-markdown-content h3 {
+  color: #ffffff;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.sl-markdown-content strong {
+  color: #ffffff;
+}
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: #519afd;
+  text-decoration: underline;
+  text-decoration-color: rgba(81, 154, 253, 0.4);
+  text-underline-offset: 4px;
+  transition: text-decoration-color 150ms ease;
+}
+
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+  text-decoration-color: #519afd;
+}
+
+/* Código inline y bloques de código */
+.sl-markdown-content code:not(pre code) {
+  font-family: var(--sl-font-mono);
+  font-size: 0.84em;
+  color: #f0f0f0;
+  background-color: #000000;
+  border: 1px solid #262626;
+  border-radius: 5px;
+  padding: 0.12rem 0.4rem;
+}
+
+.sl-markdown-content .expressive-code .frame {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #262626;
+  box-shadow: none;
+}
+
+.sl-markdown-content .expressive-code pre {
+  background-color: #050505 !important;
+  border: none !important;
+}
+
+.sl-markdown-content kbd {
+  font-family: var(--sl-font-mono);
+  font-size: 0.78em;
+  padding: 0.14rem 0.42rem;
+  border: 1px solid #262626;
+  border-radius: 5px;
+  background-color: #000000;
+  color: #e5e5e5;
+}
+
+/* Tablas estilo editorial del blog de xlr8 */
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background-color: #000000;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 0.875rem;
+}
+
+.sl-markdown-content thead th {
+  padding: 0.7rem 0.95rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #737373;
+  background-color: #0a0a0a;
+  border-bottom: 1px solid #262626;
+}
+
+.sl-markdown-content tbody td {
+  padding: 0.72rem 0.95rem;
+  color: #d6d6d6;
+  border-bottom: 1px solid rgba(38, 38, 38, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Componentes Alert / <Aside> rediseñados al estilo de la landing de xlr8 */
+.sl-markdown-content .starlight-aside {
+  background-color: #0a0a0a;
+  border: 1px solid #262626;
+  border-inline-start-width: 1px;
+  border-radius: 12px;
+  padding: 1rem 1.25rem;
+  color: #d6d6d6;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.sl-markdown-content .starlight-aside__title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.sl-markdown-content .starlight-aside__icon {
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+
+.sl-markdown-content .starlight-aside__content {
+  margin-top: 0.55rem;
+  font-size: 0.92rem;
+  line-height: 1.68;
+  color: #cccccc;
+}
+
+.sl-markdown-content .starlight-aside__content a {
+  color: #519afd;
+}
+
+/* Variantes semánticas limpias sin fondos chillones */
+.sl-markdown-content .starlight-aside--note,
+.sl-markdown-content .starlight-aside--tip {
+  border-color: rgba(81, 154, 253, 0.35);
+  background-image: linear-gradient(
+    180deg,
+    rgba(81, 154, 253, 0.06) 0%,
+    rgba(10, 10, 10, 0) 64px
+  );
+}
+
+.sl-markdown-content .starlight-aside--note .starlight-aside__title,
+.sl-markdown-content .starlight-aside--tip .starlight-aside__title {
+  color: #519afd;
+}
+
+.sl-markdown-content .starlight-aside--caution {
+  border-color: rgba(210, 153, 34, 0.35);
+  background-image: linear-gradient(
+    180deg,
+    rgba(210, 153, 34, 0.06) 0%,
+    rgba(10, 10, 10, 0) 64px
+  );
+}
+
+.sl-markdown-content .starlight-aside--caution .starlight-aside__title {
+  color: #d29922;
+}
+
+.sl-markdown-content .starlight-aside--danger {
+  border-color: rgba(248, 81, 73, 0.38);
+  background-image: linear-gradient(
+    180deg,
+    rgba(248, 81, 73, 0.07) 0%,
+    rgba(10, 10, 10, 0) 64px
+  );
+}
+
+.sl-markdown-content .starlight-aside--danger .starlight-aside__title {
+  color: #f85149;
+}
+
+/* Tarjetas (<Card>) y FileTree fieles a los paneles de la landing */
+.sl-markdown-content .card {
+  background-color: #000000;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  padding: 1.25rem;
+  transition: border-color 150ms ease;
+}
+
+.sl-markdown-content .card:hover {
+  border-color: rgba(81, 154, 253, 0.65);
+}
+
+.sl-markdown-content .card .title {
+  font-family: "Geist Pixel", "Geist", ui-sans-serif, sans-serif;
+  font-weight: 400;
+  font-synthesis-weight: none;
+  font-size: 1rem;
+  color: #ffffff;
+}
+
+.sl-markdown-content .card .icon {
+  background-color: rgba(81, 154, 253, 0.1);
+  border: 1px solid rgba(81, 154, 253, 0.32);
+  color: #519afd;
+  border-radius: 8px;
+}
+
+.sl-markdown-content .card .body {
+  color: #ababab;
+  font-size: 0.9rem;
+}
+
+/* FileTree */
+starlight-file-tree {
+  background-color: #0a0a0a;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  font-family: var(--sl-font-mono);
+}
+
+/* Steps con numeración en azul xlr8 */
+.sl-steps > li::before {
+  background-color: #000000;
+  border: 1px solid rgba(81, 154, 253, 0.55);
+  color: #519afd;
+  font-family: var(--sl-font-mono);
+  box-shadow: none;
+}
+
+.sl-steps > li::after {
+  background-color: #262626;
+}
+
+/* Tabs */
+starlight-tabs [role="tablist"] {
+  border-bottom: 1px solid #262626;
+}
+
+starlight-tabs .tab > [role="tab"][aria-selected="true"] {
+  border-color: #519afd;
+  color: #519afd;
+}
+
+/* Navegación Anterior / Siguiente al estilo del blog */
+.pagination-links a {
+  background-color: #000000;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  box-shadow: none;
+  transition: border-color 150ms ease;
+}
+
+.pagination-links a:hover {
+  border-color: rgba(81, 154, 253, 0.8);
+}
+
+.pagination-links .link-title {
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.pagination-links a:hover .link-title {
+  color: #519afd;
+}
+
+/* Iconos sociales en header */
+.social-icons a {
+  color: #ababab;
+  transition: color 150ms ease;
+}
+
+.social-icons a:hover {
+  color: #519afd;
+  opacity: 1;
+}

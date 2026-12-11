@@ -1,0 +1,69 @@
+---
+title: Quick start
+description: Guided walkthrough of xlr8's interface, tabs, blocks, multiline editor, command palette, and settings center.
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+This guide walks you through everything you need to feel at home in xlr8 in under 5 minutes.
+
+## 1. Welcome screen and top bar
+
+On your first launch you'll see the welcome screen with the core shortcuts (you can reopen it anytime from the command palette with `Show welcome`).
+
+The **top bar** brings together all application navigation:
+
+- **Sessions** (`Ctrl+B` / `Cmd+B`): toggles the active sessions panel.
+- **Files** (`Ctrl+Shift+E` / `Cmd+Shift+E`): toggles the file explorer for the current directory.
+- **Changes** (`Ctrl+Shift+G` / `Cmd+Shift+G`): shows the count of Git-modified files and opens the changes panel.
+- **Stats**: opens the full command and AI agent usage statistics view.
+- **Browser** (`Ctrl+Shift+B` / `Cmd+Shift+B`): shows how many local servers were detected in the active tab and opens the built-in browser.
+- **Settings** (`Ctrl+,` / `Cmd+,`): opens the visual settings center.
+
+When the **Sessions** panel is closed (in `layout.mode: "both"` mode), horizontal tabs appear directly in the top bar.
+
+## 2. Opening tabs and choosing profiles
+
+<Steps>
+
+1. Press `Ctrl+Shift+T` (`Cmd+T` on macOS) to open a new tab with your default profile in the same working directory (`cwd`) as the active tab.
+
+2. Click the **`+`** button or press `Ctrl+Shift+N` (`Cmd+Shift+N`) to pick from all detected and custom profiles (PowerShell, Git Bash, WSL, zsh, fish, etc.).
+
+3. Double-click a tab or press `F2` (`Cmd+Shift+R` on macOS) to rename it manually. Leave it empty to restore its automatic title.
+
+4. Switch tabs quickly with `Ctrl+Tab`, `Ctrl+Shift+Tab`, or `Ctrl+1` .. `Ctrl+9` (`Cmd+1` .. `Cmd+9`).
+
+</Steps>
+
+## 3. Running commands with blocks and the multiline editor
+
+In any integrated shell (`pwsh`, `powershell`, `bash`, `zsh`, `fish`), xlr8 enables **block** mode and its **multiline input editor** by default:
+
+- Type your command and press `Enter` to run it (use `Shift+Enter` to insert line breaks).
+- As you type, you'll see **ghost text** based on your successful history; press `→` or `End` to accept the entire suggestion, or `Ctrl+→` (`Option+→` on macOS) to accept one word at a time.
+- Press `Tab` to open contextual autocompletion (files, Git branches, `npm`/`pnpm`/`yarn`/`bun` scripts, `make` targets, `cargo` subcommands, and executables on `PATH`).
+- Press `Ctrl+R` to open fuzzy search over your persistent history.
+- Every executed command appears as a **block card** showing local time, abbreviated directory, Git branch, duration, and status (`✓` or a red error code). Navigate between blocks with `Ctrl+↑` / `Ctrl+↓` (`Cmd+↑` / `Cmd+↓`).
+
+<Aside
+  type="note"
+  title="TUIs and AI agents"
+>
+  When you launch a full-screen interactive program (`vim`, `htop`, `less`,
+  Claude Code, Codex CLI, Gemini CLI, OpenCode), the multiline editor hides
+  automatically and all keyboard input passes straight through to the program —
+  including the Kitty keyboard protocol (`Shift+Enter` works natively).
+</Aside>
+
+## 4. Exploring files, reviewing diffs, and previewing your app
+
+- Press `Ctrl+Shift+E` to open **Files**: navigate the tree with the arrow keys, filter by name with fuzzy search, and open any file in the built-in code viewer (with syntax highlighting and `Esc` to return to the terminal).
+- Press `Ctrl+Shift+G` to open **Changes** and inspect your diff against `HEAD` (inline or side-by-side with `Alt+V`).
+- Press `Ctrl+Shift+O` to open the current file (at the visible line) or the tab's directory in your external editor (VS Code, Cursor, Zed, JetBrains, Neovim, etc.).
+- When you start a local server (for example `pnpm dev` on `http://localhost:5173`), xlr8 detects the port automatically. Press `Ctrl+Shift+B` or `Ctrl+click` the URL to open it in the **built-in browser**.
+
+## 5. Mastering the command palette and settings
+
+- **Command palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):** fuzzy-search any action (along with its current shortcut), open tabs, available profiles, and themes (themes preview and apply instantly).
+- **Settings center (`Ctrl+,` / `Cmd+,`):** change font, size, theme, keybindings, profiles, session behavior, browser settings, or edit `config.json` directly with real-time validation. All changes save and apply in ~100 ms without restarting.

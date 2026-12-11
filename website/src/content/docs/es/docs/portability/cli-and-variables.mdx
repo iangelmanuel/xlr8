@@ -1,0 +1,85 @@
+---
+title: Referencia de CLI, variables de entorno y archivos
+description: Todos los argumentos de línea de comandos del binario xlr8, reglas de combinación, variables de entorno y mapa completo de archivos en disco.
+---
+
+import { Aside, FileTree } from "@astrojs/starlight/components"
+
+Esta referencia documenta cada flag soportado por el ejecutable `xlr8`, todas las variables de entorno que lee o inyecta y el inventario completo de archivos que crea en tu sistema.
+
+## Argumentos de línea de comandos (CLI)
+
+| Comando                                     | Abre ventana | Descripción                                                                                                                                                        |
+| ------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `xlr8`                                      | Sí           | Inicia xlr8 normalmente (restaurando sesión si posee `session.lock` y `session.restore: true`).                                                                    |
+| `xlr8 --profile "<nombre>"`                 | Sí           | Inicia abriendo el perfil indicado (insensible a mayúsculas). Si hay sesión restaurada, añade esa pestaña como activa.                                             |
+| `xlr8 --list-profiles`                      | No           | Imprime la tabla alineada de perfiles visibles, estado de integración (`auto`/`off`), línea de comando y marca `(default)`. Sale con código `0`.                   |
+| `xlr8 --list-profiles --profile "<nombre>"` | No           | Igual que arriba, marcando como `(default)` el perfil que se lanzaría con ese `--profile`.                                                                         |
+| `xlr8 --export-settings <ruta>`             | No           | Exporta `config.json`, todos los temas válidos, `history.json`, `stats.json` y `ai_usage.json` a `<ruta>` (formato 2). Sale con `0` o `1`.                         |
+| `xlr8 --import-settings <ruta>`             | No           | Valida e importa el paquete `<ruta>` creando respaldos `.bak`. Sale con `0` o `1`.                                                                                 |
+| `xlr8 --bench`                              | Sí           | Ejecuta el benchmark de rendimiento de volcado PTY de 100 MB y guarda `xlr8-bench-<unix_secs>.json`.                                                               |
+| `xlr8 --bench drawing`                      | Sí           | Benchmark de rendimiento enfocado en caracteres de dibujo (box drawing, bloques, Braille, Powerline).                                                              |
+| `xlr8 --bench typing`                       | Sí           | Benchmark de latencia tecla-a-frame (_key-to-present_) en el editor de entrada y en modo clásico.                                                                  |
+| `xlr8 --bench files`                        | Sí           | Benchmark de árbol, indexado difuso de 50 000 archivos, visor de 10 000 líneas, scroll y diff sobre un repo temporal.                                              |
+| `xlr8 --bench session`                      | Sí           | Benchmark de restauración y guardado cada segundo de 10 pestañas × 5 000 líneas + impacto del escáner de puertos (en carpeta temporal, nunca toca tu sesión real). |
+
+### Reglas de combinación de flags
+
+- `--export-settings`, `--import-settings`, `--list-profiles` y `--bench` son **mutuamente excluyentes**.
+- `--profile <nombre>` solo puede pasarse una vez y se combina con ejecución normal, `--bench` o `--list-profiles` (nunca con `--export-settings` ni `--import-settings`).
+- En Windows con compilación release (subsistema GUI), encadena la salida de comandos CLI con `| Out-Default; $LASTEXITCODE` en PowerShell para ver la salida y esperar al código de retorno.
+
+## Variables de entorno
+
+### Variables configurables por el usuario
+
+| Variable                   | Valores                                           | Efecto                                                                                                                 |
+| -------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `XLR8_PRESENT_MODE`        | `mailbox`, `fifo`, `immediate`                    | Fuerza el modo de presentación del _swapchain_ de `wgpu` (útil para pruebas de latencia o controladores específicos).  |
+| `RUST_LOG`                 | Nivel `env_logger` (por defecto `warn,xlr8=info`) | Controla el detalle de logs. Usa `RUST_LOG=xlr8=debug` para depurar tiempos de carga, hot reload, sesiones o perfiles. |
+| `XDG_CONFIG_HOME`          | Ruta de directorio                                | (Linux y macOS) Cambia la base de `config_dir` (por defecto `~/.config`).                                              |
+| `XDG_DATA_HOME`            | Ruta de directorio                                | (Solo Linux) Cambia la base de `data_dir` (por defecto `~/.local/share`).                                              |
+| `APPDATA` / `LOCALAPPDATA` | Rutas de directorio                               | (Solo Windows) Determinan `config_dir` y `data_dir`.                                                                   |
+
+### Variables internas de integración de shell
+
+Estas variables las pasa xlr8 únicamente al lanzar un shell integrado y sus scripts las limpian de inmediato para que no se filtren a procesos hijos:
+
+- `XLR8_NONCE`: token hexadecimal aleatorio de 128 bits para autenticar `OSC 633;E`.
+- `XLR8_BLOCKS`: establecida a `1` cuando `blocks.enabled` es `true` para emitir un prompt mínimo sin artefactos.
+- `XLR8_BASH_LOGIN`: establecida a `1` en macOS y Git Bash para emular `--login` al usar `--rcfile`.
+- `XLR8_USER_ZDOTDIR`: guarda tu `ZDOTDIR` original mientras los shims de Zsh ejecutan tu secuencia de arranque.
+
+## Mapa completo de archivos en disco
+
+<FileTree>
+- config_dir/ (%APPDATA%\xlr8 | ~/.config/xlr8)
+  - config.json tus preferencias (solo claves modificadas)
+  - config.json.bak respaldo automático tras importar o resetear
+  - config.schema.json JSON Schema Draft-07 de config.json
+  - theme.schema.json JSON Schema Draft-07 de temas
+  - themes/
+    - mi-tema.json temas personalizados y overrides
+- data_dir/ (%LOCALAPPDATA%\xlr8 | ~/.local/share/xlr8 | ~/Library/Application Support/xlr8)
+  - history.json historial persistente de comandos exitosos
+  - stats.json estadísticas de comandos, programas y tiempo activo
+  - ai_usage.json totales incrementales de Claude Code, Codex, Gemini CLI y OpenCode
+  - state.json estado local no exportable (p. ej. welcome_seen)
+  - session.json metadatos de ventana, paneles, pestañas y bloques
+  - session.lock bloqueo de instancia propietaria de la sesión
+  - session.corrupt.json respaldo si session.json no pudo leerse
+  - session/
+    - \<tab_key\>.ansi últimas líneas de salida por pestaña (SGR + OSC 8)
+  - shell-integration/ scripts inyectados (xlr8.ps1, xlr8.bash, xlr8.fish, zsh/*)
+  - webview/ cookies, caché y almacenamiento del navegador integrado
+  - exports/ destino alternativo en Linux si no hay xdg-desktop-portal
+</FileTree>
+
+<Aside
+  type="note"
+  title="Sin base de datos"
+>
+  Todos los archivos de estado y preferencias de xlr8 son JSON o texto ANSI
+  plano escritos de forma atómica. Puedes inspeccionarlos con cualquier editor o
+  herramienta como `jq` sin dependencias externas.
+</Aside>

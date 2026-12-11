@@ -1,0 +1,83 @@
+---
+title: Interfaz, pestañas y paneles laterales
+description: Cómo organizar tu espacio de trabajo en xlr8 con paneles acoplables a izquierda o derecha, modos de layout, pestañas, barra de título, línea de estado Git y logos oficiales.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 cuenta con su propio toolkit de interfaz nativo renderizado en GPU (`wgpu` con rectángulos SDF con esquinas redondeadas, sombras y texto proporcional/monoespaciado en caché). No existe DOM ni navegador para el chrome de la aplicación.
+
+## Barra superior y barra de título
+
+En **Windows y Linux**, xlr8 dibuja por defecto su propia barra de título personalizada (`window.decorations: "custom"`), con los controles de ventana, arrastre, redimensionado y soporte nativo de **Windows 11 Snap Layouts** y esquinas redondeadas. Si prefieres la barra del sistema operativo, cambia `window.decorations` a `"native"`. En **macOS**, xlr8 usa la barra de título transparente nativa con los botones del sistema.
+
+La barra superior muestra los botones de navegación:
+
+- **Sessions** (`Ctrl+B` / `Cmd+B`)
+- **Files** (`Ctrl+Shift+E` / `Cmd+Shift+E`)
+- **Changes** (`Ctrl+Shift+G` / `Cmd+Shift+G`) — muestra el número de archivos modificados en Git
+- **Stats** — abre la vista de estadísticas en lugar de la terminal
+- **Browser** (`Ctrl+Shift+B` / `Cmd+Shift+B`) — muestra el número de servidores locales activos en la pestaña actual
+- **Settings** (`Ctrl+,` / `Cmd+,`) — separado a la derecha
+
+Cada botón se marca como activo mientras su panel o vista está abierto y muestra su atajo en el tooltip al pasar el cursor.
+
+## Paneles laterales acoplables (v0.16)
+
+**Sessions**, **Files** y **Changes** son paneles independientes que puedes abrir **simultáneamente, uno junto al otro**, y mover libremente al borde **izquierdo** o **derecho** de la ventana:
+
+- Cada panel incluye en su cabecera: título, botón para moverlo al lado opuesto (`Left` ↔ `Right`), botón para hacerlo flotante (en **Files** y **Changes**), botón de cierre y su propio campo de búsqueda.
+- Puedes redimensionar cada panel arrastrando su borde interior (entre `160` y `480` px lógicos; el conjunto de paneles abiertos ocupa como máximo el **70 %** del ancho de la ventana).
+- El panel **Sessions** abarca toda la altura de la ventana.
+- El lado, el ancho y el estado abierto/cerrado de cada panel se guardan automáticamente con la sesión (`session.json` → `layout.dock`).
+
+## Modos de navegación (`layout.mode`)
+
+Puedes ajustar cómo conviven las pestañas horizontales y el panel de sesiones en `config.json`:
+
+| Modo                     | Comportamiento                                                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"both"` _(por defecto)_ | Muestra el panel **Sessions**; cuando lo cierras, las pestañas horizontales aparecen automáticamente en la barra superior.                                            |
+| `"tabs"`                 | Muestra siempre las pestañas horizontales en la barra superior sin barra lateral de sesiones (aun así puedes abrir **Files** y **Changes** con sus atajos o botones). |
+| `"sidebar"`              | Nunca muestra pestañas horizontales en la barra superior; la navegación entre pestañas se hace desde el panel **Sessions** o atajos de teclado.                       |
+
+## Pestañas y sesiones
+
+- **Creación sin bloqueo:** las nuevas pestañas se lanzan en un hilo `tab-spawn` dedicado heredando el directorio activo (`cwd`) reportado por `OSC 7`.
+- **Botón `+`:** abre siempre el menú con todos los perfiles disponibles. Para abrir directamente una pestaña con el perfil por defecto, usa `Ctrl+Shift+T` (`Cmd+T`).
+- **Reordenar y cerrar:** arrastra pestañas horizontalmente en la barra superior o verticalmente en el panel **Sessions** para reordenarlas; haz clic central o pulsa `×` para cerrar una pestaña.
+- **Renombrar en línea:** haz doble clic en una pestaña o pulsa `F2` (`Cmd+Shift+R` en macOS). Pulsa `Enter` para guardar, `Esc` para cancelar o déjalo vacío para restaurar el título automático.
+- **Filtro de sesiones:** el campo de búsqueda superior del panel **Sessions** filtra en vivo por título, directorio o rama Git (`Enter` activa la primera coincidencia, `Esc` limpia el filtro).
+- **Indicadores en segundo plano:** las pestañas inactivas siguen procesando salida PTY y marcas de shell sin provocar redibujados innecesarios; un punto de color indica actividad, notificación o finalización de un comando en una pestaña que no estás mirando.
+
+## Logos oficiales de herramientas y agentes
+
+xlr8 detecta automáticamente qué herramienta o agente está corriendo en cada pestaña (a partir del comando en ejecución o el título de la terminal) y muestra su **logo oficial en color** (con variantes para fondo oscuro y claro) en las filas de **Sessions**, las pestañas, la línea de estado y **Stats**.
+
+Las **25 marcas integradas** incluyen:
+
+- **Agentes e IA:** Claude Code, Gemini CLI, OpenAI, Codex CLI, OpenCode, Copilot, Ollama, Cursor (`cursor-agent`), Amp, Qwen.
+- **Runtimes y gestores de paquetes:** Node.js, pnpm, npm, Yarn, Bun, Deno, Python, Rust, Go, Vite.
+- **Herramientas y shells:** Git, Docker, Bash, PowerShell, Windows / Command Prompt.
+
+## Línea de estado y Git en vivo
+
+Debajo de la terminal (sin barra ni borde adicional) flota la **línea de estado**, que muestra:
+
+1. El **logo y perfil** del shell activo.
+2. El **directorio actual (`cwd`)** abreviado con `~` (al pasar el cursor se muestra la ruta completa en un tooltip).
+3. El **estado de Git en tiempo real**: rama actual (o `@oid` en _detached HEAD_), commits adelantados/atrasados (`↑N ↓M`), marcador de cambios sin confirmar y resumen de líneas `+N −M` contra `HEAD`.
+
+<Aside
+  type="tip"
+  title="Cero polling en Git"
+>
+  El estado de Git se calcula en un hilo de fondo `git-worker`, se cachea y
+  deduplica por `cwd` y solo se refresca ante eventos reales (cambio de carpeta,
+  fin de comando o cambio en archivos vigilados). En reposo consume 0 % de CPU.
+</Aside>
+
+## Zoom de sesión y toasts
+
+- **Zoom temporal:** `Ctrl+=` aumenta el tamaño de fuente, `Ctrl+-` lo reduce y `Ctrl+0` vuelve a `font.size` (`Cmd` en macOS). El zoom es solo para la sesión actual y no modifica `config.json`.
+- **Notificaciones internas (toasts):** advertencias y errores de `config.json`, temas o perfiles aparecen apilados en la esquina inferior derecha durante **5 segundos** (el temporizador se pausa al pasar el cursor encima) y pueden cerrarse manualmente.

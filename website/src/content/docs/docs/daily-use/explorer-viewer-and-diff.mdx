@@ -1,0 +1,84 @@
+---
+title: File explorer, code viewer, and diff
+description: Browse your repository with Files and Changes, read code with ~200 grammars, inspect inline or side-by-side diffs, and open files directly in your external editor.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 integrates a complete workflow for inspecting code and Git changes without leaving the terminal or waiting for a heavy IDE to launch.
+
+## Files panel (`Ctrl+Shift+E` / `Cmd+Shift+E`)
+
+The **Files** panel displays a _lazy_ tree of the active tab's working directory (`cwd`) and automatically follows your `cd` commands and tab switches:
+
+- **Git-aware filtering:** powered by the `ignore` crate on a dedicated `fs-worker` thread, respecting `.gitignore`, `.ignore`, `.git/info/exclude`, and global Git excludes (configurable via `files.respect_gitignore`). The `.git/` directory is always hidden.
+- **Hidden files:** visible by default (`files.show_hidden: true`).
+- **Icons and Git badges:** folders first, file-type colored Lucide icons, Git status badges (`M`, `A`, `D`, `U`, `?`, `R`), and an indicator on folders containing modified files.
+- **Large repositories:** folders with more than 5,000 entries display the first 5,000 with a prompt to filter; the fuzzy filter indexes up to **50,000 paths** in the background the first time you type.
+- **Automatic watching:** a bounded watcher (up to 256 directories, 200 ms debounce) refreshes the tree, changes, and any open file in under a second when an agent or command modifies files on disk.
+- **Keyboard navigation:** `↑` / `↓` move selection, `→` expands a folder, `←` collapses or moves to the parent, `Enter` opens the file, and `Shift+F10` (or the Menu key) opens the context menu.
+- **Context menu:** Open, Open diff, Copy path, Copy relative path, Reveal in system file manager (Explorer, Finder, or file manager via D-Bus on Linux), and **Open in your editor**.
+
+## Changes panel (`Ctrl+Shift+G` / `Cmd+Shift+G`)
+
+The **Changes** panel lists files modified relative to `HEAD`, grouped into **Staged** and **Unstaged**, with per-file `+N −M` line counts and a total summary (`N files · +A −D`):
+
+- Powered by `git status --porcelain=v2` and `git diff --numstat` on the `git-worker` thread (5 s timeout).
+- Pressing `Ctrl+Shift+G` (`Cmd+Shift+G` on macOS) opens the **Changes** panel and automatically loads the diff for the first modified file.
+- Both **Files** and **Changes** can be **undocked into a floating panel** using the float button next to their search field or via `Files: Float / Dock Files and Changes` in the command palette.
+
+## Built-in code viewer
+
+Opening a file from **Files** displays it in place of the terminal inside the same tab: **your shell keeps running in the background** and the PTY preserves its exact size.
+
+- **Syntax highlighting (~200 grammars):** powered by `syntect` and `two-face` on a `highlight-worker` thread. It detects the language by extension, filename, or _shebang_, uses checkpoints every 256 lines to highlight only what's visible, and pulls colors from your active theme (`ui.syntax.*` or ANSI palette), so switching themes recolors the file instantly.
+- **Encoding and safe limits:** supports UTF-8 and UTF-16 with BOM. Binary files, files over 5 MB or 100,000 lines (with an option to open in plain text), and files over 64 MB display dedicated states without freezing the app.
+- **Automatic reload:** if an AI agent or your editor modifies the file on disk, the viewer refreshes automatically.
+- **Per-line actions:** a menu on every line lets you copy text, copy `path:line`, or open that file at that exact line in your external editor.
+
+## Diff viewer
+
+Opening a file from **Changes** (or choosing _Open diff_ from the context menu) shows a diff computed on a `diff-worker` thread using the _Patience_ algorithm (`similar`, 3 lines of context):
+
+- **Available views:** **All** (working tree vs. `HEAD`), **Unstaged**, and **Staged**.
+- **Inline or side-by-side:** controlled by `diff.default_view` (`"auto"` uses side-by-side when the viewer is at least 160 columns wide and inline below that; `"inline"` or `"side_by_side"` force a mode). Press `Alt+V` (`Option+V` on macOS) to toggle at any time.
+- **Word-level highlighting:** specific modified words within a line are highlighted with `ui.diff_added_word` / `ui.diff_deleted_word`, with syntax highlighting layered on top.
+- **Collapsible context and navigation:** unchanged regions collapse into clickable `⋯ N unchanged lines` rows. Use `F7` / `Shift+F7` or `]` / `[` to jump between hunks (also marked on the scrollbar). A header button toggles between the diff and the full file at the same line.
+
+### Fixed shortcuts inside the code and diff viewer
+
+| Action                                        | Windows / Linux                              | macOS             |
+| --------------------------------------------- | -------------------------------------------- | ----------------- |
+| Search in file or diff (up to 10,000 matches) | `Ctrl+F`                                     | `Cmd+F`           |
+| Next / previous match                         | `Enter` / `Shift+Enter` or `F3` / `Shift+F3` | Same              |
+| Go to line                                    | `Ctrl+G`                                     | `Cmd+L`           |
+| Next / previous hunk (in diff)                | `F7` / `Shift+F7` or `]` / `[`               | Same              |
+| Toggle inline / side-by-side diff             | `Alt+V`                                      | `Option+V`        |
+| Copy selection / select all                   | `Ctrl+C` / `Ctrl+A`                          | `Cmd+C` / `Cmd+A` |
+| Close search or return to terminal            | `Esc`                                        | `Esc`             |
+
+## Open in external editor (`Ctrl+Shift+O` / `Cmd+Shift+O`)
+
+If you have a file or diff open, `Ctrl+Shift+O` (`Cmd+Shift+O`) opens it in your external editor **at the top visible line (or selected line)**; if you're in the terminal, it opens the **active tab's directory**.
+
+xlr8 automatically detects installed editors (once per session or when clicking **Rescan** in _Settings → Files_) in the following priority order for `"auto"`:
+
+| ID in `config.json`     | Editor        | Command searched | Type                    |
+| ----------------------- | ------------- | ---------------- | ----------------------- |
+| `"vscode"`              | VS Code       | `code`           | GUI                     |
+| `"cursor"`              | Cursor        | `cursor`         | GUI                     |
+| `"zed"`                 | Zed           | `zed`, `zeditor` | GUI                     |
+| `"sublime"`             | Sublime Text  | `subl`           | GUI                     |
+| `"jetbrains:idea"`      | IntelliJ IDEA | `idea`           | GUI                     |
+| `"jetbrains:rustrover"` | RustRover     | `rustrover`      | GUI                     |
+| `"jetbrains:webstorm"`  | WebStorm      | `webstorm`       | GUI                     |
+| `"jetbrains:pycharm"`   | PyCharm       | `pycharm`        | GUI                     |
+| `"jetbrains:goland"`    | GoLand        | `goland`         | GUI                     |
+| `"jetbrains:clion"`     | CLion         | `clion`          | GUI                     |
+| `"nvim"`                | Neovim        | `nvim`           | Terminal (new xlr8 tab) |
+| `"vim"`                 | Vim           | `vim`            | Terminal (new xlr8 tab) |
+| `"helix"`               | Helix         | `hx`             | Terminal (new xlr8 tab) |
+
+<Aside type="tip" title="Custom editors">
+  You can configure any other editor by setting `"external_editor": { "preferred": "custom", "custom": { ... } }` in `config.json` using the `{path}` and `{line}` placeholders. Arguments are passed directly without invoking a shell, so paths with spaces do not need escaping. See the [config.json reference](/docs/configuration/config-json#external_editor).
+</Aside>

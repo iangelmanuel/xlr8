@@ -1,0 +1,561 @@
+---
+import { render, type CollectionEntry } from "astro:content"
+import {
+  estimateReadingMinutes,
+  formatReleaseDate,
+  getBlogSlug
+} from "@/features/blog/utils/format"
+import { localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+  entry: CollectionEntry<"blog">
+  prevEntry?: CollectionEntry<"blog"> | null
+  nextEntry?: CollectionEntry<"blog"> | null
+}
+
+const { locale = "en", entry, prevEntry = null, nextEntry = null } = Astro.props
+const { Content, headings } = await render(entry)
+
+const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3)
+const formattedDate = formatReleaseDate(entry.data.date, locale)
+const readMinutes = estimateReadingMinutes(entry.body)
+const blogIndexHref = localizePath("/blog", locale)
+
+const copy =
+  locale === "es"
+    ? {
+        allReleases: "Todas las releases",
+        diffOnGitHub: "Diff en GitHub",
+        readSuffix: "min de lectura",
+        reviewCommits: "Revisar commits en GitHub",
+        releaseNavAria: "Navegación entre releases",
+        prevRelease: "← Release anterior",
+        nextRelease: "Release siguiente →",
+        outlineAria: "Índice de la release",
+        inThisVersion: "En esta versión",
+        sectionsAria: "Secciones del artículo",
+        versionLabel: "Versión",
+        dateLabel: "Fecha",
+        areaLabel: "Área",
+        readingLabel: "Lectura"
+      }
+    : {
+        allReleases: "All releases",
+        diffOnGitHub: "Diff on GitHub",
+        readSuffix: "min read",
+        reviewCommits: "Review commits on GitHub",
+        releaseNavAria: "Release navigation",
+        prevRelease: "← Previous release",
+        nextRelease: "Next release →",
+        outlineAria: "Release outline",
+        inThisVersion: "In this release",
+        sectionsAria: "Article sections",
+        versionLabel: "Version",
+        dateLabel: "Date",
+        areaLabel: "Area",
+        readingLabel: "Reading"
+      }
+---
+
+{/* Subtle 1px Reading Progress Hairline */}
+<div
+  class="pointer-events-none fixed inset-x-0 top-16 z-30 h-px bg-transparent"
+  aria-hidden="true"
+>
+  <div
+    id="blog-read-progress"
+    class="h-full w-0 bg-xlr8-blue transition-[width] duration-75 ease-out"
+  />
+</div>
+
+<article
+  id="blog-article"
+  class="bg-black py-14 sm:py-20 lg:py-24"
+>
+  <div class="mx-auto max-w-5xl px-4 sm:px-6">
+    {/* Top Navigation Bar */}
+    <div
+      data-blog-gsap="post-top"
+      class="flex flex-wrap items-center justify-between gap-3"
+    >
+      <a
+        href={blogIndexHref}
+        class="group inline-flex items-center gap-2 font-mono text-xs text-xlr8-muted transition-colors duration-150 hover:text-white"
+      >
+        <span
+          class="transition-transform duration-150 group-hover:-translate-x-0.5"
+          aria-hidden="true"
+        >
+          ←
+        </span>
+        <span>{copy.allReleases}</span>
+      </a>
+
+      <a
+        href={entry.data.compareUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-black px-3 py-1 font-mono text-[11px] text-xlr8-muted transition-colors duration-150 hover:border-xlr8-blue/80 hover:text-white"
+      >
+        <span>{copy.diffOnGitHub}</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+
+    {/* Editorial Header */}
+    <header class="mt-10 max-w-3xl">
+      <div
+        data-blog-gsap="post-header"
+        class="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-xs text-xlr8-dim"
+      >
+        <span class="rounded-full border border-xlr8-blue/60 bg-black px-2.5 py-0.5 font-semibold text-xlr8-blue tabular-nums">
+          {entry.data.tag}
+        </span>
+        <time
+          datetime={entry.data.date}
+          class="tabular-nums"
+        >
+          {formattedDate}
+        </time>
+        <span aria-hidden="true">·</span>
+        <span class="text-xlr8-muted">{entry.data.category}</span>
+        <span aria-hidden="true">·</span>
+        <span class="tabular-nums">
+          {readMinutes} {copy.readSuffix}
+        </span>
+      </div>
+
+      <h1
+        data-blog-gsap="post-header"
+        class="mt-5 font-pixel text-3xl leading-[1.12] tracking-[-0.02em] text-balance text-xlr8-blue sm:text-[2.65rem]"
+      >
+        {entry.data.title}
+      </h1>
+
+      <p
+        data-blog-gsap="post-header"
+        class="mt-5 text-base leading-[1.72] text-xlr8-muted sm:text-[1.125rem]"
+      >
+        {entry.data.summary}
+      </p>
+
+      <div
+        data-blog-gsap="post-header"
+        class="mt-6 flex flex-wrap gap-1.5"
+      >
+        {entry.data.tags.map((tag) => (
+          <span class="rounded-full border border-xlr8-border bg-black px-2.5 py-0.5 font-mono text-[11px] text-xlr8-dim">
+            {tag}
+          </span>
+        ))}
+      </div>
+
+      <div
+        data-blog-gsap="rule"
+        class="mt-9 h-px w-full bg-xlr8-border/80"
+        aria-hidden="true"
+      />
+    </header>
+
+    {/* Body + Sticky Outline Rail */}
+    <div class="mt-10 lg:grid lg:grid-cols-[minmax(0,1fr)_14rem] lg:items-start lg:gap-14">
+      {/* Main Reading Column */}
+      <div class="min-w-0 max-w-[68ch]">
+        <div
+          data-blog-gsap="post-body"
+          class="xlr8-prose"
+        >
+          <Content />
+        </div>
+
+        {/* Bottom Release Footer Meta */}
+        <div
+          data-blog-gsap="post-reveal"
+          class="mt-14 flex flex-wrap items-center justify-between gap-4 rounded-[12px] border border-xlr8-border bg-black px-5 py-4"
+        >
+          <div class="font-mono text-xs text-xlr8-dim">
+            Release{" "}
+            <span class="text-white tabular-nums">{entry.data.tag}</span>
+            {" · "}
+            <time datetime={entry.data.date}>{formattedDate}</time>
+          </div>
+          <a
+            href={entry.data.compareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1.5 font-mono text-xs text-xlr8-blue transition-opacity hover:opacity-80"
+          >
+            <span>{copy.reviewCommits}</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+
+        {/* Previous / Next Release Navigation */}
+        <nav
+          data-blog-gsap="post-reveal"
+          aria-label={copy.releaseNavAria}
+          class="mt-6 grid gap-3.5 sm:grid-cols-2"
+        >
+          <div>
+            {prevEntry && (
+              <a
+                href={localizePath(
+                  `/blog/${getBlogSlug(prevEntry.id)}`,
+                  locale
+                )}
+                class="group flex h-full flex-col justify-between rounded-[12px] border border-xlr8-border bg-black p-4 transition-colors duration-150 hover:border-xlr8-blue/80 sm:p-5"
+              >
+                <span class="font-mono text-[11px] text-xlr8-dim">
+                  {copy.prevRelease}
+                </span>
+                <div class="mt-2.5">
+                  <div class="font-pixel text-sm text-xlr8-blue tabular-nums">
+                    {prevEntry.data.tag}
+                  </div>
+                  <div class="mt-1 text-sm leading-snug font-medium text-white transition-colors group-hover:text-xlr8-blue">
+                    {prevEntry.data.title}
+                  </div>
+                </div>
+              </a>
+            )}
+          </div>
+
+          <div>
+            {nextEntry && (
+              <a
+                href={localizePath(
+                  `/blog/${getBlogSlug(nextEntry.id)}`,
+                  locale
+                )}
+                class="group flex h-full flex-col justify-between rounded-[12px] border border-xlr8-border bg-black p-4 transition-colors duration-150 hover:border-xlr8-blue/80 sm:p-5 sm:text-right"
+              >
+                <span class="font-mono text-[11px] text-xlr8-dim">
+                  {copy.nextRelease}
+                </span>
+                <div class="mt-2.5">
+                  <div class="font-pixel text-sm text-xlr8-blue tabular-nums">
+                    {nextEntry.data.tag}
+                  </div>
+                  <div class="mt-1 text-sm leading-snug font-medium text-white transition-colors group-hover:text-xlr8-blue">
+                    {nextEntry.data.title}
+                  </div>
+                </div>
+              </a>
+            )}
+          </div>
+        </nav>
+      </div>
+
+      {/* Desktop Sticky Outline & Release Specs */}
+      <aside
+        data-blog-gsap="post-aside"
+        aria-label={copy.outlineAria}
+        class="sticky top-24 hidden lg:block"
+      >
+        {tocHeadings.length > 0 && (
+          <div class="rounded-[12px] border border-xlr8-border bg-black p-4">
+            <div class="font-mono text-[11px] tracking-wide text-xlr8-dim">
+              {copy.inThisVersion}
+            </div>
+            <nav
+              id="blog-toc"
+              aria-label={copy.sectionsAria}
+              class="mt-3 flex flex-col gap-2 border-l border-xlr8-border/80 pl-3"
+            >
+              {tocHeadings.map((heading) => (
+                <a
+                  href={`#${heading.slug}`}
+                  data-toc-link={heading.slug}
+                  class={`block text-xs leading-snug transition-colors duration-150 ${
+                    heading.depth === 3
+                      ? "pl-2.5 text-[11.5px] text-xlr8-dim hover:text-xlr8-fg"
+                      : "text-xlr8-muted hover:text-white"
+                  }`}
+                >
+                  {heading.text}
+                </a>
+              ))}
+            </nav>
+          </div>
+        )}
+
+        <div class="mt-3.5 rounded-[12px] border border-xlr8-border bg-black p-4 font-mono text-[11px]">
+          <div class="flex items-center justify-between gap-2 py-1">
+            <span class="text-xlr8-dim">{copy.versionLabel}</span>
+            <span class="text-xlr8-blue tabular-nums">{entry.data.tag}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 py-1.5">
+            <span class="text-xlr8-dim">{copy.dateLabel}</span>
+            <span class="text-xlr8-fg tabular-nums">{formattedDate}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 py-1.5">
+            <span class="text-xlr8-dim">{copy.areaLabel}</span>
+            <span class="text-xlr8-fg">{entry.data.category}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-xlr8-border/60 pt-1.5">
+            <span class="text-xlr8-dim">{copy.readingLabel}</span>
+            <span class="text-xlr8-fg tabular-nums">{readMinutes} min</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</article>
+
+<script>
+  import { initBlogPostAnimations } from "@/features/blog/scripts/animations"
+  import { $$, $opt, on } from "@/libs/dom"
+
+  initBlogPostAnimations()
+
+  const article = $opt<HTMLElement>("#blog-article")
+  const progressBar = $opt<HTMLElement>("#blog-read-progress")
+
+  if (article && progressBar) {
+    const updateProgress = () => {
+      const rect = article.getBoundingClientRect()
+      const total = article.offsetHeight - window.innerHeight
+      if (total <= 0) {
+        progressBar.style.width = "100%"
+        return
+      }
+      const scrolled = Math.min(Math.max(-rect.top, 0), total)
+      const pct = (scrolled / total) * 100
+      progressBar.style.width = `${pct.toFixed(1)}%`
+    }
+
+    on(window, "scroll", updateProgress, { passive: true })
+    on(window, "resize", updateProgress, { passive: true })
+    updateProgress()
+  }
+
+  const toc = $opt<HTMLElement>("#blog-toc")
+  if (toc && article) {
+    const links = $$<HTMLAnchorElement>("[data-toc-link]", toc)
+    const headingEls = links
+      .map((link) => {
+        const slug = link.dataset.tocLink
+        return slug ? $opt<HTMLElement>(`#${CSS.escape(slug)}`, article) : null
+      })
+      .filter((el): el is HTMLElement => el !== null)
+
+    if (headingEls.length > 0) {
+      const setActive = (slug: string) => {
+        links.forEach((link) => {
+          const active = link.dataset.tocLink === slug
+          link.classList.toggle("text-xlr8-blue", active)
+          link.classList.toggle("font-medium", active)
+        })
+      }
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.find((entry) => entry.isIntersecting)
+          if (visible?.target.id) {
+            setActive(visible.target.id)
+          }
+        },
+        { rootMargin: "-96px 0px -70% 0px", threshold: 0 }
+      )
+
+      headingEls.forEach((el) => observer.observe(el))
+    }
+  }
+</script>
+
+<style is:global>
+  .xlr8-prose {
+    color: #d6d6d6;
+    font-size: 1rem;
+    line-height: 1.8;
+    letter-spacing: -0.005em;
+  }
+
+  .xlr8-prose > * + * {
+    margin-top: 1.25rem;
+  }
+
+  .xlr8-prose > p:first-child {
+    color: #e8e8e8;
+    font-size: 1.045rem;
+    line-height: 1.78;
+  }
+
+  .xlr8-prose h2 {
+    margin-top: 2.75rem;
+    margin-bottom: 0.9rem;
+    padding-top: 1.75rem;
+    border-top: 1px solid rgba(38, 38, 38, 0.75);
+    font-family: var(--font-pixel);
+    font-size: 1.35rem;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--color-xlr8-blue);
+    scroll-margin-top: 6rem;
+  }
+
+  .xlr8-prose h3 {
+    margin-top: 1.85rem;
+    margin-bottom: 0.6rem;
+    font-family: var(--font-sans);
+    font-size: 1.05rem;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    color: #ffffff;
+    scroll-margin-top: 6rem;
+  }
+
+  .xlr8-prose ul,
+  .xlr8-prose ol {
+    margin-top: 1rem;
+    margin-bottom: 1.25rem;
+    padding-left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .xlr8-prose ul {
+    list-style: none;
+  }
+
+  .xlr8-prose ul > li {
+    position: relative;
+    padding-left: 1.35rem;
+  }
+
+  .xlr8-prose ul > li::before {
+    content: "—";
+    position: absolute;
+    left: 0;
+    top: 0;
+    color: var(--color-xlr8-blue);
+    opacity: 0.85;
+  }
+
+  .xlr8-prose ol {
+    list-style: decimal;
+    padding-left: 1.35rem;
+  }
+
+  .xlr8-prose ol > li::marker {
+    color: var(--color-xlr8-blue);
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+  }
+
+  .xlr8-prose strong {
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .xlr8-prose em {
+    color: #e5e5e5;
+    font-style: italic;
+  }
+
+  .xlr8-prose a {
+    color: var(--color-xlr8-blue);
+    text-decoration: underline;
+    text-decoration-color: rgba(81, 154, 253, 0.4);
+    text-underline-offset: 4px;
+    transition: text-decoration-color 150ms ease;
+  }
+
+  .xlr8-prose a:hover {
+    text-decoration-color: var(--color-xlr8-blue);
+  }
+
+  .xlr8-prose code {
+    font-family: var(--font-mono);
+    font-size: 0.84em;
+    color: #f0f0f0;
+    background-color: #000000;
+    border: 1px solid #262626;
+    border-radius: 5px;
+    padding: 0.1rem 0.38rem;
+  }
+
+  .xlr8-prose pre {
+    margin-top: 1.5rem;
+    margin-bottom: 1.5rem;
+    padding: 1.1rem 1.25rem;
+    background-color: #000000 !important;
+    border: 1px solid #262626;
+    border-radius: 12px;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    line-height: 1.65;
+  }
+
+  .xlr8-prose pre code {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+    font-size: inherit;
+    color: #e5e5e5;
+  }
+
+  .xlr8-prose blockquote {
+    margin-top: 1.5rem;
+    margin-bottom: 1.5rem;
+    padding: 1rem 1.25rem;
+    background-color: #000000;
+    border: 1px solid #262626;
+    border-radius: 12px;
+    color: #cccccc;
+    font-size: 0.95rem;
+    line-height: 1.7;
+  }
+
+  .xlr8-prose blockquote p {
+    margin: 0;
+  }
+
+  .xlr8-prose table {
+    width: 100%;
+    margin-top: 1.5rem;
+    margin-bottom: 1.5rem;
+    border-collapse: separate;
+    border-spacing: 0;
+    background-color: #000000;
+    border: 1px solid #262626;
+    border-radius: 12px;
+    overflow: hidden;
+    font-size: 0.875rem;
+  }
+
+  .xlr8-prose thead th {
+    padding: 0.7rem 1rem;
+    text-align: left;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #737373;
+    border-bottom: 1px solid #262626;
+    background-color: #000000;
+  }
+
+  .xlr8-prose tbody td {
+    padding: 0.72rem 1rem;
+    color: #d6d6d6;
+    border-bottom: 1px solid rgba(38, 38, 38, 0.6);
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .xlr8-prose tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .xlr8-prose hr {
+    margin: 2.25rem 0;
+    border: 0;
+    border-top: 1px solid rgba(38, 38, 38, 0.75);
+  }
+</style>

@@ -1,0 +1,81 @@
+---
+title: Smart history, suggestions, and autocompletion
+description: How persistent frecency history, ghost text, contextual Tab autocompletion, and Ctrl+R fuzzy search work in xlr8.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 includes a **100% local** history and autocompletion system: no cloud AI models, no network requests, and no disk reads or writes on the UI thread.
+
+## How history learns (`history.json`)
+
+When you run commands in an integrated shell with `history.enabled: true` (the default):
+
+- **Successful commands only:** only commands that exit with code `0` are saved. Commands that fail or are interrupted with `Ctrl+C` never pollute your suggestions (though they still appear temporarily in that tab's `↑`/`↓` session history).
+- **Private commands:** any command starting with a leading **space** (` export SECRET=...`) is ignored completely — it is excluded from both `history.json` and slowest-command statistics.
+- **Frecency + Git project ranking:** each entry records how many times it ran, when it last ran, and which Git repositories it was used in. When suggesting commands, xlr8 prioritizes commands that are frequent, recent, and associated with your current Git project.
+- **Deduplication and limit:** entries are automatically deduplicated up to `history.max_entries` (default `10,000`, range `100` to `100,000`). If you lower this limit in `config.json`, xlr8 immediately trims the lowest-scoring entries in memory and on disk.
+- **Atomic background writes:** the `history-store` thread writes `history.json` and `stats.json` atomically **2 seconds** after the last change (at most every **30 seconds** under continuous activity) and once more when xlr8 exits.
+
+<Aside type="caution" title="Automatic recovery from corrupted files">
+  If `history.json` or `stats.json` becomes unreadable due to a power loss or an invalid manual edit, xlr8 renames the damaged file to `<name>.corrupt-<unix_time>.json`, displays a warning, and continues with a clean file without crashing.
+</Aside>
+
+## Ghost text
+
+As you type in the multiline editor, xlr8 searches your history in real time for the best matching command and displays the continuation in dimmed text:
+
+| Key                    | Windows / Linux | macOS        | Action                         |
+| ---------------------- | --------------- | ------------ | ------------------------------ |
+| Accept full suggestion | `→` or `End`    | `→` or `End` | Inserts the entire ghost text. |
+| Accept next word       | `Ctrl+→`        | `Option+→`   | Inserts only the next word.    |
+
+When no ghost text is visible, these keys move the cursor normally.
+
+## Contextual `Tab` autocompletion
+
+Pressing `Tab` in the input editor provides **zsh-style** autocompletion backed by multiple local providers that never block the UI:
+
+- **First token (command):** persistent history + executables found on `PATH`.
+- **Path arguments:** files and directories relative to the current `cwd`.
+- **Git:** subcommands and local/remote branches of the current repository.
+- **JavaScript / TypeScript:** scripts defined in `package.json` when typing `npm run`, `pnpm`, `yarn`, or `bun`.
+- **Make:** targets defined in `Makefile`.
+- **Cargo:** subcommands and aliases defined in `.cargo/config.toml`.
+
+### Completion popup behavior
+
+- If there is only **one candidate**, it is inserted immediately.
+- If there are **multiple candidates**, xlr8 inserts the longest common prefix and opens a navigable popup:
+  - `Tab` / `↓` and `Shift+Tab` / `↑`: move through the list.
+  - `Enter` or click: accept the selected option (without running the command).
+  - Keep typing: refilters candidates live.
+  - `Esc`: closes the popup.
+
+## Fuzzy history search (`Ctrl+R`)
+
+Inside the input editor, press `Ctrl+R` (on all operating systems) to open fuzzy history search:
+
+- Automatically prefilled with whatever text you had already typed in the editor.
+- Filters fuzzily as you type.
+- `↑` / `↓` (or pressing `Ctrl+R` again) navigate through results.
+- `Enter` places the chosen command into the editor **without executing it**, so you can review or edit it first.
+- `Esc` closes the search and restores your original draft.
+
+<Aside
+  type="note"
+  title="Ctrl+R in classic mode and TUIs"
+>
+  Outside the input editor (in classic mode, inside a TUI, or while a command is
+  running), xlr8 does not intercept `Ctrl+R` and passes it straight through to
+  the shell or program.
+</Aside>
+
+## Privacy and maintenance controls
+
+Quick actions are available in the command palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and can also be bound to shortcuts in `keybindings`:
+
+- **`Pause history` / `Resume history` (`pause_history`):** pauses or resumes recording history and statistics for the current session only.
+- **`Clear history` (`clear_history`):** completely empties `history.json` (requires a second confirmation with `Enter`).
+- **`Reset statistics` (`reset_stats`):** resets command statistics (requires a second confirmation with `Enter`).
+- To disable recording permanently, set `"history": { "enabled": false }` in `config.json`. Suggestions will continue using whatever was already saved.

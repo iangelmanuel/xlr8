@@ -1,0 +1,146 @@
+---
+title: Instalación
+description: Descarga e instala xlr8 en Windows, macOS y Linux con los instaladores oficiales, sin compilar nada.
+---
+
+import { Aside, FileTree, TabItem, Tabs } from "@astrojs/starlight/components"
+import {
+  CHECKSUMS_URL,
+  RELEASE_ASSETS,
+  RELEASE_PAGE_URL,
+  RELEASE_VERSION
+} from "@/config/release"
+
+xlr8 se distribuye como un único binario nativo para **Windows**, **macOS** y **Linux**. Descarga el instalador de tu sistema, ábrelo y listo: no necesitas Rust, Git ni compilar nada.
+
+Versión actual: **v{RELEASE_VERSION}** · <a href={RELEASE_PAGE_URL}>todas las descargas en GitHub</a>
+
+## Requisitos
+
+- **Windows 10 (actualizado) o Windows 11**, 64 bits (x86_64).
+- **macOS** en Mac con Apple Silicon o Intel (el `.dmg` es universal).
+- **Linux** de 64 bits (x86_64); los paquetes se prueban en Ubuntu/Debian.
+- Una GPU compatible con Vulkan, DirectX 12 o Metal (la mayoría de GPUs integradas y dedicadas modernas).
+- **Git** (opcional): solo si quieres ver el estado y los diffs de Git dentro de xlr8.
+
+## Descargar e instalar
+
+<Tabs syncKey="os">
+  <TabItem label="Windows">
+    1. Descarga el instalador <a href={RELEASE_ASSETS.windows[0].url}><code>{RELEASE_ASSETS.windows[0].file}</code></a>.
+    2. Ábrelo y sigue el asistente. Puedes dejar marcada la opción **Add xlr8 to PATH** para lanzar `xlr8` desde cualquier terminal.
+    3. Abre **xlr8** desde el menú Inicio.
+
+    <Aside type="caution" title="Aviso de SmartScreen">
+      El instalador todavía no está firmado digitalmente, así que Windows puede mostrar **"Windows protegió tu PC"**. Pulsa **Más información → Ejecutar de todas formas**.
+    </Aside>
+
+    **Versión portable:** si prefieres no instalar nada, descarga <a href={RELEASE_ASSETS.windows[1].url}><code>{RELEASE_ASSETS.windows[1].file}</code></a>, descomprímelo donde quieras y ejecuta `xlr8.exe`.
+
+    El navegador integrado usa **WebView2 Runtime**, que ya viene preinstalado en Windows 11 y en versiones recientes de Windows 10.
+
+  </TabItem>
+  <TabItem label="macOS">
+    1. Descarga <a href={RELEASE_ASSETS.macos[0].url}><code>{RELEASE_ASSETS.macos[0].file}</code></a> (funciona en Apple Silicon e Intel).
+    2. Abre el `.dmg` y arrastra **xlr8** a la carpeta **Aplicaciones**.
+    3. Abre xlr8 desde Aplicaciones o Spotlight.
+
+    <Aside type="caution" title="Aviso de Gatekeeper">
+      La app todavía no está firmada ni notarizada por Apple, así que macOS bloqueará la primera apertura. Ve a **Ajustes del Sistema → Privacidad y seguridad** y pulsa **Abrir igualmente** junto al aviso de xlr8. También puedes quitar la cuarentena desde la terminal:
+
+      ```bash
+      xattr -dr com.apple.quarantine /Applications/xlr8.app
+      ```
+    </Aside>
+
+  </TabItem>
+  <TabItem label="Linux">
+    **Ubuntu / Debian (recomendado):** descarga <a href={RELEASE_ASSETS.linux[0].url}><code>{RELEASE_ASSETS.linux[0].file}</code></a> e instálalo con `apt`, que resuelve las dependencias automáticamente:
+
+    ```bash
+    sudo apt install ./xlr8_*_amd64.deb
+    ```
+
+    **Cualquier distribución (AppImage):** descarga <a href={RELEASE_ASSETS.linux[1].url}><code>{RELEASE_ASSETS.linux[1].file}</code></a>, dale permisos de ejecución y ábrelo:
+
+    ```bash
+    chmod +x xlr8-*-linux-x86_64.AppImage
+    ./xlr8-*-linux-x86_64.AppImage
+    ```
+
+    **Binario suelto:** <a href={RELEASE_ASSETS.linux[2].url}><code>{RELEASE_ASSETS.linux[2].file}</code></a> contiene el ejecutable `xlr8`; descomprímelo y cópialo a una carpeta de tu `PATH` (por ejemplo `~/.local/bin`).
+
+    <Aside type="note" title="Navegador integrado en Linux">
+      Con el AppImage o el binario suelto, el panel de navegador necesita **WebKitGTK 4.1** y **GTK 3** instalados (`sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0` en Ubuntu/Debian; el `.deb` ya los instala). Además requiere **X11**: bajo Wayland, xlr8 te avisará una vez y abrirá los servidores locales en el navegador del sistema.
+    </Aside>
+
+  </TabItem>
+</Tabs>
+
+## Verificar la descarga (opcional)
+
+Cada versión publica <a href={CHECKSUMS_URL}><code>SHA256SUMS.txt</code></a> con el hash de todos los archivos. Compáralo con el de tu descarga:
+
+```bash
+# Linux / macOS
+sha256sum xlr8-*        # en macOS: shasum -a 256 xlr8-*
+
+# Windows (PowerShell)
+Get-FileHash .\xlr8-*.msi -Algorithm SHA256
+```
+
+## Actualizar xlr8
+
+Descarga el instalador de la nueva versión e instálalo encima: tu configuración, temas, historial y sesiones se conservan. En Windows, el `.msi` reemplaza la versión anterior automáticamente.
+
+## Qué ocurre en el primer arranque
+
+Al abrir xlr8 por primera vez, inicializa en segundo plano (sin bloquear el primer frame) tus directorios de configuración y crea los esquemas JSON offline:
+
+<FileTree>
+  - config_dir/ - config.json archivo mínimo con $schema y version 1 -
+  config.schema.json JSON Schema Draft-07 para autocompletado -
+  theme.schema.json JSON Schema Draft-07 para temas - themes/ carpeta para tus
+  temas personalizados
+</FileTree>
+
+El archivo inicial `config.json` contiene únicamente:
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1
+}
+```
+
+Solo se guardan las claves que modifiques; cualquier clave ausente hereda el valor por defecto de la versión de xlr8 que estés ejecutando. Los archivos `*.schema.json` se actualizan automáticamente cuando una nueva versión de xlr8 añade opciones.
+
+### Ubicación de archivos por sistema operativo
+
+| Sistema operativo | Configuración (`config.json`, `themes/`, schemas) | Datos (`history.json`, `stats.json`, `ai_usage.json`, `session.json`, `state.json`, scripts) |
+| ----------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Windows**       | `%APPDATA%\xlr8`                                  | `%LOCALAPPDATA%\xlr8`                                                                        |
+| **Linux**         | `$XDG_CONFIG_HOME/xlr8` o `~/.config/xlr8`        | `$XDG_DATA_HOME/xlr8` o `~/.local/share/xlr8`                                                |
+| **macOS**         | `$XDG_CONFIG_HOME/xlr8` o `~/.config/xlr8`        | `~/Library/Application Support/xlr8`                                                         |
+
+<Aside
+  type="note"
+  title="Por qué macOS usa ~/.config/xlr8"
+>
+  xlr8 guarda tu configuración en `~/.config/xlr8` en macOS para que puedas
+  sincronizarla fácilmente con tus dotfiles junto con Linux, mientras que los
+  datos locales de la máquina respetan la convención de Apple en
+  `~/Library/Application Support/xlr8`.
+</Aside>
+
+## Verificar perfiles detectados
+
+Antes incluso de abrir una ventana, puedes comprobar qué shells detectó xlr8 en tu sistema:
+
+```powershell
+# Windows (PowerShell) — usa Out-Default para ver la salida del binario GUI
+xlr8 --list-profiles | Out-Default
+
+# Linux / macOS
+xlr8 --list-profiles
+```

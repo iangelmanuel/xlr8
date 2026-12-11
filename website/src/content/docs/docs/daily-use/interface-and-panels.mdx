@@ -1,0 +1,83 @@
+---
+title: Interface, tabs, and side panels
+description: How to organize your workspace in xlr8 with left/right dockable panels, layout modes, tabs, title bar, live Git status line, and official logos.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+xlr8 features its own native GPU-rendered UI toolkit (`wgpu` with rounded-corner SDF rectangles, shadows, and cached proportional/monospace text). There is no DOM and no browser backing the application chrome.
+
+## Top bar and title bar
+
+On **Windows and Linux**, xlr8 draws its own custom title bar by default (`window.decorations: "custom"`), complete with window controls, dragging, resizing, and native **Windows 11 Snap Layouts** and rounded corners. If you prefer the operating system's title bar, set `window.decorations` to `"native"`. On **macOS**, xlr8 uses the native transparent title bar with system window buttons.
+
+The top bar displays the navigation buttons:
+
+- **Sessions** (`Ctrl+B` / `Cmd+B`)
+- **Files** (`Ctrl+Shift+E` / `Cmd+Shift+E`)
+- **Changes** (`Ctrl+Shift+G` / `Cmd+Shift+G`) — displays the number of Git-modified files
+- **Stats** — opens the statistics view in place of the terminal
+- **Browser** (`Ctrl+Shift+B` / `Cmd+Shift+B`) — displays the number of active local servers in the current tab
+- **Settings** (`Ctrl+,` / `Cmd+,`) — aligned to the right
+
+Each button highlights while its panel or view is open and shows its shortcut in a tooltip on hover.
+
+## Dockable side panels (v0.16)
+
+**Sessions**, **Files**, and **Changes** are independent panels that you can open **simultaneously, side by side**, and move freely to the **left** or **right** edge of the window:
+
+- Each panel header includes: its title, a button to move it to the opposite edge (`Left` ↔ `Right`), a button to undock it as a floating panel (for **Files** and **Changes**), a close button, and its own search field.
+- Resize any panel by dragging its inner border (between `160` and `480` logical px; all open panels combined occupy at most **70%** of the window width).
+- The **Sessions** panel spans the full height of the window.
+- Each panel's dock side, width, and open/closed state are automatically saved with your session (`session.json` → `layout.dock`).
+
+## Navigation modes (`layout.mode`)
+
+You can configure how horizontal tabs and the sessions panel work together in `config.json`:
+
+| Mode                 | Behavior                                                                                                                                              |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"both"` _(default)_ | Shows the **Sessions** panel; when you close it, horizontal tabs automatically appear in the top bar.                                                 |
+| `"tabs"`             | Always shows horizontal tabs in the top bar without a sessions sidebar (you can still open **Files** and **Changes** via their shortcuts or buttons). |
+| `"sidebar"`          | Never shows horizontal tabs in the top bar; tab navigation is handled through the **Sessions** panel or keyboard shortcuts.                           |
+
+## Tabs and sessions
+
+- **Non-blocking creation:** new tabs spawn on a dedicated `tab-spawn` thread, inheriting the active working directory (`cwd`) reported by `OSC 7`.
+- **`+` button:** always opens the menu with all available profiles. To open a tab directly with your default profile, press `Ctrl+Shift+T` (`Cmd+T`).
+- **Reorder and close:** drag tabs horizontally in the top bar or vertically in the **Sessions** panel to reorder them; middle-click or click `×` to close a tab.
+- **Inline rename:** double-click a tab or press `F2` (`Cmd+Shift+R` on macOS). Press `Enter` to save, `Esc` to cancel, or leave it empty to restore the automatic title.
+- **Session filter:** the search field at the top of the **Sessions** panel filters live by title, directory, or Git branch (`Enter` activates the first match, `Esc` clears the filter).
+- **Background indicators:** inactive tabs keep processing PTY output and shell markers without triggering unnecessary redraws; a colored dot indicates activity, a notification, or command completion in a tab you aren't currently viewing.
+
+## Official tool and agent logos
+
+xlr8 automatically detects which tool or agent is running in each tab (from the running command or terminal title) and displays its **official color logo** (with dark- and light-background variants) in **Sessions** rows, tabs, the status line, and **Stats**.
+
+The **25 built-in brands** include:
+
+- **AI & agents:** Claude Code, Gemini CLI, OpenAI, Codex CLI, OpenCode, Copilot, Ollama, Cursor (`cursor-agent`), Amp, Qwen.
+- **Runtimes & package managers:** Node.js, pnpm, npm, Yarn, Bun, Deno, Python, Rust, Go, Vite.
+- **Tools & shells:** Git, Docker, Bash, PowerShell, Windows / Command Prompt.
+
+## Status line and live Git
+
+Below the terminal (with no extra bar or border) floats the **status line**, displaying:
+
+1. The **logo and profile** of the active shell.
+2. The **current directory (`cwd`)** abbreviated with `~` (hovering shows the full path in a tooltip).
+3. **Real-time Git status:** current branch (or `@oid` in _detached HEAD_), commits ahead/behind (`↑N ↓M`), dirty indicator for uncommitted changes, and a `+N −M` line summary against `HEAD`.
+
+<Aside
+  type="tip"
+  title="Zero Git polling"
+>
+  Git status is computed on a background `git-worker` thread, cached and
+  deduplicated per `cwd`, and only refreshed on real events (directory change,
+  command completion, or watched file changes). At idle it uses 0% CPU.
+</Aside>
+
+## Session zoom and toasts
+
+- **Temporary zoom:** `Ctrl+=` increases font size, `Ctrl+-` decreases it, and `Ctrl+0` resets to `font.size` (`Cmd` on macOS). Zoom applies only to the current session and does not modify `config.json`.
+- **In-app notifications (toasts):** warnings and errors from `config.json`, themes, or profiles stack in the bottom-right corner for **5 seconds** (the timer pauses on hover) and can be dismissed manually.

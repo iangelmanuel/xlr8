@@ -1,0 +1,66 @@
+---
+title: Rendimiento, renderizado GPU y benchmarks
+description: Arquitectura del motor gráfico wgpu de xlr8, caracteres de dibujo nativos, modos de presentación y cómo ejecutar los 5 benchmarks integrados.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+En xlr8, cuando una funcionalidad y el rendimiento entran en conflicto, **el rendimiento gana**. Ningún trabajo bloqueante corre en el hilo del bucle de eventos: la lectura PTY, Git, búsqueda de archivos, resaltado de sintaxis, diffs, historial, estadísticas de IA, guardado de sesiones y sondeo de puertos viven en hilos propios.
+
+## Arquitectura de renderizado GPU
+
+- **Pipeline `wgpu` instanciado:** el renderizado se compone de pases instanciados mediante shaders WGSL propios (`bg.wgsl`, `deco.wgsl`, `glyph.wgsl`, `ui_rect.wgsl`, `ui_glyph.wgsl`) compartiendo un único atlas de glifos empaquetado con `etagere`.
+- **Redibujado solo de líneas sucias (_damage tracking_):** únicamente se reconstruyen las filas que cambiaron. En un prompt inactivo, el consumo de CPU medido durante 10 s es **0.0 ms**.
+- **Color completo y tipografía:** Truecolor (24 bits), 256 y 16 colores; negrita, cursiva, atenuado (_dim_), inverso, oculto, tachado, cinco estilos de subrayado (incluyendo colores `SGR 58`), caracteres anchos CJK, marcas combinatorias, _font fallback_ (incluidos símbolos Nerd Font si están instalados), emojis monocromos y corrección gamma de peso de texto según su color.
+- **Caracteres de dibujo sin huecos (`font.builtin_box_drawing`):** los rangos de dibujo de caja (`U+2500–257F`), bloques (`U+2580–259F`), sextantes y mosaicos (`U+1FB00–1FB8B`), octantes (`U+1CD00–1CDE5`), Braille (`U+2800–28FF`) y Powerline (`U+E0B0–E0BF`) se dibujan por código exactamente al tamaño de la celda física, garantizando bordes nítidos incluso a escalados de 125 % o 150 %.
+- **Present mode configurable:** puedes forzar el modo de presentación con `XLR8_PRESENT_MODE=mailbox`, `fifo` o `immediate`.
+
+## Los 5 benchmarks integrados
+
+xlr8 incluye su propia suite de benchmarks reales reproducibles que generan un reporte `xlr8-bench-<unix_secs>.json` en el directorio actual:
+
+```bash
+# 1. Throughput PTY (100 MB con ASCII, SGR 16/256/truecolor, atributos y CJK)
+xlr8 --bench
+
+# 2. Throughput enfocado en caracteres de dibujo (box, blocks, Braille, Powerline)
+xlr8 --bench drawing
+
+# 3. Latencia tecla-a-frame (2 000 teclas en editor de entrada y en modo clásico)
+xlr8 --bench typing
+
+# 4. Explorador, indexado de 50 000 archivos, visor de 10 000 líneas, scroll y diff
+xlr8 --bench files
+
+# 5. Restauración y guardado cada segundo de 10 pestañas × 5 000 líneas + escáner de puertos
+xlr8 --bench session
+```
+
+<Aside
+  type="note"
+  title="Aislamiento de los benchmarks"
+>
+  Los benchmarks `--bench files` y `--bench session` crean repositorios y
+  sesiones sintéticas en el directorio temporal del sistema (`%TEMP%` /
+  `$TMPDIR`) y los eliminan al terminar. Nunca modifican tu sesión real ni tu
+  historial.
+</Aside>
+
+## Presupuestos y métricas de referencia
+
+Resultados de referencia de v0.21.0 en compilación _release_ (`lto = true`, `codegen-units = 1`, `strip = true`). Las cifras exactas varían según el equipo; puedes reproducirlas en el tuyo con `xlr8 --bench perf` y los demás submodos de `--bench`:
+
+| Métrica                                                    | Presupuesto / Objetivo              | Resultado medido                                                     |
+| ---------------------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------- |
+| CPU en reposo (10 s)                                       | 0 ms                                | **0.0 ms**                                                           |
+| Carga inicial de configuración                             | `< 5 ms`                            | **0.41 – 0.54 ms**                                                   |
+| Hot reload de `config.json` (incluyendo debounce de 25 ms) | `< 100 ms`                          | **31 – 43 ms**                                                       |
+| Frame p99 durante volcado de 100 MB (`--bench`)            | `< 8 ms`                            | **1.74 ms**                                                          |
+| Latencia tecla → pantalla en editor (`--bench typing`)     | `< 5 ms`                            | **1.75 ms** (media) / **3.13 ms** (p99)                              |
+| Sobrecarga de integración de shell por prompt              | `< 5 ms`                            | **+1.2 a +2.7 ms** (PowerShell / Git Bash)                           |
+| Snapshot incremental de sesión (100 líneas nuevas)         | `< 5 ms`                            | **1.26 ms**                                                          |
+| Lock máximo sobre `Term` durante snapshot                  | `< 2 ms`                            | **1.44 ms**                                                          |
+| Frame p99 guardando sesión cada 1 s                        | `< 8 ms`                            | **2.55 ms**                                                          |
+| Búsqueda literal sobre 10 000 líneas de scrollback         | `< 50 ms`                           | **~17 ms**                                                           |
+| Impacto del escáner de puertos en lectura PTY              | `≥ 97 %` del throughput sin escáner | **Por debajo del ruido** (`memmem` SIMD salta líneas sin host local) |
+| Tamaño del binario release (Windows x64, v0.21.0)          | —                                   | **15.5 MiB** (incluye ~200 gramáticas `two-face`, logos y `wry`)     |

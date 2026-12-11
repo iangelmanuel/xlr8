@@ -1,0 +1,99 @@
+---
+title: Guía de migración y sincronización
+description: Cómo migrar tu setup de xlr8 entre Windows, Linux y macOS, actualizar desde versiones anteriores, sincronizar con Git dotfiles y migrar desde otras terminales.
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components"
+
+Gracias a su configuración basada en JSON limpio, esquemas locales y atajos segmentados por sistema operativo, migrar o sincronizar xlr8 entre equipos es directo y predecible.
+
+## 1. Migrar tu setup de xlr8 a otro equipo
+
+<Steps>
+
+1. **En tu equipo origen**, exporta un paquete completo:
+
+   ```bash
+   xlr8 --export-settings xlr8-backup.json
+   ```
+
+   _(O usa **Settings → Advanced → Export settings…** si no quieres incluir historial ni estadísticas.)_
+
+2. **Transfiere** `xlr8-backup.json` al equipo destino (USB, nube cifrada, `scp`, etc.).
+
+3. **En tu equipo destino**, importa el paquete:
+
+   ```bash
+   xlr8 --import-settings xlr8-backup.json
+   ```
+
+4. **Verifica fuentes y perfiles locales:**
+   - Si tu `font.family` no está instalada en el equipo nuevo, xlr8 te avisará en un toast y usará la fuente monoespaciada del SO hasta que la instales.
+   - Ejecuta `xlr8 --list-profiles` para comprobar los shells detectados en el nuevo equipo y ajusta `default_profile` si cambiaste de sistema operativo (por ejemplo de `PowerShell` en Windows a `zsh` en macOS).
+
+</Steps>
+
+## 2. Mantener un único `config.json` para Windows, Linux y macOS (Dotfiles con Git)
+
+Si trabajas en varios sistemas operativos, puedes versionar `<config_dir>` directamente en tu repositorio de dotfiles.
+
+### Qué versionar en Git y qué ignorar
+
+- **Versionar:** `config.json` y `themes/*.json`.
+- **Ignorar en `.gitignore`:**
+  - `*.bak` (copias de seguridad de importaciones)
+  - `config.schema.json` y `theme.schema.json` (xlr8 los regenera automáticamente al arrancar)
+  - Nunca versionar `<data_dir>` (`history.json`, `session.json`, `session/*.ansi`, `webview/`, `state.json`).
+
+### Consejos para un `config.json` multiplataforma
+
+- **Atajos por SO:** define tus atajos comunes en la raíz de `keybindings` y usa las subsecciones `windows`, `linux` y `macos` para diferencias de `Ctrl` vs `Cmd`.
+- **Perfiles por plataforma:** deja `default_profile` en `null` para que cada SO use su shell nativo (`PowerShell` en Windows, `$SHELL` en Linux/macOS), o define perfiles personalizados con rutas relativas a `~`.
+- **Editor externo:** deja `external_editor.preferred` en `"auto"` (o usa un ID multiplataforma como `"vscode"`, `"cursor"`, `"zed"`, `"nvim"`) en lugar de una ruta fija de un solo SO.
+- **Fuente:** instala la misma fuente monoespaciada (por ejemplo `Geist Mono` o `JetBrains Mono`) en todas tus máquinas.
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "theme": "xlr8 Dark",
+  "font": { "family": "JetBrains Mono", "size": 14 },
+  "external_editor": { "preferred": "auto" },
+  "keybindings": {
+    "open_stats": "ctrl+shift+s",
+    "macos": { "open_stats": "cmd+shift+s" }
+  }
+}
+```
+
+## 3. Actualizar desde versiones anteriores de xlr8
+
+xlr8 mantiene compatibilidad hacia atrás en sus formatos de disco y migra automáticamente cuando un archivo evoluciona:
+
+- **`config.json` (version 1):** cualquier clave nueva añadida en versiones recientes (como `session`, `browser`, `notifications`, `files`, `diff`, `external_editor`, `ui`, `window`) adopta su valor por defecto sin que tengas que editar tu archivo. Los schemas `*.schema.json` se reescriben automáticamente al iniciar la nueva versión.
+- **Temas (`themes/*.json`):** los 10 tokens opcionales de v0.13 (`ui.surface_overlay`, `ui.chip_*`, `ui.chrome`, etc.) y los tokens de diff/sintaxis de v0.14 se derivan automáticamente a partir de los colores existentes de tu tema sin romper temas antiguos.
+- **Paquetes de configuración (`xlr8-settings.json`):** el formato 2 añade `history`, `stats` y `ai_usage`; los paquetes en formato 1 siguen importándose sin cambios.
+- **`ai_usage.json` (v1 → v2 en v0.16.0):** al actualizar a v0.16.0, xlr8 detecta un archivo v1, vuelve a escanear los logs locales de agentes para calcular el nuevo campo `tasks` y conserva intactos los días y modelos cuyos logs antiguos ya fueron borrados.
+- **`session.json` (v0.15 → v0.16):** `session.json` añade `layout.dock` para recordar el lado y ancho de cada panel independiente; las sesiones guardadas de v0.15 se leen conservando el estado anterior de la barra lateral.
+
+## 4. Migrar desde otra terminal a xlr8
+
+Si vienes de una terminal tradicional o moderna, estos son los puntos clave para sentirte en casa en minutos:
+
+1. **Fuente e interlineado:** traslada tu familia, tamaño y `line_height` a `font` en `config.json`. Mantén `"builtin_box_drawing": true` para que los bordes de TUIs y Powerline queden sin cortes.
+2. **Esquema de colores:** revisa primero los 10 temas incluidos (xlr8 Dark/Light/Mono, Catppuccin Mocha/Latte, Dracula, Nord, Gruvbox Dark, Tokyo Night). Si usabas un tema propio, duplica el más cercano en **Settings → Themes** y ajusta tus colores hex.
+3. **Prompts personalizados (Starship, oh-my-posh, Powerlevel10k):**
+   - Si quieres aprovechar los **bloques y el editor multilínea**, deja `"blocks": { "enabled": true }` (xlr8 mostrará un prompt mínimo en la salida y pondrá tu `cwd` y rama Git en chips limpios).
+   - Si prefieres conservar tu prompt original exactamente como lo tienes, establece `"blocks": { "enabled": false }`: seguirás teniendo pestañas, paneles, Git, archivos, diff, navegador, sesiones y estadísticas.
+4. **Tecla Option en macOS:** si usabas `Option` como `Alt`/`Meta` para moverte por palabras o en Emacs/Neovim, configura `"behavior": { "option_as_meta": "left" }` o `"both"`.
+5. **Copiar al seleccionar y separadores de palabra:** activa `"behavior": { "copy_on_select": true }` si estabas acostumbrado a ese flujo, y personaliza `"behavior": { "word_separators": "..." }` si quieres que el doble clic seleccione rutas o URLs enteras.
+6. **Atajos heredados:** mapea tus atajos favoritos en `keybindings` o desactiva cualquier combinación que choque con tu flujo asignándole `null`.
+
+<Aside
+  type="tip"
+  title="Atajos que chocan con tmux o vim"
+>
+  `Ctrl+B` (`toggle_sidebar`) y `Ctrl+R` (`history_search`) ya ceden el paso
+  automáticamente dentro de aplicaciones a pantalla completa (como `tmux` o
+  `vim`), por lo que normalmente no necesitas desactivarlos.
+</Aside>

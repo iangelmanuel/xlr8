@@ -1,0 +1,57 @@
+---
+title: Usage statistics and AI agents
+description: Analyze your terminal activity and local token usage, estimated costs, active time, and tasks for Claude Code, Codex CLI, Gemini CLI, and OpenCode.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+The **Stats** view (accessible from the **Stats** button in the top bar or via `Stats` in the command palette) temporarily replaces the terminal area between your side panels with a full **5-page** analytics dashboard—computed entirely locally without sending a single byte over the internet.
+
+Navigate between pages using the left sidebar or `Tab` / `Shift+Tab`, scroll with the mouse wheel or `↑`/`↓`/`PgUp`/`PgDn`/`Home`/`End`, and press `Esc` (or click outside) to return to the terminal. Every card, heatmap day, bar, and row shows its exact breakdown on hover.
+
+## The 5 Stats pages
+
+1. **Overview:**
+   - Total commands executed, success rate, failed commands, and interrupted commands.
+   - Total and average command duration, plus active focused time in xlr8 per local day.
+   - Annual activity contribution heatmap (last 365 days) and a 14-day chart.
+2. **Commands:**
+   - Most frequently used programs with their full-color **official logos**.
+   - Most frequent working directories.
+   - The **10 slowest commands** recorded (never includes private space-prefixed commands).
+3. **AI usage:**
+   - Token totals (input, output, cache read, cache write), estimated cost in USD, active time, and **tasks** (prompts sent).
+   - Breakdown by agent (with its official logo), distribution by hour of day (0–23 h), and last 14 days.
+4. **Models:**
+   - Complete list of every model used historically along with its provider logo (Anthropic, OpenAI, Google, local), token volume, message count, and estimated cost.
+5. **Tasks:**
+   - Ratio of real prompts you sent to each agent against average tokens, cost, and time consumed per task.
+
+## How xlr8 measures AI agent usage
+
+When you open **Stats**, a dedicated thread (`ai-usage`) **incrementally** reads the local logs that the agents themselves store on your machine:
+
+| Agent           | Log path read by xlr8                               | What it extracts                                                                                                      |
+| --------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl`                     | Assistant messages (`usage`: tokens) and plain-text user prompts as tasks (excludes tool results and command output). |
+| **Codex CLI**   | `~/.codex/sessions/**/*.jsonl`                      | `token_count` events (deduplicated by cumulative total) and `user_message` events as tasks.                           |
+| **Gemini CLI**  | `~/.gemini/tmp/*/chats/*.json`                      | `gemini` messages (`tokens`) and `user` messages as tasks.                                                            |
+| **OpenCode**    | `~/.local/share/opencode/storage/message/**/*.json` | `tokens` fields, native `cost`, and `user` messages as tasks.                                                         |
+
+### Key technical details
+
+- **Incremental scanning:** xlr8 stores a cursor (`offset`, last ID/total, and timestamp) per read file in `ai_usage.json`. Each file is processed once, and subsequent opens only read newly appended data.
+- **Historical retention:** daily totals (up to **400 days** of retention) and per-model totals are preserved in `<data_dir>/ai_usage.json` even if an agent rotates or deletes its old logs.
+- **Active time:** a gap between two consecutive messages longer than **5 minutes** (`300 s`) is not counted as active time.
+- **Cost estimation:** costs are computed in millionths of a USD (`cost_micros`) from list rates per million tokens. Local models cost `$0`, models without a known rate track tokens only, and **OpenCode** records use the cost reported directly by OpenCode.
+- **v2 format (`ai_usage.json`):** in v0.16.0, `ai_usage.json` moved to version 2 to include `tasks` counts. If you had a v1 file from an earlier version, xlr8 automatically re-scans existing logs while preserving days and models whose logs are no longer on disk.
+
+<Aside
+  type="tip"
+  title="Read-only and exportable"
+>
+  xlr8 never modifies your agents' logs and does not allow manual editing of
+  statistics. Both `stats.json` and `ai_usage.json` are exported and imported
+  together when you check **Include statistics** in Settings or use `xlr8
+  --export-settings`.
+</Aside>

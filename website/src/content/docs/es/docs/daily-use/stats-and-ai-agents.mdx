@@ -1,0 +1,57 @@
+---
+title: Estadísticas de uso y agentes de IA
+description: Analiza tu actividad en terminal y el consumo local de tokens, costos estimados, tiempo activo y tareas de Claude Code, Codex CLI, Gemini CLI y OpenCode.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+La vista **Stats** (accesible desde el botón **Stats** de la barra superior o desde la paleta de comandos con `Stats`) reemplaza temporalmente el área de la terminal entre tus paneles laterales con un panel analítico completo de **5 páginas**, todo calculado localmente y sin enviar un solo byte a internet.
+
+Navega entre páginas con la columna lateral o con `Tab` / `Shift+Tab`, haz scroll con la rueda o `↑`/`↓`/`PgUp`/`PgDn`/`Home`/`End`, y pulsa `Esc` (o haz clic fuera) para volver a la terminal. Cada tarjeta, día del mapa de calor, barra y fila muestra su desglose exacto al pasar el cursor encima (_hover_).
+
+## Las 5 páginas de Stats
+
+1. **Overview (Resumen general):**
+   - Total de comandos ejecutados, tasa de éxito, comandos fallidos e interrumpidos.
+   - Duración total y promedio de comandos, y tiempo activo con foco en xlr8 por día local.
+   - Mapa de calor de actividad anual (_contribution heatmap_, últimos 365 días) y gráfica de los últimos 14 días.
+2. **Commands (Comandos y proyectos):**
+   - Programas más utilizados con sus **logos oficiales** en color.
+   - Directorios de trabajo más frecuentes.
+   - Los **10 comandos más lentos** registrados (nunca incluye comandos privados iniciados con espacio).
+3. **AI usage (Uso de agentes de IA):**
+   - Totales de tokens (entrada, salida, lectura de caché, escritura de caché), costo estimado en USD, tiempo activo y **tareas** (prompts enviados).
+   - Desglose por agente (con su logo oficial), distribución por hora del día (0–23 h) y últimos 14 días.
+4. **Models (Modelos):**
+   - Listado completo de todos los modelos usados históricamente junto con el logo de su proveedor (Anthropic, OpenAI, Google, local), volumen de tokens, mensajes y costo estimado.
+5. **Tasks (Tareas / Prompts):**
+   - Relación entre prompts reales enviados por ti a cada agente y los tokens, costo y tiempo promedio consumidos por tarea.
+
+## Cómo mide xlr8 el uso de agentes de IA
+
+Cuando abres **Stats**, un hilo dedicado (`ai-usage`) lee de forma **incremental** los logs locales que los propios agentes guardan en tu máquina:
+
+| Agente          | Ruta de logs leída por xlr8                         | Qué extrae                                                                                                                       |
+| --------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl`                     | Mensajes de asistente (`usage`: tokens) y prompts de usuario de texto como tareas (excluye _tool results_ y salida de comandos). |
+| **Codex CLI**   | `~/.codex/sessions/**/*.jsonl`                      | Eventos `token_count` (deduplicados por total acumulado) y eventos `user_message` como tareas.                                   |
+| **Gemini CLI**  | `~/.gemini/tmp/*/chats/*.json`                      | Mensajes `gemini` (`tokens`) y mensajes `user` como tareas.                                                                      |
+| **OpenCode**    | `~/.local/share/opencode/storage/message/**/*.json` | Campos `tokens`, `cost` nativo y mensajes `user` como tareas.                                                                    |
+
+### Detalles técnicos importantes
+
+- **Escaneo incremental:** xlr8 guarda en `ai_usage.json` un marcador (`offset`, último ID/total y marca de tiempo) por cada archivo leído. Cada archivo se procesa una sola vez y en aperturas posteriores solo se lee lo nuevo.
+- **Conservación histórica:** los totales diarios (hasta **400 días** de retención) y por modelo se conservan en `<data_dir>/ai_usage.json` incluso si el agente rota o elimina sus logs antiguos.
+- **Tiempo activo:** una pausa entre dos mensajes consecutivos mayor a **5 minutos** (`300 s`) no se suma como tiempo activo.
+- **Estimación de costos:** los costos se calculan en millonésimas de USD (`cost_micros`) a partir de tarifas de lista por millón de tokens. Los modelos locales tienen costo `$0`, los modelos sin tarifa conocida contabilizan solo tokens y los registros de **OpenCode** usan directamente el costo reportado por OpenCode.
+- **Formato v2 (`ai_usage.json`):** en v0.16.0 `ai_usage.json` pasó a versión 2 para incluir el conteo de `tasks`. Si tenías un archivo v1 de una versión anterior, xlr8 re-escanea los logs existentes automáticamente conservando los días y modelos cuyos logs ya no estén en disco.
+
+<Aside
+  type="tip"
+  title="Solo lectura y exportable"
+>
+  xlr8 nunca modifica los logs de tus agentes ni permite editar manualmente las
+  estadísticas. Tanto `stats.json` como `ai_usage.json` se exportan e importan
+  juntos cuando marcas **Include statistics** en Settings o usas `xlr8
+  --export-settings`.
+</Aside>

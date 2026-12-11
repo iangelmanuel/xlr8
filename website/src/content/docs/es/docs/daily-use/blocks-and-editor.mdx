@@ -1,0 +1,70 @@
+---
+title: Bloques de comandos y editor multilínea
+description: Cómo funcionan las tarjetas de bloques de comandos, navegación entre bloques, acciones rápidas y el editor de entrada multilínea con resaltado léxico.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Cuando usas un shell integrado (`pwsh`, `powershell`, `bash`, `zsh` o `fish`) y `blocks.enabled` es `true` (valor por defecto), xlr8 transforma la terminal en una experiencia basada en **bloques de comandos** y un **editor de entrada multilínea**.
+
+## Bloques de comandos
+
+Cada comando ejecutado se agrupa en una **tarjeta visual** sin duplicar celdas en memoria: los bloques apuntan a rangos de líneas absolutas directamente dentro de `alacritty_terminal`, con cálculo de visibilidad en $O(\log N)$ incluso en bloques de 100 000 líneas.
+
+### Anatomía de un bloque
+
+- **Cabecera compacta de una línea:** muestra el comando ejecutado, directorio de trabajo abreviado (`cwd`), snapshot de la rama Git en el momento de ejecución, hora local, duración y una insignia semántica de salida:
+  - Éxito (`0`): estado completado normal.
+  - Error (código distinto de `0`): acento rojo y número de código de salida.
+  - Interrumpido (`Ctrl+C` / código `130` o `> 128` en Unix): estado de interrupción.
+- **Cabecera fija (_sticky header_):** cuando haces scroll dentro de una salida muy larga, la cabecera del bloque permanece visible en la parte superior para que nunca pierdas el contexto de qué comando produjo ese log.
+- **Aviso de scrollback:** si la salida supera `scrollback_lines` y las líneas más antiguas se descartan del buffer circular, el bloque muestra una banda indicando que las primeras líneas fueron evacuadas.
+- **Acciones rápidas flotantes:** al pasar el cursor sobre un bloque o seleccionarlo aparecen acciones directas:
+  - **Copiar comando**
+  - **Copiar salida** (extraída directamente del buffer de `alacritty_terminal`)
+  - **Re-ejecutar** (_Rerun_: coloca el comando en el editor o lo vuelve a lanzar)
+  - **Colapsar / expandir** el bloque
+
+### Navegar y limpiar bloques
+
+| Acción                            | Windows / Linux | macOS    | Efecto                                                                                           |
+| --------------------------------- | --------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| Bloque anterior                   | `Ctrl+↑`        | `Cmd+↑`  | Selecciona y desplaza la vista al bloque anterior.                                               |
+| Bloque siguiente                  | `Ctrl+↓`        | `Cmd+↓`  | Selecciona y desplaza la vista al bloque siguiente.                                              |
+| Limpiar vista (`clear_screen`)    | `Ctrl+L`        | `Ctrl+L` | Desplaza los bloques fuera de la vista como `clear` (siguen disponibles arriba al hacer scroll). |
+| Eliminar bloques (`clear_blocks`) | `Ctrl+Shift+K`  | `Cmd+K`  | Borra los bloques de la vista de forma definitiva.                                               |
+
+## Editor de entrada multilínea
+
+En la parte inferior de la pestaña vive una tarjeta flotante con chips de contexto (logo del perfil, `cwd`, rama Git y último estado) y un editor de texto moderno diseñado para escribir comandos complejos o scripts cortos de varias líneas.
+
+### Edición y selección
+
+- **Enviar vs salto de línea:** por defecto (`editor.submit_on_enter: true`), `Enter` ejecuta el comando y `Shift+Enter` inserta una nueva línea. Si prefieres el comportamiento inverso (útil si escribes prompts o comandos multilínea constantemente), pon `"submit_on_enter": false`.
+- **Altura adaptable:** el editor crece automáticamente hasta `editor.max_height_lines` (por defecto `8`, configurable entre `2` y `32`) y después desplaza internamente.
+- **Movimiento y borrado por palabra:** `Ctrl+←` / `Ctrl+→` (`Option+←/→` en macOS) y `Ctrl+Backspace` / `Ctrl+Delete` (`Option+Backspace` en macOS). `Home` / `End` saltan al inicio o final de la línea.
+- **Selección y portapapeles:** `Shift+flechas`, `Ctrl+A` (`Cmd+A`), clic y arrastre, doble clic (palabra), triple clic (línea), `Ctrl+C` / `Ctrl+X` / `Ctrl+V` (`Cmd+C/X/V`) con soporte multilínea, y deshacer/rehacer con `Ctrl+Z` / `Ctrl+Y` o `Ctrl+Shift+Z` (`Cmd+Z` / `Cmd+Shift+Z`).
+- **Historial con preservación de borrador:** `↑` y `↓` (en la primera o última línea) recorren primero los comandos de la sesión actual (incluidos los que fallaron) y luego el historial persistente por uso más reciente, guardando tu borrador actual si vuelves abajo.
+- **Resaltado léxico no bloqueante:** un índice de comandos (`CommandIndex`) ejecutado en segundo plano colorea en vivo ejecutables válidos, argumentos, strings y operadores mientras escribes.
+- **Envío seguro:** los comandos se envían al shell respetando _bracketed paste_ cuando corresponde.
+
+### Comportamiento automático con comandos y TUIs
+
+xlr8 adapta el editor automáticamente para no estorbar nunca:
+
+1. **Mientras un comando corre:** el editor se atenúa mostrando `"Running · Ctrl+C"` y las teclas van directamente al proceso en ejecución.
+2. **En aplicaciones a pantalla completa (TUIs):** programas como `vim`, `neovim`, `htop`, `less`, `tmux`, **Claude Code**, **Codex CLI**, **Gemini CLI** y **OpenCode** activan la pantalla alternativa o el modo directo; el editor se oculta por completo y la terminal funciona en modo directo con soporte para **Kitty keyboard protocol** y **win32-input-mode**.
+
+<Aside type="tip" title="¿Prefieres la terminal clásica sin bloques?">
+  Si deseas conservar siempre el prompt original de tu shell (como Starship u oh-my-posh) y escribir directamente en el PTY sin editor separado, establece `"blocks": { "enabled": false }` en `config.json`. La integración de shell seguirá registrando marcas `OSC 133` y `OSC 7` en segundo plano.
+</Aside>
+
+## Selección, búsqueda y enlaces en la salida
+
+Tanto en modo bloques como en modo clásico dispones de:
+
+- **Selección:** arrastrar con el ratón, doble clic (palabra según `behavior.word_separators`), triple clic (línea), `Alt+arrastrar` (selección en bloque), `Shift+clic` (extender selección) y `Shift+arrastrar` para seleccionar localmente cuando un TUI captura el ratón.
+- **Pegado seguro:** si `behavior.paste_warn_multiline` es `true`, xlr8 pide confirmación antes de pegar varias líneas en una aplicación que no soporta _bracketed paste_.
+- **Pegado inteligente (`Ctrl+V` en Windows y Linux):** la acción `paste_or_literal` pega el texto del portapapeles; si el portapapeles contiene una **imagen** (sin texto), envía `^V` literal al programa para que agentes como Claude Code puedan leer la imagen.
+- **Búsqueda incremental (`Ctrl+Shift+F` / `Cmd+F`):** busca en toda la pantalla y el scrollback; `Enter` / `Shift+Enter` saltan a la coincidencia anterior/siguiente, `Alt+C` (`Option+C`) alterna mayúsculas/minúsculas y `Alt+R` (`Option+R`) activa expresiones regulares.
+- **Enlaces clicables:** `Ctrl+click` (`Cmd+click` en macOS) abre URLs y enlaces `OSC 8`. Las URLs de servidores locales se abren en el navegador integrado; las externas en tu navegador del sistema.

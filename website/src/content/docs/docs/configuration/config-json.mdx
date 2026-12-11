@@ -1,0 +1,338 @@
+---
+title: Complete config.json reference
+description: Exhaustive documentation of every parameter, type, range, default value, and valid example in xlr8 v0.16.0's config.json.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+`config.json` is the source of truth for all your xlr8 preferences. **Every key is optional**: any key you omit uses its default value. Include `"$schema": "./config.schema.json"` for Draft-07 autocomplete and validation in VS Code, Cursor, Zed, and other editors.
+
+## Location and minimal file
+
+- **Windows:** `%APPDATA%\xlr8\config.json`
+- **Linux / macOS:** `$XDG_CONFIG_HOME/xlr8/config.json` (or `~/.config/xlr8/config.json`)
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1
+}
+```
+
+## Top-level keys
+
+| Key                | Type             | Default                  | Range / Values                | Description                                                                                          |
+| ------------------ | ---------------- | ------------------------ | ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `$schema`          | `string`         | `"./config.schema.json"` | Path to schema                | Used by editors for autocomplete and validation.                                                     |
+| `version`          | `integer`        | `1`                      | `>= 1`                        | Format version of `config.json`.                                                                     |
+| `ui_scale`         | `number`         | `1.0`                    | `0.5` – `3.0`                 | Global UI scaling factor (chrome, panels, UI text).                                                  |
+| `padding`          | `number`         | `4.0`                    | `0.0` – `64.0`                | Space in logical pixels between the terminal edge and the text grid.                                 |
+| `scrollback_lines` | `integer`        | `10000`                  | `0` – `100000`                | Scrollback history lines kept above the viewport. Lowering it immediately discards the oldest lines. |
+| `theme`            | `string`         | `"xlr8 Dark"`            | Theme name (case-insensitive) | Active theme (built-in or in `themes/`). An unknown name falls back to `"xlr8 Dark"` with a notice.  |
+| `default_profile`  | `string \| null` | `null`                   | Profile name or `null`        | Profile launched on startup; `null` uses the OS default. `--profile` takes precedence.               |
+| `profiles`         | `array`          | `[]`                     | List of `ProfileConfig`       | Custom profiles, overrides for auto-detected profiles, or hidden profiles.                           |
+
+---
+
+## `font`
+
+Terminal typography and box-drawing character rendering settings.
+
+| Key                        | Type             | Default | Range / Values             | Description                                                                                                                                                                                                                                                                                             |
+| -------------------------- | ---------------- | ------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `font.family`              | `string \| null` | `null`  | Installed family or `null` | `null` uses the OS default font: **Cascadia Mono** or **Consolas** (Windows), **Menlo** (macOS), or system `monospace` (Linux). If the family does not exist, it falls back to the default with a notice.                                                                                               |
+| `font.size`                | `number`         | `16.0`  | `6.0` – `72.0`             | Font size in logical pixels (automatically scaled by monitor DPI).                                                                                                                                                                                                                                      |
+| `font.line_height`         | `number`         | `1.3`   | `1.0` – `2.0`              | Line height as a multiple of `font.size`.                                                                                                                                                                                                                                                               |
+| `font.weight`              | `integer`        | `400`   | `100` – `900`              | Font weight for normal text.                                                                                                                                                                                                                                                                            |
+| `font.bold_weight`         | `integer`        | `700`   | `100` – `900`              | Font weight for bold text. If the font lacks that weight, xlr8 applies synthetic bold.                                                                                                                                                                                                                  |
+| `font.builtin_box_drawing` | `boolean`        | `true`  | `true` / `false`           | Procedurally renders box-drawing (`U+2500–257F`), block elements (`U+2580–259F`), sextants and mosaics (`U+1FB00–1FB8B`), octants (`U+1CD00–1CDE5`), Braille (`U+2800–28FF`), and Powerline (`U+E0B0–E0BF`) at exact cell dimensions to prevent gaps in TUIs and logos. `false` uses the font's glyphs. |
+
+```json
+{
+  "font": {
+    "family": "JetBrains Mono",
+    "size": 14.5,
+    "line_height": 1.25,
+    "weight": 400,
+    "bold_weight": 700,
+    "builtin_box_drawing": true
+  }
+}
+```
+
+---
+
+## `cursor`
+
+Default cursor style (applications may temporarily override it via `DECSCUSR`).
+
+| Key            | Type      | Default   | Values                             | Description                                                                                               |
+| -------------- | --------- | --------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `cursor.shape` | `string`  | `"block"` | `"block"`, `"beam"`, `"underline"` | Cursor shape. When the window loses focus, the block cursor renders hollow.                               |
+| `cursor.blink` | `boolean` | `false`   | `true` / `false`                   | Whether the cursor blinks by default. Blinking stops automatically after 5 s of inactivity to save power. |
+
+---
+
+## `ui`
+
+Animation and visual smoothing controls for the interface.
+
+| Key                | Type      | Default | Values                       | Description                                                                                                                                     |
+| ------------------ | --------- | ------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ui.animations`    | `string`  | `"on"`  | `"on"`, `"reduced"`, `"off"` | `"reduced"` keeps only short fades (≤ 90 ms) and disables motion, smooth scrolling, and smooth cursor; `"off"` makes everything instant.        |
+| `ui.smooth_scroll` | `boolean` | `true`  | `true` / `false`             | Animates pixel scrolling for mouse wheel, `Shift+PgUp`/`PgDn`, and block jumps. Touchpad gestures apply directly and new output never animates. |
+| `ui.smooth_cursor` | `boolean` | `false` | `true` / `false`             | Slides the cursor to its new cell (80 ms) in the input editor and classic mode; never in raw mode or TUIs.                                      |
+
+---
+
+## `window`
+
+Main window decorations.
+
+| Key                  | Type     | Default    | Values                 | Description                                                                                                                                         |
+| -------------------- | -------- | ---------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `window.decorations` | `string` | `"custom"` | `"custom"`, `"native"` | On Windows and Linux: `"custom"` draws xlr8's own title bar (with integrated tabs and buttons); `"native"` uses the OS title bar. Ignored on macOS. |
+
+---
+
+## `behavior`
+
+Clipboard, paste, keyboard, and selection behavior.
+
+| Key                             | Type      | Default       | Values                                  | Description                                                                                                                |
+| ------------------------------- | --------- | ------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `behavior.copy_on_select`       | `boolean` | `false`       | `true` / `false`                        | Automatically copies selected text to the clipboard on mouse release (on Linux, `PRIMARY` is always updated).              |
+| `behavior.paste_warn_multiline` | `boolean` | `true`        | `true` / `false`                        | Prompts for confirmation before pasting multiline text into an application without bracketed paste.                        |
+| `behavior.option_as_meta`       | `string`  | `"none"`      | `"none"`, `"both"`, `"left"`, `"right"` | Which `Option` key acts as `Alt`/`Meta` (**macOS** only; ignored on Windows and Linux).                                    |
+| `behavior.word_separators`      | `string`  | _(see below)_ | Any string                              | Characters that delimit words on double-click. Using `" "` makes double-click select full paths such as `src/app/main.rs`. |
+
+The default value of `behavior.word_separators` is the standard Alacritty set:
+
+```json
+{
+  "behavior": {
+    "word_separators": ",│`|:\"' ()[]{}<>\t"
+  }
+}
+```
+
+---
+
+## `layout`
+
+Initial layout of tabs and the sidebar.
+
+| Key                    | Type      | Default  | Range / Values                  | Description                                                                                                                   |
+| ---------------------- | --------- | -------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `layout.mode`          | `string`  | `"both"` | `"both"`, `"tabs"`, `"sidebar"` | `"both"` shows top tabs only when the Sessions sidebar is closed; `"tabs"` always shows top tabs; `"sidebar"` hides top tabs. |
+| `layout.sidebar_width` | `number`  | `240.0`  | `160.0` – `480.0`               | Initial sidebar width in logical pixels (capped at 45% of window width).                                                      |
+| `layout.sidebar_open`  | `boolean` | `true`   | `true` / `false`                | Whether the sidebar starts open (in `"both"` and `"sidebar"` modes).                                                          |
+
+---
+
+## `blocks` and `editor`
+
+Preferences for block view and the built-in multiline input editor.
+
+| Key                       | Type      | Default | Range / Values   | Description                                                                                                                                     |
+| ------------------------- | --------- | ------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `blocks.enabled`          | `boolean` | `true`  | `true` / `false` | Enables command blocks and the multiline editor in integrated shells. `false` switches to classic mode while preserving the shell's own prompt. |
+| `editor.submit_on_enter`  | `boolean` | `true`  | `true` / `false` | When `true`, `Enter` submits and `Shift+Enter` inserts a newline; `false` swaps both.                                                           |
+| `editor.max_height_lines` | `integer` | `8`     | `2` – `32`       | Maximum visible lines in the editor before internal scrolling begins.                                                                           |
+
+---
+
+## `history`
+
+Persistent command history (`history.json`) and usage statistics (`stats.json`).
+
+| Key                   | Type      | Default | Range / Values   | Description                                                                                                                         |
+| --------------------- | --------- | ------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `history.enabled`     | `boolean` | `true`  | `true` / `false` | Records successful commands (`exit 0`) and usage statistics. `false` stops recording, while suggestions still use existing entries. |
+| `history.max_entries` | `integer` | `10000` | `100` – `100000` | Maximum number of entries in `history.json`. Lowering it immediately trims the least relevant entries.                              |
+
+---
+
+## `external_editor`
+
+External editor launched by **Open in editor** (`Ctrl+Shift+O` / `Cmd+Shift+O`). Do not confuse with `editor` (the built-in input editor).
+
+| Key                         | Type             | Default  | Values                             | Description                                                                                                                                                                                                                       |
+| --------------------------- | ---------------- | -------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `external_editor.preferred` | `string`         | `"auto"` | `"auto"`, editor ID, or `"custom"` | Supported IDs: `"vscode"`, `"cursor"`, `"zed"`, `"sublime"`, `"jetbrains:idea"`, `"jetbrains:rustrover"`, `"jetbrains:webstorm"`, `"jetbrains:pycharm"`, `"jetbrains:goland"`, `"jetbrains:clion"`, `"nvim"`, `"vim"`, `"helix"`. |
+| `external_editor.custom`    | `object \| null` | `null`   | `CustomEditor` object or `null`    | Definition used when `preferred` is `"custom"`.                                                                                                                                                                                   |
+
+Fields of `external_editor.custom`:
+
+| Key           | Type       | Default           | Description                                                                               |
+| ------------- | ---------- | ----------------- | ----------------------------------------------------------------------------------------- |
+| `program`     | `string`   | `""` _(required)_ | Executable in `PATH` or absolute path.                                                    |
+| `args_folder` | `string[]` | `["{path}"]`      | Arguments when opening a folder.                                                          |
+| `args_file`   | `string[]` | `["{path}"]`      | Arguments when opening a file.                                                            |
+| `args_line`   | `string[]` | `["{path}"]`      | Arguments when opening a file at a specific line (`{path}` and `{line}` are substituted). |
+| `terminal`    | `boolean`  | `false`           | When `true`, opens inside a new xlr8 tab (like `nvim`/`vim`/`helix`).                     |
+
+```json
+{
+  "external_editor": {
+    "preferred": "custom",
+    "custom": {
+      "program": "C:/Tools/MyEditor/editor.exe",
+      "args_folder": ["{path}"],
+      "args_file": ["{path}"],
+      "args_line": ["--goto", "{path}:{line}"],
+      "terminal": false
+    }
+  }
+}
+```
+
+---
+
+## `files` and `diff`
+
+File explorer and diff viewer.
+
+| Key                       | Type      | Default  | Values                                 | Description                                                                                                            |
+| ------------------------- | --------- | -------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `files.show_hidden`       | `boolean` | `true`   | `true` / `false`                       | Shows files and folders whose name starts with a dot (`.env`, `.github`, etc.).                                        |
+| `files.respect_gitignore` | `boolean` | `true`   | `true` / `false`                       | Hides paths listed in `.gitignore`, `.ignore`, `.git/info/exclude`, and global Git excludes. `.git/` is always hidden. |
+| `diff.default_view`       | `string`  | `"auto"` | `"auto"`, `"inline"`, `"side_by_side"` | `"auto"` uses side-by-side when the viewer has ≥ 160 columns and inline below that.                                    |
+
+---
+
+## `session`
+
+Session restoration and safe close.
+
+| Key                           | Type      | Default   | Range / Values                     | Description                                                                                                                                                            |
+| ----------------------------- | --------- | --------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session.restore`             | `boolean` | `true`    | `true` / `false`                   | Restores tabs, directories, blocks, panels, window state, and output when opening xlr8. Even when `false`, the session continues saving so you can re-enable it later. |
+| `session.max_lines_per_tab`   | `integer` | `5000`    | `0` – `50000`                      | Output lines saved per tab in `session/<key>.ansi`. `0` saves tabs and directories without output.                                                                     |
+| `session.max_save_delay_secs` | `integer` | `10`      | `2` – `60`                         | Maximum interval in seconds between saves during continuous output (maximum possible data loss on a crash).                                                            |
+| `session.confirm_close`       | `string`  | `"never"` | `"never"`, `"running"`, `"always"` | When to display a confirmation dialog when closing the window or a tab.                                                                                                |
+| `session.close_timeout_ms`    | `integer` | `1500`    | `500` – `10000`                    | Time in milliseconds xlr8 waits after sending `Ctrl+C` (twice) before forcefully killing a running process on close.                                                   |
+
+---
+
+## `browser`
+
+Integrated browser and local server detection.
+
+| Key                         | Type      | Default                          | Values                  | Description                                                                                         |
+| --------------------------- | --------- | -------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `browser.embedded`          | `boolean` | `true`                           | `true` / `false`        | Opens pages inside xlr8's embedded panel; `false` always uses the system browser.                   |
+| `browser.detect_ports`      | `boolean` | `true`                           | `true` / `false`        | Detects local URLs (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `[::]`) in tab output.            |
+| `browser.open_on_detect`    | `boolean` | `false`                          | `true` / `false`        | Automatically opens the browser panel when the active tab starts a server and the panel was empty.  |
+| `browser.reload_on_restart` | `boolean` | `true`                           | `true` / `false`        | Reloads the page when its local server prints its URL again after restarting.                       |
+| `browser.capture_console`   | `boolean` | `true`                           | `true` / `false`        | Shows a badge counting console errors and warnings in the browser toolbar.                          |
+| `browser.search_url`        | `string`  | `"https://duckduckgo.com/?q=%s"` | `http(s)` URL with `%s` | Search engine used when you type plain text into the address bar (`%s` is replaced with the query). |
+
+---
+
+## `notifications`
+
+Native desktop notifications for tabs you are not currently viewing.
+
+| Key                               | Type      | Default | Range / Values   | Description                                                                                 |
+| --------------------------------- | --------- | ------- | ---------------- | ------------------------------------------------------------------------------------------- |
+| `notifications.enabled`           | `boolean` | `true`  | `true` / `false` | Master switch for desktop notifications, taskbar/Dock flash or bounce, and tab accent dots. |
+| `notifications.osc`               | `boolean` | `true`  | `true` / `false` | Accepts notifications sent by programs via `OSC 9` and `OSC 777;notify`.                    |
+| `notifications.long_command_secs` | `integer` | `10`    | `0` – `3600`     | Notifies when a command that ran for at least this many seconds finishes. `0` disables it.  |
+
+---
+
+## `profiles` and `keybindings`
+
+These two sections have dedicated documentation due to their size:
+
+- See [Shell profiles](/docs/configuration/shell-profiles) for all fields of each object inside `profiles`.
+- See [Keybindings and command palette](/docs/configuration/keybindings) for all **44 actions** in `keybindings` and the `windows`, `linux`, and `macos` overrides.
+
+## Complete `config.json` example
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "theme": "xlr8 Dark",
+  "ui_scale": 1.0,
+  "padding": 6,
+  "scrollback_lines": 20000,
+  "font": {
+    "family": "Geist Mono",
+    "size": 15,
+    "line_height": 1.3,
+    "builtin_box_drawing": true
+  },
+  "cursor": {
+    "shape": "beam",
+    "blink": false
+  },
+  "ui": {
+    "animations": "on",
+    "smooth_scroll": true,
+    "smooth_cursor": false
+  },
+  "window": {
+    "decorations": "custom"
+  },
+  "layout": {
+    "mode": "both",
+    "sidebar_width": 260,
+    "sidebar_open": true
+  },
+  "blocks": {
+    "enabled": true
+  },
+  "editor": {
+    "submit_on_enter": true,
+    "max_height_lines": 10
+  },
+  "behavior": {
+    "copy_on_select": false,
+    "paste_warn_multiline": true,
+    "option_as_meta": "left"
+  },
+  "history": {
+    "enabled": true,
+    "max_entries": 25000
+  },
+  "external_editor": {
+    "preferred": "auto"
+  },
+  "files": {
+    "show_hidden": true,
+    "respect_gitignore": true
+  },
+  "diff": {
+    "default_view": "auto"
+  },
+  "session": {
+    "restore": true,
+    "max_lines_per_tab": 5000,
+    "max_save_delay_secs": 10,
+    "confirm_close": "running",
+    "close_timeout_ms": 2000
+  },
+  "browser": {
+    "embedded": true,
+    "detect_ports": true,
+    "open_on_detect": false,
+    "reload_on_restart": true,
+    "capture_console": true,
+    "search_url": "https://duckduckgo.com/?q=%s"
+  },
+  "notifications": {
+    "enabled": true,
+    "osc": true,
+    "long_command_secs": 15
+  },
+  "keybindings": {
+    "open_stats": "ctrl+shift+s",
+    "macos": {
+      "open_stats": "cmd+shift+s"
+    }
+  }
+}
+```

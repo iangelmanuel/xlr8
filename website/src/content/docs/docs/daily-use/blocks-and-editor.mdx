@@ -1,0 +1,70 @@
+---
+title: Command blocks and multiline editor
+description: How command block cards, block navigation, quick actions, and the syntax-highlighted multiline input editor work in xlr8.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+When you use an integrated shell (`pwsh`, `powershell`, `bash`, `zsh`, or `fish`) and `blocks.enabled` is `true` (the default), xlr8 transforms the terminal into a **command-block** experience paired with a **multiline input editor**.
+
+## Command blocks
+
+Every executed command is grouped into a **visual card** without duplicating cells in memory: blocks reference absolute line ranges directly inside `alacritty_terminal`, with $O(\log N)$ visibility calculations even for 100,000-line blocks.
+
+### Anatomy of a block
+
+- **Compact single-line header:** shows the executed command, abbreviated working directory (`cwd`), a snapshot of the Git branch at execution time, local timestamp, duration, and a semantic exit badge:
+  - Success (`0`): normal completed state.
+  - Error (non-zero exit code): red accent and exit code number.
+  - Interrupted (`Ctrl+C` / code `130` or `> 128` on Unix): interrupted state.
+- **Sticky header:** when scrolling through long output, the block's header stays pinned at the top so you never lose sight of which command produced that log.
+- **Scrollback notice:** if output exceeds `scrollback_lines` and the oldest lines are evicted from the ring buffer, the block displays a banner noting that earlier lines were trimmed.
+- **Floating quick actions:** hovering over or selecting a block reveals direct actions:
+  - **Copy command**
+  - **Copy output** (extracted directly from the `alacritty_terminal` buffer)
+  - **Rerun** (loads the command into the editor or runs it again)
+  - **Collapse / expand** the block
+
+### Navigating and clearing blocks
+
+| Action                        | Windows / Linux | macOS    | Effect                                                                              |
+| ----------------------------- | --------------- | -------- | ----------------------------------------------------------------------------------- |
+| Previous block                | `Ctrl+↑`        | `Cmd+↑`  | Selects and scrolls to the previous block.                                          |
+| Next block                    | `Ctrl+↓`        | `Cmd+↓`  | Selects and scrolls to the next block.                                              |
+| Clear view (`clear_screen`)   | `Ctrl+L`        | `Ctrl+L` | Scrolls blocks out of view like `clear` (they remain accessible when scrolling up). |
+| Clear blocks (`clear_blocks`) | `Ctrl+Shift+K`  | `Cmd+K`  | Permanently removes blocks from the view.                                           |
+
+## Multiline input editor
+
+At the bottom of the tab sits a floating card with context chips (profile logo, `cwd`, Git branch, and last exit status) and a modern text editor designed for writing complex commands or short multiline scripts.
+
+### Editing and selection
+
+- **Submit vs. newline:** by default (`editor.submit_on_enter: true`), `Enter` runs the command and `Shift+Enter` inserts a newline. If you prefer the opposite behavior (useful if you frequently write multiline prompts or commands), set `"submit_on_enter": false`.
+- **Adaptive height:** the editor grows automatically up to `editor.max_height_lines` (default `8`, configurable from `2` to `32`) and scrolls internally beyond that.
+- **Word movement and deletion:** `Ctrl+←` / `Ctrl+→` (`Option+←/→` on macOS) and `Ctrl+Backspace` / `Ctrl+Delete` (`Option+Backspace` on macOS). `Home` / `End` jump to the start or end of the line.
+- **Selection and clipboard:** `Shift+arrows`, `Ctrl+A` (`Cmd+A`), click-and-drag, double-click (word), triple-click (line), `Ctrl+C` / `Ctrl+X` / `Ctrl+V` (`Cmd+C/X/V`) with multiline support, and undo/redo via `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` (`Cmd+Z` / `Cmd+Shift+Z`).
+- **History with draft preservation:** `↑` and `↓` (on the first or last line) walk through commands from the current session first (including failed ones) and then persistent history by recency, preserving your in-progress draft when you navigate back down.
+- **Non-blocking lexical highlighting:** a background `CommandIndex` highlights valid executables, arguments, strings, and operators live as you type.
+- **Safe submission:** commands are sent to the shell using _bracketed paste_ whenever appropriate.
+
+### Automatic behavior with commands and TUIs
+
+xlr8 adapts the editor automatically so it never gets in your way:
+
+1. **While a command is running:** the editor dims to show `"Running · Ctrl+C"` and keystrokes go straight to the running process.
+2. **In full-screen applications (TUIs):** programs such as `vim`, `neovim`, `htop`, `less`, `tmux`, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **OpenCode** activate the alternate screen or raw mode; the editor hides completely and the terminal switches to direct mode with support for the **Kitty keyboard protocol** and **win32-input-mode**.
+
+<Aside type="tip" title="Prefer a classic terminal without blocks?">
+  If you want to keep your shell's original prompt (like Starship or oh-my-posh) and type directly into the PTY without a separate editor, set `"blocks": { "enabled": false }` in `config.json`. Shell integration will still track `OSC 133` and `OSC 7` markers in the background.
+</Aside>
+
+## Selection, search, and links in output
+
+In both block mode and classic mode, you have:
+
+- **Selection:** click-and-drag, double-click (word, using `behavior.word_separators`), triple-click (line), `Alt+drag` (block selection), `Shift+click` (extend selection), and `Shift+drag` to select locally even when a TUI captures the mouse.
+- **Safe paste:** when `behavior.paste_warn_multiline` is `true`, xlr8 asks for confirmation before pasting multiple lines into an application that does not support _bracketed paste_.
+- **Smart paste (`Ctrl+V` on Windows and Linux):** the `paste_or_literal` action pastes clipboard text; if the clipboard holds an **image** (with no text), it sends a literal `^V` to the program so agents like Claude Code can read the image.
+- **Incremental search (`Ctrl+Shift+F` / `Cmd+F`):** searches the entire screen and scrollback; `Enter` / `Shift+Enter` jump to the previous/next match, `Alt+C` (`Option+C`) toggles case sensitivity, and `Alt+R` (`Option+R`) toggles regular expressions.
+- **Clickable links:** `Ctrl+click` (`Cmd+click` on macOS) opens URLs and `OSC 8` links. Local server URLs open in the built-in browser; external URLs open in your system browser.

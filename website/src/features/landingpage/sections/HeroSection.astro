@@ -1,0 +1,162 @@
+---
+import {
+  PLATFORM_LABELS,
+  RELEASE_ASSETS,
+  RELEASE_VERSION
+} from "@/config/release"
+import HeroLogoMosaic from "@/features/landingpage/components/HeroLogoMosaic.astro"
+import TerminalDemo from "@/features/landingpage/components/TerminalDemo"
+import { localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
+
+const installHref = localizePath("/docs/getting-started/installation", locale)
+/** Recommended installer per platform, picked in the browser. */
+const downloads = Object.fromEntries(
+  Object.entries(RELEASE_ASSETS).map(([platform, assets]) => [
+    platform,
+    {
+      url: assets[0].url,
+      label: PLATFORM_LABELS[platform as keyof typeof PLATFORM_LABELS]
+    }
+  ])
+)
+
+const copy =
+  locale === "es"
+    ? {
+        headline: "Tu terminal, a toda velocidad.",
+        subheadline:
+          "Hecha en Rust, rápida por defecto y personalizable a tu espacio. Bloques, archivos, diffs, localhost y agentes de IA en una sola ventana.",
+        downloadCta: "Descargar xlr8",
+        downloadFor: "Descargar para {os}",
+        otherPlatforms: "Otras plataformas",
+        meta: "v{version} · Gratis y open source · Windows, macOS y Linux",
+        hint: "Escríbele a Claude Code o Codex, abre localhost:3000 desde pnpm dev o escribe help en PowerShell."
+      }
+    : {
+        headline: "Your terminal, at full speed.",
+        subheadline:
+          "Built in Rust, fast by default, and tailored to your workspace. Command blocks, files, diffs, localhost, and AI agents in a single window.",
+        downloadCta: "Download xlr8",
+        downloadFor: "Download for {os}",
+        otherPlatforms: "Other platforms",
+        meta: "v{version} · Free and open source · Windows, macOS, and Linux",
+        hint: "Prompt Claude Code or Codex, open localhost:3000 from pnpm dev, or type help in PowerShell."
+      }
+---
+
+<section
+  id="demo"
+  class="relative overflow-hidden bg-black pt-12 pb-20 sm:pt-20 sm:pb-28"
+>
+  <HeroLogoMosaic />
+
+  <div class="relative z-10 mx-auto max-w-6xl px-4 sm:px-6">
+    {/* Minimalist, commanding editorial header */}
+    <div class="mx-auto max-w-3xl text-center">
+      <h1
+        data-gsap="hero"
+        class="font-pixel text-4xl leading-[1.04] tracking-tight text-balance text-xlr8-blue sm:text-6xl lg:text-[4.25rem]"
+      >
+        {copy.headline}
+      </h1>
+
+      <p
+        data-gsap="hero"
+        class="mx-auto mt-5 max-w-xl text-base leading-relaxed text-xlr8-muted sm:text-lg"
+      >
+        {copy.subheadline}
+      </p>
+
+      <div
+        data-gsap="hero"
+        class="mt-8 flex flex-wrap items-center justify-center gap-3"
+      >
+        <a
+          id="hero-download"
+          href={installHref}
+          data-downloads={JSON.stringify(downloads)}
+          data-label-template={copy.downloadFor}
+          class="inline-flex items-center gap-2 rounded-full bg-xlr8-blue px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-xlr8-accent-hover"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12"></path>
+            <path d="m7 10 5 5 5-5"></path>
+            <path d="M5 21h14"></path>
+          </svg>
+          <span id="hero-download-label">{copy.downloadCta}</span>
+        </a>
+
+        <a
+          href={installHref}
+          class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-5 py-2.5 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+        >
+          <span>{copy.otherPlatforms}</span>
+          <span aria-hidden="true">→</span>
+        </a>
+      </div>
+
+      <p
+        data-gsap="hero"
+        class="mt-4 font-mono text-[11px] text-xlr8-dim"
+      >
+        {copy.meta.replace("{version}", RELEASE_VERSION)}
+      </p>
+    </div>
+
+    {/* Interactive Terminal Showcase */}
+    <div
+      data-gsap="terminal"
+      class="mt-14 sm:mt-16"
+    >
+      <TerminalDemo
+        locale={locale}
+        client:load
+      />
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-xlr8-dim">
+        <span>{copy.hint}</span>
+        <span>Windows · Linux · macOS · MIT</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { initLandingAnimations } from "@/features/landingpage/scripts/animations"
+  import { detectPlatform } from "@/features/landingpage/scripts/platform"
+  import { $opt } from "@/libs/dom"
+
+  initLandingAnimations()
+
+  const download = $opt<HTMLAnchorElement>("#hero-download")
+  const downloadLabel = $opt<HTMLElement>("#hero-download-label")
+  const platform = detectPlatform()
+  if (download && downloadLabel && platform) {
+    const downloads = JSON.parse(download.dataset.downloads ?? "{}") as Record<
+      string,
+      { url: string; label: string } | undefined
+    >
+    const target = downloads[platform]
+    if (target) {
+      download.href = target.url
+      downloadLabel.textContent = (
+        download.dataset.labelTemplate ?? "{os}"
+      ).replace("{os}", target.label)
+    }
+  }
+</script>

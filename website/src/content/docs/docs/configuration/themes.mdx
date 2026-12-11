@@ -1,0 +1,126 @@
+---
+title: Themes and visual customization
+description: The 10 built-in xlr8 themes, visual gallery and editor, complete reference of all theme.json tokens, automatic derivation, and how to create or share themes.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Themes in xlr8 are JSON files stored in `<config_dir>/themes/*.json`. Select one with `"theme": "<name>"` in `config.json` (case-insensitive); any saved edit applies live without restarting.
+
+## The 10 built-in themes
+
+| Name                 | Variant | Notes and license                                                                                                                                       |
+| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **xlr8 Dark**        | `dark`  | **Default.** Pure black `#000000`, untinted neutral grays, `#ffffff` white text, `#ababab` muted text, and `#519afd` blue accent.                       |
+| **xlr8 Light**       | `light` | Exact light counterpart to xlr8 Dark: white surfaces, black text, `#545454` muted text, and `#e0e0e0` borders.                                          |
+| **xlr8 Mono**        | `dark`  | Dark monochrome (black, gray, and white); color appears only in the 16 ANSI colors (slightly desaturated) and `success`/`error`/`warning`/`git` states. |
+| **xlr8 Mono Light**  | `light` | Light version of xlr8 Mono.                                                                                                                             |
+| **Catppuccin Mocha** | `dark`  | MIT, © Catppuccin.                                                                                                                                      |
+| **Catppuccin Latte** | `light` | MIT, © Catppuccin.                                                                                                                                      |
+| **Dracula**          | `dark`  | MIT, © Dracula Theme.                                                                                                                                   |
+| **Nord**             | `dark`  | MIT, © Sven Greb.                                                                                                                                       |
+| **Gruvbox Dark**     | `dark`  | MIT/X11, gruvbox by morhetz.                                                                                                                            |
+| **Tokyo Night**      | `dark`  | Apache-2.0, tokyonight.nvim by folke.                                                                                                                   |
+
+## Visual theme gallery and editor
+
+Open **Settings → Themes** (`Ctrl+,` or `Theme gallery` in the command palette):
+
+- Click any card to apply the theme immediately.
+- Built-in themes are read-only: click **Duplicate** to create an editable copy at `themes/<name>-copy.json` and open it in the visual editor.
+- The editor lets you modify `name`, `author`, `variant`, and every color by typing `#rrggbb` or using the **H/S/V** (hue, saturation, value) color picker.
+- For optional tokens (`ui.*`, `Diff`, `Syntax`), you can leave them on **`auto`** (automatically derived) or click **`Set color`** to pick a custom color and **`Set auto`** to revert to automatic derivation.
+- Use **Export…** to save a full theme to any path and **Import theme…** to install a JSON file into `themes/` (if the name already exists, it is renamed to `"<name> (2)"`).
+
+## Theme file structure (`themes/*.json`)
+
+Only `"name"` is required. Any omitted field automatically inherits from the base theme matching `"variant"` (`"dark"` → **xlr8 Dark**; `"light"` → **xlr8 Light**). All colors use sRGB hexadecimal format `"#rrggbb"`.
+
+A minimal, fully valid theme:
+
+```json
+{
+  "$schema": "../theme.schema.json",
+  "name": "My Dark Theme",
+  "variant": "dark",
+  "background": "#050505",
+  "ui": {
+    "accent": "#39c5cf"
+  }
+}
+```
+
+### Top-level keys
+
+| Key                                      | Type                  | Description                                                                                                                                                                                                                                                         |
+| ---------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`                                | `string`              | `"../theme.schema.json"` for Draft-07 autocomplete.                                                                                                                                                                                                                 |
+| `version`                                | `integer`             | Format version (`1`).                                                                                                                                                                                                                                               |
+| `name`                                   | `string` _(required)_ | Unique theme name (used in `config.json` → `theme`). If it matches a built-in theme, it **overrides** it.                                                                                                                                                           |
+| `author`                                 | `string`              | Theme author.                                                                                                                                                                                                                                                       |
+| `variant`                                | `"dark" \| "light"`   | Base theme for missing colors (defaults to `"dark"`).                                                                                                                                                                                                               |
+| `ansi`                                   | `object`              | The 16 ANSI colors: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `bright_black`, `bright_red`, `bright_green`, `bright_yellow`, `bright_blue`, `bright_magenta`, `bright_cyan`, `bright_white`. Colors 16–255 are computed automatically. |
+| `foreground`                             | `#rrggbb`             | Default text color.                                                                                                                                                                                                                                                 |
+| `background`                             | `#rrggbb`             | Default background color (also fills `padding`).                                                                                                                                                                                                                    |
+| `cursor`                                 | `#rrggbb`             | Cursor color.                                                                                                                                                                                                                                                       |
+| `cursor_text`                            | `#rrggbb`             | Color of the character beneath a block cursor.                                                                                                                                                                                                                      |
+| `selection_background`                   | `#rrggbb`             | Background of selected cells.                                                                                                                                                                                                                                       |
+| `selection_foreground`                   | `#rrggbb \| null`     | Color of selected text; `null` keeps each cell's original color.                                                                                                                                                                                                    |
+| `search_match` / `search_match_text`     | `#rrggbb`             | Background and text color for search matches.                                                                                                                                                                                                                       |
+| `search_current` / `search_current_text` | `#rrggbb`             | Background and text color for the active search match.                                                                                                                                                                                                              |
+| `ui`                                     | `object`              | Interface, diff, and syntax highlighting tokens.                                                                                                                                                                                                                    |
+
+### Core `ui` tokens
+
+| Token                                    | Usage                                                  |
+| ---------------------------------------- | ------------------------------------------------------ |
+| `ui.surface`                             | Panel background.                                      |
+| `ui.surface_elevated`                    | Elevated surfaces (search bar, toasts, menus).         |
+| `ui.border`                              | Borders and dividers.                                  |
+| `ui.accent`                              | Accent color (focus, active elements, hover).          |
+| `ui.text_muted`                          | Secondary text (the scrollbar uses it at 50% opacity). |
+| `ui.success` / `ui.error` / `ui.warning` | Semantic status colors.                                |
+| `ui.git_added` / `ui.git_deleted`        | Added and deleted lines in Git indicators.             |
+
+### Optional `ui` tokens (automatically derived when omitted or `null`)
+
+| Token                | Automatic derivation formula (linear sRGB blend)                              |
+| -------------------- | ----------------------------------------------------------------------------- |
+| `ui.surface_overlay` | `ui.surface_elevated` + 4% `foreground` (command palette and dialogs).        |
+| `ui.scrim`           | `background` in dark themes, `#000000` in light themes (50% dialog backdrop). |
+| `ui.shadow`          | `#000000` (floating surface shadows).                                         |
+| `ui.focus`           | `ui.accent` (focus ring and selected item border).                            |
+| `ui.accent_soft`     | `ui.surface` + 18% `ui.accent` (background of selected rows and blocks).      |
+| `ui.on_accent`       | `#ffffff` or `#000000`, whichever has higher contrast against `ui.accent`.    |
+| `ui.chip_background` | `ui.surface_elevated` (`cwd`, branch, and status chips).                      |
+| `ui.chip_text`       | Midpoint between `ui.text_muted` and `foreground`.                            |
+| `ui.chip_branch`     | `ui.chip_text` (Git branch in chips and Sessions rows).                       |
+| `ui.chrome`          | `ui.surface` (top bar, side panels, and status line).                         |
+
+### Diff and syntax tokens (`ui.diff_*` and `ui.syntax.*`)
+
+| Token                   | Default derivation                    | Usage                                    |
+| ----------------------- | ------------------------------------- | ---------------------------------------- |
+| `ui.diff_added_bg`      | `background` + 15% `ui.git_added`     | Background of added lines in diffs.      |
+| `ui.diff_deleted_bg`    | `background` + 15% `ui.git_deleted`   | Background of deleted lines in diffs.    |
+| `ui.diff_added_word`    | `background` + 35% `ui.git_added`     | Changed words within an added line.      |
+| `ui.diff_deleted_word`  | `background` + 35% `ui.git_deleted`   | Changed words within a deleted line.     |
+| `ui.syntax.comment`     | `ui.text_muted`                       | Comments.                                |
+| `ui.syntax.string`      | `ansi.green`                          | Strings and character literals.          |
+| `ui.syntax.number`      | `ansi.yellow`                         | Numbers and constants (`true`, `null`…). |
+| `ui.syntax.keyword`     | `ansi.magenta`                        | Keywords and modifiers.                  |
+| `ui.syntax.function`    | `ansi.blue`                           | Function names.                          |
+| `ui.syntax.type`        | `ansi.cyan`                           | Types and classes.                       |
+| `ui.syntax.parameter`   | `ansi.bright_red`                     | Parameters and attributes.               |
+| `ui.syntax.punctuation` | `foreground` at 80% over `background` | Punctuation and operators.               |
+| `ui.syntax.heading`     | `ansi.blue` _(bold)_                  | Markdown headings and markup.            |
+
+<Aside
+  type="note"
+  title="Overriding a built-in theme"
+>
+  If you create `themes/dracula.json` with `"name": "Dracula"` and only the
+  fields you want to tweak, xlr8 will load your version instead of the built-in
+  theme. Colors dynamically changed by applications via `OSC 4`, `10`, or `11`
+  always take precedence over the theme.
+</Aside>

@@ -1,0 +1,120 @@
+---
+import { getLocaleFromUrl, localizePath } from "@/libs/i18n"
+
+const locale = getLocaleFromUrl(Astro.url)
+const docsHref = localizePath("/docs", locale)
+const homeHref = localizePath("/", locale)
+const blogHref = localizePath("/blog", locale)
+
+const copy =
+  locale === "es"
+    ? {
+        logoAlt: "Logo de xlr8",
+        siteLinks: "Enlaces del sitio",
+        home: "Inicio"
+      }
+    : {
+        logoAlt: "xlr8 logo",
+        siteLinks: "Site links",
+        home: "Home"
+      }
+---
+
+<div class="xlr8-sl-brand">
+  <a
+    href={docsHref}
+    class="xlr8-sl-title"
+  >
+    <img
+      src="/icon.svg"
+      alt={copy.logoAlt}
+      width="24"
+      height="24"
+      class="xlr8-sl-logo"
+    />
+    <span class="xlr8-sl-wordmark">xlr8</span>
+    <span class="xlr8-sl-badge">Docs</span>
+  </a>
+
+  <nav
+    aria-label={copy.siteLinks}
+    class="xlr8-sl-links"
+  >
+    <a href={homeHref}>{copy.home}</a>
+    <a href={blogHref}>Blog</a>
+  </nav>
+</div>
+
+<style>
+  .xlr8-sl-brand {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    min-width: 0;
+  }
+
+  .xlr8-sl-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    text-decoration: none;
+    color: #ffffff;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .xlr8-sl-logo {
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+
+  .xlr8-sl-wordmark {
+    font-family: "Geist Pixel", "Geist Mono", ui-monospace, monospace;
+    font-weight: 400;
+    font-synthesis-weight: none;
+    font-size: 1.125rem;
+    letter-spacing: -0.02em;
+    color: #519afd;
+  }
+
+  .xlr8-sl-badge {
+    font-family: var(--sl-font-mono);
+    font-size: 0.68rem;
+    line-height: 1;
+    padding: 0.24rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid rgba(81, 154, 253, 0.45);
+    color: #519afd;
+    background-color: rgba(81, 154, 253, 0.08);
+  }
+
+  .xlr8-sl-links {
+    display: none;
+    align-items: center;
+    gap: 0.25rem;
+    padding-left: 0.85rem;
+    border-left: 1px solid #262626;
+  }
+
+  .xlr8-sl-links a {
+    font-size: 0.84rem;
+    color: #ababab;
+    text-decoration: none;
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    transition:
+      color 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .xlr8-sl-links a:hover {
+    color: #ffffff;
+    background-color: #121212;
+  }
+
+  @media (min-width: 50rem) {
+    .xlr8-sl-links {
+      display: inline-flex;
+    }
+  }
+</style>

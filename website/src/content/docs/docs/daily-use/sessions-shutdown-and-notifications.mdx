@@ -1,0 +1,80 @@
+---
+title: Persistent sessions, safe close, and notifications
+description: Automatic tab and output restoration, safe close with Ctrl+C, cross-window session locking, and OSC 9 / OSC 777 desktop notifications.
+---
+
+import { Aside, FileTree } from "@astrojs/starlight/components"
+
+xlr8 is designed so you can shut down your machine or restart the app without losing project context or abruptly killing your servers and agents.
+
+## Persistent sessions
+
+When you reopen xlr8 (with `session.restore: true`, enabled by default), it restores right where you left off:
+
+- **Window:** position, size, monitor, and maximized or fullscreen state (if the monitor is no longer connected, it centers on the primary monitor).
+- **Panels and layout:** open/closed state, side (left/right), and width of **Sessions**, **Files**, and **Changes**, expanded tree folders per root, integrated browser (mode, size/position, viewport, zoom, and URL), and floating panels.
+- **Tabs:** their order, active tab, profile, working directory (`cwd`), custom title, open file or diff at the exact line, and saved output with colors, attributes, and `OSC 8` links.
+- **Restored blocks:** previous output appears dimmed to 60% above a `Session restored · <date>` banner, preserving original blocks and timestamps. You can search, select, copy, and scroll through it normally.
+  - If a command was running when you closed normally, its block displays `^C · interrupted when xlr8 closed`.
+  - If xlr8 closed due to a crash or sudden power loss, it displays `interrupted · xlr8 did not close cleanly`.
+  - Clicking **Rerun** on a restored block loads the command into the input editor **without executing it**.
+
+### What is NOT restored
+
+- **Running processes:** each tab starts a fresh shell in its directory; servers, editors, or AI agents must be launched again.
+- **TUI alternate screen:** the full-screen view of programs such as `vim` or `htop` is not saved.
+- Restored commands are **not** re-added to history or statistics.
+- If a directory no longer exists, the tab starts in the profile's directory (with a banner notice); if the profile no longer exists, it falls back to the default profile with a notice.
+
+### When and where it is saved
+
+A dedicated thread (`session-store`) atomically saves the session **2 seconds** after the last change and, under continuous output, at least every `session.max_save_delay_secs` (**10 s** by default), plus a final save on exit. An unexpected crash loses at most those few seconds. Only new lines from tabs that changed are serialized.
+
+<FileTree>
+- data_dir/
+  - session.json window, panel, tab, and block metadata
+  - session.lock session owner instance lock
+  - session.corrupt.json backup copy if a session.json was unreadable
+  - session/
+    - \<tab_key\>.ansi last N lines of output per tab (with SGR and OSC 8)
+</FileTree>
+
+<Aside type="caution" title="Privacy of .ansi files">
+  Output saved in `session/<key>.ansi` is plain text with ANSI codes (**not encrypted**). Any token or secret printed to the terminal stays there until it rolls past `session.max_lines_per_tab` (5,000 by default). If you prefer not to save output to disk, set `"session": { "max_lines_per_tab": 0 }` (tabs, directories, and empty blocks will still restore) or run **Clear Saved Session** from the command palette or *Settings → Session*.
+</Aside>
+
+### Multiple windows and recovery
+
+- **Session owner (`session.lock`):** the first xlr8 instance launched acquires `session.lock` and is the only one that restores and saves the session. If you open a second xlr8 window in parallel, it starts fresh and never overwrites your primary session. The OS releases the lock automatically on close or crash.
+- **With `--profile`:** running `xlr8 --profile <name>` restores your session and also opens an active tab with that profile.
+- **Corrupt or future-version file:** an unreadable `session.json` is renamed to `session.corrupt.json` and xlr8 starts clean with a notice; a file created by a newer version of xlr8 is left untouched.
+
+## Safe close
+
+Closing the window or a tab does not immediately kill running processes:
+
+1. Each busy tab (with a running command or open TUI; on Linux and macOS also in non-integrated tabs whose foreground process is not the shell) receives **`Ctrl+C`**.
+2. After **300 ms**, a **second `Ctrl+C`** is sent (needed to exit agents such as Claude Code cleanly).
+3. If the process is still alive after `session.close_timeout_ms` (**1,500 ms** by default, range `500`–`10,000`), it is forcefully terminated.
+
+Meanwhile, the window shows `Stopping N processes…` (trying to close it again terminates immediately). Closing an individual tab removes it right away while its shutdown finishes in the background.
+
+With `session.confirm_close`, you can choose when to prompt for confirmation: `"never"` (default), `"running"` (only if processes are running), or `"always"`.
+
+## Desktop notifications
+
+When an event happens in a tab you are **not looking at** (an inactive tab or a minimized/unfocused window), xlr8 triggers:
+
+1. A **native desktop notification** (WinRT on Windows, Notification Center on macOS, pure-Rust `zbus` D-Bus on Linux).
+2. A **taskbar / Dock alert** (flash or bounce).
+3. An **accent dot** on the tab and its **Sessions** row until you focus it.
+
+### What triggers notifications
+
+- **Program OSC sequences (`notifications.osc: true`):**
+  - `OSC 9 ; <message>` → displays `xlr8 · <tab title>` with the message (for example `printf '\e]9;Build ready\a'`). Numbered ConEmu subcommands like `OSC 9;4;...` and `OSC 99` are ignored.
+  - `OSC 777 ; notify ; <title> ; <body>` → for example `printf '\e]777;notify;Tests;All green\a'`.
+  - Text is truncated to 200 characters and control characters are stripped.
+- **Long-running commands (`notifications.long_command_secs: 10`):** any command that takes at least that many seconds notifies on completion with `✓ <command>` or `✗ <command> · exit N` and its duration. Set `0` to disable.
+
+To prevent spam, xlr8 sends at most **one notification per tab every 2 seconds** (additional events only mark the tab dot). Setting `notifications.enabled: false` disables all notifications, tab dots, and taskbar alerts.

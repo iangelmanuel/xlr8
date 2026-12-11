@@ -1,0 +1,128 @@
+---
+import {
+  PLATFORM_LABELS,
+  RELEASE_ASSETS,
+  RELEASE_PAGE_URL,
+  RELEASE_VERSION,
+  type Platform
+} from "@/config/release"
+import { SITE } from "@/config/site"
+import { localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = "en" } = Astro.props
+
+const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const docsHref = localizePath("/docs", locale)
+const platforms: Platform[] = ["windows", "macos", "linux"]
+
+const copy =
+  locale === "es"
+    ? {
+        headline: "Descárgala hoy y hazla tuya.",
+        body: "Open source bajo licencia MIT. Sin cuentas, sin telemetría y lista para tu flujo diario.",
+        allDownloads: "Todas las descargas y checksums",
+        starCta: "Dar estrella en GitHub",
+        docsCta: "Leer documentación"
+      }
+    : {
+        headline: "Download it today and make it yours.",
+        body: "Open source under the MIT license. No accounts, no telemetry, and ready for your daily workflow.",
+        allDownloads: "All downloads and checksums",
+        starCta: "Star on GitHub",
+        docsCta: "Read documentation"
+      }
+---
+
+<section class="border-t border-xlr8-border/60 bg-black py-28 sm:py-36">
+  <div
+    data-gsap="reveal"
+    class="mx-auto max-w-3xl px-4 text-center sm:px-6"
+  >
+    <h2 class="font-pixel text-4xl leading-[1.06] tracking-tight text-balance text-xlr8-blue sm:text-5xl lg:text-6xl">
+      {copy.headline}
+    </h2>
+    <p class="mx-auto mt-5 max-w-md text-base text-xlr8-muted">{copy.body}</p>
+
+    <ul class="mt-9 flex flex-wrap items-stretch justify-center gap-3">
+      {platforms.map((platform) => {
+        const [main] = RELEASE_ASSETS[platform]
+        return (
+          <li>
+            <a
+              href={main.url}
+              class="inline-flex items-center gap-2 rounded-full bg-xlr8-blue px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-xlr8-accent-hover"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3v12" />
+                <path d="m7 10 5 5 5-5" />
+                <path d="M5 21h14" />
+              </svg>
+              <span>{PLATFORM_LABELS[platform]}</span>
+              <span class="font-mono text-xs font-normal opacity-70">
+                {main.format}
+              </span>
+            </a>
+          </li>
+        )
+      })}
+    </ul>
+
+    <p class="mt-4 font-mono text-[11px] text-xlr8-dim">
+      v{RELEASE_VERSION} ·{" "}
+      <a
+        href={RELEASE_PAGE_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="underline decoration-xlr8-border underline-offset-4 transition-colors hover:text-white"
+      >
+        {copy.allDownloads}
+      </a>
+    </p>
+
+    <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+      <a
+        href={githubUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-2 rounded-full border border-xlr8-border bg-[#0a0a0a] px-5 py-2.5 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+        <span>{copy.starCta}</span>
+      </a>
+
+      <a
+        href={docsHref}
+        class="inline-flex items-center gap-1.5 rounded-full border border-xlr8-border bg-[#0a0a0a] px-5 py-2.5 text-sm font-medium text-xlr8-fg transition-colors hover:border-xlr8-blue hover:text-white"
+      >
+        <span>{copy.docsCta}</span>
+        <span aria-hidden="true">→</span>
+      </a>
+    </div>
+  </div>
+</section>

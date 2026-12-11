@@ -1,0 +1,95 @@
+---
+title: Exporting and Importing Settings
+description: How to bundle your entire configuration, themes, history, and statistics into a single xlr8-settings.json file and import it with pre-validation and .bak backups.
+---
+
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components"
+
+xlr8 lets you move your entire personal setup in **a single JSON file** (`xlr8-settings.json`), either from the Settings center or from the command line, with full pre-validation and automatic `.bak` backups.
+
+## What the Bundle Includes (`format: 2`)
+
+```json
+{
+  "format": 2,
+  "app_version": "0.16.0",
+  "config": { "...": "exact contents of config.json" },
+  "themes": [{ "name": "My Theme", "...": "each valid JSON from themes/" }],
+  "history": { "...": "contents of history.json (optional)" },
+  "stats": { "...": "contents of stats.json (optional)" },
+  "ai_usage": {
+    "...": "contents of ai_usage.json (optional, bundled with stats)"
+  }
+}
+```
+
+### What Is Included and What Is Never Exported
+
+| File                              | Exported?                                                     | Behavior on Import                                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.json`                     | Always (or `{ "version": 1 }` if it does not exist yet).      | Replaces your `config.json`, saving `config.json.bak` first.                                                                            |
+| `themes/*.json`                   | All valid JSON themes with a `"name"`.                        | Written to `themes/<slug(name)>.json`. Any existing file with the same path or `name` is backed up as `.bak`.                           |
+| `history.json`                    | Optional in the UI (unchecked by default); always in the CLI. | **Merged** with your local history: sums counts, keeps the latest timestamp, combines Git projects, and trims to `history.max_entries`. |
+| `stats.json`                      | Optional in the UI; always included in the CLI.               | **Replaces** local statistics, saving `stats.json.bak`.                                                                                 |
+| `ai_usage.json`                   | Exported alongside `stats`.                                   | **Replaces** the local file, saving `ai_usage.json.bak`.                                                                                |
+| `state.json`                      | **Never.**                                                    | Machine-local state (e.g., `welcome_seen`).                                                                                             |
+| `session.json` / `session/*.ansi` | **Never.**                                                    | Open sessions and screen output from that machine.                                                                                      |
+| `webview/`                        | **Never.**                                                    | Cookies, cache, and storage for the embedded browser.                                                                                   |
+
+<Aside
+  type="caution"
+  title="Privacy when sharing an export"
+>
+  Your command history (`history.json`) may contain private paths or sensitive
+  commands if you ever forgot to add a leading space. That is why the **Include
+  history** and **Include statistics** checkboxes in the GUI start **unchecked**
+  every time. If you plan to share your configuration publicly, export from the
+  GUI without checking history, or inspect the JSON before publishing it.
+</Aside>
+
+## Exporting and Importing from the GUI (Settings → Advanced)
+
+1. Open **Settings** (`Ctrl+,` / `Cmd+,`) and go to **Advanced**.
+2. **To export:** optionally check `Include history` and/or `Include statistics` and click **`Export settings…`**. Choose the destination in the native system dialog.
+   - On Linux, `xdg-desktop-portal` is used; if your environment has no portal available, xlr8 automatically saves to `<data_dir>/exports/` and displays the path in a toast.
+3. **To import:** click **`Import settings…`** and select your file. xlr8 first displays a **preview** (_inspect_, without writing anything yet) showing:
+   - Whether it contains `config.json`, which themes are included, and **which of your local themes would be overwritten**.
+   - Whether history and statistics are included.
+   - Any non-fatal warnings.
+4. Click **`Import`** to confirm. Changes are hot-reloaded immediately.
+
+## Exporting and Importing from the Command Line (CLI)
+
+CLI commands run **without opening a window**, always include history and statistics (if present), print results to `stdout` (or errors to `stderr`), and exit with status code `0` or `1`.
+
+<Tabs>
+  <TabItem label="Windows (PowerShell)">
+    On Windows, the release binary is a GUI application and PowerShell does not wait for it to finish unless you pipe output through `Out-Default`:
+
+    ```powershell
+    # Export everything
+    xlr8 --export-settings C:\tmp\xlr8-settings.json | Out-Default; $LASTEXITCODE
+
+    # Import everything
+    xlr8 --import-settings C:\tmp\xlr8-settings.json | Out-Default; $LASTEXITCODE
+    ```
+
+  </TabItem>
+  <TabItem label="Linux / macOS">
+    ```bash
+    # Export everything
+    xlr8 --export-settings ~/xlr8-settings.json
+
+    # Import everything
+    xlr8 --import-settings ~/xlr8-settings.json
+    ```
+
+  </TabItem>
+</Tabs>
+
+## Safety Guarantees During Transfer
+
+- **Safe export:** if `config.json` has a JSON syntax error, the export aborts without creating a file. If an individual theme, `history.json`, or `stats.json` is invalid, it is skipped with a warning and the rest exports normally.
+- **All-or-nothing import:** before writing a single byte, xlr8 validates JSON syntax, the `format` version (accepts formats **1** and **2**; rejects future formats), that `config` is a valid object, and that every theme has a unique `"name"`. If anything fails, **nothing is modified**.
+- **Atomic write order:** writes themes first, then data files, and `config.json` last so that if xlr8 is open it triggers only a single clean reload. All writes are atomic.
+- **Backward compatibility:** **format 1** bundles (from xlr8 0.9 or earlier, without history or statistics) continue to import cleanly.

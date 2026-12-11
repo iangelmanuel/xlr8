@@ -1,0 +1,73 @@
+---
+title: Solución de problemas (Troubleshooting)
+description: "Diagnóstico y solución de los problemas más comunes en xlr8: errores en config.json, fuentes, integración de shell, navegador integrado, sesiones y portapapeles."
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Si algo no se comporta como esperas, empieza activando los logs detallados para ver exactamente qué está ocurriendo:
+
+```bash
+# Linux / macOS
+RUST_LOG=xlr8=debug xlr8
+
+# Windows (PowerShell)
+$env:RUST_LOG="xlr8=debug"; xlr8 2>&1 | Out-Default
+```
+
+## `config.json` no aplica mis cambios
+
+- **Error de sintaxis JSON:** JSON estándar **no admite comentarios (`//`, `/* */`) ni comas finales** (_trailing commas_). Si hay un error de sintaxis, xlr8 rechaza el archivo completo, muestra un toast con línea y columna y mantiene la configuración previa. Ábrelo en **Settings → config.json** para ver el error subrayado en la línea exacta.
+- **Claves desconocidas o valores fuera de rango:** xlr8 ignora claves desconocidas y recorta (_clamp_) números fuera de rango mostrando una advertencia. Comprueba la ortografía exacta en la [Referencia de config.json](/es/docs/configuration/config-json).
+- **Cambios en `profiles` o `default_profile`:** no reinician pestañas ya abiertas; abre una pestaña nueva para verlos aplicados.
+
+## Mi fuente no aparece o no se aplica
+
+- Si instalaste una fuente **mientras xlr8 estaba abierto**, reinicia xlr8 para que `cosmic-text` vuelva a escanear las fuentes del sistema.
+- El selector visual de **Settings → Appearance** muestra únicamente fuentes **monoespaciadas**.
+- Asegúrate de escribir el nombre exacto de la familia en `font.family` (por ejemplo `"JetBrains Mono"`, no el nombre del archivo `.ttf`).
+
+## No veo bloques ni editor multilínea en mi shell
+
+Comprueba estas cuatro causas habituales:
+
+1. **`blocks.enabled` está en `false`:** pon `"blocks": { "enabled": true }`.
+2. **El shell no tiene integración automática:** `cmd.exe`, WSL, `nu` y binarios personalizados arrancan en modo clásico.
+3. **El perfil tiene `"args"` no vacío o `"integration": "off"`:** en xlr8, añadir cualquier elemento a `"args"` desactiva la inyección automática para evitar conflictos de flags. Usa `"env"` y `"cwd"` en su lugar, o carga el script manualmente (ver [Integración de shell](/es/docs/configuration/shell-integration#integración-manual)).
+4. **Un plugin de tu shell sobrescribió los hooks:** si una herramienta cargada después del inicio reemplaza por completo `function:prompt`, `PROMPT_COMMAND` o el trap `DEBUG` sin encadenarse, los hooks de xlr8 pueden perderse. Encadena el valor previo o vuelve a cargar el script de xlr8 al final.
+
+## El navegador integrado no se abre dentro de xlr8
+
+- **Windows:** verifica que **Microsoft Edge WebView2 Runtime** esté instalado y actualizado.
+- **Linux bajo Wayland:** WebKitGTK integrado en `wry` requiere actualmente **X11** y `libwebkit2gtk-4.1`. Bajo Wayland, xlr8 recurre automáticamente al navegador del sistema.
+- **Linux con el AppImage o el binario suelto:** instala `libwebkit2gtk-4.1-0` y `libgtk-3-0` (el `.deb` ya depende de ellos).
+- **Configuración:** revisa que `"browser": { "embedded": true }` no esté en `false`.
+
+## No se restaura mi sesión anterior al abrir xlr8
+
+1. **Otra instancia ya está abierta:** solo la primera ventana posee `session.lock`. Las ventanas secundarias arrancan limpias intencionadamente y no leen ni escriben `session.json`.
+2. **`session.restore` está en `false`:** revísalo en **Settings → Session → Restore**.
+3. **Archivo corrupto:** busca `session.corrupt.json` en `<data_dir>`. Si `session.json` se corrompió, xlr8 lo apartó y arrancó limpio.
+4. **Falta la salida, pero las pestañas sí volvieron:** verifica que `session.max_lines_per_tab` no sea `0` y que no falten los archivos `session/<key>.ansi`.
+
+## Problemas de portapapeles (Windows y Linux)
+
+- **Linux (X11):** sin un gestor de portapapeles activo en tu entorno de escritorio, X11 borra el contenido copiado en cuanto cierras xlr8 (es una limitación propia del protocolo X11).
+- **Windows:** si otro programa bloquea momentáneamente el portapapeles del sistema, xlr8 v0.16 reintenta automáticamente durante hasta **100 ms**.
+- **Pegar imágenes en agentes de IA (Windows/Linux):** usa `Ctrl+V` (`paste_or_literal`), no `Ctrl+Shift+V`, para que cuando el portapapeles tenga una imagen se envíe `^V` al agente.
+
+## No veo la salida de `--list-profiles` o `--export-settings` en Windows
+
+El binario _release_ en Windows se compila con `#![windows_subsystem = "windows"]` para no abrir una ventana negra de consola detrás de la GUI. En PowerShell, encadena siempre con `Out-Default` para que PowerShell espere y muestre la salida:
+
+```powershell
+xlr8 --list-profiles | Out-Default
+xlr8 --export-settings .\backup.json | Out-Default; $LASTEXITCODE
+```
+
+## Restablecer la configuración de fábrica
+
+Si quieres volver a un estado limpio sin perder tus temas, historial ni estadísticas:
+
+- Abre **Settings → Advanced** y pulsa **`Reset all settings`** (guarda tu archivo anterior como `config.json.bak` y escribe `{ "version": 1 }`).
+- O elimina manualmente `config.json` en `<config_dir>` mientras xlr8 está cerrado.

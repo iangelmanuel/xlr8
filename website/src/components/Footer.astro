@@ -1,0 +1,308 @@
+---
+import { getCollection } from "astro:content"
+import { SITE } from "@/config/site"
+import { getLocaleFromUrl, localizePath, type Locale } from "@/libs/i18n"
+
+interface Props {
+  locale?: Locale
+}
+
+const { locale = getLocaleFromUrl(Astro.url) } = Astro.props
+
+const githubUrl = SITE.social.github ?? "https://github.com/iangelmanuel/xlr8"
+const githubProfileUrl = "https://github.com/iangelmanuel"
+const portfolioUrl = "https://angeldm.dev"
+const coffeeUrl = "https://buymeacoffee.com/iangelmanuel"
+const year = new Date().getFullYear()
+
+const homeHref = localizePath("/", locale)
+const docsHref = localizePath("/docs", locale)
+const quickStartHref = localizePath("/docs/getting-started/quick-start", locale)
+const blogHref = localizePath("/blog", locale)
+
+const blogEntries = (await getCollection("blog"))
+  .filter((entry) => entry.id.startsWith(`${locale}/`))
+  .sort((a, b) => b.data.order - a.data.order)
+const latestTag = blogEntries[0]?.data.tag ?? "v0.16.0"
+
+const copy =
+  locale === "es"
+    ? {
+        logoAlt: "Logo de xlr8",
+        tagline:
+          "Terminal hecha en Rust. Rápida por defecto, personalizable y 100 % local.",
+        footerNav: "Navegación del pie de página",
+        productTitle: "Producto",
+        docs: "Documentación",
+        quickStart: "Inicio rápido",
+        blog: "Blog",
+        releases: "Releases",
+        projectTitle: "Proyecto",
+        repository: "Repositorio",
+        reportIssue: "Reportar un problema",
+        security: "Seguridad",
+        coffee: "Invítame un café",
+        connectTitle: "Enlaces",
+        authorProfile: "Angel De La Torre",
+        licenseLink: "Licencia MIT",
+        licenseMeta: "Licencia MIT",
+        madeBy: "Hecho por"
+      }
+    : {
+        logoAlt: "xlr8 logo",
+        tagline:
+          "Built in Rust. Fast by default, customizable, and 100% local.",
+        footerNav: "Footer navigation",
+        productTitle: "Product",
+        docs: "Documentation",
+        quickStart: "Quick start",
+        blog: "Blog",
+        releases: "Releases",
+        projectTitle: "Project",
+        repository: "Repository",
+        reportIssue: "Report an issue",
+        security: "Security",
+        coffee: "Buy me a coffee",
+        connectTitle: "Links",
+        authorProfile: "Angel De La Torre",
+        licenseLink: "MIT License",
+        licenseMeta: "MIT License",
+        madeBy: "Made by"
+      }
+---
+
+<footer class="border-t border-xlr8-border/80 bg-black">
+  {/* Top Band: Brand + Multi-Column Navigation */}
+  <div class="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
+    <div class="grid gap-12 lg:grid-cols-12 lg:gap-8">
+      {/* Brand Column */}
+      <div class="lg:col-span-5">
+        <a
+          href={homeHref}
+          class="group inline-flex items-center gap-3.5 transition-opacity hover:opacity-90"
+        >
+          <span class="flex h-11 w-11 items-center justify-center rounded-[10px] border border-xlr8-border bg-[#0a0a0a] transition-colors duration-150 group-hover:border-xlr8-blue/70">
+            <img
+              src="/icon.svg"
+              alt={copy.logoAlt}
+              width="32"
+              height="32"
+              class="h-8 w-8 rounded-[6px]"
+            />
+          </span>
+          <span class="font-pixel text-[1.85rem] leading-none tracking-tight text-xlr8-blue">
+            xlr8
+          </span>
+        </a>
+
+        <p class="mt-4 max-w-xs text-sm leading-relaxed text-xlr8-muted">
+          {copy.tagline}
+        </p>
+      </div>
+
+      {/* Navigation Columns */}
+      <nav
+        aria-label={copy.footerNav}
+        class="grid grid-cols-2 gap-8 sm:grid-cols-3 lg:col-span-7"
+      >
+        {/* Product Column */}
+        <div>
+          <h2 class="text-sm font-semibold text-white">{copy.productTitle}</h2>
+          <ul class="mt-4 space-y-2.5 text-sm text-xlr8-muted">
+            <li>
+              <a
+                href={docsHref}
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.docs}
+              </a>
+            </li>
+            <li>
+              <a
+                href={quickStartHref}
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.quickStart}
+              </a>
+            </li>
+            <li>
+              <a
+                href={blogHref}
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.blog}
+              </a>
+            </li>
+            <li>
+              <a
+                href={`${githubUrl}/releases`}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.releases}
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        {/* Project Column */}
+        <div>
+          <h2 class="text-sm font-semibold text-white">{copy.projectTitle}</h2>
+          <ul class="mt-4 space-y-2.5 text-sm text-xlr8-muted">
+            <li>
+              <a
+                href={githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.repository}
+              </a>
+            </li>
+            <li>
+              <a
+                href={`${githubUrl}/issues`}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.reportIssue}
+              </a>
+            </li>
+            <li>
+              <a
+                href={`${githubUrl}/security`}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.security}
+              </a>
+            </li>
+            <li>
+              <a
+                href={coffeeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="transition-colors duration-150 hover:text-white"
+              >
+                {copy.coffee}
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        {/* Links / Social Column */}
+        <div class="col-span-2 sm:col-span-1">
+          <h2 class="text-sm font-semibold text-white">{copy.connectTitle}</h2>
+          <ul class="mt-4 space-y-2.5 text-sm text-xlr8-muted">
+            <li>
+              <a
+                href={githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-2 transition-colors duration-150 hover:text-white"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  class="shrink-0 text-xlr8-dim"
+                  aria-hidden="true"
+                >
+                  <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"></path>
+                </svg>
+                <span>GitHub</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href={githubProfileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-2 transition-colors duration-150 hover:text-white"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="shrink-0 text-xlr8-dim"
+                  aria-hidden="true"
+                >
+                  <polyline points="16 18 22 12 16 6"></polyline>
+                  <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+                <span>{copy.authorProfile}</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href={`${githubUrl}/blob/main/LICENSE`}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-2 transition-colors duration-150 hover:text-white"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="shrink-0 text-xlr8-dim"
+                  aria-hidden="true"
+                >
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line
+                    x1="16"
+                    x2="8"
+                    y1="13"
+                    y2="13"
+                  ></line>
+                  <line
+                    x1="16"
+                    x2="8"
+                    y1="17"
+                    y2="17"
+                  ></line>
+                </svg>
+                <span>{copy.licenseLink}</span>
+              </a>
+            </li>
+          </ul>
+        </div>
+      </nav>
+    </div>
+  </div>
+
+  {/* Bottom Legal & Author Bar */}
+  <div class="border-t border-xlr8-border/60">
+    <div class="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 px-4 py-6 font-mono text-xs text-xlr8-dim sm:flex-row sm:items-center sm:px-6">
+      <p class="tabular-nums">
+        © {year} xlr8. {copy.licenseMeta} · {latestTag}
+      </p>
+
+      <p>
+        {copy.madeBy}{" "}
+        <a
+          href={portfolioUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-sans font-semibold text-white transition-colors duration-150 hover:text-xlr8-blue"
+        >
+          Angel De La Torre
+        </a>
+      </p>
+    </div>
+  </div>
+</footer>

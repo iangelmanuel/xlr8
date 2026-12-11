@@ -1,0 +1,96 @@
+---
+title: Exportar e importar configuración
+description: Cómo empaquetar toda tu configuración, temas, historial y estadísticas en un solo archivo xlr8-settings.json e importarlo con validación previa y copias .bak.
+---
+
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components"
+
+xlr8 permite mover toda tu configuración personal en **un único archivo JSON** (`xlr8-settings.json`), tanto desde el Centro de configuración como desde la línea de comandos, con validación completa previa y copias de seguridad automáticas `.bak`.
+
+## Qué incluye el paquete (`format: 2`)
+
+```json
+{
+  "format": 2,
+  "app_version": "0.16.0",
+  "config": { "...": "contenido exacto de config.json" },
+  "themes": [{ "name": "Mi Tema", "...": "cada JSON válido de themes/" }],
+  "history": { "...": "contenido de history.json (opcional)" },
+  "stats": { "...": "contenido de stats.json (opcional)" },
+  "ai_usage": {
+    "...": "contenido de ai_usage.json (opcional, junto con stats)"
+  }
+}
+```
+
+### Qué se incluye y qué nunca se exporta
+
+| Archivo                           | ¿Se exporta?                                                      | Comportamiento al importar                                                                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.json`                     | Siempre (o `{ "version": 1 }` si aún no existe).                  | Reemplaza tu `config.json` guardando antes `config.json.bak`.                                                                                               |
+| `themes/*.json`                   | Todos los temas JSON válidos con `"name"`.                        | Se escriben en `themes/<slug(name)>.json`. Cualquier archivo previo con la misma ruta o el mismo `name` se respalda como `.bak`.                            |
+| `history.json`                    | Opcional en UI (desmarcado por defecto); siempre incluido en CLI. | Se **fusiona** (_merge_) con tu historial local: suma contadores, conserva la última fecha de uso, combina proyectos Git y recorta a `history.max_entries`. |
+| `stats.json`                      | Opcional en UI; siempre incluido en CLI.                          | **Reemplaza** las estadísticas locales, guardando `stats.json.bak`.                                                                                         |
+| `ai_usage.json`                   | Se exporta junto con `stats`.                                     | **Reemplaza** el archivo local, guardando `ai_usage.json.bak`.                                                                                              |
+| `state.json`                      | **Nunca.**                                                        | Estado local de la máquina (p. ej. `welcome_seen`).                                                                                                         |
+| `session.json` / `session/*.ansi` | **Nunca.**                                                        | Sesiones abiertas y salida de pantalla de esa máquina.                                                                                                      |
+| `webview/`                        | **Nunca.**                                                        | Cookies, caché y almacenamiento del navegador integrado.                                                                                                    |
+
+<Aside
+  type="caution"
+  title="Privacidad al compartir un export"
+>
+  Tu historial de comandos (`history.json`) puede contener rutas privadas o
+  comandos sensibles si alguna vez olvidaste poner un espacio inicial. Por eso
+  en la interfaz gráfica las casillas **Include history** e **Include
+  statistics** empiezan **desmarcadas** cada vez. Si vas a compartir tu
+  configuración públicamente, exporta desde la interfaz sin marcar historial, o
+  revisa el JSON antes de publicarlo.
+</Aside>
+
+## Exportar e importar desde la interfaz (Settings → Advanced)
+
+1. Abre **Settings** (`Ctrl+,` / `Cmd+,`) y entra en **Advanced**.
+2. **Para exportar:** marca opcionalmente `Include history` y/o `Include statistics` y pulsa **`Export settings…`**. Elige el destino en el diálogo nativo del sistema.
+   - En Linux se usa `xdg-desktop-portal`; si tu entorno no tiene portal disponible, xlr8 guarda automáticamente en `<data_dir>/exports/` y te muestra la ruta en un toast.
+3. **Para importar:** pulsa **`Import settings…`** y selecciona tu archivo. xlr8 muestra primero una **vista previa** (_inspect_, sin escribir nada aún) indicando:
+   - Si trae `config.json`, qué temas incluye y **cuáles de tus temas locales sobrescribiría**.
+   - Si incluye historial y estadísticas.
+   - Cualquier advertencia no fatal.
+4. Pulsa **`Import`** para confirmar. Los cambios se aplican en caliente de inmediato.
+
+## Exportar e importar por línea de comandos (CLI)
+
+Los comandos CLI se ejecutan **sin abrir ventana**, siempre incluyen historial y estadísticas (si existen), imprimen el resultado por `stdout` (o errores por `stderr`) y devuelven código de salida `0` o `1`.
+
+<Tabs>
+  <TabItem label="Windows (PowerShell)">
+    En Windows, el binario release es una aplicación GUI y PowerShell no espera a que termine salvo que redirijas la salida con `Out-Default`:
+
+    ```powershell
+    # Exportar todo
+    xlr8 --export-settings C:\tmp\xlr8-settings.json | Out-Default; $LASTEXITCODE
+
+    # Importar todo
+    xlr8 --import-settings C:\tmp\xlr8-settings.json | Out-Default; $LASTEXITCODE
+    ```
+
+  </TabItem>
+  <TabItem label="Linux / macOS">
+    ```bash
+    # Exportar todo
+    xlr8 --export-settings ~/xlr8-settings.json
+
+    # Importar todo
+    xlr8 --import-settings ~/xlr8-settings.json
+    ```
+
+  </TabItem>
+</Tabs>
+
+## Garantías de seguridad durante la transferencia
+
+- **Exportación segura:** si `config.json` tiene un error de sintaxis JSON, la exportación se detiene sin crear archivo. Si algún tema suelto, `history.json` o `stats.json` es inválido, se omite con una advertencia y el resto se exporta normalmente.
+- **Importación todo-o-nada:** antes de escribir un solo byte, xlr8 valida la sintaxis JSON, el rango de `format` (acepta formatos **1** y **2**; rechaza formatos futuros), que `config` sea un objeto válido y que cada tema tenga `"name"` único. Si algo falla, **no se modifica nada**.
+- **Orden atómico de escritura:** escribe primero los temas, luego los archivos de datos y por último `config.json`, de modo que si xlr8 está abierto solo se dispare una recarga limpia. Todas las escrituras son atómicas.
+- **Compatibilidad hacia atrás:** los archivos en **formato 1** (de xlr8 0.9 o anteriores, sin historial ni estadísticas) siguen importándose sin problemas.

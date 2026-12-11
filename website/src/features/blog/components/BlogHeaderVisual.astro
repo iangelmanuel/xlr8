@@ -1,0 +1,132 @@
+---
+/**
+ * Minimal architectural pixel-stepped `>_` geometric motif for the Blog header.
+ * Pure vector geometry echoing xlr8's exact logo bars on pure black (#000000).
+ */
+
+const primaryBars = [
+  { x: 96, y: 18, w: 32, h: 10, opacity: 0.28 },
+  { x: 112, y: 34, w: 44, h: 10, opacity: 0.48 },
+  { x: 132, y: 50, w: 48, h: 10, opacity: 0.72 },
+  { x: 152, y: 66, w: 48, h: 10, opacity: 0.96 },
+  { x: 132, y: 82, w: 48, h: 10, opacity: 0.72 },
+  { x: 112, y: 98, w: 44, h: 10, opacity: 0.48 },
+  { x: 96, y: 114, w: 32, h: 10, opacity: 0.28 }
+] as const
+
+const echoBars = [
+  { x: 44, y: 18, w: 24, h: 10, opacity: 0.16 },
+  { x: 56, y: 34, w: 30, h: 10, opacity: 0.22 },
+  { x: 72, y: 50, w: 32, h: 10, opacity: 0.28 },
+  { x: 88, y: 66, w: 32, h: 10, opacity: 0.34 },
+  { x: 72, y: 82, w: 32, h: 10, opacity: 0.28 },
+  { x: 56, y: 98, w: 30, h: 10, opacity: 0.22 },
+  { x: 44, y: 114, w: 24, h: 10, opacity: 0.16 }
+] as const
+
+const tracks = [23, 55, 71, 87, 119] as const
+---
+
+<div
+  data-blog-visual
+  aria-hidden="true"
+  class="pointer-events-none relative hidden h-36 w-72 shrink-0 select-none sm:block md:w-80"
+>
+  <svg
+    viewBox="0 0 320 144"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    class="h-full w-full overflow-visible"
+  >
+    <defs>
+      <linearGradient
+        id="blog-track-fade"
+        x1="0"
+        y1="0"
+        x2="320"
+        y2="0"
+        gradientUnits="userSpaceOnUse"
+      >
+        <stop
+          offset="0%"
+          stop-color="#262626"
+          stop-opacity="0"
+        />
+        <stop
+          offset="35%"
+          stop-color="#262626"
+          stop-opacity="0.7"
+        />
+        <stop
+          offset="82%"
+          stop-color="#519AFD"
+          stop-opacity="0.24"
+        />
+        <stop
+          offset="100%"
+          stop-color="#519AFD"
+          stop-opacity="0"
+        />
+      </linearGradient>
+    </defs>
+
+    {/* Ultra-quiet horizontal scan hairlines */}
+    <g>
+      {tracks.map((y) => (
+        <line
+          data-blog-gsap="visual-track"
+          x1="0"
+          y1={y}
+          x2="320"
+          y2={y}
+          stroke="url(#blog-track-fade)"
+          stroke-width="1"
+        />
+      ))}
+    </g>
+
+    {/* Recessed speed-echo chevron bars */}
+    <g>
+      {echoBars.map((bar) => (
+        <rect
+          data-blog-gsap="visual-echo"
+          x={bar.x}
+          y={bar.y}
+          width={bar.w}
+          height={bar.h}
+          rx="1.5"
+          fill="#262626"
+          fill-opacity={bar.opacity * 2.4}
+        />
+      ))}
+    </g>
+
+    {/* Primary pixel-stepped xlr8 chevron bars */}
+    <g>
+      {primaryBars.map((bar) => (
+        <rect
+          data-blog-gsap="visual-bar"
+          x={bar.x}
+          y={bar.y}
+          width={bar.w}
+          height={bar.h}
+          rx="1.5"
+          fill="#519AFD"
+          fill-opacity={bar.opacity}
+        />
+      ))}
+    </g>
+
+    {/* Minimal terminal underscore cursor */}
+    <rect
+      data-blog-gsap="visual-cursor"
+      x="216"
+      y="102"
+      width="64"
+      height="10"
+      rx="1.5"
+      fill="#E5E5E5"
+      fill-opacity="0.88"
+    />
+  </svg>
+</div>

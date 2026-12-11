@@ -1,0 +1,53 @@
+---
+title: Best Practices
+description: Proven recommendations for configuring xlr8, working with AI agents, protecting secrets, maximizing speed, and keeping your dotfiles clean.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+These best practices get the most out of xlr8's architecture while keeping your environment fast, clean, and secure.
+
+## 1. Keep `config.json` Minimal and Declarative
+
+- **Always include `"$schema": "./config.schema.json"`:** gives you autocomplete and instant detection of typos or out-of-range values in any editor.
+- **Don't copy all default values:** include only the keys you actually override. That way you automatically inherit future default improvements when you upgrade xlr8.
+- **Use OS sections in `keybindings`:** instead of maintaining multiple files, keep a single configuration using `windows`, `linux`, and `macos` inside `keybindings`.
+
+## 2. Optimal Workflow with AI Agents
+
+xlr8 is purpose-built for working all day with **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cursor**, and **Amp**:
+
+- **One tab per role:** dedicate one tab to your AI agent, another to your dev server (`pnpm dev`, `cargo watch`), and another to Git/quick commands. The **Sessions** panel shows each tab's official logo and branch at a glance.
+- **Clipboard images (`Ctrl+V` on Windows/Linux):** thanks to `paste_or_literal`, `Ctrl+V` pastes text normally but sends `^V` when your clipboard holds a screenshot so the agent can read it.
+- **Notifications while the agent works:** keep `"notifications": { "enabled": true, "osc": true, "long_command_secs": 10 }`. When the agent finishes a long task or emits `OSC 9` / `OSC 777` while you are looking at another tab or your browser, you get notified immediately.
+- **Review what the agent touched with `Changes` (`Ctrl+Shift+G`):** inspect the side-by-side diff (`Alt+V`) before approving changes or committing, and jump to the exact line in your editor with `Ctrl+Shift+O`.
+- **Track cost and efficiency in `Stats`:** periodically review the **AI usage**, **Models**, and **Tasks** tabs to see how many tokens and dollars each average task costs per model and agent.
+- **Safe close for agents:** if you tend to close windows accidentally while an agent is writing files, enable `"session": { "confirm_close": "running", "close_timeout_ms": 2000 }`. xlr8 sends a double `Ctrl+C` (300 ms apart) so the agent can exit cleanly before closing.
+
+## 3. Local Security and Privacy
+
+<Aside type="caution" title="Golden rules for secrets and tokens">
+  1. **Leading space for sensitive commands:** always prefix commands containing credentials with a space (` export API_KEY=...`). They will never enter `history.json` or the slow-commands list in `stats.json`.
+  2. **Use `Pause history` for sensitive work:** if you are debugging production or handling keys for several minutes, run `Pause history` from the command palette (`Ctrl+Shift+P`).
+  3. **Watch out for `session/*.ansi` files:** restorable session output is stored in plain text. If you regularly print secrets to the terminal, set `"session": { "max_lines_per_tab": 0 }` or wipe saved output with `Clear Saved Session`.
+  4. **Public exports without history:** when sharing your setup with teammates or on GitHub, export from **Settings → Advanced** with `Include history` and `Include statistics` left **unchecked**.
+</Aside>
+
+## 4. Panel Organization and Screen Space
+
+- **Use both sides of the window (v0.16):** keep **Sessions** on the left and dock **Files** or **Changes** on the right (using the side toggle button in its header) to keep the terminal centered.
+- **Float panels when you need full width:** when reading a wide diff or long log, float **Files** / **Changes** or **Browser** and hide **Sessions** with `Ctrl+B`.
+- **Embedded browser for frontend iteration:** enable `browser.reload_on_restart: true` and `browser.capture_console: true`, and cycle between **Mobile** (`390 × 844`), **Tablet** (`820 × 1180`), and **Responsive** viewports without resizing your entire terminal.
+
+## 5. Performance and Zero Latency
+
+- **Keep `font.builtin_box_drawing: true`:** prevents gaps in TUI borders, `btop` graphs, and Powerline prompts at any `line_height` or display scale (125%, 150%, 200%).
+- **If you want absolute instant response:** set `"ui": { "animations": "off", "smooth_scroll": false, "smooth_cursor": false }`.
+- **Don't inflate `scrollback_lines` or `session.max_lines_per_tab` unnecessarily:** the defaults (`10,000` and `5,000`) are tuned to keep snapshot locks under `2 ms` and p99 frame times under `3 ms`.
+- **Avoid `args` on integrated profiles:** if you need to configure the environment for an integrated shell, use the profile's `"env"` and `"cwd"` fields instead of `"args"`, since non-empty `args` disables automatic shell integration.
+
+## 6. Backup and Recovery
+
+- Version only `config.json` and `themes/*.json` in your dotfiles repository.
+- Before a major change or OS reinstall, save a full snapshot with `xlr8 --export-settings xlr8-backup-$(date +%F).json` to private encrypted storage.
+- Remember that every import or _Reset all settings_ preserves `.bak` copies (`config.json.bak`, `stats.json.bak`, `ai_usage.json.bak`, theme `.bak` files) in case you need to roll back manually.

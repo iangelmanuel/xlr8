@@ -1,0 +1,62 @@
+---
+title: Centro de configuración visual
+description: Usa la pantalla de Settings (Ctrl+,) para modificar cualquier opción, editar temas, capturar atajos, editar config.json en vivo y exportar/importar ajustes.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Todo lo que puede definirse en `config.json` y `themes/*.json` también puede configurarse desde el **Centro de configuración** integrado en xlr8.
+
+## Cómo abrirlo y navegar
+
+- **Abrir:** pulsa `Ctrl+,` (`Cmd+,` en macOS), haz clic en **Settings** en la barra superior o busca `Settings` en la paleta de comandos (`Ctrl+Shift+P`).
+- **Cambiar de categoría:** haz clic en la columna izquierda o usa `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+- **Buscar cualquier ajuste:** pulsa `Ctrl+F` (`Cmd+F` en macOS) para enfocar el buscador superior. Busca por etiqueta, texto de ayuda, clave JSON, acciones de atajos y temas, agrupando resultados editables al instante.
+- **Desplazamiento y cierre:** usa la rueda del ratón o `↑`/`↓`/`PgUp`/`PgDn`/`Home`/`End`. Pulsa `Esc` o `×` para cerrar (si hay un menú desplegable, edición o confirmación abierta, el primer `Esc` cierra eso primero).
+
+## Cómo escribe en `config.json`
+
+Cada control muestra su etiqueta, descripción, **clave JSON exacta** y un botón **`↺`** para restaurar el valor por defecto cuando difiere:
+
+- Al modificar una opción, xlr8 escribe **únicamente esa clave** en `config.json` (preservando tus demás claves y el orden original mediante `serde_json` con `preserve_order`), en un hilo `settings-worker` sin bloquear la UI.
+- Si devuelves una opción a su valor por defecto, la clave se **elimina** de `config.json` para mantener el archivo limpio.
+- Los cambios se aplican inmediatamente mediante **hot reload** (~30–100 ms).
+- Si tu `config.json` tiene actualmente un **error de sintaxis JSON**, los controles visuales no sobrescribirán el archivo hasta que corrijas la sintaxis (por ejemplo en la página `config.json`).
+
+## Páginas del centro de configuración
+
+| Página          | Qué puedes configurar                                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Appearance**  | Fuente (selector filtrado solo a fuentes monoespaciadas instaladas + `System default`), tamaño, interlineado, pesos normal/negrita, `builtin_box_drawing`, `ui_scale`, `padding`, forma/parpadeo del cursor, animaciones (`ui.animations`, `smooth_scroll`, `smooth_cursor`) y barra de título (`window.decorations`).                                                |
+| **Terminal**    | `scrollback_lines`, comportamiento de portapapeles y pegado (`copy_on_select`, `paste_warn_multiline`, `option_as_meta`, `word_separators`), bloques (`blocks.enabled`) y editor multilínea (`editor.submit_on_enter`, `editor.max_height_lines`).                                                                                                                    |
+| **Layout**      | `layout.mode` (`both`, `tabs`, `sidebar`), ancho inicial `layout.sidebar_width` y `layout.sidebar_open`.                                                                                                                                                                                                                                                              |
+| **History**     | `history.enabled` y `history.max_entries`.                                                                                                                                                                                                                                                                                                                            |
+| **Profiles**    | Lista de perfiles detectados y personalizados: crear, duplicar, ocultar, marcar como por defecto, eliminar y editar todos sus campos (`command`, `args`, `env`, `cwd`, `icon`, `integration`). Editar un perfil detectado guarda un override con su mismo nombre.                                                                                                     |
+| **Files**       | Editor externo preferido (`Auto`, cada editor detectado o `Custom`), lista de editores detectados con su ruta real y botón **Rescan**, `files.show_hidden`, `files.respect_gitignore` y `diff.default_view`.                                                                                                                                                          |
+| **Session**     | Cuatro secciones: **Restore** (`restore`, `max_lines_per_tab`, `max_save_delay_secs`, botón `Clear saved session` en dos clics), **Closing** (`confirm_close`, `close_timeout_ms`), **Browser** (todas las opciones de `browser.*`) y **Notifications** (`enabled`, `osc`, `long_command_secs`).                                                                      |
+| **Keybindings** | Lista completa de acciones con su atajo efectivo en tu SO. Permite capturar una nueva combinación (`Redefine`), deshabilitar (`Backspace`), resolver conflictos (`Reassign` / `Cancel`) y elegir si aplicar solo a tu SO o a todas las plataformas.                                                                                                                   |
+| **Themes**      | Galería visual con vista previa de los 10 temas incluidos y tus temas propios; botón **Duplicate** para personalizar un tema incluido, **Edit** (editor visual hex + sliders H/S/V), **Rename**, **Delete** (dos clics), **Export…** e **Import theme…**.                                                                                                             |
+| **config.json** | Editor directo del archivo con resaltado de sintaxis, números de línea y validación en vivo mientras escribes (errores y advertencias marcados en su línea). `Ctrl+S` (`Cmd+S`) guarda; rechaza guardar si hay error de sintaxis. Avisa antes de salir con cambios sin guardar (`Save` / `Discard` / `Cancel`) o si el archivo cambió fuera (`Reload` / `Keep mine`). |
+| **Advanced**    | **Export settings…** (con casillas opcionales `Include history` e `Include statistics`), **Import settings…** (con vista previa antes de escribir), **Open config folder** y **Reset all settings** (guarda `config.json.bak` y escribe `{ "version": 1 }`, manteniendo intactos temas, historial y estadísticas).                                                    |
+
+## Recarga en caliente (_Hot reload_)
+
+xlr8 vigila en segundo plano `config_dir` y `themes/` mediante `notify`:
+
+- Al guardar `config.json` o un tema desde cualquier editor externo (VS Code, Neovim, etc.), los cambios se aplican en menos de **100 ms** sin reiniciar la terminal.
+- Guardar sin cambios efectivos no provoca ningún redibujado.
+- **Excepciones que no reinician lo que ya está corriendo:**
+  - Instalar una fuente nueva en el sistema operativo mientras xlr8 está abierto requiere reiniciar xlr8 para detectarla.
+  - Editar `profiles` o `default_profile` aplica a las nuevas pestañas o sesiones, sin reiniciar los shells ya abiertos.
+
+<Aside
+  type="tip"
+  title="Parsing tolerante"
+>
+  La sintaxis JSON es estricta (no se permiten comentarios ni comas finales): un
+  error de sintaxis rechaza el archivo y mantiene tus ajustes anteriores. Sin
+  embargo, con sintaxis válida, cada campo se valida de forma independiente: un
+  tipo incorrecto usa el valor por defecto, un número fuera de rango se recorta
+  (*clamp*) al límite válido y una clave desconocida se ignora mostrando un
+  toast informativo durante 5 segundos.
+</Aside>
