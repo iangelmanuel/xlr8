@@ -36,7 +36,7 @@ export const DARK_TOKENS: DemoTokens = {
   elevated: "#121212",
   border: "#262626",
   accent: "#519afd",
-  onAccent: "#000000",
+  onAccent: "#ffffff",
   accentSoft: "#1c1c1c",
   fg: "#ffffff",
   muted: "#ababab",

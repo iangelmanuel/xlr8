@@ -162,7 +162,7 @@ export default function ExportFlowDemo({ locale = "en" }: Props) {
                   onClick={() => triggerTransfer(os)}
                   class={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors ${
                     targetOs === os
-                      ? "bg-xlr8-blue font-semibold text-black"
+                      ? "bg-xlr8-blue font-semibold text-white"
                       : "text-xlr8-muted hover:text-white"
                   }`}
                 >

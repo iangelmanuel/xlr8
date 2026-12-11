@@ -95,7 +95,7 @@ const pipelineSteps = [
               aria-pressed={index === 0 ? "true" : "false"}
               class={`rounded-[6px] px-3 py-1.5 font-mono text-xs transition-colors ${
                 index === 0
-                  ? "bg-xlr8-blue font-semibold text-black"
+                  ? "bg-xlr8-blue font-semibold text-white"
                   : "border border-xlr8-border bg-black text-xlr8-muted hover:border-xlr8-blue hover:text-white"
               }`}
             >
@@ -155,7 +155,7 @@ const pipelineSteps = [
           other.setAttribute("aria-pressed", String(active))
           other.classList.toggle("bg-xlr8-blue", active)
           other.classList.toggle("font-semibold", active)
-          other.classList.toggle("text-black", active)
+          other.classList.toggle("text-white", active)
           other.classList.toggle("border", !active)
           other.classList.toggle("border-xlr8-border", !active)
           other.classList.toggle("bg-black", !active)

@@ -5,6 +5,17 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
+### Added
+
+- Notas de versión de `v1.1.0` en inglés y español (`src/content/blog/en/v1-1-0.md` y `src/content/blog/es/v1-1-0.md`).
+
+### Changed
+
+- Texto blanco en todos los botones y controles activos azules (`HeroSection.astro`, `ClosingSection.astro`, `TechStackSection.astro`, `ExportFlowDemo.tsx`, `ThemePlayground.tsx`, `terminal-demo/tokens.ts` y `starlight.css`) para mantener consistencia visual con **xlr8 v1.1.0**.
+- `RELEASE_VERSION` actualizado a `1.1.0` en `src/config/release.ts`.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added

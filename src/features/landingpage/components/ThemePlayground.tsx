@@ -196,7 +196,7 @@ export default function ThemePlayground({ locale = "en" }: Props) {
                 }}
                 class={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs transition-colors ${
                   active
-                    ? "bg-xlr8-blue font-semibold text-black"
+                    ? "bg-xlr8-blue font-semibold text-white"
                     : "text-xlr8-muted hover:bg-[#121212] hover:text-white"
                 }`}
               >
