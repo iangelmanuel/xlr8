@@ -38,6 +38,7 @@
     "surface_overlay": "#ffffff",
     "border": "#e0e0e0",
     "accent": "#1d6ff2",
+    "on_accent": "#ffffff",
     "text_muted": "#545454",
     "success": "#1a7f37",
     "error": "#cf222e",

@@ -8,9 +8,9 @@
 //!   maximize on click. Every other message goes on to winit untouched.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
@@ -20,8 +20,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HTMAXBUTTON, IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    GetWindowRect, HTMAXBUTTON, IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow, WM_DPICHANGED,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -41,6 +42,15 @@ pub struct SnapState {
     rect: [AtomicI32; 4],
     hovered: AtomicBool,
     pressed: AtomicBool,
+    /// Window is inside Windows' modal move/resize loop (`WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE`).
+    in_size_move: AtomicBool,
+    /// Last DPI forwarded to winit (`96` = 100%).
+    applied_dpi: AtomicU32,
+    /// Deferred `WM_DPICHANGED` wparam while dragging across monitors of
+    /// different DPIs, preventing Windows' border ping-pong oscillation.
+    pending_dpi_wparam: AtomicUsize,
+    pending_dpi_w: AtomicI32,
+    pending_dpi_h: AtomicI32,
 }
 
 impl SnapState {
@@ -103,6 +113,8 @@ pub fn round_corners(window: &Window) {
 pub fn install(window: &Window) -> Option<Arc<SnapState>> {
     let hwnd = hwnd_of(window)?;
     let state = Arc::new(SnapState::default());
+    let initial_dpi = (window.scale_factor() * 96.0).round().max(96.0) as u32;
+    state.applied_dpi.store(initial_dpi, Ordering::Relaxed);
     let data = Arc::into_raw(Arc::clone(&state)) as usize;
     // SAFETY: valid window handle on this (its own) thread; `data` keeps one
     // strong count alive until `WM_NCDESTROY` releases it.
@@ -155,6 +167,75 @@ unsafe extern "system" fn subclass_proc(
             drop(Arc::from_raw(data as *const SnapState));
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
+    }
+    match msg {
+        WM_ENTERSIZEMOVE => {
+            state.in_size_move.store(true, Ordering::Relaxed);
+            state.pending_dpi_wparam.store(0, Ordering::Relaxed);
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam & 0xffff) as u32;
+            if state.in_size_move.load(Ordering::Relaxed) {
+                // Defer DPI resize until the user finishes dragging so the
+                // window never resizes under the cursor and ping-pongs back
+                // and forth across the monitor boundary.
+                if new_dpi == state.applied_dpi.load(Ordering::Relaxed) {
+                    state.pending_dpi_wparam.store(0, Ordering::Relaxed);
+                } else if lparam != 0 {
+                    // SAFETY: Windows passes a valid `*const RECT` in lparam for WM_DPICHANGED.
+                    let suggested = unsafe { *(lparam as *const RECT) };
+                    state
+                        .pending_dpi_w
+                        .store(suggested.right - suggested.left, Ordering::Relaxed);
+                    state
+                        .pending_dpi_h
+                        .store(suggested.bottom - suggested.top, Ordering::Relaxed);
+                    state.pending_dpi_wparam.store(wparam, Ordering::Relaxed);
+                }
+                return 0;
+            }
+            if new_dpi != 0 {
+                state.applied_dpi.store(new_dpi, Ordering::Relaxed);
+            }
+        }
+        WM_EXITSIZEMOVE => {
+            state.in_size_move.store(false, Ordering::Relaxed);
+            // SAFETY: exit the modal move loop first before applying any deferred DPI change.
+            let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            let pending = state.pending_dpi_wparam.swap(0, Ordering::Relaxed);
+            if pending != 0 {
+                let new_dpi = (pending & 0xffff) as u32;
+                if new_dpi != 0 && new_dpi != state.applied_dpi.load(Ordering::Relaxed) {
+                    state.applied_dpi.store(new_dpi, Ordering::Relaxed);
+                    let mut rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    // SAFETY: valid hwnd and writable RECT.
+                    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+                        let w = state.pending_dpi_w.load(Ordering::Relaxed);
+                        let h = state.pending_dpi_h.load(Ordering::Relaxed);
+                        if w > 0 && h > 0 {
+                            rect.right = rect.left + w;
+                            rect.bottom = rect.top + h;
+                        }
+                        // SAFETY: forward one clean WM_DPICHANGED to winit at the drop position.
+                        unsafe {
+                            DefSubclassProc(
+                                hwnd,
+                                WM_DPICHANGED,
+                                pending,
+                                std::ptr::from_ref(&rect) as LPARAM,
+                            );
+                        }
+                    }
+                }
+            }
+            return res;
+        }
+        _ => {}
     }
     if state.enabled.load(Ordering::Relaxed) {
         let is_max = wparam == HTMAXBUTTON as usize;

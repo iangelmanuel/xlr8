@@ -134,24 +134,72 @@ pub struct KeyboardMode {
     pub app_keypad: bool,
     /// kitty keyboard protocol flags pushed by the application.
     pub kitty: KittyFlags,
+    /// xterm `modifyOtherKeys` level (`CSI > 4 ; N m`, 0 = off, 1 or 2 = on).
+    pub modify_other_keys: u8,
+    /// Alternate screen buffer (`CSI ?1049h` / `?47h` / `?1047h`) is active.
+    pub alt_screen: bool,
+    /// Bracketed paste (`CSI ?2004h`) is active — enabled by modern shells and
+    /// VT-input TUIs (Claude Code, OpenCode, Antigravity, bash, zsh).
+    pub bracketed_paste: bool,
     /// ConPTY asked for win32-input-mode (`CSI ?9001h`). Only read on
     /// Windows.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub win32_input: bool,
 }
 
-/// Bytes to send to the PTY for a key, or `None` if the key produces no
-/// input. Precedence: win32-input-mode > kitty > xterm. Under kitty, keys the
-/// protocol leaves unchanged use xterm's encoding.
-pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
-    #[cfg(windows)]
-    if mode.win32_input {
-        if let Some(bytes) = win32::encode(input) {
-            return Some(bytes);
-        }
+/// Encodes modified Enter under xterm `modifyOtherKeys` (`CSI 27;<mod>;13~`).
+fn encode_modify_other_keys_enter(input: &KeyInput) -> Option<Vec<u8>> {
+    use winit::keyboard::NamedKey;
+    if !matches!(input.key, Key::Named(NamedKey::Enter)) {
+        return None;
     }
+    let mods = input.mods;
+    let param = 1 + u8::from(mods.shift()) + 2 * u8::from(mods.alt()) + 4 * u8::from(mods.ctrl());
+    if param == 1 {
+        return None;
+    }
+    Some(format!("\x1b[27;{param};13~").into_bytes())
+}
+
+/// Whether `input` is a plain `Shift+Enter` (no Ctrl or Alt).
+#[cfg(windows)]
+fn is_shift_enter(input: &KeyInput) -> bool {
+    use winit::keyboard::NamedKey;
+    matches!(input.key, Key::Named(NamedKey::Enter))
+        && input.mods.shift()
+        && !input.mods.ctrl()
+        && !input.mods.alt()
+}
+
+/// Bytes to send to the PTY for a key, or `None` if the key produces no
+/// input. Precedence: kitty > modifyOtherKeys (modified Enter) >
+/// win32-input-mode > xterm. Under kitty, keys the protocol leaves unchanged
+/// use xterm's encoding.
+pub fn encode_key(input: &KeyInput, mode: &KeyboardMode) -> Option<Vec<u8>> {
     if !mode.kitty.is_empty() {
         if let Some(bytes) = encode_kitty(input, mode.kitty) {
+            return Some(bytes);
+        }
+        return encode_xterm(input, mode);
+    }
+    if mode.modify_other_keys > 0 {
+        if let Some(bytes) = encode_modify_other_keys_enter(input) {
+            return (input.state != KeyState::Release).then_some(bytes);
+        }
+    }
+    #[cfg(windows)]
+    if mode.win32_input {
+        // Under Windows ConPTY, win32-input-mode `VK_RETURN` with `SHIFT_PRESSED`
+        // loses the Shift modifier when translated for VT-input TUIs (Claude Code,
+        // OpenCode, Antigravity, etc.), turning Shift+Enter into a plain `\r`.
+        // Sending `ESC CR` (`\x1b\r`) is preserved by ConPTY and inserts a newline
+        // in VT-input TUIs, while native Win32 console apps (like PowerShell
+        // PSReadLine, which do not enable alt screen or bracketed paste) keep
+        // their native win32 key record.
+        if is_shift_enter(input) && (mode.alt_screen || mode.bracketed_paste) {
+            return (input.state != KeyState::Release).then(|| b"\x1b\r".to_vec());
+        }
+        if let Some(bytes) = win32::encode(input) {
             return Some(bytes);
         }
     }
@@ -269,12 +317,70 @@ mod tests {
         let input = press(&enter, Some("\r"), shift);
         assert_eq!(
             encode_key(&input, &KeyboardMode::default()),
-            Some(b"\r".to_vec())
+            Some(b"\x1b\r".to_vec())
         );
         assert_eq!(
             encode_key(&input, &kitty(KittyFlags::DISAMBIGUATE)),
             Some(b"\x1b[13;2u".to_vec())
         );
+    }
+
+    #[test]
+    fn kitty_takes_precedence_over_win32_input() {
+        let enter = Key::Named(NamedKey::Enter);
+        let shift = Mods {
+            lshift: true,
+            ..Mods::default()
+        };
+        let mut input = press(&enter, Some("\r"), shift);
+        input.physical = Some(KeyCode::Enter);
+        let mode = KeyboardMode {
+            kitty: KittyFlags::DISAMBIGUATE,
+            win32_input: true,
+            ..KeyboardMode::default()
+        };
+        assert_eq!(encode_key(&input, &mode), Some(b"\x1b[13;2u".to_vec()));
+        // Release without EVENT_TYPES is dropped instead of falling back to win32.
+        input.state = KeyState::Release;
+        assert_eq!(encode_key(&input, &mode), None);
+    }
+
+    #[test]
+    fn modify_other_keys_encodes_shift_enter() {
+        let enter = Key::Named(NamedKey::Enter);
+        let shift = Mods {
+            lshift: true,
+            ..Mods::default()
+        };
+        let mut input = press(&enter, Some("\r"), shift);
+        let mode = KeyboardMode {
+            modify_other_keys: 2,
+            win32_input: true,
+            ..KeyboardMode::default()
+        };
+        assert_eq!(encode_key(&input, &mode), Some(b"\x1b[27;2;13~".to_vec()));
+        input.state = KeyState::Release;
+        assert_eq!(encode_key(&input, &mode), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_shift_enter_sends_esc_cr_for_vt_tuis() {
+        let enter = Key::Named(NamedKey::Enter);
+        let shift = Mods {
+            lshift: true,
+            ..Mods::default()
+        };
+        let mut input = press(&enter, Some("\r"), shift);
+        input.physical = Some(KeyCode::Enter);
+        let tui_mode = KeyboardMode {
+            win32_input: true,
+            bracketed_paste: true,
+            ..KeyboardMode::default()
+        };
+        assert_eq!(encode_key(&input, &tui_mode), Some(b"\x1b\r".to_vec()));
+        input.state = KeyState::Release;
+        assert_eq!(encode_key(&input, &tui_mode), None);
     }
 
     #[test]

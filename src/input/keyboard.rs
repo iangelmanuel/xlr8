@@ -103,7 +103,12 @@ fn encode_with(input: &KeyInput, mode: &KeyboardMode, alt_is_meta: bool) -> Opti
             return Some(encode_functional(key, mods, mode.app_cursor));
         }
         match named {
-            NamedKey::Enter => return Some(b"\r".to_vec()),
+            NamedKey::Enter => {
+                if mods.shift() && !mods.ctrl() && !mods.alt() {
+                    return Some(b"\x1b\r".to_vec());
+                }
+                return Some(meta(b"\r".to_vec()));
+            }
             NamedKey::Tab if mods.shift() => return Some(b"\x1b[Z".to_vec()),
             NamedKey::Tab => return Some(b"\t".to_vec()),
             NamedKey::Escape => return Some(b"\x1b".to_vec()),
@@ -262,6 +267,15 @@ mod tests {
     #[test]
     fn enter_sends_carriage_return() {
         assert_eq!(named(NamedKey::Enter), Some(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn shift_enter_and_alt_enter_send_esc_cr() {
+        assert_eq!(named_with(NamedKey::Enter, SHIFT, false), b"\x1b\r");
+        assert_eq!(
+            encode_meta(&Key::Named(NamedKey::Enter), None, ALT, true),
+            Some(b"\x1b\r".to_vec())
+        );
     }
 
     #[test]

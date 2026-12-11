@@ -18,7 +18,7 @@
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Instant, SystemTime};
@@ -256,6 +256,9 @@ pub struct TermSession {
     /// Whether ConPTY asked for win32-input-mode (`CSI ?9001h`). Written by
     /// the reader thread; always `false` outside Windows.
     win32_input: Arc<AtomicBool>,
+    /// xterm `modifyOtherKeys` level (`CSI > 4 ; N m`, 0 = off, 1 or 2 = on).
+    /// Written by the reader thread (`alacritty_terminal` does not track it).
+    modify_other_keys: Arc<AtomicU8>,
     size: TermSize,
     /// The PTY was resized since the last [`TermSession::take_resized`].
     resized: AtomicBool,
@@ -329,6 +332,7 @@ impl TermSession {
         let output_pending = Arc::new(AtomicBool::new(false));
         let log_pending = Arc::new(AtomicBool::new(false));
         let win32_input = Arc::new(AtomicBool::new(false));
+        let modify_other_keys = Arc::new(AtomicU8::new(0));
         let command_log = Arc::new(Mutex::new(CommandLog::new(launch.cwd)));
         let counter = Arc::new(Mutex::new(LineCounter::default()));
         let save = launch.save.map(|sink| {
@@ -348,6 +352,7 @@ impl TermSession {
                 output_pending: Arc::clone(&output_pending),
                 log_pending: Arc::clone(&log_pending),
                 win32_input: Arc::clone(&win32_input),
+                modify_other_keys: Arc::clone(&modify_other_keys),
                 notifier: notifier.clone(),
             };
             let scanner = MarkScanner::new(launch.nonce, local_hostname());
@@ -400,6 +405,7 @@ impl TermSession {
             killer,
             output_pending,
             win32_input,
+            modify_other_keys,
             size,
             resized: AtomicBool::new(false),
             resized_at: None,
@@ -439,6 +445,7 @@ impl TermSession {
             killer: Box::new(NoChild),
             output_pending: Arc::new(AtomicBool::new(false)),
             win32_input: Arc::new(AtomicBool::new(false)),
+            modify_other_keys: Arc::new(AtomicU8::new(0)),
             size,
             resized: AtomicBool::new(false),
             resized_at: None,
@@ -583,6 +590,9 @@ impl TermSession {
             app_cursor: mode.contains(TermMode::APP_CURSOR),
             app_keypad: mode.contains(TermMode::APP_KEYPAD),
             kitty: KittyFlags::from_mode(mode),
+            modify_other_keys: self.modify_other_keys.load(Ordering::Acquire),
+            alt_screen: mode.contains(TermMode::ALT_SCREEN),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
             win32_input: self.win32_input.load(Ordering::Acquire),
         }
     }
@@ -727,6 +737,8 @@ struct ReaderShared {
     /// ConPTY asked for win32-input-mode.
     #[cfg_attr(not(windows), allow(dead_code))]
     win32_input: Arc<AtomicBool>,
+    /// xterm `modifyOtherKeys` level (`CSI > 4 ; N m`).
+    modify_other_keys: Arc<AtomicU8>,
     notifier: Notifier,
 }
 
@@ -901,6 +913,7 @@ fn read_loop(
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     #[cfg(windows)]
     let mut win32_scanner = Win32ModeScanner::default();
+    let mut mok_scanner = ModifyOtherKeysScanner::default();
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
@@ -923,6 +936,9 @@ fn read_loop(
                     }
                 );
             }
+        }
+        if let Some(level) = mok_scanner.scan(&buf[..n]) {
+            shared.modify_other_keys.store(level, Ordering::Release);
         }
         let log_changed = state.process(&buf[..n], shared);
         for (title, body) in state.notifications.drain(..) {
@@ -1024,6 +1040,63 @@ fn last_win32_request(bytes: &[u8]) -> Option<bool> {
             result = Some(true);
         } else if rest.starts_with(WIN32_INPUT_OFF) {
             result = Some(false);
+        }
+    }
+    result
+}
+
+/// Longest `modifyOtherKeys` sequence (`\x1b[>4;2m`, 7 bytes); keep 6 tail bytes.
+const MOK_TAIL: usize = 6;
+
+/// Finds xterm `modifyOtherKeys` requests (`CSI > 4 ; N m` and `CSI > 4 m`) in
+/// PTY output, including sequences split across reads. Zero allocations.
+#[derive(Default)]
+struct ModifyOtherKeysScanner {
+    tail: [u8; MOK_TAIL],
+    tail_len: usize,
+}
+
+impl ModifyOtherKeysScanner {
+    fn scan(&mut self, block: &[u8]) -> Option<u8> {
+        let mut buf = [0u8; 2 * MOK_TAIL];
+        let head = block.len().min(MOK_TAIL);
+        buf[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+        buf[self.tail_len..self.tail_len + head].copy_from_slice(&block[..head]);
+        let joined = &buf[..self.tail_len + head];
+
+        let mut result = if self.tail_len > 0 {
+            last_mok_request(joined)
+        } else {
+            None
+        };
+        if let Some(level) = last_mok_request(block) {
+            result = Some(level);
+        }
+
+        let (src, keep) = if block.len() >= MOK_TAIL {
+            (block, MOK_TAIL)
+        } else {
+            (joined, joined.len().min(MOK_TAIL))
+        };
+        let mut tail = [0u8; MOK_TAIL];
+        tail[..keep].copy_from_slice(&src[src.len() - keep..]);
+        self.tail = tail;
+        self.tail_len = keep;
+        result
+    }
+}
+
+/// The last `CSI > 4 ; N m` or `CSI > 4 m` in `bytes`.
+fn last_mok_request(bytes: &[u8]) -> Option<u8> {
+    let mut result = None;
+    for i in memchr::memchr_iter(0x1b, bytes) {
+        let rest = &bytes[i..];
+        if rest.starts_with(b"\x1b[>4;2m") {
+            result = Some(2);
+        } else if rest.starts_with(b"\x1b[>4;1m") {
+            result = Some(1);
+        } else if rest.starts_with(b"\x1b[>4;0m") || rest.starts_with(b"\x1b[>4m") {
+            result = Some(0);
         }
     }
     result
@@ -1415,6 +1488,7 @@ mod tests {
             output_pending: Arc::new(AtomicBool::new(false)),
             log_pending: Arc::new(AtomicBool::new(false)),
             win32_input: Arc::new(AtomicBool::new(false)),
+            modify_other_keys: Arc::new(AtomicU8::new(0)),
             notifier,
         };
         let scanner = MarkScanner::new(REPLAY_NONCE.to_owned(), "box".to_owned());

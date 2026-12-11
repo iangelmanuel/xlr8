@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-10
+
+### Added
+
+- **Vertical scrolling in the Source Control commit message box (`src/ui/scm/message.rs`, `src/app.rs`):** mouse wheel scrolling, `PageUp`/`PageDown` navigation, and a vertical scrollbar indicator when the wrapped commit message exceeds the visible box height.
+- **xterm `modifyOtherKeys` tracking (`src/session.rs`, `src/input/mod.rs`):** zero-allocation PTY output scanner for `CSI > 4 ; N m` sequences so applications requesting `modifyOtherKeys` receive `CSI 27;<mod>;13~` for modified Enter keys.
+
+### Changed
+
+- **Source Control Commit & Push feedback (`src/app/scm_ui.rs`, `src/app/files_ui.rs`, `src/app.rs`, `src/ui/scm/view.rs`, `src/ui/sidebar.rs`):** prioritize refreshing the visible SCM panel ahead of background tabs, display the active action label (`Committing & pushing…`, `Committing & syncing…`, `Pushing…`) on the main split button while busy, and keep the spinner active until the post-operation git status arrives so the button never snaps back to stale push/commit state.
+- **White text on blue primary buttons (`assets/themes/xlr8-dark.json`, `assets/themes/xlr8-light.json`):** set explicit `"on_accent": "#ffffff"` (and `"accent": "#1d6ff2"` in `xlr8 Dark` to maintain WCAG AA ≥ 4.5:1 contrast) so all blue primary buttons (`Commit`, `Commit & Push`, `Sync`, `Push`, `Initialize Repository`, and dialogs) render crisp white text and icons.
+
+### Fixed
+
+- **`Shift+Enter` line breaks in terminal and AI TUI sessions (`src/input/mod.rs`, `src/input/keyboard.rs`, `src/session.rs`):** prioritize Kitty keyboard protocol (`\x1b[13;2u`) and `modifyOtherKeys` over `win32-input-mode`; send `ESC CR` (`\x1b\r`) for `Shift+Enter` in xterm mode and for VT-input TUIs (`ALT_SCREEN` / `BRACKETED_PASTE`, such as Claude Code, OpenCode, and Antigravity) under Windows ConPTY so `Shift+Enter` inserts a newline instead of submitting.
+- **Multi-monitor window dragging flicker on Windows (`src/ui/chrome/win.rs`, `src/renderer/mod.rs`, `src/app.rs`):** defer `WM_DPICHANGED` resizing during `WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE` and apply the new DPI once when the drag finishes, skip redundant `wgpu` surface reconfigurations when window dimensions are unchanged, and ignore no-op `ScaleFactorChanged` events.
+
 ## [1.0.0] - 2026-12-10
 
 First stable multi-platform release of `xlr8` ([SPEC 21](specs/21-release-1-0-multiplataforma.md)), culminating twenty-one specs from `v0.1.0` to `v1.0.0`.
@@ -674,7 +691,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/iangelmanuel/xlr8/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/iangelmanuel/xlr8/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/iangelmanuel/xlr8/compare/v0.22.0...v1.0.0
 [0.22.0]: https://github.com/iangelmanuel/xlr8/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/iangelmanuel/xlr8/compare/v0.20.0...v0.21.0

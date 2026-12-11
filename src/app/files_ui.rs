@@ -567,6 +567,7 @@ impl App {
         panel.set_badges(badges);
         self.changes = changes;
         self.changes_answered = true;
+        self.scm_pending.retain(|p| !p.awaiting_refresh);
         self.scm_changes_arrived();
         // Without a watcher, the git triggers (end of a command, focus, cd)
         // also refresh the shown folders.

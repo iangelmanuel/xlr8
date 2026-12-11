@@ -35,7 +35,8 @@ pub struct MessageBox {
     pub follow: bool,
     /// «Message required»: a commit was asked with an empty message.
     pub required: bool,
-    /// Geometry of the last frame (hit testing).
+    /// Geometry of the last frame (hit testing and wheel scrolling).
+    pub box_rect: Rect,
     pub text_rect: Rect,
     pub line_h: f32,
 }
@@ -94,6 +95,35 @@ impl MessageBox {
         self.editor.paste(text);
         self.required = false;
         self.follow = true;
+    }
+
+    /// Number of visual rows that fit in the box's last laid-out height.
+    pub fn visible_rows(&self) -> usize {
+        if self.line_h <= 0.0 {
+            return 1;
+        }
+        ((self.text_rect.h / self.line_h).floor() as usize).max(1)
+    }
+
+    /// Whether the wrapped text overflows the box vertically.
+    pub fn can_scroll(&self) -> bool {
+        self.rows.len() > self.visible_rows()
+    }
+
+    /// Scrolls the message box vertically by `delta_rows` (positive = down,
+    /// negative = up). Returns whether the scroll offset changed.
+    pub fn scroll_by(&mut self, delta_rows: isize) -> bool {
+        let max_scroll = self.rows.len().saturating_sub(self.visible_rows());
+        if max_scroll == 0 || delta_rows == 0 {
+            return false;
+        }
+        let next = (self.scroll_row as isize + delta_rows).clamp(0, max_scroll as isize) as usize;
+        if next == self.scroll_row {
+            return false;
+        }
+        self.scroll_row = next;
+        self.follow = false;
+        true
     }
 
     /// A click (`extend`: with `Shift`) at `(x, y)` places the cursor.
@@ -213,6 +243,16 @@ impl MessageBox {
             }
             Key::Named(NamedKey::ArrowDown) => {
                 self.move_row(true, shift);
+                return BoxKey::Redraw;
+            }
+            Key::Named(NamedKey::PageUp) => {
+                let page = self.visible_rows().max(1) as isize;
+                self.scroll_by(-page);
+                return BoxKey::Redraw;
+            }
+            Key::Named(NamedKey::PageDown) => {
+                let page = self.visible_rows().max(1) as isize;
+                self.scroll_by(page);
                 return BoxKey::Redraw;
             }
             Key::Named(NamedKey::Home) if mods.ctrl() || mods.super_key() => {
@@ -405,6 +445,7 @@ pub fn render(
         (rect.w - pad_x * 2.0 - right_pad).max(0.0),
         (rect.h - pad_y * 2.0).max(0.0),
     );
+    mb.box_rect = rect;
     mb.text_rect = text_rect;
     mb.line_h = line_h;
     hits.push(HitRegion {
@@ -484,6 +525,27 @@ pub fn render(
                 None,
                 0.0,
                 text_rect,
+            );
+        }
+    }
+    // Vertical scrollbar indicator when the wrapped message overflows the box.
+    if mb.rows.len() > visible {
+        let total = mb.rows.len() as f32;
+        let vis = visible as f32;
+        let track_h = (rect.h - p.s(SPACE[1]) * 2.0).max(0.0);
+        if track_h > 0.0 {
+            let bar_w = p.s(3.0).max(2.0);
+            let thumb_h = (track_h * (vis / total)).max(p.s(16.0)).min(track_h);
+            let max_scroll = (mb.rows.len() - visible) as f32;
+            let frac = (mb.scroll_row as f32 / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = rect.y + p.s(SPACE[1]) + (track_h - thumb_h) * frac;
+            let thumb_x = rect.right() - bar_w - p.s(1.5).max(1.0);
+            p.rect(
+                Rect::new(thumb_x, thumb_y, bar_w, thumb_h),
+                p.fg(0.32),
+                None,
+                bar_w * 0.5,
+                rect,
             );
         }
     }
@@ -567,5 +629,30 @@ mod tests {
         assert_eq!(mb.editor.cursor(), 2);
         mb.move_row(false, false);
         assert_eq!(mb.editor.cursor(), 0, "past the first row: the start");
+    }
+
+    #[test]
+    fn scroll_by_moves_within_overflow_bounds() {
+        let mut mb = MessageBox::default();
+        let long = (0..15)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        mb.editor.insert_str(&long);
+        mb.rows = wrap_rows(mb.text(), 40.0, unit);
+        mb.text_rect = Rect::new(0.0, 0.0, 40.0, 50.0);
+        mb.line_h = 10.0;
+        assert!(mb.can_scroll());
+        assert_eq!(mb.visible_rows(), 5);
+        assert!(mb.scroll_by(3));
+        assert_eq!(mb.scroll_row, 3);
+        assert!(mb.scroll_by(100));
+        assert_eq!(mb.scroll_row, 10);
+        assert!(!mb.scroll_by(1));
+        assert!(mb.scroll_by(-4));
+        assert_eq!(mb.scroll_row, 6);
+        assert!(mb.scroll_by(-100));
+        assert_eq!(mb.scroll_row, 0);
+        assert!(!mb.scroll_by(-1));
     }
 }

@@ -2680,9 +2680,11 @@ impl App {
         if self.bench.is_some() {
             return;
         }
+        // Refresh the visible SCM panel first so Commit/Push updates land
+        // without waiting behind background tabs' git status checks.
+        self.request_changes();
         let cwds = self.tabs.tabs().iter().filter_map(|t| t.cwd.clone());
         self.git_worker.request_many(cwds);
-        self.request_changes();
     }
 
     /// Requests a redraw, at most one per refresh interval: immediately if
@@ -5115,6 +5117,34 @@ impl App {
                 self.schedule_redraw();
             }
             return;
+        }
+        if self.explorer_visible()
+            && let Some(root) = self.changes.as_ref().map(|c| c.repo_root.clone())
+            && let Some(draft) = self.sidebar.scm.drafts.get_mut(&root)
+            && draft.box_rect.contains(px, py)
+        {
+            let delta_rows: isize = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    let raw = (-y * 3.0).round() as isize;
+                    if raw == 0 && y.abs() > 0.0 {
+                        if y > 0.0 { -1 } else { 1 }
+                    } else {
+                        raw
+                    }
+                }
+                MouseScrollDelta::PixelDelta(p) => {
+                    let line_h = draft.line_h.max(1.0);
+                    (-(p.y as f32) / line_h).round() as isize
+                }
+            };
+            let scrolled = draft.scroll_by(delta_rows);
+            let can_scroll = draft.can_scroll();
+            if scrolled {
+                self.schedule_redraw();
+            }
+            if can_scroll {
+                return;
+            }
         }
         if self.sidebar.scm.graph.list_rect.contains(px, py) {
             let scale = self.effective_ui_scale();
@@ -7720,11 +7750,19 @@ impl App {
                 self.schedule_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let new_scale = scale_factor as f32;
+                if self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|r| (r.scale() - new_scale).abs() < f32::EPSILON)
+                {
+                    return;
+                }
                 let ui_scale = self.settings.config.ui_scale
                     * zoom_factor(self.settings.config.font.size, self.font_zoom);
                 let now = Instant::now();
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.set_scale(scale_factor as f32);
+                    renderer.set_scale(new_scale);
                 }
                 let (w, h, win_scale) = self.renderer.as_ref().map_or((0, 0, 1.0), |r| {
                     let [w, h] = r.surface_size();
@@ -9140,6 +9178,17 @@ impl App {
                             );
                             let scm_busy: Vec<_> =
                                 self.scm_pending.iter().map(|p| p.target.clone()).collect();
+                            let scm_busy_label = self
+                                .scm_pending
+                                .iter()
+                                .find(|p| {
+                                    matches!(
+                                        p.target,
+                                        crate::ui::scm::ScmTarget::Commit
+                                            | crate::ui::scm::ScmTarget::Sync
+                                    )
+                                })
+                                .map(|p| p.label);
                             let params = SidebarParams {
                                 tabs: &sidebar_items,
                                 section,
@@ -9166,6 +9215,7 @@ impl App {
                                 ),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
+                                scm_busy_label,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
                                 scm_info: self.repo_info.as_ref(),
                                 scm_ai: &scm_ai,
@@ -9304,6 +9354,17 @@ impl App {
                             );
                             let scm_busy: Vec<_> =
                                 self.scm_pending.iter().map(|p| p.target.clone()).collect();
+                            let scm_busy_label = self
+                                .scm_pending
+                                .iter()
+                                .find(|p| {
+                                    matches!(
+                                        p.target,
+                                        crate::ui::scm::ScmTarget::Commit
+                                            | crate::ui::scm::ScmTarget::Sync
+                                    )
+                                })
+                                .map(|p| p.label);
                             let params = SidebarParams {
                                 tabs: &[],
                                 section: SidebarSection::Files,
@@ -9321,6 +9382,7 @@ impl App {
                                 ),
                                 scm_focused: matches!(self.prompt, Prompt::ScmList),
                                 scm_busy: &scm_busy,
+                                scm_busy_label,
                                 scm_message_focused: matches!(self.prompt, Prompt::ScmMessage),
                                 scm_info: self.repo_info.as_ref(),
                                 scm_ai: &scm_ai,

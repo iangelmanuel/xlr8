@@ -807,9 +807,12 @@ impl Renderer {
     }
 
     /// Reconfigures the surface for the new window size. Zero sizes
-    /// (minimized window) are ignored.
+    /// (minimized window) and unchanged dimensions are ignored.
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        if size.width == 0 || size.height == 0 {
+        if size.width == 0
+            || size.height == 0
+            || (size.width == self.config.width && size.height == self.config.height)
+        {
             return;
         }
         self.config.width = size.width;

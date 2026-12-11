@@ -445,6 +445,7 @@ fn commit_button(
     rect: Rect,
     main_button: &MainButton,
     busy: bool,
+    busy_label: Option<&str>,
     clip: Rect,
     now: Instant,
 ) {
@@ -488,7 +489,14 @@ fn commit_button(
         clip,
     );
     let icon_px = p.s(ICON_SM);
-    let label = p.styled(&main_button.label(), LABEL_STRONG, None);
+    let text = if busy {
+        busy_label
+            .map(str::to_owned)
+            .unwrap_or_else(|| main_button.label())
+    } else {
+        main_button.label()
+    };
+    let label = p.styled(&text, LABEL_STRONG, None);
     let content_w = icon_px + p.s(SPACE[2]) + label.width;
     let x = main.x + ((main.w - content_w) * 0.5).floor().max(p.s(SPACE[2]));
     let icon_slot = Rect::new(x, main.y, icon_px, main.h);
@@ -588,6 +596,7 @@ pub(crate) fn render_scm(
     info: Option<&RepoInfo>,
     ai: &AiButton,
     busy: &[ScmTarget],
+    busy_label: Option<&str>,
     now: Instant,
     hits: &mut Vec<HitRegion>,
 ) {
@@ -928,10 +937,7 @@ pub(crate) fn render_scm(
         y += shaped.height;
     }
     let main_button = MainButton::choose(draft.text(), changes.files.is_empty(), info);
-    let main_busy = match main_button {
-        MainButton::Commit { .. } => busy.contains(&ScmTarget::Commit),
-        _ => busy.contains(&ScmTarget::Sync),
-    };
+    let main_busy = busy.contains(&ScmTarget::Commit) || busy.contains(&ScmTarget::Sync);
     let commit_rect = Rect::new(header.x, y + p.s(SPACE[2]), header.w, p.s(CONTROL_H));
     commit_button(
         p,
@@ -940,6 +946,7 @@ pub(crate) fn render_scm(
         commit_rect,
         &main_button,
         main_busy,
+        busy_label,
         area,
         now,
     );

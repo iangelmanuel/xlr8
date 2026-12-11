@@ -64,6 +64,10 @@ pub(super) struct PendingScm {
     /// The automatic fetch: a failure is only logged (no toast every few
     /// minutes).
     quiet: bool,
+    /// The git command finished, waiting for the forced status refresh
+    /// (`on_changes_updated`) so the button transitions directly to the
+    /// fresh state without flickering back to stale counts.
+    pub(super) awaiting_refresh: bool,
 }
 
 /// A network operation that needs a remote when the branch has no
@@ -280,6 +284,7 @@ impl App {
             follow,
             network,
             quiet: false,
+            awaiting_refresh: false,
         });
         self.schedule_redraw();
     }
@@ -366,12 +371,14 @@ impl App {
         stage_all: bool,
         then: CommitFollowUp,
     ) {
-        let label = if amend {
-            "Amending\u{2026}"
-        } else {
-            "Committing\u{2026}"
+        let (label, verb) = match (amend, then) {
+            (true, CommitFollowUp::None) => ("Amending\u{2026}", "Commit (Amend)"),
+            (true, CommitFollowUp::Push) => ("Amending & pushing\u{2026}", "Commit (Amend) & Push"),
+            (true, CommitFollowUp::Sync) => ("Amending & syncing\u{2026}", "Commit (Amend) & Sync"),
+            (false, CommitFollowUp::None) => ("Committing\u{2026}", "Commit"),
+            (false, CommitFollowUp::Push) => ("Committing & pushing\u{2026}", "Commit & Push"),
+            (false, CommitFollowUp::Sync) => ("Committing & syncing\u{2026}", "Commit & Sync"),
         };
-        let verb = if amend { "Commit (Amend)" } else { "Commit" };
         self.scm_submit_then(
             ScmOp::Commit {
                 message,
@@ -2082,6 +2089,14 @@ impl App {
                 Some(ToastAction::ShowGitOutput),
                 Instant::now(),
             );
+        }
+        let keep_spinning = matches!(result, Ok(ScmReply::Done | ScmReply::Undone { .. }))
+            && self.explorer_visible()
+            && self.sidebar.files.tree.is_some();
+        if keep_spinning && let Some(mut p) = pending {
+            p.awaiting_refresh = true;
+            p.network = None;
+            self.scm_pending.push(p);
         }
         self.refresh_all_git_statuses();
         self.schedule_redraw();

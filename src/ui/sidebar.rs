@@ -302,6 +302,7 @@ pub struct SidebarParams<'a> {
     pub scm_ai: &'a super::scm::view::AiButton,
     /// Buttons of the Source Control panel whose operation is running.
     pub scm_busy: &'a [super::scm::ScmTarget],
+    pub scm_busy_label: Option<&'a str>,
     /// Changed files: the badge of the Changes switcher icon.
     pub changes_count: usize,
     /// `Some`: the tools panel, on this tab (its header shows the tabs).
@@ -643,6 +644,7 @@ pub fn render_panel(
                 params.scm_info,
                 params.scm_ai,
                 params.scm_busy,
+                params.scm_busy_label,
                 now,
                 hits,
             );
@@ -891,6 +893,7 @@ pub fn render_explorer_float(
             params.scm_info,
             params.scm_ai,
             params.scm_busy,
+            params.scm_busy_label,
             now,
             hits,
         );
