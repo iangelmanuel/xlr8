@@ -42,10 +42,22 @@ The first word of the arguments says which spec: a path (`specs/39-x.md`, with o
 slug. If it is missing, use the only spec that fits this command; if several fit, show them and ask. If it does not
 exist, show the closest ones and stop.
 
-The metadata is in the YAML front matter. Older specs have a header such as `> **Estado:** Aprobado` instead: read it by
-meaning, in any language (Borrador/Draft = `pending`, Aprobado = `approved`, En verificación = `in-progress`,
-Implementado = `implemented`, Obsoleto = `obsolete`). When you update one of those, change the value in its own format and
-language. Do not convert the file.
+The metadata is the quote under the title: `> **Status:** Approved`. Labels and values are in the language of the spec, so
+read them by meaning (Borrador/Draft/Pendiente = `pending`, Aprobado = `approved`, En progreso/En verificación =
+`in-progress`, Implementado = `implemented`, Obsoleto = `obsolete`). `—` means empty. When you update a value, keep the
+language of the file and the two spaces at the end of the line. Some specs have YAML front matter instead: update it in its
+own format. Do not convert the file.
+
+## Keep the plan in sync
+
+If `docs/SPEC-PLAN.md` exists and has this spec, update its row in the table every time you change the status or the target
+version of the spec. Both files go in the same commit.
+
+- Find the row by the link to the spec or, if it has none, by number and topic. Then add the link:
+  `[39](../specs/39-x.md)`.
+- Use the words and the language of the plan. Change only that row, never the prompts.
+- If the spec is not in the plan, or there is no plan, do nothing.
+- When the spec becomes `implemented`, end your reply with the next entry that has no spec: `/spec NN`.
 
 ## Steps
 
@@ -61,9 +73,10 @@ language. Do not convert the file.
    available, write a numbered list and wait. Do not ask what is already decided.
 5. Update every affected section so that the spec reads as one document, without leftovers of the previous version.
    - A finished step stays ticked and is not edited. If its result must change, add a new step.
-   - Update `targetVersion` if the kind of change is different.
+   - Update the target version if the kind of change is different.
    - Move the replaced decision to the rejected ones, with the reason.
    - Add a line to the history: date, what changed and why.
-6. Set `status: pending` and `approvedAt: null`. The previous approval was for another text.
+6. Set the status to `pending` and empty the approved date. The previous approval was for another text.
+   Update its row in the plan.
 7. Read it again: every criterion has a step, and nothing is contradictory.
 8. Reply with what changed, its impact and the next command: `/spec-approved @<path>`. Do not commit or implement.

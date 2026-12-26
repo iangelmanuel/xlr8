@@ -33,10 +33,11 @@ The first word of the arguments says which spec: a path (`specs/39-x.md`, with o
 slug. If it is missing, use the only spec that fits this command; if several fit, show them and ask. If it does not
 exist, show the closest ones and stop.
 
-The metadata is in the YAML front matter. Older specs have a header such as `> **Estado:** Aprobado` instead: read it by
-meaning, in any language (Borrador/Draft = `pending`, Aprobado = `approved`, En verificación = `in-progress`,
-Implementado = `implemented`, Obsoleto = `obsolete`). When you update one of those, change the value in its own format and
-language. Do not convert the file.
+The metadata is the quote under the title: `> **Status:** Approved`. Labels and values are in the language of the spec, so
+read them by meaning (Borrador/Draft/Pendiente = `pending`, Aprobado = `approved`, En progreso/En verificación =
+`in-progress`, Implementado = `implemented`, Obsoleto = `obsolete`). `—` means empty. When you update a value, keep the
+language of the file and the two spaces at the end of the line. Some specs have YAML front matter instead: update it in its
+own format. Do not convert the file.
 
 ## Answer
 

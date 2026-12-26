@@ -42,10 +42,22 @@ The first word of the arguments says which spec: a path (`specs/39-x.md`, with o
 slug. If it is missing, use the only spec that fits this command; if several fit, show them and ask. If it does not
 exist, show the closest ones and stop.
 
-The metadata is in the YAML front matter. Older specs have a header such as `> **Estado:** Aprobado` instead: read it by
-meaning, in any language (Borrador/Draft = `pending`, Aprobado = `approved`, En verificación = `in-progress`,
-Implementado = `implemented`, Obsoleto = `obsolete`). When you update one of those, change the value in its own format and
-language. Do not convert the file.
+The metadata is the quote under the title: `> **Status:** Approved`. Labels and values are in the language of the spec, so
+read them by meaning (Borrador/Draft/Pendiente = `pending`, Aprobado = `approved`, En progreso/En verificación =
+`in-progress`, Implementado = `implemented`, Obsoleto = `obsolete`). `—` means empty. When you update a value, keep the
+language of the file and the two spaces at the end of the line. Some specs have YAML front matter instead: update it in its
+own format. Do not convert the file.
+
+## Keep the plan in sync
+
+If `docs/SPEC-PLAN.md` exists and has this spec, update its row in the table every time you change the status or the target
+version of the spec. Both files go in the same commit.
+
+- Find the row by the link to the spec or, if it has none, by number and topic. Then add the link:
+  `[39](../specs/39-x.md)`.
+- Use the words and the language of the plan. Change only that row, never the prompts.
+- If the spec is not in the plan, or there is no plan, do nothing.
+- When the spec becomes `implemented`, end your reply with the next entry that has no spec: `/spec NN`.
 
 ## Steps
 
@@ -53,10 +65,11 @@ language. Do not convert the file.
    if it is approved or in progress, `/spec-change` or `/spec-fix` if it is implemented. Then stop.
 2. If it has open questions, steps or criteria missing, or files that no longer exist, show them and ask whether to approve
    anyway or fix it first with `/spec-change`. If everything is right, do not ask.
-3. Set `status: approved` and `approvedAt`, and add a line to its history. Change nothing else.
+3. Set the status to `approved` and the approved date, and add a line to its history. Update its row in the plan. Change
+   nothing else.
 4. In a Git repository, ask with `AskUserQuestion` whether to commit it, showing the exact message, such as
    `docs(specs): approve spec 39 advisor assignment`. If the tool is not available, ask in text and wait.
-   - **Yes:** commit only the spec, and `specs/.spec-config.yml` if it is new or changed. If other files were already
+   - **Yes:** commit only the spec, and `specs/.spec-config.yml` and `docs/SPEC-PLAN.md` if they are new or changed. If other files were already
      staged, leave them out with `git commit -m "..." -- <files>`.
    - **No:** stop.
 5. Finish with the status and the next command: `/spec-impl @<path>`.

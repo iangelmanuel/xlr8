@@ -25,7 +25,7 @@ Show where the work is. Reply in the language the developer uses. Change nothing
 Filter: $ARGUMENTS
 
 Metadata:
-!`grep -HE -m 12 "^(title|status|targetVersion|dependsOn|branch):|^> [*][*](Estado|Status):" specs/*.md 2>/dev/null || echo "There are no specs"`
+!`grep -HE -m 14 "^# |^> [*][*]|^(title|status|targetVersion|dependsOn|branch):" specs/*.md 2>/dev/null || echo "There are no specs"`
 
 Finished steps:
 !`grep -cE "^- \[[xX]\] [*][*][^*]+ [0-9]+:" specs/*.md 2>/dev/null || echo "None"`
@@ -33,15 +33,21 @@ Finished steps:
 Unfinished steps:
 !`grep -cE "^- \[ \] [*][*][^*]+ [0-9]+:" specs/*.md 2>/dev/null || echo "None"`
 
+Plan:
+!`grep -E "^[|]" docs/SPEC-PLAN.md 2>/dev/null || echo "There is no plan"`
+
 ## Reply
 
 - A table with the specs that are not implemented or obsolete: number, title, status, steps done and next command.
   `in-progress` first, then `approved`, then `pending`.
 - For the others, only the count, unless the filter asks for them. The filter may be a status, a number or any text.
-- Older headers count by meaning: Borrador = `pending`, Aprobado = `approved`, En verificación = `in-progress`.
+- Read the metadata by meaning, in any language: Borrador/Pendiente = `pending`, Aprobado = `approved`, En progreso/En
+  verificación = `in-progress`, Implementado = `implemented`, Obsoleto = `obsolete`.
 - Specs written with another structure have no steps to count: leave that cell empty.
 - Warn about two specs with the same number, more than one in progress, or one that depends on another not implemented.
-- If there are no specs, suggest `/spec <what you want to build>`.
+- If there is a plan (`docs/SPEC-PLAN.md`), add the entries that have no spec yet, in order, with `/spec NN` as the next
+  command. Warn about rows whose status does not match their spec: `/spec-plan` without arguments corrects them.
+- If there are no specs and no plan, suggest `/spec <what you want to build>`, or `/spec-plan` for many things at once.
 
 | Status | Next command |
 | --- | --- |

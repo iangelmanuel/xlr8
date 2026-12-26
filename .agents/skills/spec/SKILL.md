@@ -1,15 +1,15 @@
 ---
 name: spec
 description: Turns an idea into a complete spec. Studies the project, asks the questions that matter and writes specs/NN-slug.md with the technical solution, the steps and the acceptance criteria, without touching the code. Use it before building a feature.
-argument-hint: "<what you want to build>"
+argument-hint: "<what you want to build, or a number of the plan>"
 disable-model-invocation: true
-allowed-tools: Read, Glob, Grep, Edit, Write, AskUserQuestion, Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git branch:*), Bash(ls:*), Bash(cat:*), Bash(date:*), Bash(echo:*), WebSearch, WebFetch
+allowed-tools: Read, Glob, Grep, Edit, Write, AskUserQuestion, Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git branch:*), Bash(ls:*), Bash(cat:*), Bash(date:*), Bash(echo:*), Bash(grep:*), WebSearch, WebFetch
 ---
 
 # /spec
 
 Turn the idea into a spec so complete that whoever implements it does not have to decide anything. Reply in the language the developer uses. **Do not
-write or change code.** The only files you may create are the spec and its configuration.
+write or change code.** The only files you may create are the spec and its configuration. In `docs/SPEC-PLAN.md`, change only what section 4 says.
 
 ## Any agent
 
@@ -34,8 +34,20 @@ Existing specs:
 Configuration:
 !`cat specs/.spec-config.yml 2>/dev/null || echo "No file: use the defaults"`
 
+Plan:
+!`grep -E "^[|]" docs/SPEC-PLAN.md 2>/dev/null || echo "There is no plan"`
+
 Recent commits:
 !`git log --oneline -15 2>/dev/null || echo "No history"`
+
+If there is a plan (`docs/SPEC-PLAN.md`), find out whether this idea is one of its entries:
+
+- Only a number, such as `/spec 43`: the idea is the prompt in that section. Read it.
+- A prompt or an idea about the same subject as an entry: it is that entry. In doubt, ask.
+- No idea: propose the first entry without a spec, and wait for a yes.
+- If the entry already has a spec, show it, suggest `/spec-change` or `/spec-fix`, and stop.
+
+What the prompt decides is already agreed: ask again only if the code contradicts it or something is missing.
 
 ## 1. Study the project
 
@@ -50,8 +62,9 @@ Then think as if you were going to implement it now: which files change, what co
 reused, and what the idea does not say. If a new library seems necessary, look at its official documentation for the
 current version and its compatibility with this project. If you cannot access it, say that the version is unverified.
 
-Say so and stop if the idea is empty (ask for one sentence), if it already exists, or if it is so small that it needs no
-spec. If it contains several independent features, propose how to split it and start with the first one.
+Say so and stop if the idea is empty and there is no plan (ask for one sentence), if it already exists, or if it is so small that it needs no
+spec. If it contains several independent features, propose how to split it and start with the first one, or
+`/spec-plan` if there are many.
 
 ## 2. Ask
 
@@ -94,11 +107,13 @@ recommend an answer for each, and record in the spec that they were decided that
 Read `template.md`, in the same folder as this file (`${CLAUDE_SKILL_DIR}`), and follow it.
 
 - **Name:** `specs/NN-slug.md`, with the next free number (two digits; `08b` counts as 8) and a short slug. Never overwrite.
-- **Language:** field names and values such as `status` in English. The rest, in the language of the existing specs or, if
-  there are none, the developer's.
+  With a plan, an entry keeps its number, and an idea outside the plan goes after the highest number of both.
+- **Language:** the whole spec, metadata included, in the language of the existing specs or, if there are none, the
+  developer's.
+- **Format:** the one in the template, even if older specs have YAML front matter.
 - **Status:** always `pending`, whatever the developer says in the conversation.
 - **Version:** recommend the target with SemVer from the current one. Patch for a fix or an internal change, minor for a new
-  feature, major if it breaks something others use. Below 1.0.0, follow the project's habit. `null` if it has no version.
+  feature, major if it breaks something others use. Below 1.0.0, follow the project's habit. `—` if it has no version.
   Do not add steps or criteria for the version or the changelog: closing the spec updates them.
 - **Configuration:** if `specs/.spec-config.yml` does not exist, create it as shown below. If it exists, keep its values and
   add only the missing keys. Key names are not case-sensitive.
@@ -114,7 +129,17 @@ autoImplementSteps: false
 autoCheckAcceptanceCriteria: true
 ```
 
-## 4. Review it
+## 4. Link it with the plan
+
+Only if the spec comes from an entry of `docs/SPEC-PLAN.md`:
+
+- In the spec, add the `Plan` line to the metadata, as in the template.
+- In the table of the plan, turn the number into a link to the spec, such as `[43](../specs/43-performance.md)`, and write
+  its version and status. Keep the words and the language of the file. Do not touch the prompt or the other rows.
+- If the number was already used in `specs/`, take the next one free in both, and change it in the plan: the row, the
+  link, the heading and the other prompts that mention it.
+
+## 5. Review it
 
 Read the file again as if you had not been in the conversation, and correct it:
 
@@ -123,7 +148,7 @@ Read the file again as if you had not been in the conversation, and correct it:
 - Each step leaves the application working and fits in one commit.
 - Nothing is vague ("works well", "handles errors"), and no decision is left for the implementation.
 
-## 5. Finish
+## 6. Finish
 
 Reply briefly with the path, the recommended version and why, the number of steps, the main risk, and the next command:
 `/spec-approved @specs/NN-slug.md`. Mention `/spec-change` for corrections. Do not offer to implement it, and stop.

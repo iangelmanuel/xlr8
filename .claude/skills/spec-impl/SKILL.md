@@ -48,10 +48,22 @@ The first word of the arguments says which spec: a path (`specs/39-x.md`, with o
 slug. If it is missing, use the only spec that fits this command; if several fit, show them and ask. If it does not
 exist, show the closest ones and stop.
 
-The metadata is in the YAML front matter. Older specs have a header such as `> **Estado:** Aprobado` instead: read it by
-meaning, in any language (Borrador/Draft = `pending`, Aprobado = `approved`, En verificación = `in-progress`,
-Implementado = `implemented`, Obsoleto = `obsolete`). When you update one of those, change the value in its own format and
-language. Do not convert the file.
+The metadata is the quote under the title: `> **Status:** Approved`. Labels and values are in the language of the spec, so
+read them by meaning (Borrador/Draft/Pendiente = `pending`, Aprobado = `approved`, En progreso/En verificación =
+`in-progress`, Implementado = `implemented`, Obsoleto = `obsolete`). `—` means empty. When you update a value, keep the
+language of the file and the two spaces at the end of the line. Some specs have YAML front matter instead: update it in its
+own format. Do not convert the file.
+
+## Keep the plan in sync
+
+If `docs/SPEC-PLAN.md` exists and has this spec, update its row in the table every time you change the status or the target
+version of the spec. Both files go in the same commit.
+
+- Find the row by the link to the spec or, if it has none, by number and topic. Then add the link:
+  `[39](../specs/39-x.md)`.
+- Use the words and the language of the plan. Change only that row, never the prompts.
+- If the spec is not in the plan, or there is no plan, do nothing.
+- When the spec becomes `implemented`, end your reply with the next entry that has no spec: `/spec NN`.
 
 ## 1. Can it start?
 
@@ -60,12 +72,12 @@ Check in this order, before touching anything. If one fails, explain it, say how
 1. **It is a Git repository.** Otherwise there can be no commits per step.
 2. **The status is `approved`, or `in-progress` to continue.** With `pending`, tell the developer to review it and run
    `/spec-approved @<path>`, or change the status by hand. Never approve it yourself, even if they ask here.
-3. **The specs in `dependsOn` are implemented.**
+3. **The specs it depends on are implemented.**
 4. **There are no uncommitted changes**, staged, unstaged or untracked. Show the ones that exist. Two exceptions:
-   - Only this spec or `specs/.spec-config.yml`: offer the commit `docs(specs): approve spec NN ...` and continue if they accept.
+   - Only this spec, `specs/.spec-config.yml` or `docs/SPEC-PLAN.md`: offer the commit `docs(specs): approve spec NN ...` and continue if they accept.
    - The status is `in-progress` and all of them belong to the first unfinished step: ask whether to continue that step with
      them. A step is finished only when its tick is committed: check it with `git diff` on the spec.
-5. **The branch is right.** If `branch` has a value and you are on another one, offer to switch.
+5. **The branch is right.** If the spec has a branch and you are on another one, offer to switch.
 
 ## 2. Prepare
 
@@ -73,8 +85,8 @@ Check in this order, before touching anything. If one fails, explain it, say how
    and the plan no longer fits, explain it and stop.
 2. Find the checks of the project (lint, types, tests, build) and run them now. If something already fails, show it and ask
    whether to continue. Those failures are not yours, but do not make them worse.
-3. If `autoCreateBranch` is true and `branch` is empty, create `spec-NN-slug` with `git switch -c` and write it in `branch`.
-4. Set `status: in-progress`. It goes in the commit of the first step.
+3. If `autoCreateBranch` is true and the spec has no branch, create `spec-NN-slug` with `git switch -c` and write it in the spec.
+4. Set the status to `in-progress`, also in the plan. It goes in the commit of the first step.
 5. Show the goal, the list of steps, the branch and whether you will stop between steps. Then start: the command is already
    the permission. Continue from the first unfinished step. If its work is done but
    not committed, check it again and go to its review: never skip it.
@@ -91,7 +103,7 @@ Do not start a step until the previous one is committed. This does not depend on
 5. **Review:** if `autoImplementSteps` is false, summarize what changed, which checks ran and their result, show the commit
    message, and ask with `AskUserQuestion` whether to commit and continue, make changes, or stop here. If the tool is not
    available, ask in text and end your turn. If it is true, do not ask.
-6. **Commit** the files of the step and the spec, with the message of the plan adjusted to what was really done. If a hook
+6. **Commit** the files of the step, the spec and its row in the plan if it changed, with the message written in that step, adjusted to what was really done. If a hook
    rejects it, fix the cause.
 7. Say in one line: step, commit and result of the checks. Continue.
 
@@ -115,7 +127,7 @@ the first step:
 - Conventions of the project, duplication, dead code, forgotten logs, secrets and performance problems.
 - All the checks of the project, complete.
 
-If `size` is `medium` or `large` and you can start subagents, also ask one for an independent review: it did not write the
+If the size is medium or large and you can start subagents, also ask one for an independent review: it did not write the
 code, so it does not share your assumptions. Start it with a clean context, not as a copy of this conversation. Give it only
 the path of the spec, the commit before the first step and the list above. Do not tell it what you think or what to expect.
 It must not change anything, and it must return each problem with its file, line and a case that fails. Confirm each one in
@@ -135,10 +147,11 @@ If `autoCheckAcceptanceCriteria` is false, stop here: the spec stays `in-progres
 3. For criteria only a person can check, say exactly what to do and what should happen, and ask for the result.
 4. If any criterion fails or could not be checked, leave its box empty and the status as `in-progress`. Say what is
    missing and offer to fix it now or later with `/spec-fix`. Do not continue.
-5. If all pass, tick them, set `status: implemented` and `implementedAt`, and add a line to the history.
+5. If all pass, tick them, set the status to `implemented` and the implemented date, and add a line to the history.
+   Update its row in the plan.
 6. Update the version, if the project has one:
-   - Take the current version from the manifest. If it is no longer `currentVersion`, calculate the target again with the
-     same kind of increase and update both fields.
+   - Take the current version from the manifest. If it is no longer the one in the spec, calculate the target again with the
+     same kind of increase and update both fields, and the row in the plan.
    - Change every place where the project keeps its version, including the lockfile.
    - If there is a changelog, add the entry in its own format and language.
 7. Update the documentation that this change left out of date: README, guides, roadmap, configuration examples. Search for
