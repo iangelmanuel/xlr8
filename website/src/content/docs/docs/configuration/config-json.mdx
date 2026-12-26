@@ -346,6 +346,28 @@ New versions of xlr8.
 
 ---
 
+## `extensions`
+
+Which optional features are on. One that is missing is off. See [Extensions](/docs/daily-use/extensions/).
+
+```json
+{
+  "extensions": {
+    "api": true,
+    "sql": false,
+    "browser": true,
+    "remote": false,
+    "ssh": false,
+    "language_servers": true,
+    "linters": true,
+    "ai_commit": false,
+    "utilities": true
+  }
+}
+```
+
+Resetting all settings keeps this section.
+
 ## `api`
 
 Limits of the [API client](/docs/daily-use/api-client/), also in Settings › **API**. An endpoint can override the first four.

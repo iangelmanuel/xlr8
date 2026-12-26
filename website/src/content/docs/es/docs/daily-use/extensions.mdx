@@ -1,0 +1,75 @@
+---
+title: Extensiones
+description: Activa las funciones de xlr8 que usas y deja el resto fuera de los menús, sin descargar nada.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Desde xlr8 1.16, nueve funciones son **opcionales**. Vienen en el programa: no se descarga nada, y activar o desactivar una se aplica al momento. Desactivada, sale de los menús, la paleta, Settings y los atajos, y no tiene hilos, procesos ni conexiones propios.
+
+Las terminales, los bloques, las sesiones, Files, Source Control, Project y Stats están siempre.
+
+La interfaz de xlr8 está en inglés; aquí se usan los nombres tal como aparecen en pantalla.
+
+## Abrir la vista
+
+Haz clic en el icono de bloques, a la derecha de la barra superior, elige **Extensions** en el menú de `xlr8` o en la paleta, o dale un atajo a la acción `open_extensions`. En la vista, `↑`/`↓` cambian de extensión, `Tab` recorre los controles, `Space` o `Enter` los pulsan, y `Esc` limpia la búsqueda y después cierra.
+
+**Right now**, en el detalle, dice qué está usando la extensión: hilos, procesos, memoria y conexiones.
+
+## Las nueve extensiones
+
+| Extensión                                                            | Clave              | Qué añade                                                |
+| -------------------------------------------------------------------- | ------------------ | -------------------------------------------------------- |
+| [API Client](/es/docs/daily-use/api-client/)                         | `api`              | La pestaña API, las ventanas de peticiones y sus ajustes |
+| [SQL Client](/es/docs/daily-use/sql-client/)                         | `sql`              | La pestaña SQL, las ventanas de consulta y sus ajustes   |
+| [Browser](/es/docs/daily-use/integrated-browser/)                    | `browser`          | La pestaña Browser y Live Preview                        |
+| [Remote](/es/docs/daily-use/remote/)                                 | `remote`           | Tus terminales en el teléfono                            |
+| [SSH](/es/docs/daily-use/ssh/)                                       | `ssh`              | Perfiles para tus hosts, bloques en ellos y puertos      |
+| [Language Servers](/es/docs/daily-use/explorer-viewer-and-diff/)     | `language_servers` | Tipos, imports, definiciones y errores mientras editas   |
+| [Linters & Formatters](/es/docs/daily-use/explorer-viewer-and-diff/) | `linters`          | El linter y el formateador del proyecto                  |
+| AI Commit Messages                                                   | `ai_commit`        | El botón de IA de Source Control                         |
+| [Text Utilities](/es/docs/daily-use/utilities/)                      | `utilities`        | Las entradas **Utility** de la paleta                    |
+
+- **Instalación nueva:** las nueve empiezan desactivadas.
+- **Actualización desde 1.15.3 o anterior:** las que usabas siguen activas. Un aviso señala la vista, una sola vez.
+
+Ninguna necesita a otra. Los servidores locales de tus terminales se detectan mientras **Browser** o **API Client** está activa.
+
+## Desactivar una
+
+Si tiene algo abierto, xlr8 lo enumera y pregunta antes. Tus proyectos, conexiones, dispositivos aprobados y hosts se conservan para cuando la actives otra vez.
+
+- **API Client** escribe lo que faltaba por guardar. Si no puede, sigue activa.
+- **SQL Client** conserva las ventanas de consulta con su texto.
+- **SSH** desconecta sus pestañas y conserva su salida.
+
+<Aside type="caution">
+  Desactivar **SQL Client** revierte una transacción abierta.
+</Aside>
+
+Activar **Remote** nunca abre el acceso por sí solo: tiene su propio interruptor en **Settings › Remote**.
+
+## En `config.json`
+
+```json
+{
+  "extensions": {
+    "api": true,
+    "sql": false,
+    "browser": true,
+    "remote": false,
+    "ssh": false,
+    "language_servers": true,
+    "linters": true,
+    "ai_commit": false,
+    "utilities": true
+  }
+}
+```
+
+La que falta está desactivada. Los cambios del archivo se aplican sin reiniciar y no cierran nada: una extensión desactivada ahí espera a que cierres sus ventanas.
+
+## Qué cuestan
+
+Una activa y sin usar no cuesta nada que se pueda medir: en reposo, xlr8 ocupa la misma memoria y tarda lo mismo en abrir con las nueve activas o ninguna. Lo que ahorras es lo que cada una ocupa **mientras se usa**, que devuelve al desactivarla: en Windows, unos 65 MB el cliente de APIs, 340 MB de procesos web el navegador y 84 MB los servidores de lenguaje de nuestra prueba.

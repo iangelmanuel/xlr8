@@ -109,6 +109,11 @@ export const STARLIGHT_CONFIG: StarlightUserConfig = {
           slug: "docs/daily-use/interface-and-panels"
         },
         {
+          label: "Extensions",
+          translations: { es: "Extensiones" },
+          slug: "docs/daily-use/extensions"
+        },
+        {
           label: "Blocks & Multiline Editor",
           translations: { es: "Bloques y editor multilínea" },
           slug: "docs/daily-use/blocks-and-editor"

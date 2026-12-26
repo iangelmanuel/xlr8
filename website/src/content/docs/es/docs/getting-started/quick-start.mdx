@@ -18,6 +18,7 @@ Haz clic en **`xlr8`**, arriba a la izquierda, para ver el menú con todo lo que
 - **Source Control** (`Ctrl+Shift+X` / `Cmd+Shift+X`): abre el panel con los archivos que Git ve modificados.
 - **Stats**: abre la vista completa de estadísticas de comandos y uso de agentes de IA.
 - **Browser** (`Ctrl+Shift+B` / `Cmd+Shift+B`): abre el navegador integrado en el servidor local de la pestaña activa.
+- [**Extensions**](/es/docs/daily-use/extensions/): activa las funciones opcionales, como el navegador, los clientes de APIs y SQL o SSH. En una instalación nueva empiezan desactivadas.
 - **Settings** (`Ctrl+,` / `Cmd+,`): abre el centro de configuración visual.
 
 Cuando el panel **Sessions** está cerrado (en modo `layout.mode: "both"`), las pestañas horizontales aparecen directamente en la barra superior.
@@ -60,7 +61,7 @@ En cualquier shell integrado (`pwsh`, `powershell`, `bash`, `zsh`, `fish`), xlr8
 - Pulsa `Ctrl+Shift+E` para abrir **Files**: navega el árbol con las flechas, filtra por nombre con búsqueda difusa y abre cualquier archivo en el visor de código integrado (con resaltado de sintaxis y `Esc` para volver a la terminal).
 - Pulsa `Ctrl+Shift+X` para abrir **Changes** y ver el diff de tus cambios contra `HEAD` (inline o lado a lado con `Alt+V`).
 - Pulsa `Ctrl+Shift+O` para abrir el archivo actual (en la línea visible) o la carpeta de la pestaña en tu editor externo (VS Code, Cursor, Zed, JetBrains, Neovim, etc.).
-- Cuando ejecutes un servidor local (por ejemplo `pnpm dev` en `http://localhost:5173`), xlr8 detecta el puerto automáticamente. Pulsa `Ctrl+Shift+B` o haz `Ctrl+click` en la URL para abrirlo en el **navegador integrado**.
+- Cuando ejecutes un servidor local (por ejemplo `pnpm dev` en `http://localhost:5173`), xlr8 detecta el puerto automáticamente si la extensión **Browser** está activa. Pulsa `Ctrl+Shift+B` o haz `Ctrl+click` en la URL para abrirlo en el **navegador integrado**.
 
 ## 5. Dominar la paleta de comandos y ajustes
 

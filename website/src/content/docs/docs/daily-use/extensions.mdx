@@ -1,0 +1,73 @@
+---
+title: Extensions
+description: Turn on the features of xlr8 you use and leave the rest out of the menus, with nothing to download.
+---
+
+import { Aside } from "@astrojs/starlight/components"
+
+Since xlr8 1.16, nine features are **optional**. They come in the program: nothing is downloaded, and turning one on or off takes effect at once. One that is off leaves the menus, the palette, Settings and the shortcuts, and has no threads, processes or connections of its own.
+
+Terminals, blocks, sessions, Files, Source Control, Project and Stats are always there.
+
+## Open the view
+
+Click the blocks icon at the right of the top bar, choose **Extensions** in the menu of `xlr8` or in the palette, or give the `open_extensions` action a shortcut. In the view, `↑`/`↓` change the extension, `Tab` goes through the controls, `Space` or `Enter` press them, and `Esc` clears the search and then closes.
+
+**Right now**, in the details, says what the extension is using: threads, processes, memory and connections.
+
+## The nine extensions
+
+| Extension                                                         | Key                | What it adds                                                |
+| ----------------------------------------------------------------- | ------------------ | ----------------------------------------------------------- |
+| [API Client](/docs/daily-use/api-client/)                         | `api`              | The API tab, request windows and their settings             |
+| [SQL Client](/docs/daily-use/sql-client/)                         | `sql`              | The SQL tab, query windows and their settings               |
+| [Browser](/docs/daily-use/integrated-browser/)                    | `browser`          | The Browser tab and Live Preview                            |
+| [Remote](/docs/daily-use/remote/)                                 | `remote`           | Your terminals on your phone                                |
+| [SSH](/docs/daily-use/ssh/)                                       | `ssh`              | Profiles for your hosts, blocks on them and forwarded ports |
+| [Language Servers](/docs/daily-use/explorer-viewer-and-diff/)     | `language_servers` | Types, imports, definitions and errors while you edit       |
+| [Linters & Formatters](/docs/daily-use/explorer-viewer-and-diff/) | `linters`          | The linter and the formatter of the project                 |
+| AI Commit Messages                                                | `ai_commit`        | The AI button of Source Control                             |
+| [Text Utilities](/docs/daily-use/utilities/)                      | `utilities`        | The **Utility** entries of the palette                      |
+
+- **New installation:** the nine are off.
+- **Update from 1.15.3 or earlier:** the ones you were using stay on. A notice points to the view, once.
+
+None needs another one. Local servers are detected in your terminals while **Browser** or **API Client** is on.
+
+## Turn one off
+
+With something open, xlr8 lists it and asks first. Your projects, connections, approved devices and hosts are kept for when you turn it on again.
+
+- **API Client** writes what was not saved yet. If it cannot, it stays on.
+- **SQL Client** keeps the query windows with their text.
+- **SSH** disconnects its tabs and keeps their output.
+
+<Aside type="caution">
+  Turning **SQL Client** off rolls back an open transaction.
+</Aside>
+
+Turning **Remote** on never opens the access by itself: that is its own switch in **Settings › Remote**.
+
+## In `config.json`
+
+```json
+{
+  "extensions": {
+    "api": true,
+    "sql": false,
+    "browser": true,
+    "remote": false,
+    "ssh": false,
+    "language_servers": true,
+    "linters": true,
+    "ai_commit": false,
+    "utilities": true
+  }
+}
+```
+
+One that is missing is off. Changes in the file apply without restarting, and nothing you have open closes: an extension turned off there waits for you to close its windows.
+
+## What they cost
+
+One that is on and not used costs nothing that can be measured: at rest xlr8 takes the same memory and starts in the same time with the nine on or off. What you save is what each one takes **while in use**, which it gives back when you turn it off: on Windows, about 65 MB for the API client, 340 MB of web processes for the browser and 84 MB for the language servers of our test.
