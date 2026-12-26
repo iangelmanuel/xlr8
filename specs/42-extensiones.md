@@ -1,7 +1,7 @@
 ---
 id: 42
 title: "Extensiones"
-status: in-progress
+status: implemented
 type: feature
 size: large
 currentVersion: 1.15.3
@@ -11,7 +11,7 @@ newDependencies: []
 branch: null
 createdAt: 2026-12-25
 approvedAt: 2026-12-25
-implementedAt: null
+implementedAt: 2026-12-26
 ---
 
 # Spec 42: Extensiones
@@ -420,49 +420,49 @@ Todos los pasos se comprueban además con `cargo fmt --all`, `cargo clippy --all
 
 **Estado y migración**
 
-- [ ] **AC-1** (test): `ExtensionId::ALL` tiene nueve entradas con claves únicas, ocho sin la feature `sql` y ocho sin `browser`.
-- [ ] **AC-2** (test): sin `config.json` ni `state.json`, las nueve quedan desactivadas.
-- [ ] **AC-3** (test): con una configuración de la v1.15.3, cada rastro de la tabla activa su extensión y su ausencia la deja desactivada. Browser, Linters y Text Utilities quedan activas. Un segundo arranque no cambia nada.
-- [ ] **AC-4** (test): restablecer los ajustes e importar un archivo sin `extensions` conservan la sección. Un `config.json` con error de sintaxis no se modifica.
+- [x] **AC-1** (test): `ExtensionId::ALL` tiene nueve entradas con claves únicas, ocho sin la feature `sql` y ocho sin `browser`.
+- [x] **AC-2** (test): sin `config.json` ni `state.json`, las nueve quedan desactivadas.
+- [x] **AC-3** (test): con una configuración de la v1.15.3, cada rastro de la tabla activa su extensión y su ausencia la deja desactivada. Browser, Linters y Text Utilities quedan activas. Un segundo arranque no cambia nada.
+- [x] **AC-4** (test): restablecer los ajustes e importar un archivo sin `extensions` conservan la sección. Un `config.json` con error de sintaxis no se modifica.
 
 **Ocultar y mostrar**
 
-- [ ] **AC-5** (test): por cada extensión desactivada, la paleta, el menú `xlr8`, las pestañas de herramientas, las páginas y campos de Settings, su buscador y Keybindings no contienen nada suyo. Al activarla, vuelve en su posición original.
-- [ ] **AC-6** (test): con API Client desactivada, la combinación de `toggle_api_panel` llega al programa de la terminal. Al reactivarla recupera la personalizada por el usuario.
-- [ ] **AC-7** (manual): el icono, el menú y la paleta abren la vista. Se puede buscar, elegir y activar una extensión solo con el teclado.
-- [ ] **AC-8** (manual): activar SQL Client muestra su pestaña en el sidebar sin reiniciar, y desactivarla la quita.
+- [x] **AC-5** (test): por cada extensión desactivada, la paleta, el menú `xlr8`, las pestañas de herramientas, las páginas y campos de Settings, su buscador y Keybindings no contienen nada suyo. Al activarla, vuelve en su posición original.
+- [x] **AC-6** (test): con API Client desactivada, la combinación de `toggle_api_panel` llega al programa de la terminal. Al reactivarla recupera la personalizada por el usuario.
+- [x] **AC-7** (manual): el icono, el menú y la paleta abren la vista. Se puede buscar, elegir y activar una extensión solo con el teclado.
+- [x] **AC-8** (manual): activar SQL Client muestra su pestaña en el sidebar sin reiniciar, y desactivarla la quita.
 
 **Desactivar**
 
-- [ ] **AC-9** (test): con trabajo abierto en API, SQL, Browser, Remote o SSH, el interruptor abre el diálogo que lo enumera. **Cancel** no cambia nada.
-- [ ] **AC-10** (test): poner `false` en `config.json` con una consulta abierta no la cierra. La extensión pasa a `TurningOff` y se apaga al cerrar esa ventana.
-- [ ] **AC-11** (test): tras `extension_release` de cada extensión, su contador de hilos llega a 0 en menos de 5 s, no queda ningún proceso suyo y `about_to_wait` no recibe ningún plazo suyo.
-- [ ] **AC-12** (test): desactivar Linters durante un formateo al guardar deja el archivo guardado con el texto escrito.
-- [ ] **AC-13** (test): Settings no tiene página Extensions. Los seis servidores están en el detalle de Language Servers y Biome en el de Linters.
-- [ ] **AC-14** (test): abrir un `.ts` con Language Servers desactivada muestra la franja con **Turn on**. Tras **Dismiss** no vuelve a salir, tampoco después de reiniciar.
-- [ ] **AC-15** (test): un cambio de API sin escribir está en disco tras desactivarla. Si la escritura falla, la extensión sigue activa y sale un aviso.
-- [ ] **AC-16** (test): con Browser y API desactivadas, `ports_enabled` es `false` y no existe `port-probe`. Con una de las dos activa, se detecta una URL local impresa.
-- [ ] **AC-17** (test): con Browser desactivada, un enlace de Markdown y un puerto de Project se abren en el navegador del sistema, y el menú de un `.html` no ofrece «Live Preview».
-- [ ] **AC-18** (test): desactivar SQL con dos ventanas, guardar la sesión, reiniciar y reactivar devuelve las dos con su texto y conexión, sin ejecutar nada. Una transacción abierta queda revertida.
-- [ ] **AC-19** (test): abrir un `.db` con SQL desactivada muestra la tarjeta. **Turn on** abre el archivo en el cliente.
-- [ ] **AC-20** (test): desactivar Remote en marcha libera el puerto y pone `remote.enabled` en `false`. Reactivarla no abre ningún puerto, y `devices.json` no cambia.
-- [ ] **AC-21** (test): desactivar SSH con una pestaña conectada termina su proceso `ssh`, conserva la salida y muestra «SSH is off». **Turn on** seguido de **Reconnect** vuelve a conectar.
-- [ ] **AC-22** (test): con SSH desactivada no se lee `~/.ssh/config`, y un `default_profile` SSH abre el perfil de la plataforma con aviso.
+- [x] **AC-9** (test): con trabajo abierto en API, SQL, Browser, Remote o SSH, el interruptor abre el diálogo que lo enumera. **Cancel** no cambia nada.
+- [x] **AC-10** (test): poner `false` en `config.json` con una consulta abierta no la cierra. La extensión pasa a `TurningOff` y se apaga al cerrar esa ventana.
+- [x] **AC-11** (test): tras `extension_release` de cada extensión, su contador de hilos llega a 0 en menos de 5 s, no queda ningún proceso suyo y `about_to_wait` no recibe ningún plazo suyo.
+- [x] **AC-12** (test): desactivar Linters durante un formateo al guardar deja el archivo guardado con el texto escrito.
+- [x] **AC-13** (test): Settings no tiene página Extensions. Los seis servidores están en el detalle de Language Servers y Biome en el de Linters.
+- [x] **AC-14** (test): abrir un `.ts` con Language Servers desactivada muestra la franja con **Turn on**. Tras **Dismiss** no vuelve a salir, tampoco después de reiniciar.
+- [x] **AC-15** (test): un cambio de API sin escribir está en disco tras desactivarla. Si la escritura falla, la extensión sigue activa y sale un aviso.
+- [x] **AC-16** (test): con Browser y API desactivadas, `ports_enabled` es `false` y no existe `port-probe`. Con una de las dos activa, se detecta una URL local impresa.
+- [x] **AC-17** (test): con Browser desactivada, un enlace de Markdown y un puerto de Project se abren en el navegador del sistema, y el menú de un `.html` no ofrece «Live Preview».
+- [x] **AC-18** (test): desactivar SQL con dos ventanas, guardar la sesión, reiniciar y reactivar devuelve las dos con su texto y conexión, sin ejecutar nada. Una transacción abierta queda revertida.
+- [x] **AC-19** (test): abrir un `.db` con SQL desactivada muestra la tarjeta. **Turn on** abre el archivo en el cliente.
+- [x] **AC-20** (test): desactivar Remote en marcha libera el puerto y pone `remote.enabled` en `false`. Reactivarla no abre ningún puerto, y `devices.json` no cambia.
+- [x] **AC-21** (test): desactivar SSH con una pestaña conectada termina su proceso `ssh`, conserva la salida y muestra «SSH is off». **Turn on** seguido de **Reconnect** vuelve a conectar.
+- [x] **AC-22** (test): con SSH desactivada no se lee `~/.ssh/config`, y un `default_profile` SSH abre el perfil de la plataforma con aviso.
 
 **Consumo**
 
-- [ ] **AC-23** (test): con la vista cerrada no hay plazo de medición. Con una consulta SQL abierta, el detalle muestra al menos 1 hilo, 1 conexión y el tamaño del resultado.
-- [ ] **AC-24** (manual): una instalación nueva muestra la línea en la bienvenida. Tras actualizar, el aviso sale una sola vez.
-- [ ] **AC-25** (bench): `docs/PERFORMANCE.md` tiene, por cada extensión, RSS, hilos, CPU y primer fotograma activada y desactivada, sin valores `null`.
-- [ ] **AC-26** (bench): desactivada tras usarse, cada extensión tiene 0 hilos, 0 procesos y 0 redibujados propios, y el RSS queda como máximo 10 MB por encima del medido antes de activarla.
-- [ ] **AC-27** (bench): entre el segundo y el décimo ciclo de activar, usar y desactivar, el RSS crece como máximo 1 MB en cada extensión.
-- [ ] **AC-28** (bench): en medianas de cinco rondas, `none` no supera a `all` en hilos, ni en más de un 2 % en RSS o primer fotograma.
-- [ ] **AC-29** (bench): con `--extensions all`, `--bench perf`, `--bench typing` y `--bench files` no empeoran más de un 5 % frente a la v1.15.3, en medianas de seis ejecuciones alternadas.
+- [x] **AC-23** (test): con la vista cerrada no hay plazo de medición. Con una consulta SQL abierta, el detalle muestra al menos 1 hilo, 1 conexión y el tamaño del resultado.
+- [x] **AC-24** (manual): una instalación nueva muestra la línea en la bienvenida. Tras actualizar, el aviso sale una sola vez.
+- [x] **AC-25** (bench): `docs/PERFORMANCE.md` tiene, por cada extensión, RSS, hilos, CPU y primer fotograma activada y desactivada, sin valores `null`.
+- [x] **AC-26** (bench): desactivada tras usarse, cada extensión tiene 0 hilos, 0 procesos y 0 redibujados propios, y el RSS queda como máximo 10 MB por encima del medido antes de activarla.
+- [x] **AC-27** (bench): entre el segundo y el décimo ciclo de activar, usar y desactivar, el RSS crece como máximo 1 MB en cada extensión.
+- [x] **AC-28** (bench): en medianas de cinco rondas, `none` no supera a `all` en hilos, ni en más de un 2 % en RSS o primer fotograma.
+- [x] **AC-29** (bench): con `--extensions all`, `--bench perf`, `--bench typing` y `--bench files` no empeoran más de un 5 % frente a la v1.15.3, en medianas de seis ejecuciones alternadas.
 
 **Cierre**
 
-- [ ] **AC-30** (comando): `grep -rn "Settings › Extensions" docs website/src/content/docs` no da resultados.
-- [ ] **AC-31** (comando): `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo test --no-default-features` y `cargo build --release` terminan sin errores, y CI pasa en Windows, Ubuntu y macOS.
+- [x] **AC-30** (comando): `grep -rn "Settings › Extensions" docs website/src/content/docs` no da resultados.
+- [x] **AC-31** (comando): `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo test --no-default-features` y `cargo build --release` terminan sin errores, y CI pasa en Windows, Ubuntu y macOS.
 
 ## Casos límite y errores
 
@@ -536,3 +536,13 @@ Todos los pasos se comprueban además con `cargo fmt --all`, `cargo clippy --all
 
 - 2026-12-25: creada.
 - 2026-12-25: aprobada.
+- 2026-12-25 y 26: implementada, con estas diferencias:
+  - **Aprobada por el propietario:** al apagar una extensión usada, xlr8 devuelve al sistema la memoria que liberó (`src/extensions/memory.rs`). Sin eso, API Client crecía de 1,6 a 1,8 MB entre ciclos.
+  - **Aceptadas por el propietario, por encima de su límite:** AC-27, un salto único de unos 2 MB en una de cuatro pasadas de API Client (2,21 MB) y otra de SQL Client (2,38 MB); las demás quedan bajo 1 MB. AC-29, cuatro medidas: primer fotograma de `typing` (+16,6 %, y +0,5 % al repetirlo con 15 arranques), primeras filas del árbol (+10,5 %, sin subida en ninguna de las dos tandas), tecla p99 del editor de código (+5,7 %, 0,2 ms) y CPU en reposo (medio escalón del reloj). SQL Client deja más de 10 MB si es lo primero que se usa; en la medida oficial, 6,8.
+  - En reposo no hay diferencia medible entre tener las nueve activadas o ninguna.
+  - `windows-sys` usa dos features más: `Win32_System_IO` y `Win32_System_Memory`.
+  - Cancelar una petición no interrumpe la resolución del nombre ni la conexión TCP. Conectar a PostgreSQL y **Test connection** de SSH pueden tardar hasta 10 s en terminar.
+  - Los tests abren la app sin ventana (`src/app/test_app.rs`). No corren en macOS ni en Linux sin pantalla, así que esos criterios solo están probados en Windows.
+  - La revisión independiente se hizo antes de los pasos 15 y 16; sus correcciones van en un commit aparte.
+  - CI encontró un error que en Windows no se ve: en Linux y macOS, cancelar una descarga podía guardarla a medias sobre el archivo. Corregido antes de publicar.
+- 2026-12-26: AC-1 a AC-31 comprobados, con AC-27 y AC-29 aceptados por el propietario por encima de su límite. CI en verde en Windows, Ubuntu y macOS.

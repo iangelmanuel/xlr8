@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-26
+
+Nine features are now optional ([SPEC 42](specs/42-extensiones.md)): turn on the ones you use. Built and tested on Windows; the [manual tests](docs/manual-tests.md) on Linux and macOS are still pending.
+
+### Added
+
+- **Extensions**, a view with an icon in the top bar, also in the menu of `xlr8`, the palette and the `open_extensions` action. It turns on and off the API client, the SQL client, the browser, Remote, SSH, the language servers, the linters and formatters, the AI commit messages and the text utilities. Everything comes in the program: nothing is downloaded, and it takes effect at once. [Guide](docs/extensions.md).
+- One that is off leaves the menus, the palette, Settings and the shortcuts, and has no threads, processes or connections. With something open, xlr8 lists it and asks before turning it off.
+- **Right now**, in the details of each one: its threads, processes, memory and connections.
+- A SQLite file, code whose language has a server and an SSH tab offer to turn on the extension they need.
+- `extensions` in `config.json`.
+
+### Changed
+
+- **A new installation starts with the nine off.** If you update, the ones you were using stay on and a notice points to the view, once.
+- The language servers and Biome are installed from the details of their extension. Settings no longer has an Extensions page.
+- Local servers are looked for in the output of the terminals only with the browser or the API client on.
+- Turning off one that was used gives the memory it freed back to the system. At rest xlr8 takes the same as before, with them on or off ([figures](docs/PERFORMANCE.md)).
+
 ## [1.15.3] - 2026-12-25
 
 ### Fixed
@@ -1179,7 +1198,8 @@ Completes SPEC 12 (design system and visual polish): work left out of the v0.13.
 - Spec-driven workflow: `/spec` and `/spec-impl` skills in `.claude/skills/`, `specs/` folder.
 - `specs/01-mvp-terminal-una-pestana.md` (Borrador) and `docs/ROADMAP.md`.
 
-[Unreleased]: https://github.com/iangeldm/xlr8/compare/v1.15.3...HEAD
+[Unreleased]: https://github.com/iangeldm/xlr8/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/iangeldm/xlr8/compare/v1.15.3...v1.16.0
 [1.15.3]: https://github.com/iangeldm/xlr8/compare/v1.15.2...v1.15.3
 [1.15.2]: https://github.com/iangeldm/xlr8/compare/v1.15.1...v1.15.2
 [1.15.1]: https://github.com/iangeldm/xlr8/compare/v1.15.0...v1.15.1

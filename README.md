@@ -38,11 +38,11 @@
 
 | System                          | Installer                                                                                             | Without installing                                                                                                                                                                                                      |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows (x86_64)                | [`.msi`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8-v1.15.3-windows-x86_64.msi)  | [`.zip`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8-v1.15.3-windows-x86_64.zip)                                                                                                                    |
-| macOS (Apple Silicon and Intel) | [`.dmg`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8-v1.15.3-macos-universal.dmg) | —                                                                                                                                                                                                                       |
-| Linux (x86_64)                  | [`.deb`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8_1.15.3_amd64.deb)            | [`.AppImage`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8-v1.15.3-linux-x86_64.AppImage) · [`.tar.gz`](https://github.com/iangeldm/xlr8/releases/download/v1.15.3/xlr8-v1.15.3-linux-x86_64.tar.gz) |
+| Windows (x86_64)                | [`.msi`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8-v1.16.0-windows-x86_64.msi)  | [`.zip`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8-v1.16.0-windows-x86_64.zip)                                                                                                                    |
+| macOS (Apple Silicon and Intel) | [`.dmg`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8-v1.16.0-macos-universal.dmg) | —                                                                                                                                                                                                                       |
+| Linux (x86_64)                  | [`.deb`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8_1.16.0_amd64.deb)            | [`.AppImage`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8-v1.16.0-linux-x86_64.AppImage) · [`.tar.gz`](https://github.com/iangeldm/xlr8/releases/download/v1.16.0/xlr8-v1.16.0-linux-x86_64.tar.gz) |
 
-The links are for `v1.15.3`. [All the versions](https://github.com/iangeldm/xlr8/releases) come with
+The links are for `v1.16.0`. [All the versions](https://github.com/iangeldm/xlr8/releases) come with
 `SHA256SUMS.txt` to verify the files.
 
 ## Features
@@ -63,6 +63,7 @@ The links are for `v1.15.3`. [All the versions](https://github.com/iangeldm/xlr8
 
 ### Workspaces & Built-in Dev Tools
 
+- **Extensions:** the API and SQL clients, the browser, Remote, SSH, language servers, linters, AI commit messages and text utilities are optional. Turn on the ones you use, with nothing to download; the rest stay out of the menus and take no resources. [Guide](docs/extensions.md).
 - **Mosaic, groups & detachable windows:** tile terminals in rounded windows, organize them into groups, pop any terminal, editor, diff, or tools panel out into its own OS window, and drag it back to dock.
 - **Session persistence & safe close:** automatically restores windows, tabs, groups, open files/diffs, and colored scrollback snapshots off the UI thread; stops running commands gracefully with `Ctrl+C`.
 - **Files explorer & code editor:** `.gitignore`-aware file tree with fuzzy 50k-file search, full CRUD + drag & drop, 147 colored file/folder icons, multi-tab code editor (~200 grammars, including Astro, MDX and Prisma) with light/dark code themes, code folding, word wrap, indentation guides and bracket matching, problems shown next to the code, Find & Replace, atomic save, instant local validation (JSON/JSONC/TOML/YAML), external CLI linters (`biome`, `eslint`, `tsc`, `ruff`, `cargo check`), Problems tray (`F8` / `Ctrl+Shift+M`), stdin/stdout formatting (`Shift+Alt+F`), **lazy multi-language LSP** (TypeScript/JS, Astro with auto-`tsdk`, Rust, Python, Go, HTML/CSS/JSON + custom servers) with live diagnostics, semantic completion + auto-import with its module, hover (`Ctrl+Shift+I`), Go to Definition (`F12` / `Alt+←`), signature help, and Quick Fixes (`Ctrl+.`), plus **per-language snippets with tabstops** (built-in `!` HTML5 boilerplate, `loremN`, VS Code JSON import/export). HTML, Astro and JSX get tags that close themselves and their own attributes and events, and every color has a swatch and a palette.
@@ -123,12 +124,12 @@ for the rendering (Vulkan, Metal and Direct3D 12), `winit` for the windows,
 
 ### Windows (`x86_64`)
 
-- **MSI Installer (recommended):** download `xlr8-v1.15.3-windows-x86_64.msi` — installs to `Program Files\xlr8`, adds a Start Menu shortcut, optionally adds `xlr8` to `PATH`, and includes a clean uninstaller.
-- **Portable ZIP:** download `xlr8-v1.15.3-windows-x86_64.zip`, extract, and run `xlr8.exe`.
+- **MSI Installer (recommended):** download `xlr8-v1.16.0-windows-x86_64.msi` — installs to `Program Files\xlr8`, adds a Start Menu shortcut, optionally adds `xlr8` to `PATH`, and includes a clean uninstaller.
+- **Portable ZIP:** download `xlr8-v1.16.0-windows-x86_64.zip`, extract, and run `xlr8.exe`.
 
 ### macOS (Apple Silicon & Intel — Universal)
 
-1. Download `xlr8-v1.15.3-macos-universal.dmg` and drag **xlr8.app** into **Applications**.
+1. Download `xlr8-v1.16.0-macos-universal.dmg` and drag **xlr8.app** into **Applications**.
 2. Because xlr8 is not yet notarized with an Apple Developer ID, clear the Gatekeeper quarantine flag before opening the first time:
    ```bash
    xattr -cr /Applications/xlr8.app
@@ -141,17 +142,17 @@ Prebuilt Linux releases include the built-in browser panel and require `libwebki
 
 - **Debian / Ubuntu (`.deb`):**
   ```bash
-  sudo apt install ./xlr8_1.15.3_amd64.deb
+  sudo apt install ./xlr8_1.16.0_amd64.deb
   ```
 - **AppImage:**
   ```bash
-  chmod +x xlr8-v1.15.3-linux-x86_64.AppImage
-  ./xlr8-v1.15.3-linux-x86_64.AppImage
+  chmod +x xlr8-v1.16.0-linux-x86_64.AppImage
+  ./xlr8-v1.16.0-linux-x86_64.AppImage
   ```
 - **Tarball (`.tar.gz`):**
   ```bash
-  tar -xzf xlr8-v1.15.3-linux-x86_64.tar.gz
-  ./xlr8-v1.15.3-linux-x86_64/xlr8
+  tar -xzf xlr8-v1.16.0-linux-x86_64.tar.gz
+  ./xlr8-v1.16.0-linux-x86_64/xlr8
   ```
 
 ### Build from Source
@@ -265,6 +266,7 @@ Every shortcut can be customized in **Settings › Keybindings** or `config.json
 | Guide                                                  | Description                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
 | [Configuration](docs/configuration.md)                 | All `config.json` keys, profiles, hot reload, export/import     |
+| [Extensions](docs/extensions.md)                       | The optional features, what each one adds and what it costs     |
 | [Themes](docs/themes.md)                               | Bundled themes, `theme.json` schema, creating & sharing themes  |
 | [Shortcuts](docs/shortcuts.md)                         | Complete default keymaps and customization rules                |
 | [Shell Integration](docs/shell-integration.md)         | Command blocks and shell hooks (`pwsh`, `bash`, `zsh`, `fish`)  |

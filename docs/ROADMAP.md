@@ -1,6 +1,6 @@
 # Roadmap
 
-Specs pendientes de xlr8 después de v1.15.3. El prompt de cada una para `/spec` está en [`SPEC-PLAN.md`](SPEC-PLAN.md). Lo ya publicado está en [`CHANGELOG.md`](../CHANGELOG.md) y en [`specs/`](../specs/); las ideas descartadas de este archivo siguen en el historial de git.
+Specs pendientes de xlr8 después de v1.16.0. El prompt de cada una para `/spec` está en [`SPEC-PLAN.md`](SPEC-PLAN.md). Lo ya publicado está en [`CHANGELOG.md`](../CHANGELOG.md) y en [`specs/`](../specs/); las ideas descartadas de este archivo siguen en el historial de git.
 
 Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`.
 
@@ -10,7 +10,7 @@ Estados: `Pendiente` → `Borrador` → `Aprobado` → `Implementado`.
 | 39 | [Mejoras de interfaz y de funciones](#39--mejoras-de-interfaz-y-de-funciones) | v1.14.0 | Minor | Implementado |
 | 40 | [Editor inteligente y edición en los diffs](#40--editor-inteligente-y-edición-en-los-diffs) | v1.15.0 | Minor | Implementado |
 | 41 | [Revisión de código](#41--revisión-de-código) | v1.15.1 | Patch | Implementado |
-| 42 | [Extensiones](#42--extensiones) | v1.16.0 | Minor | Pendiente |
+| 42 | [Extensiones](#42--extensiones) | v1.16.0 | Minor | Implementado |
 | 43 | [Optimización de consumo](#43--optimización-de-consumo) | v1.16.1 | Patch | Pendiente |
 | 44 | [Auditoría de seguridad](#44--auditoría-de-seguridad) | v1.16.2 | Patch | Pendiente |
 
@@ -71,11 +71,15 @@ Funciones que nunca se conectaron y cuyo código se quitó: el tope de tamaño d
 
 ## 42 · Extensiones
 
-Una vista con icono en la barra superior para activar y desactivar las funciones opcionales, al estilo de VS Code. Todo viene incluido en el programa, sin descargas. Lo desactivado no aparece en la interfaz y no carga código propio, hilos ni memoria, así que desactivar mejora el rendimiento.
+Hecho en la [SPEC 42](../specs/42-extensiones.md). Quedan las pruebas a mano en Linux y macOS, en [`manual-tests.md`](manual-tests.md).
 
-Una instalación nueva trae activos la terminal, Files, Changes con control de versiones y Project; el resto se activa desde la vista. Quien actualice conserva activo lo que ya usaba.
+En reposo, desactivar extensiones no baja la memoria ni el arranque, porque casi todo se cargaba ya al usarlo: bajar los 250 MB y el segundo y medio de arranque es de la 43 ([`PERFORMANCE.md`](PERFORMANCE.md)).
 
-El tamaño del binario no baja con esto: las funciones desactivadas siguen dentro.
+| Pendiente | Motivo |
+| --------- | ------ |
+| Un salto de unos 2 MB, una sola vez, al repetir el uso de una extensión | No se acumula y no se encontró la causa. |
+| SQL Client deja entre 10,7 y 11,5 MB si es lo primero que se usa | Parece el resaltado de código, que se comparte con los archivos; sin demostrar. |
+| Los tests que abren la app no corren en macOS ni en Linux sin pantalla | CI no tiene pantalla en esos sistemas. |
 
 ## 43 · Optimización de consumo
 
